@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>AI Agent HQ</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏢</text></svg>" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <canvas id="world" aria-label="Isometric view of the AI agent headquarters"></canvas>
+
+  <header id="topbar">
+    <div class="brand"><span class="logo">🏢</span><span data-i18n="app.title">AI Agent HQ</span></div>
+    <div class="chips">
+      <span class="chip working" id="chip-working"></span>
+      <span class="chip" id="chip-queued"></span>
+      <span class="chip" id="chip-done"></span>
+      <span class="chip clock" id="clock"></span>
+    </div>
+    <div class="actions">
+      <button id="btn-recenter" class="icon" data-i18n-title="top.recenter" aria-label="Recenter">⌖</button>
+      <select id="lang" aria-label="Language"></select>
+      <button id="btn-pause" class="ghost"></button>
+      <button id="btn-settings" class="primary"><span aria-hidden="true">⚙️</span> <span data-i18n="top.settings">Settings</span></button>
+    </div>
+  </header>
+  <div id="banners"></div>
+
+  <aside id="panel" aria-live="polite"></aside>
+
+  <dialog id="settings"></dialog>
+  <dialog id="viewer">
+    <div class="viewer-head"><strong id="viewer-title"></strong><button class="icon" id="viewer-close" aria-label="Close">✕</button></div>
+    <div id="viewer-body" class="md"></div>
+  </dialog>
+
+  <div id="toasts"></div>
+
+  <script type="module" src="/js/ui.js"></script>
+</body>
+</html>

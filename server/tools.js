@@ -1,0 +1,332 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import dns from 'node:dns/promises';
+import net from 'node:net';
+import { AGENTS, getAgent } from './agents.js';
+
+const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36 AgentHQ/1.0';
+const MAX_BODY = 3 * 1024 * 1024;
+const MAX_PAGE_CHARS = 15000;
+const MAX_NOTE_BYTES = 200 * 1024;
+const MAX_DELEGATIONS = 3;
+
+// ---------- internet access ----------
+
+function isPrivateAddress(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+  const v6 = ip.toLowerCase();
+  if (v6.startsWith('::ffff:')) return isPrivateAddress(v6.slice(7));
+  return v6 === '::' || v6 === '::1' || v6.startsWith('fc') || v6.startsWith('fd') || v6.startsWith('fe80');
+}
+
+// Agents can reach the public internet, but not this machine or the local
+// network (so a web page can't trick them into poking at the HQ's own API).
+async function assertPublicUrl(raw) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`Invalid URL: ${raw}`);
+  }
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Only http(s) URLs are allowed');
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const addresses = net.isIP(host) ? [host] : (await dns.lookup(host, { all: true })).map((r) => r.address);
+  if (!addresses.length || addresses.some(isPrivateAddress)) throw new Error(`Blocked private/local address: ${host}`);
+  return url;
+}
+
+export async function safeFetch(rawUrl, { signal, headers = {} } = {}) {
+  let url = await assertPublicUrl(rawUrl);
+  for (let hop = 0; hop < 6; hop++) {
+    const res = await fetch(url, {
+      redirect: 'manual',
+      signal: AbortSignal.any([AbortSignal.timeout(20000), ...(signal ? [signal] : [])]),
+      headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.8', ...headers },
+    });
+    if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
+      url = await assertPublicUrl(new URL(res.headers.get('location'), url).toString());
+      continue;
+    }
+    return { res, url: url.toString() };
+  }
+  throw new Error('Too many redirects');
+}
+
+async function readLimited(res) {
+  const reader = res.body?.getReader();
+  if (!reader) return '';
+  const chunks = [];
+  let size = 0;
+  while (size < MAX_BODY) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    size += value.length;
+  }
+  reader.cancel().catch(() => {});
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function decodeEntities(s) {
+  return s
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&amp;/g, '&');
+}
+
+export function htmlToText(html) {
+  const title = decodeEntities((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '').trim());
+  const text = decodeEntities(
+    html
+      .replace(/<(script|style|noscript|svg|head|iframe)[\s\S]*?<\/\1>/gi, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/article)[^>]*>/gi, '\n')
+      .replace(/<li[^>]*>/gi, '\n• ')
+      .replace(/<[^>]+>/g, ' '),
+  )
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/\n\s*\n+/g, '\n\n')
+    .trim();
+  return { title, text };
+}
+
+function formatResults(query, results) {
+  if (!results.length) return `No results found for "${query}". Try different keywords.`;
+  return results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}\n   ${r.snippet}`).join('\n\n');
+}
+
+async function searchDuckDuckGo(query, signal) {
+  const { res } = await safeFetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, { signal });
+  if (res.status !== 200) return [];
+  const html = await readLimited(res);
+  const results = [];
+  const re = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?class="result__snippet"[^>]*>([\s\S]*?)<\/(?:a|td|div)>/g;
+  for (const m of html.matchAll(re)) {
+    let href = decodeEntities(m[1]);
+    const target = href.match(/[?&]uddg=([^&]+)/);
+    if (target) href = decodeURIComponent(target[1]);
+    if (href.startsWith('//')) href = 'https:' + href;
+    if (/duckduckgo\.com\/y\.js/.test(href)) continue; // ads
+    results.push({ title: htmlToText(m[2]).text, url: href, snippet: htmlToText(m[3]).text });
+    if (results.length >= 8) break;
+  }
+  return results;
+}
+
+// Bing wraps result links in a redirect whose `u` parameter is "a1" + base64url(target).
+function unwrapBing(href) {
+  try {
+    const u = new URL(href).searchParams.get('u');
+    if (u?.startsWith('a1')) return Buffer.from(u.slice(2), 'base64url').toString('utf8');
+  } catch {
+    // keep the original link
+  }
+  return href;
+}
+
+async function searchBing(query, signal) {
+  const { res } = await safeFetch(`https://www.bing.com/search?q=${encodeURIComponent(query)}&setlang=en`, { signal });
+  if (!res.ok) return [];
+  const html = await readLimited(res);
+  const results = [];
+  for (const block of html.split('<li class="b_algo"').slice(1)) {
+    const link = block.match(/<h2[^>]*>[\s\S]*?<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
+    if (!link) continue;
+    const snippet = block.match(/<p[^>]*>([\s\S]*?)<\/p>/);
+    results.push({
+      title: htmlToText(link[2]).text,
+      url: unwrapBing(decodeEntities(link[1])),
+      snippet: snippet ? htmlToText(snippet[1]).text : '',
+    });
+    if (results.length >= 8) break;
+  }
+  return results;
+}
+
+// DuckDuckGo first; Bing when DuckDuckGo throttles us or finds nothing.
+async function webSearch({ query }, { signal }) {
+  let results = [];
+  try {
+    results = await searchDuckDuckGo(query, signal);
+  } catch (err) {
+    if (signal?.aborted) throw err;
+  }
+  if (!results.length) results = await searchBing(query, signal);
+  return formatResults(query, results);
+}
+
+async function fetchUrl({ url }, { signal }) {
+  const { res, url: finalUrl } = await safeFetch(url, { signal });
+  if (!res.ok) return `HTTP ${res.status} when fetching ${finalUrl}`;
+  const type = res.headers.get('content-type') || '';
+  const body = await readLimited(res);
+  if (!/html|xml|text|json/.test(type)) return `Fetched ${finalUrl} but its content type (${type}) is not readable text.`;
+  const { title, text } = /html/.test(type) ? htmlToText(body) : { title: '', text: body };
+  const clipped = text.length > MAX_PAGE_CHARS ? text.slice(0, MAX_PAGE_CHARS) + '\n…[truncated]' : text;
+  return `URL: ${finalUrl}\nTitle: ${title}\n\n${clipped}`;
+}
+
+// ---------- workspace notes ----------
+
+function noteName(raw) {
+  let name = path.basename(String(raw || 'note')).replace(/[^\w.\- ]+/g, '_').slice(0, 80).trim();
+  if (!name || name.startsWith('.')) name = 'note' + name;
+  if (!path.extname(name)) name += '.md';
+  return name;
+}
+
+export function agentDir(workspaceDir, agentId) {
+  return path.join(workspaceDir, agentId);
+}
+
+export async function listNotes(workspaceDir, agentId) {
+  try {
+    const dir = agentDir(workspaceDir, agentId);
+    const files = await fs.readdir(dir);
+    const out = [];
+    for (const f of files) {
+      const st = await fs.stat(path.join(dir, f));
+      if (st.isFile()) out.push({ name: f, size: st.size, modified: st.mtimeMs });
+    }
+    return out.sort((a, b) => b.modified - a.modified);
+  } catch {
+    return [];
+  }
+}
+
+export async function readNote(workspaceDir, agentId, name) {
+  return fs.readFile(path.join(agentDir(workspaceDir, agentId), noteName(name)), 'utf8');
+}
+
+// ---------- tool definitions ----------
+
+const DEFINITIONS = {
+  web_search: {
+    status: 'searching',
+    description: 'Search the web (DuckDuckGo). Returns titles, URLs and snippets. Use it to find current information.',
+    schema: {
+      type: 'object',
+      properties: { query: { type: 'string', description: 'The search query' } },
+      required: ['query'],
+    },
+    run: (input, ctx) => webSearch(input, ctx),
+  },
+  fetch_url: {
+    status: 'browsing',
+    description: 'Open a web page and return its readable text content.',
+    schema: {
+      type: 'object',
+      properties: { url: { type: 'string', description: 'Full http(s) URL' } },
+      required: ['url'],
+    },
+    run: (input, ctx) => fetchUrl(input, ctx),
+  },
+  save_note: {
+    status: 'writing',
+    description: 'Save a file (Markdown recommended) to your personal workspace so the user can open it later. Overwrites a file with the same name.',
+    schema: {
+      type: 'object',
+      properties: {
+        filename: { type: 'string', description: 'e.g. "market-report.md"' },
+        content: { type: 'string', description: 'Full file content' },
+      },
+      required: ['filename', 'content'],
+    },
+    run: async ({ filename, content }, ctx) => {
+      const body = String(content);
+      if (Buffer.byteLength(body) > MAX_NOTE_BYTES) throw new Error('Note too large (max 200 KB)');
+      const dir = agentDir(ctx.workspaceDir, ctx.agent.id);
+      await fs.mkdir(dir, { recursive: true });
+      const name = noteName(filename);
+      await fs.writeFile(path.join(dir, name), body);
+      ctx.onNotesChanged?.();
+      return `Saved ${name} (${body.length} characters).`;
+    },
+  },
+  read_note: {
+    status: 'reading',
+    description: 'Read a file from your personal workspace.',
+    schema: {
+      type: 'object',
+      properties: { filename: { type: 'string' } },
+      required: ['filename'],
+    },
+    run: ({ filename }, ctx) => readNote(ctx.workspaceDir, ctx.agent.id, filename),
+  },
+  list_notes: {
+    status: 'reading',
+    description: 'List the files in your personal workspace.',
+    schema: { type: 'object', properties: {} },
+    run: async (_input, ctx) => {
+      const notes = await listNotes(ctx.workspaceDir, ctx.agent.id);
+      return notes.length ? notes.map((n) => `${n.name} (${n.size} bytes)`).join('\n') : 'Your workspace is empty.';
+    },
+  },
+  delegate_task: {
+    status: 'delegating',
+    description: `Hand a self-contained sub-task to a teammate. It runs in parallel in their queue and its result appears in their task list for the user. Teammates: ${AGENTS.map((a) => `${a.id} (${a.role})`).join(', ')}.`,
+    schema: {
+      type: 'object',
+      properties: {
+        agent_id: { type: 'string', enum: AGENTS.map((a) => a.id) },
+        task: { type: 'string', description: 'Clear, complete instructions for the teammate' },
+      },
+      required: ['agent_id', 'task'],
+    },
+    run: ({ agent_id, task }, ctx) => {
+      const target = getAgent(agent_id);
+      if (!target) throw new Error(`Unknown teammate "${agent_id}"`);
+      if (target.id === ctx.agent.id) throw new Error('You cannot delegate to yourself');
+      if (ctx.task.parentId) throw new Error('Delegated tasks cannot be delegated further; do it yourself.');
+      if ((ctx.delegations = (ctx.delegations || 0) + 1) > MAX_DELEGATIONS) {
+        throw new Error(`Delegation limit reached (${MAX_DELEGATIONS} per task)`);
+      }
+      const created = ctx.delegate(target.id, String(task));
+      return `Queued task ${created.id} for ${target.name}.`;
+    },
+  },
+};
+
+// Anthropic models get Anthropic's own server-side web search/fetch tools
+// instead of the DuckDuckGo-based ones.
+export function toolsFor(provider) {
+  return Object.entries(DEFINITIONS)
+    .filter(([name]) => provider !== 'anthropic' || !['web_search', 'fetch_url'].includes(name))
+    .map(([name, d]) => ({ name, description: d.description, schema: d.schema }));
+}
+
+export function toolStatus(name) {
+  if (name === 'web_fetch') return 'browsing';
+  return DEFINITIONS[name]?.status || 'thinking';
+}
+
+function validate(def, input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return 'Tool input must be a JSON object';
+  for (const key of def.schema.required || []) {
+    if (typeof input[key] !== 'string' || !input[key].trim()) return `Missing required string field "${key}"`;
+  }
+  return null;
+}
+
+export async function runTool(name, input, ctx) {
+  const def = DEFINITIONS[name];
+  if (!def) return { content: `Unknown tool "${name}"`, is_error: true };
+  const problem = validate(def, input);
+  if (problem) return { content: problem, is_error: true };
+  try {
+    const out = await def.run(input, ctx);
+    return { content: String(out) || '(empty)' };
+  } catch (err) {
+    if (ctx.signal?.aborted) throw err;
+    return { content: `Error: ${err.message}`, is_error: true };
+  }
+}

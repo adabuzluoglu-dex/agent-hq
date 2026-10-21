@@ -1,0 +1,236 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { AGENTS, AGENT_IDS, getAgent } from './agents.js';
+import { Config } from './config.js';
+import { Store } from './store.js';
+import { Runtime } from './runtime.js';
+import { listNotes, readNote } from './tools.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PUBLIC_DIR = path.join(ROOT, 'public');
+const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data'));
+const WORKSPACE_DIR = path.join(DATA_DIR, 'workspace');
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '127.0.0.1';
+const ACCESS_TOKEN = process.env.ACCESS_TOKEN || '';
+const LOOPBACK = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
+
+const config = new Config(DATA_DIR);
+const store = new Store(DATA_DIR);
+const runtime = new Runtime({ store, config, workspaceDir: WORKSPACE_DIR });
+
+// ---------- live updates (Server-Sent Events) ----------
+
+const clients = new Set();
+function broadcast(event, data) {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of clients) res.write(payload);
+}
+for (const event of ['agent', 'task', 'log', 'notes']) runtime.on(event, (data) => broadcast(event, data));
+setInterval(() => {
+  for (const res of clients) res.write(': ping\n\n');
+}, 25000);
+
+// ---------- helpers ----------
+
+function agentView(agent) {
+  const cfg = config.publicAgentConfig(agent.id);
+  return {
+    ...agent,
+    name: cfg.name || agent.name,
+    persona: undefined,
+    live: runtime.live[agent.id],
+    brain: cfg,
+    stats: store.stats[agent.id] || { done: 0, failed: 0, inputTokens: 0, outputTokens: 0 },
+  };
+}
+
+function snapshot() {
+  return {
+    agents: AGENTS.map(agentView),
+    tasks: [...store.tasks.values()].sort((a, b) => b.createdAt - a.createdAt).map((t) => store.summary(t)),
+    settings: config.publicSettings(),
+    paused: store.paused,
+  };
+}
+
+function send(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > 1024 * 1024) {
+        reject(new Error('Body too large'));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on('end', () => {
+      try {
+        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
+      } catch {
+        reject(new Error('Invalid JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+// The HQ holds your API keys and can spend them, so only accept requests from
+// the HQ page itself (and, when exposed beyond localhost, with ACCESS_TOKEN).
+function guard(req, url) {
+  const hostName = (req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+  if (LOOPBACK && !['localhost', '127.0.0.1', '::1'].includes(hostName)) return 'Unknown host';
+  const origin = req.headers.origin;
+  if (origin && origin !== 'null') {
+    try {
+      if (new URL(origin).host !== req.headers.host) return 'Cross-origin request blocked';
+    } catch {
+      return 'Bad origin';
+    }
+  }
+  if (req.method !== 'GET' && req.method !== 'DELETE' && !/application\/json/.test(req.headers['content-type'] || '')) {
+    return 'Content-Type must be application/json';
+  }
+  if (ACCESS_TOKEN) {
+    const given = req.headers['x-access-token'] || url.searchParams.get('token');
+    if (given !== ACCESS_TOKEN) return 'Access token required';
+  }
+  return null;
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+function serveStatic(req, res, url) {
+  let file = path.normalize(path.join(PUBLIC_DIR, decodeURIComponent(url.pathname)));
+  if (!file.startsWith(PUBLIC_DIR)) return send(res, 403, { error: 'Forbidden' });
+  if (url.pathname.endsWith('/')) file = path.join(file, 'index.html');
+  fs.readFile(file, (err, body) => {
+    if (err) return send(res, 404, { error: 'Not found' });
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    res.end(body);
+  });
+}
+
+// ---------- API ----------
+
+async function api(req, res, url) {
+  const parts = url.pathname.split('/').filter(Boolean).slice(1); // drop "api"
+  const [a, b, c, d] = parts;
+  const method = req.method;
+
+  if (a === 'events' && method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+    res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot())}\n\n`);
+    clients.add(res);
+    req.on('close', () => clients.delete(res));
+    return;
+  }
+  if (a === 'state' && method === 'GET') return send(res, 200, snapshot());
+
+  if (a === 'settings' && method === 'PUT') {
+    config.update(await readJson(req));
+    broadcast('snapshot', snapshot());
+    return send(res, 200, config.publicSettings());
+  }
+
+  if (a === 'pause' && method === 'POST') {
+    const body = await readJson(req);
+    runtime.setPaused(Boolean(body.paused));
+    broadcast('paused', { paused: store.paused });
+    return send(res, 200, { paused: store.paused });
+  }
+
+  if (a === 'agents' && b) {
+    if (!AGENT_IDS.has(b)) return send(res, 404, { error: 'Unknown agent' });
+    const agent = getAgent(b);
+    if (c === 'tasks' && method === 'POST') {
+      const body = await readJson(req);
+      const prompt = String(body.prompt || '').trim();
+      if (!prompt) return send(res, 400, { error: 'Task text is required' });
+      const repeatMinutes = Math.max(0, Math.min(60 * 24 * 7, Number(body.repeatMinutes) || 0));
+      const task = runtime.addTask({ agentId: agent.id, prompt: prompt.slice(0, 20000), repeatMinutes });
+      return send(res, 201, store.summary(task));
+    }
+    if (c === 'config' && method === 'PUT') {
+      config.updateAgent(agent.id, await readJson(req));
+      const view = agentView(agent);
+      broadcast('agentConfig', view);
+      return send(res, 200, view);
+    }
+    if (c === 'notes' && method === 'GET') {
+      if (!d) return send(res, 200, await listNotes(WORKSPACE_DIR, agent.id));
+      try {
+        return send(res, 200, { name: d, content: await readNote(WORKSPACE_DIR, agent.id, d) });
+      } catch {
+        return send(res, 404, { error: 'Note not found' });
+      }
+    }
+  }
+
+  if (a === 'tasks' && b) {
+    const task = store.tasks.get(b);
+    if (!task) return send(res, 404, { error: 'Unknown task' });
+    if (!c && method === 'GET') return send(res, 200, task);
+    if (!c && method === 'DELETE') return send(res, 200, { deleted: runtime.deleteTask(b) });
+    if (c === 'cancel' && method === 'POST') return send(res, 200, store.summary(runtime.cancelTask(b)));
+    if (c === 'retry' && method === 'POST') {
+      if (task.status === 'running') return send(res, 409, { error: 'Task is running' });
+      task.status = 'queued';
+      task.nextRunAt = Date.now();
+      store.save();
+      runtime.emit('task', store.summary(task));
+      return send(res, 200, store.summary(task));
+    }
+  }
+
+  return send(res, 404, { error: 'Not found' });
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  try {
+    if (url.pathname.startsWith('/api/')) {
+      const blocked = guard(req, url);
+      if (blocked) return send(res, 403, { error: blocked });
+      return await api(req, res, url);
+    }
+    if (req.method !== 'GET') return send(res, 405, { error: 'Method not allowed' });
+    serveStatic(req, res, url);
+  } catch (err) {
+    send(res, 400, { error: err.message });
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  runtime.start();
+  const shown = HOST === '0.0.0.0' ? 'localhost' : HOST;
+  console.log(`\n🏢 AI Agent HQ is open at http://${shown}:${PORT}`);
+  const brain = config.resolveBrain(AGENTS[0].id);
+  console.log(`   Default brain: ${brain.provider}${brain.model ? ` (${brain.model})` : ''}`);
+  if (brain.provider === 'mock') console.log('   Demo mode — add an API key in ⚙️ Settings to give the agents a real brain.');
+  if (!LOOPBACK && !ACCESS_TOKEN) console.warn('   ⚠️  Listening beyond localhost without ACCESS_TOKEN — anyone on your network can control the team.');
+});
+
+function shutdown() {
+  runtime.stop();
+  store.flush();
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
