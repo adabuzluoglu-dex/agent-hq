@@ -2,9 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
   <title>AI Agent HQ</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏢</text></svg>" />
+  <meta name="theme-color" content="#6d5dfc" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Agent HQ" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/icons/icon-180.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -20,6 +27,7 @@
     </div>
     <div class="actions">
       <button id="btn-recenter" class="icon" data-i18n-title="top.recenter" aria-label="Recenter">⌖</button>
+      <button id="btn-ipad" class="icon" data-i18n-title="ipad.button" aria-label="iPad">📱</button>
       <select id="lang" aria-label="Language"></select>
       <button id="btn-pause" class="ghost"></button>
       <button id="btn-settings" class="primary"><span aria-hidden="true">⚙️</span> <span data-i18n="top.settings">Settings</span></button>
@@ -27,13 +35,18 @@
   </header>
   <div id="banners"></div>
 
-  <aside id="panel" aria-live="polite"></aside>
+  <aside id="panel-wrap">
+    <button id="sheet-handle" aria-label="Show or hide the panel"><span></span></button>
+    <div id="panel" aria-live="polite"></div>
+  </aside>
 
   <dialog id="settings"></dialog>
   <dialog id="viewer">
     <div class="viewer-head"><strong id="viewer-title"></strong><button class="icon" id="viewer-close" aria-label="Close">✕</button></div>
     <div id="viewer-body" class="md"></div>
   </dialog>
+
+  <dialog id="ipad"></dialog>
 
   <div id="toasts"></div>
 

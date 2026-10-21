@@ -125,5 +125,18 @@
   "toast.failed": "{name} ajanının görevi başarısız oldu",
   "time.now": "şimdi",
   "time.in": "{t} sonra",
-  "time.ago": "{t} önce"
+  "time.ago": "{t} önce",
+  "ipad.button": "iPad'de aç",
+  "ipad.title": "iPad'inde oyna",
+  "ipad.scan": "Bu kodu iPad'inin Kamera uygulamasıyla tara (veya adresi Safari'ye yaz). Ajanların bu bilgisayarda çalışmaya devam eder; iPad merkeze açılan pencerendir.",
+  "ipad.others": "Olmazsa şu adreslerden birini dene:",
+  "ipad.sameWifi": "iPad bu bilgisayarla aynı Wi-Fi ağında olmalı. Bağlantı özel bir erişim kodu içerir, sadece güvendiğin cihazlarla paylaş.",
+  "ipad.localOnly": "Şu an merkez sadece bu bilgisayardan gelen bağlantıları kabul ediyor. iPad'de açmak için:",
+  "ipad.step1": "Sunucuyu durdur (çalıştığı terminalde Ctrl+C'ye bas).",
+  "ipad.step2": "Şu komutla yeniden başlat: {cmd}",
+  "ipad.step3": "Yazdırdığı QR kodu iPad'inin Kamera uygulamasıyla tara veya buradaki 📱 düğmesine tekrar tıkla.",
+  "ipad.homeTitle": "Ana Ekran'a uygulama olarak ekle",
+  "ipad.home1": "Bağlantıyı iPad'de Safari ile aç.",
+  "ipad.home2": "Paylaş düğmesine (oklu kare) dokun, sonra “Ana Ekrana Ekle”yi seç.",
+  "ipad.home3": "Agent HQ'yu simgesinden aç. Normal bir uygulama gibi tam ekran açılır."
 }

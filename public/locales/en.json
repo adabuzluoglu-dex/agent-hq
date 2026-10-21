@@ -125,5 +125,18 @@
   "toast.failed": "{name}'s task failed",
   "time.now": "now",
   "time.in": "in {t}",
-  "time.ago": "{t} ago"
+  "time.ago": "{t} ago",
+  "ipad.button": "Open on iPad",
+  "ipad.title": "Play on your iPad",
+  "ipad.scan": "Scan this code with your iPad's Camera app (or type the address into Safari). Your agents keep running on this computer; the iPad is your window into the HQ.",
+  "ipad.others": "If that doesn't work, try one of these addresses:",
+  "ipad.sameWifi": "The iPad must be on the same Wi-Fi as this computer. The link contains a private access code, so only share it with devices you trust.",
+  "ipad.localOnly": "Right now the HQ only accepts connections from this computer. To open it on your iPad:",
+  "ipad.step1": "Stop the server (press Ctrl+C in the terminal where it runs).",
+  "ipad.step2": "Start it again with {cmd}",
+  "ipad.step3": "Scan the QR code it prints with your iPad's Camera app, or click 📱 again here.",
+  "ipad.homeTitle": "Make it an app on your Home Screen",
+  "ipad.home1": "Open the link in Safari on the iPad.",
+  "ipad.home2": "Tap the Share button (square with an arrow), then “Add to Home Screen”.",
+  "ipad.home3": "Launch Agent HQ from its icon. It opens full screen like a normal app."
 }

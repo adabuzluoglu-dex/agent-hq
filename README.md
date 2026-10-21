@@ -23,6 +23,23 @@ npm start
 
 Open **http://localhost:3000**. With no API key, the team runs in **demo mode**: they act out the work so you can see the office, but they don't think. To give them a real brain, see below.
 
+## Play on your iPad
+
+The agents run on a computer (that's what lets them work 24/7, even when the iPad is asleep); the iPad becomes the screen you play on.
+
+1. On the computer, start the HQ in iPad mode:
+   ```bash
+   npm run ipad
+   ```
+2. The terminal prints a **QR code**. Point your iPad's **Camera** app at it and tap the link. You can also click **📱** in the game's top bar on the computer to show the same QR code. The iPad must be on the same Wi-Fi as the computer.
+3. In Safari on the iPad, tap **Share → Add to Home Screen**. **Agent HQ** now opens full screen from its own icon, like a normal app.
+
+On iPad you drag with one finger to move around the office, pinch to zoom, and tap an agent (or their room) to give them a task. In portrait the panel becomes a sheet at the bottom; tap its handle to hide it and see more of the office.
+
+The iPad link includes a private access code, created automatically and saved in `data/access-token`. Anyone on your Wi-Fi without the code can't control your team. Delete that file and restart to get a new code. This also signs out every device.
+
+**Away from home?** Install [Tailscale](https://tailscale.com) (free) on the computer and the iPad, then open `http://<computer-name>:3000/?token=<code>` from anywhere. **No computer to leave on?** Run the Docker image on a small cloud server (see *Running 24/7*) with `ACCESS_TOKEN` set, ideally behind HTTPS.
+
 ## Give the agents a brain
 
 Open **⚙️ Settings** in the game. You can give the whole team one brain, or give each agent its own (open an agent → **AI brain** tab).
@@ -80,8 +97,8 @@ Use **⏸ Pause all** in the top bar to stop all work immediately. Work that's i
 | Env var | Default | Meaning |
 |---|---|---|
 | `PORT` | `3000` | HTTP port |
-| `HOST` | `127.0.0.1` | Interface to listen on. Keep the default unless you need access from other devices. |
-| `ACCESS_TOKEN` | — | Required if `HOST` isn't localhost. Open the game at `http://host:3000/?token=…` |
+| `HOST` | `127.0.0.1` | Interface to listen on. `npm run ipad` uses `0.0.0.0` so other devices on your Wi-Fi can connect. |
+| `ACCESS_TOKEN` | auto | Access code required when `HOST` isn't localhost. If unset, one is generated and saved in `data/access-token`. |
 | `DATA_DIR` | `./data` | Where tasks, settings and agent files are stored |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | — | Optional. Keys entered in Settings take precedence. |
 
@@ -97,6 +114,7 @@ The interface ships in **English** and **Türkçe**. Agents answer in the select
 ```
 server/
   index.js      HTTP server, REST API, live updates (Server-Sent Events)
+  connect.js    iPad mode: access code, Wi-Fi addresses, QR codes
   runtime.js    24/7 scheduler: runs each agent's queue, recurring tasks, pause/cancel
   providers.js  AI brains: Claude (Anthropic SDK), OpenAI-compatible / Ollama, demo
   tools.js      What agents can do: web search, page reader, files, delegation
@@ -109,5 +127,6 @@ public/
   js/game.js    Agent movement and behaviour, camera (drag to pan, scroll/pinch to zoom)
   js/ui.js      Side panel, task views, settings, live updates
   locales/      Translations
+  manifest.webmanifest, icons/   Home Screen app (iPad/iPhone/Android)
 scripts/check.js  Checks that every room and spot is reachable (`npm run check`)
 ```

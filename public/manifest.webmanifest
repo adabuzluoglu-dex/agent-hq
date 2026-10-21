@@ -1,0 +1,14 @@
+{
+  "name": "AI Agent HQ",
+  "short_name": "Agent HQ",
+  "description": "A 2.5D office where your 10 AI agents work around the clock.",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#9fb7c9",
+  "theme_color": "#6d5dfc",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

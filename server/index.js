@@ -7,15 +7,18 @@ import { Config } from './config.js';
 import { Store } from './store.js';
 import { Runtime } from './runtime.js';
 import { listNotes, readNote } from './tools.js';
+import { lanUrls, loadAccessToken, printQr, qrSvg } from './connect.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data'));
 const WORKSPACE_DIR = path.join(DATA_DIR, 'workspace');
 const PORT = Number(process.env.PORT) || 3000;
-const HOST = process.env.HOST || '127.0.0.1';
-const ACCESS_TOKEN = process.env.ACCESS_TOKEN || '';
+// `npm run ipad` (--lan) makes the HQ reachable from other devices on your Wi-Fi.
+const HOST = process.env.HOST || (process.argv.includes('--lan') ? '0.0.0.0' : '127.0.0.1');
 const LOOPBACK = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
+const ACCESS_TOKEN = LOOPBACK ? process.env.ACCESS_TOKEN || '' : loadAccessToken(DATA_DIR);
+const TOKEN_COOKIE = 'hq_token';
 
 const config = new Config(DATA_DIR);
 const store = new Store(DATA_DIR);
@@ -99,11 +102,13 @@ function guard(req, url) {
   if (req.method !== 'GET' && req.method !== 'DELETE' && !/application\/json/.test(req.headers['content-type'] || '')) {
     return 'Content-Type must be application/json';
   }
-  if (ACCESS_TOKEN) {
-    const given = req.headers['x-access-token'] || url.searchParams.get('token');
-    if (given !== ACCESS_TOKEN) return 'Access token required';
-  }
+  if (ACCESS_TOKEN && givenToken(req, url) !== ACCESS_TOKEN) return 'Access token required';
   return null;
+}
+
+function givenToken(req, url) {
+  const cookie = (req.headers.cookie || '').match(new RegExp(`(?:^|;\\s*)${TOKEN_COOKIE}=([^;]+)`));
+  return req.headers['x-access-token'] || url.searchParams.get('token') || (cookie ? decodeURIComponent(cookie[1]) : '');
 }
 
 const MIME = {
@@ -114,6 +119,7 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json',
 };
 
 function serveStatic(req, res, url) {
@@ -122,7 +128,13 @@ function serveStatic(req, res, url) {
   if (url.pathname.endsWith('/')) file = path.join(file, 'index.html');
   fs.readFile(file, (err, body) => {
     if (err) return send(res, 404, { error: 'Not found' });
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' };
+    // Opening the HQ link with ?token=… remembers it, so an iPad Home Screen
+    // icon keeps working without the token in the address.
+    if (ACCESS_TOKEN && url.searchParams.get('token') === ACCESS_TOKEN) {
+      headers['Set-Cookie'] = `${TOKEN_COOKIE}=${encodeURIComponent(ACCESS_TOKEN)}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict`;
+    }
+    res.writeHead(200, headers);
     res.end(body);
   });
 }
@@ -142,6 +154,11 @@ async function api(req, res, url) {
     return;
   }
   if (a === 'state' && method === 'GET') return send(res, 200, snapshot());
+
+  if (a === 'connect' && method === 'GET') {
+    if (LOOPBACK) return send(res, 200, { lan: false });
+    return send(res, 200, { lan: true, urls: lanUrls(PORT, ACCESS_TOKEN).map((u) => ({ ...u, qr: qrSvg(u.url) })) });
+  }
 
   if (a === 'settings' && method === 'PUT') {
     config.update(await readJson(req));
@@ -217,14 +234,21 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, HOST, () => {
+server.listen(PORT, HOST, async () => {
   runtime.start();
   const shown = HOST === '0.0.0.0' ? 'localhost' : HOST;
-  console.log(`\n🏢 AI Agent HQ is open at http://${shown}:${PORT}`);
+  console.log(`\n🏢 AI Agent HQ is open at http://${shown}:${PORT}${ACCESS_TOKEN ? `/?token=${ACCESS_TOKEN}` : ''}`);
+  if (!LOOPBACK) {
+    const urls = lanUrls(PORT, ACCESS_TOKEN);
+    if (urls.length) {
+      console.log('\n📱 On your iPad (same Wi-Fi), scan this QR code with the Camera app, or open:');
+      for (const u of urls) console.log(`   ${u.url}   (${u.name})`);
+      console.log('\n' + (await printQr(urls[0].url)));
+    }
+  }
   const brain = config.resolveBrain(AGENTS[0].id);
   console.log(`   Default brain: ${brain.provider}${brain.model ? ` (${brain.model})` : ''}`);
   if (brain.provider === 'mock') console.log('   Demo mode — add an API key in ⚙️ Settings to give the agents a real brain.');
-  if (!LOOPBACK && !ACCESS_TOKEN) console.warn('   ⚠️  Listening beyond localhost without ACCESS_TOKEN — anyone on your network can control the team.');
 });
 
 function shutdown() {

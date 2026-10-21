@@ -111,7 +111,7 @@ export class Game {
   }
 
   resize() {
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = pixelRatio();
     this.canvas.width = Math.round(this.canvas.clientWidth * dpr);
     this.canvas.height = Math.round(this.canvas.clientHeight * dpr);
     if (!this.userMovedCamera) this.fit();
@@ -361,7 +361,7 @@ export class Game {
 
   draw() {
     const ctx = this.ctx;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = pixelRatio();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     ctx.setTransform(dpr * this.cam.zoom, 0, 0, dpr * this.cam.zoom, dpr * this.cam.x, dpr * this.cam.y);
@@ -398,12 +398,14 @@ export class Game {
     return [(clientX - rect.left - this.cam.x) / this.cam.zoom, (clientY - rect.top - this.cam.y) / this.cam.zoom];
   }
 
-  hitTest(clientX, clientY) {
+  hitTest(clientX, clientY, touch = false) {
     const [wx, wy] = this.toWorld(clientX, clientY);
+    // fingers are less precise than a mouse; widen the target (in screen pixels)
+    const slack = touch ? 14 / this.cam.zoom : 0;
     const sorted = [...this.residents.values()].sort((a, b) => b.x + b.y - (a.x + a.y));
     for (const r of sorted) {
       const [px, py] = iso(r.x, r.y, r.z);
-      if (Math.abs(wx - px) < 18 && wy < py + 8 && wy > py - 66) return r.id;
+      if (Math.abs(wx - px) < 18 + slack && wy < py + 8 + slack && wy > py - 66 - slack) return r.id;
     }
     const [gx, gy] = screenToGrid(wx, wy);
     const room = roomOf(Math.floor(gx), Math.floor(gy));
@@ -421,10 +423,10 @@ export class Game {
     c.addEventListener('pointerdown', (e) => {
       c.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (pointers.size === 1) drag = { x: e.clientX, y: e.clientY, cx: this.cam.x, cy: this.cam.y, moved: false };
+      if (pointers.size === 1) drag = { x: e.clientX, y: e.clientY, cx: this.cam.x, cy: this.cam.y, moved: false, touch: e.pointerType !== 'mouse' };
       if (pointers.size === 2) {
         const [p, q] = [...pointers.values()];
-        pinch = { dist: Math.hypot(p.x - q.x, p.y - q.y), zoom: this.cam.zoom };
+        pinch = { dist: Math.hypot(p.x - q.x, p.y - q.y) || 1, zoom: this.cam.zoom };
         drag = null;
       }
     });
@@ -441,7 +443,7 @@ export class Game {
       } else if (drag) {
         const dx = e.clientX - drag.x;
         const dy = e.clientY - drag.y;
-        if (Math.hypot(dx, dy) > 4) drag.moved = true;
+        if (Math.hypot(dx, dy) > (drag.touch ? 10 : 4)) drag.moved = true;
         if (drag.moved) {
           this.cam.x = drag.cx + dx;
           this.cam.y = drag.cy + dy;
@@ -453,7 +455,7 @@ export class Game {
     const end = (e) => {
       pointers.delete(e.pointerId);
       if (drag && !drag.moved && e.type === 'pointerup') {
-        const id = this.hitTest(e.clientX, e.clientY);
+        const id = this.hitTest(e.clientX, e.clientY, drag.touch);
         if (id) this.onSelect(id);
       }
       if (pointers.size < 2) pinch = null;
@@ -487,6 +489,11 @@ export class Game {
     this.userMovedCamera = false;
     this.fit();
   }
+}
+
+// Retina iPads report 2; anything above that costs battery without looking better.
+function pixelRatio() {
+  return Math.min(2, window.devicePixelRatio || 1);
 }
 
 function roundRect(ctx, x, y, w, h, r) {

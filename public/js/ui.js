@@ -1,7 +1,17 @@
 import { Game } from './game.js';
 import { LANGUAGES, applyStatic, loadLanguage, t } from './i18n.js';
 
-const TOKEN = new URLSearchParams(location.search).get('token') || '';
+// Access token for when the HQ is opened from another device (iPad). It
+// arrives in the link once and is remembered on this device.
+const TOKEN = (() => {
+  const fromUrl = new URLSearchParams(location.search).get('token');
+  try {
+    if (fromUrl) localStorage.setItem('hq-token', fromUrl);
+    return fromUrl || localStorage.getItem('hq-token') || '';
+  } catch {
+    return fromUrl || '';
+  }
+})();
 const REPEATS = [0, 15, 60, 360, 1440, 10080];
 const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating']);
 const PROVIDERS = ['anthropic', 'openai', 'ollama', 'compatible', 'mock'];
@@ -18,6 +28,8 @@ const state = {
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const panel = $('#panel');
+const panelWrap = $('#panel-wrap');
+const SHEET_QUERY = matchMedia('(max-width: 700px), (orientation: portrait) and (max-width: 1100px)');
 
 const game = new Game($('#world'), { onSelect: (id) => openAgent(id) });
 
@@ -210,6 +222,7 @@ function renderAgentList() {
 
 function openAgent(id, tab = 'tasks') {
   state.view = { name: 'agent', id, tab };
+  if (document.body.dataset.sheet === 'collapsed') setSheet('normal');
   game.select(id);
   renderPanel();
 }
@@ -487,6 +500,7 @@ $('#btn-pause').addEventListener('click', async () => {
   }
 });
 $('#btn-recenter').addEventListener('click', () => game.resetCamera());
+$('#btn-ipad').addEventListener('click', openIpadDialog);
 $('#viewer-close').addEventListener('click', () => $('#viewer').close());
 
 const langSelect = $('#lang');
@@ -585,6 +599,63 @@ function openSettings() {
   dlg.showModal();
 }
 $('#btn-settings').addEventListener('click', openSettings);
+
+// ---------- iPad / other devices ----------
+
+async function openIpadDialog() {
+  const dlg = $('#ipad');
+  let info = { lan: false };
+  try {
+    info = await api('/api/connect');
+  } catch (err) {
+    toast(err.message);
+  }
+  const homeScreen = `<h3>${esc(t('ipad.homeTitle'))}</h3>
+    <ol class="steps"><li>${esc(t('ipad.home1'))}</li><li>${esc(t('ipad.home2'))}</li><li>${esc(t('ipad.home3'))}</li></ol>`;
+  let body;
+  if (info.lan && info.urls?.length) {
+    const [main, ...others] = info.urls;
+    body = `
+      <p class="hint">${esc(t('ipad.scan'))}</p>
+      <div class="ipad-qr">${main.qr}</div>
+      <div class="ipad-url">${esc(main.url)}</div>
+      ${others.length ? `<p class="note">${esc(t('ipad.others'))}</p>${others.map((u) => `<div class="ipad-url" style="margin-top:6px">${esc(u.url)} <small>(${esc(u.name)})</small></div>`).join('')}` : ''}
+      <p class="note">${esc(t('ipad.sameWifi'))}</p>
+      ${homeScreen}`;
+  } else {
+    body = `
+      <p class="hint">${esc(t('ipad.localOnly'))}</p>
+      <ol class="steps">
+        <li>${esc(t('ipad.step1'))}</li>
+        <li>${t('ipad.step2', { cmd: '<code class="cmd">npm run ipad</code>' })}</li>
+        <li>${esc(t('ipad.step3'))}</li>
+      </ol>
+      ${homeScreen}`;
+  }
+  dlg.innerHTML = `
+    <div class="dialog-body"><h2>📱 ${esc(t('ipad.title'))}</h2>${body}</div>
+    <div class="dialog-foot"><button class="primary" value="close">${esc(t('settings.close'))}</button></div>`;
+  dlg.querySelector('button[value=close]').addEventListener('click', () => dlg.close());
+  dlg.showModal();
+}
+
+// ---------- bottom sheet (iPad portrait, phones) ----------
+
+function setSheet(mode) {
+  document.body.dataset.sheet = mode;
+}
+$('#sheet-handle').addEventListener('click', () => {
+  setSheet(document.body.dataset.sheet === 'normal' ? 'collapsed' : 'normal');
+});
+// Give the on-screen keyboard room: typing a task expands the sheet.
+panel.addEventListener('focusin', (e) => {
+  if (SHEET_QUERY.matches && e.target.matches('input, textarea')) setSheet('expanded');
+});
+panel.addEventListener('focusout', (e) => {
+  if (SHEET_QUERY.matches && !panel.contains(e.relatedTarget) && document.body.dataset.sheet === 'expanded') setSheet('normal');
+});
+// Stop Safari from zooming the whole page on pinch (the map handles pinch itself).
+for (const type of ['gesturestart', 'gesturechange']) document.addEventListener(type, (e) => e.preventDefault());
 
 // ---------- rendering & live updates ----------
 
@@ -688,10 +759,12 @@ function connect() {
 }
 
 function layout() {
-  const narrow = window.innerWidth <= 820;
-  game.setInsets(narrow ? 0 : panel.offsetWidth + 24, narrow ? panel.offsetHeight + 16 : 0);
+  const sheet = SHEET_QUERY.matches;
+  game.setInsets(sheet ? 0 : panelWrap.offsetWidth + 24, sheet ? panelWrap.offsetHeight + 16 : 0);
 }
 window.addEventListener('resize', layout);
+new ResizeObserver(layout).observe(panelWrap);
+setSheet('normal');
 
 updateClock();
 setInterval(updateClock, 15000);
