@@ -72,7 +72,7 @@ async function runAnthropic(ctx) {
   throw new Error(`Step limit reached (${ctx.maxSteps}). Raise "Max steps" in Settings for bigger tasks.`);
 }
 
-// OpenAI, Ollama, LM Studio, OpenRouter, Groq, … — anything that speaks the
+// OpenAI, OpenRouter, Groq, … — anything that speaks the
 // OpenAI chat-completions protocol with function calling.
 async function runOpenAICompatible(ctx) {
   const { model, apiKey } = ctx.brain;
@@ -141,9 +141,9 @@ async function runMock(ctx) {
     ctx.log(status === 'thinking' ? 'thought' : 'tool', text);
     await sleep(2500 + Math.random() * 3500);
   }
-  const report = `# ${topic}\n\nThis is a demo result from ${ctx.agent.name}.\n\nConnect a real AI brain (Claude, OpenAI or a local Ollama model) in Settings and ${ctx.agent.name} will actually research the web and complete this task.\n`;
+  const report = `# ${topic}\n\nThis is a demo result from ${ctx.agent.name}.\n\nConnect a real AI brain (Claude, OpenAI or another online AI) in Settings and ${ctx.agent.name} will actually research the web and complete this task.\n`;
   await ctx.callTool('save_note', { filename: 'demo-result.md', content: report });
-  return `✅ (Demo mode) ${ctx.agent.name} pretended to work on: "${topic}".\n\nOpen ⚙️ Settings and add an Anthropic or OpenAI API key, or point an agent at a local Ollama model, to give the team a real brain.`;
+  return `✅ (Demo mode) ${ctx.agent.name} pretended to work on: "${topic}".\n\nOpen ⚙️ Settings and add an Anthropic or OpenAI API key to give the team a real brain.`;
 }
 
 export function runWithProvider(ctx) {
@@ -151,7 +151,6 @@ export function runWithProvider(ctx) {
     case 'anthropic':
       return runAnthropic(ctx);
     case 'openai':
-    case 'ollama':
     case 'compatible':
       return runOpenAICompatible(ctx);
     case 'mock':

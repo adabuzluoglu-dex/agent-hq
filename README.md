@@ -48,8 +48,7 @@ Open **⚙️ Settings** in the game. You can give the whole team one brain, or 
 |---|---|---|
 | **Anthropic Claude** | An API key from [console.anthropic.com](https://console.anthropic.com) | Default model `claude-opus-5-5`. Uses Anthropic's built-in web search and web fetch tools. |
 | **OpenAI** | An OpenAI API key | Set the model you want (default `gpt-4.1`). |
-| **Ollama (local)** | [Ollama](https://ollama.com) running on your machine, e.g. `ollama pull llama3.1` | Runs fully on your computer, no API key. Use a model that supports tool calling (llama3.1, qwen2.5, mistral…). |
-| **OpenAI-compatible** | Base URL + key | OpenRouter, LM Studio, Groq, vLLM, and others. |
+| **OpenAI-compatible** | Base URL + key | OpenRouter, Groq, and other online APIs. |
 
 You can also set keys as environment variables: `ANTHROPIC_API_KEY=… npm start`.
 
@@ -116,7 +115,7 @@ server/
   index.js      HTTP server, REST API, live updates (Server-Sent Events)
   connect.js    iPad mode: access code, Wi-Fi addresses, QR codes
   runtime.js    24/7 scheduler: runs each agent's queue, recurring tasks, pause/cancel
-  providers.js  AI brains: Claude (Anthropic SDK), OpenAI-compatible / Ollama, demo
+  providers.js  AI brains: Claude (Anthropic SDK), OpenAI and compatible APIs, demo
   tools.js      What agents can do: web search, page reader, files, delegation
   agents.js     The 10 agents and their personalities
   config.js     Settings and per-agent brain overrides

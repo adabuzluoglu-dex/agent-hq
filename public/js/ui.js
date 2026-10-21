@@ -14,7 +14,7 @@ const TOKEN = (() => {
 })();
 const REPEATS = [0, 15, 60, 360, 1440, 10080];
 const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating']);
-const PROVIDERS = ['anthropic', 'openai', 'ollama', 'compatible', 'mock'];
+const PROVIDERS = ['anthropic', 'openai', 'compatible', 'mock'];
 
 const state = {
   agents: [],
@@ -311,7 +311,6 @@ function renderBrain(a) {
       <input name="model" value="${esc(b.model)}" placeholder="${esc(t('brain.modelHint'))}" list="model-suggestions" />
       <datalist id="model-suggestions">
         <option value="claude-opus-5-5"></option><option value="claude-sonnet-5-5"></option><option value="claude-haiku-5-5"></option>
-        <option value="llama3.1"></option><option value="qwen2.5"></option><option value="mistral"></option>
       </datalist>
       <label>${esc(t('brain.apiKey'))}</label>
       <div class="keyrow">
@@ -319,7 +318,7 @@ function renderBrain(a) {
         ${b.apiKeySet ? `<button type="button" data-action="clear-agent-key">${esc(t('settings.clear'))}</button>` : ''}
       </div>
       <label>${esc(t('brain.baseUrl'))}</label>
-      <input name="baseUrl" value="${esc(b.baseUrl)}" placeholder="http://localhost:11434/v1" />
+      <input name="baseUrl" value="${esc(b.baseUrl)}" placeholder="https://openrouter.ai/api/v1" />
       <label>${esc(t('brain.name'))}</label>
       <input name="name" value="${esc(b.name)}" placeholder="${esc(a.name)}" maxlength="24" />
       <label>${esc(t('brain.instructions'))}</label>
@@ -550,8 +549,6 @@ function openSettings() {
         ${keyField('openaiApiKey', t('settings.openaiKey'), s.openaiApiKeySet, s.openaiApiKeyFromEnv)}
         <label>${esc(t('settings.openaiBase'))}</label>
         <input name="openaiBaseUrl" value="${esc(s.openaiBaseUrl)}" />
-        <label>${esc(t('settings.ollamaBase'))}</label>
-        <input name="ollamaBaseUrl" value="${esc(s.ollamaBaseUrl)}" />
         <label>${esc(t('settings.compatibleBase'))}</label>
         <input name="compatibleBaseUrl" value="${esc(s.compatibleBaseUrl)}" placeholder="https://openrouter.ai/api/v1" />
         ${keyField('compatibleApiKey', t('settings.compatibleKey'), s.compatibleApiKeySet, false)}

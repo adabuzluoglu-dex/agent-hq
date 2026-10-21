@@ -4,12 +4,11 @@ import path from 'node:path';
 // Settings that can be changed from the in-game Settings window. API keys may
 // also come from the environment (ANTHROPIC_API_KEY / OPENAI_API_KEY).
 const DEFAULTS = {
-  defaultProvider: 'auto', // auto | anthropic | openai | ollama | compatible | mock
+  defaultProvider: 'auto', // auto | anthropic | openai | compatible | mock
   defaultModel: '',
   anthropicApiKey: '',
   openaiApiKey: '',
   openaiBaseUrl: 'https://api.openai.com/v1',
-  ollamaBaseUrl: 'http://localhost:11434/v1',
   compatibleBaseUrl: '',
   compatibleApiKey: '',
   effort: 'medium',
@@ -21,7 +20,6 @@ const DEFAULTS = {
 export const PROVIDER_DEFAULT_MODELS = {
   anthropic: 'claude-opus-5-5',
   openai: 'gpt-4.1',
-  ollama: 'llama3.1',
   compatible: '',
   mock: 'demo',
 };
@@ -36,6 +34,23 @@ export class Config {
       Object.assign(this.data, JSON.parse(fs.readFileSync(this.file, 'utf8')));
     } catch {
       // first run: keep defaults
+    }
+    this.dropLocalModels();
+  }
+
+  // Local models (Ollama) are no longer supported: anything saved with them
+  // falls back to the team default.
+  dropLocalModels() {
+    delete this.data.ollamaBaseUrl;
+    if (this.data.defaultProvider === 'ollama') {
+      this.data.defaultProvider = 'auto';
+      this.data.defaultModel = '';
+    }
+    for (const own of Object.values(this.data.agents)) {
+      if (own.provider !== 'ollama') continue;
+      own.provider = 'default';
+      delete own.model;
+      delete own.baseUrl;
     }
   }
 
@@ -97,7 +112,6 @@ export class Config {
       apiKey ||= this.openaiKey();
       baseUrl ||= this.data.openaiBaseUrl;
     }
-    if (provider === 'ollama') baseUrl ||= this.data.ollamaBaseUrl;
     if (provider === 'compatible') {
       apiKey ||= this.data.compatibleApiKey;
       baseUrl ||= this.data.compatibleBaseUrl;
