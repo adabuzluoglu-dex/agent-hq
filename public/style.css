@@ -1,5 +1,8 @@
 :root {
   --bg: #9fb7c9;
+  --bg-glow: #c5d8e6;
+  --toast-bg: #111827;
+  --toast-text: #ffffff;
   --panel: rgba(255, 255, 255, 0.94);
   --panel-solid: #ffffff;
   --text: #1f2430;
@@ -24,6 +27,9 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #1b2433;
+    --bg-glow: #2a364a;
+    --toast-bg: #e8eaf0;
+    --toast-text: #111827;
     --panel: rgba(24, 28, 38, 0.95);
     --panel-solid: #181c26;
     --text: #e8eaf0;
@@ -35,6 +41,22 @@
     color-scheme: dark;
   }
 }
+/* An explicit dark choice (claude.ai's theme toggle) wins over the system setting. */
+:root[data-theme="dark"] {
+  --bg: #1b2433;
+  --bg-glow: #2a364a;
+  --toast-bg: #e8eaf0;
+  --toast-text: #111827;
+  --panel: rgba(24, 28, 38, 0.95);
+  --panel-solid: #181c26;
+  --text: #e8eaf0;
+  --muted: #98a2b3;
+  --line: #2c3342;
+  --soft: #222837;
+  --accent: #8b7dff;
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  color-scheme: dark;
+}
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
@@ -44,10 +66,7 @@ button, select { touch-action: manipulation; }
 body {
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color: var(--text);
-  background: radial-gradient(ellipse at 40% 30%, #c5d8e6 0%, var(--bg) 70%);
-}
-@media (prefers-color-scheme: dark) {
-  body { background: radial-gradient(ellipse at 40% 30%, #2a364a 0%, var(--bg) 70%); }
+  background: radial-gradient(ellipse at 40% 30%, var(--bg-glow) 0%, var(--bg) 70%);
 }
 button, select, input, textarea { font: inherit; color: inherit; }
 button {
@@ -169,7 +188,7 @@ dialog h3 { margin: 18px 0 2px; font-size: 13px; text-transform: uppercase; lett
 .note { font-size: 12px; color: var(--muted); margin-top: 14px; }
 
 #toasts { position: fixed; left: 50%; bottom: 20px; transform: translateX(calc(-50% - var(--panel-w) / 2)); display: grid; gap: 6px; z-index: 10; }
-.toast { background: #111827; color: #fff; padding: 8px 14px; border-radius: 10px; box-shadow: var(--shadow); font-size: 13px; animation: pop 0.25s ease-out; }
+.toast { background: var(--toast-bg); color: var(--toast-text); padding: 8px 14px; border-radius: 10px; box-shadow: var(--shadow); font-size: 13px; animation: pop 0.25s ease-out; }
 @keyframes pop { from { transform: translateY(8px); opacity: 0; } }
 
 /* iPad landscape and smaller laptops: slimmer side panel */

@@ -1,0 +1,45 @@
+// How the interface talks to the agents. This version talks to the Node
+// server; the iPad web version (web/transport.js) swaps in an in-page engine
+// with the same api()/subscribe() shape.
+
+export const features = {
+  providers: true, // choose AI provider, model and API keys
+  repeat: true, // recurring tasks
+  files: true, // agents save files
+  ipad: true, // "open on iPad" QR code
+  tokens: true, // token usage stats
+  hintKey: 'team.hint',
+};
+
+// Access token for when the HQ is opened from another device (iPad). It
+// arrives in the link once and is remembered on this device.
+const TOKEN = (() => {
+  const fromUrl = new URLSearchParams(location.search).get('token');
+  try {
+    if (fromUrl) localStorage.setItem('hq-token', fromUrl);
+    return fromUrl || localStorage.getItem('hq-token') || '';
+  } catch {
+    return fromUrl || '';
+  }
+})();
+
+export async function api(path, { method = 'GET', body } = {}) {
+  const res = await fetch(path, {
+    method,
+    headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(TOKEN ? { 'X-Access-Token': TOKEN } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'paused'];
+
+// Calls on(name, data) for every live event, plus 'connected'/'disconnected'.
+export function subscribe(on) {
+  const es = new EventSource(`/api/events${TOKEN ? `?token=${encodeURIComponent(TOKEN)}` : ''}`);
+  for (const name of EVENTS) es.addEventListener(name, (e) => on(name, JSON.parse(e.data)));
+  es.onerror = () => on('disconnected');
+  es.onopen = () => on('connected');
+}

@@ -25,7 +25,26 @@ Open **http://localhost:3000**. With no API key, the team runs in **demo mode**:
 
 ## Play on your iPad
 
-The agents run on a computer (that's what lets them work 24/7, even when the iPad is asleep); the iPad becomes the screen you play on.
+There are two ways. Pick the first if you don't want to keep a computer running.
+
+### Option 1: the web version on claude.ai (no computer, no API key)
+
+Open **https://claude.ai/artifact/EGjxRbD6uGBECqo1A9csr8** in Safari or the Claude app on the iPad, signed in to your Claude account. The first time an agent starts a task, Claude asks whether the page may use Claude. Choose **Allow**.
+
+The agents think with Claude through your own Claude account. Each task counts toward your Claude usage, like a chat message. Your tasks and results are saved to your account, so they're still there next time, on any device. Nobody else can see them.
+
+Compared with the full version below, the web version:
+
+- **can't browse the web.** Agents answer from what Claude already knows, and say when something may be out of date.
+- **only works while the page is open.** Tasks that are still waiting when you come back start when you tap **Start working**.
+- **can't repeat tasks automatically.** Tap **Run again** on a task to repeat it.
+- **runs two agents at a time.** The others wait their turn.
+
+The web version is built from the same code as the full version, with `web/transport.js` in place of the server. To rebuild it after changing the game, run `npm run build:web`, which writes `web/dist/agent-hq.html`.
+
+### Option 2: run the full version on a computer and play on the iPad
+
+The agents run on a computer, so they can browse the web and work 24/7 even while the iPad is asleep. The iPad is the screen you play on.
 
 1. On the computer, start the HQ in iPad mode:
    ```bash
@@ -114,6 +133,9 @@ The interface ships in **English** and **Türkçe**. Agents answer in the select
 server/
   index.js      HTTP server, REST API, live updates (Server-Sent Events)
   connect.js    iPad mode: access code, Wi-Fi addresses, QR codes
+web/
+  transport.js  In-page engine for the web version (Claude via your account, saved tasks)
+scripts/build-web.js  Bundles the web version into one HTML file (`npm run build:web`)
   runtime.js    24/7 scheduler: runs each agent's queue, recurring tasks, pause/cancel
   providers.js  AI brains: Claude (Anthropic SDK), OpenAI and compatible APIs, demo
   tools.js      What agents can do: web search, page reader, files, delegation
@@ -125,6 +147,7 @@ public/
   js/render.js  Isometric 2.5D renderer
   js/game.js    Agent movement and behaviour, camera (drag to pan, scroll/pinch to zoom)
   js/ui.js      Side panel, task views, settings, live updates
+  js/transport.js  Connection to the server (swapped out in the web version)
   locales/      Translations
   manifest.webmanifest, icons/   Home Screen app (iPad/iPhone/Android)
 scripts/check.js  Checks that every room and spot is reachable (`npm run check`)

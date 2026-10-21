@@ -6,7 +6,8 @@ let current = {};
 let fallback = {};
 
 export async function loadLanguage(code) {
-  const get = async (c) => (await fetch(`/locales/${c}.json`)).json();
+  // The single-file web version ships its translations inline.
+  const get = async (c) => globalThis.HQ_LOCALES?.[c] ?? (await fetch(`locales/${c}.json`)).json();
   if (!Object.keys(fallback).length) fallback = await get('en');
   current = code === 'en' || !LANGUAGES[code] ? fallback : await get(code);
   document.documentElement.lang = LANGUAGES[code] ? code : 'en';

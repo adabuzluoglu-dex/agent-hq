@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node server/index.js",
     "ipad": "node server/index.js --lan",
-    "check": "node scripts/check.js"
+    "check": "node scripts/check.js",
+    "build:web": "node scripts/build-web.js"
   },
   "engines": {
     "node": ">=20"
