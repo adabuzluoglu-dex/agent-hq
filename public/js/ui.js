@@ -1,9 +1,14 @@
 import { Game } from './game.js';
 import { LANGUAGES, applyStatic, loadLanguage, t } from './i18n.js';
 import { api, features, subscribe } from './transport.js';
+import { CLAUDE_MODELS, FILE_KINDS, fileKind, modelName } from './models.js';
 const REPEATS = [0, 15, 60, 360, 1440, 10080];
 const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating']);
 const PROVIDERS = ['anthropic', 'openai', 'compatible', 'mock'];
+// Effort levels each version offers (claude.ai pages take up to "high").
+const EFFORTS = features.providers ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high'];
+const UPLOAD_MAX = 25 * 1024 * 1024;
+const ACCEPT = ['image/*', ...Object.values(FILE_KINDS).flat().map((e) => `.${e}`)].join(',');
 
 const state = {
   agents: [],
@@ -234,13 +239,14 @@ function renderAgent() {
     <form id="task-form" class="box">
       <label for="task-prompt" style="margin-top:0">${esc(t('agent.giveTask', { name: a.name }))}</label>
       <textarea id="task-prompt" name="prompt" required placeholder="${esc(t('agent.placeholder'))}"></textarea>
+      ${a.files ? `<p class="note" style="margin:6px 0 0">📎 ${esc(t('files.attachedHint', { n: a.files, name: a.name }))}</p>` : ''}
       <div class="row" style="margin-top:8px">
         ${repeatSelect(t('agent.repeat'))}
         <button class="primary" type="submit">${esc(t('agent.assign'))}</button>
       </div>
     </form>
     <div class="tabs">
-      ${['tasks', 'brain', ...(features.files ? ['files'] : [])].map((k) => `<button data-tab="${k}" class="${tab === k ? 'active' : ''}">${esc(t(`agent.${k}`))}</button>`).join('')}
+      ${['tasks', 'brain', ...(features.files || features.uploads ? ['files'] : [])].map((k) => `<button data-tab="${k}" class="${tab === k ? 'active' : ''}">${esc(t(`agent.${k}`))}</button>`).join('')}
     </div>
     <div id="tab-body"></div>`;
   renderAgentLive();
@@ -286,10 +292,12 @@ function taskRow(task) {
 function renderBrain(a) {
   const b = a.brain;
   const providerLabel = (p) => t(`brain.${p}`);
+  const using = t('brain.using', { provider: providerLabel(b.effective.provider), model: b.effective.model ? modelName(b.effective.model) : t('model.auto') }) +
+    (b.effective.effort ? ` · ${t(`effort.${b.effective.effort}`)}` : '');
   $('#tab-body').innerHTML = `
     <form id="brain-form">
-      <p class="hint" style="margin-top:10px">${esc(t('brain.using', { provider: providerLabel(b.effective.provider), model: b.effective.model || '—' }))}</p>
-      ${features.providers ? providerFields(a) : ''}
+      <p class="hint" style="margin-top:10px">${esc(using)}</p>
+      ${features.providers ? providerFields(a) : accountBrainFields(a)}
       <label>${esc(t('brain.name'))}</label>
       <input name="name" value="${esc(b.name)}" placeholder="${esc(a.name)}" maxlength="24" />
       <label>${esc(t('brain.instructions'))}</label>
@@ -299,13 +307,56 @@ function renderBrain(a) {
   $('#brain-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
-    const body = { name: f.name.value, instructions: f.instructions.value };
+    const body = { name: f.name.value, instructions: f.instructions.value, model: pickedModel(f, 'model'), effort: f.effort.value };
     if (features.providers) {
-      Object.assign(body, { provider: f.provider.value, model: f.model.value, baseUrl: f.baseUrl.value });
+      Object.assign(body, { provider: f.provider.value, baseUrl: f.baseUrl.value });
       if (f.apiKey.value) body.apiKey = f.apiKey.value;
     }
     await saveAgentConfig(a.id, body);
   });
+}
+
+// A Claude model picker. With allowCustom, "Other model" reveals a text box
+// for any model name (OpenAI and compatible providers).
+function modelPicker(name, value, defaultLabel, allowCustom) {
+  const custom = allowCustom && value && !CLAUDE_MODELS.some((m) => m.id === value);
+  return `
+      <label>${esc(t('model.label'))}</label>
+      <select name="${name}Choice" data-model-picker="${name}">
+        <option value="">${esc(defaultLabel)}</option>
+        ${CLAUDE_MODELS.map((m) => `<option value="${m.id}" ${value === m.id ? 'selected' : ''}>${esc(m.name)}: ${esc(t(m.noteKey))}</option>`).join('')}
+        ${allowCustom ? `<option value="__custom" ${custom ? 'selected' : ''}>${esc(t('model.custom'))}</option>` : ''}
+      </select>
+      ${allowCustom ? `<input name="${name}" value="${esc(custom ? value : '')}" placeholder="gpt-4.1" aria-label="${esc(t('model.custom'))}" style="margin-top:6px" ${custom ? '' : 'hidden'} />` : ''}`;
+}
+
+function pickedModel(form, name) {
+  const choice = form[`${name}Choice`]?.value ?? '';
+  return choice === '__custom' ? form[name].value.trim() : choice;
+}
+
+function effortPicker(name, value, defaultLabel) {
+  return `
+      <label>${esc(t('effort.label'))}</label>
+      <select name="${name}">
+        <option value="">${esc(defaultLabel)}</option>
+        ${EFFORTS.map((e) => `<option value="${e}" ${value === e ? 'selected' : ''}>${esc(t(`effort.${e}`))}</option>`).join('')}
+      </select>`;
+}
+
+// Show the custom-model box only when "Other model" is picked.
+document.addEventListener('change', (e) => {
+  const name = e.target.dataset?.modelPicker;
+  if (!name) return;
+  const box = e.target.form?.[name];
+  if (box) box.hidden = e.target.value !== '__custom';
+});
+
+function accountBrainFields(a) {
+  const team = state.settings.model ? modelName(state.settings.model) : t('model.auto');
+  const teamEffort = state.settings.effort ? t(`effort.${state.settings.effort}`) : t('effort.auto');
+  return modelPicker('model', a.brain.model, t('model.teamDefault', { model: team }), false) +
+    effortPicker('effort', a.brain.effort, t('effort.teamDefault', { effort: teamEffort }));
 }
 
 function providerFields(a) {
@@ -316,11 +367,8 @@ function providerFields(a) {
         <option value="default">${esc(t('brain.default'))}</option>
         ${PROVIDERS.map((p) => `<option value="${p}" ${b.provider === p ? 'selected' : ''}>${esc(t(`brain.${p}`))}</option>`).join('')}
       </select>
-      <label>${esc(t('brain.model'))}</label>
-      <input name="model" value="${esc(b.model)}" placeholder="${esc(t('brain.modelHint'))}" list="model-suggestions" />
-      <datalist id="model-suggestions">
-        <option value="claude-opus-5-5"></option><option value="claude-sonnet-5-5"></option><option value="claude-haiku-5-5"></option>
-      </datalist>
+      ${modelPicker('model', b.model, t('brain.modelHint'), true)}
+      ${effortPicker('effort', b.effort, t('effort.teamDefault', { effort: t(`effort.${state.settings.effort || 'medium'}`) }))}
       <label>${esc(t('brain.apiKey'))}</label>
       <div class="keyrow">
         <input name="apiKey" type="password" autocomplete="off" placeholder="${esc(b.apiKeySet ? t('brain.keySet') : '')}" />
@@ -345,13 +393,88 @@ async function renderFiles(a) {
   const body = $('#tab-body');
   body.innerHTML = '<p class="empty">…</p>';
   try {
-    const files = await api(`/api/agents/${a.id}/notes`);
+    const [uploads, notes] = await Promise.all([
+      features.uploads ? api(`/api/agents/${a.id}/files`) : [],
+      features.files ? api(`/api/agents/${a.id}/notes`) : [],
+    ]);
     if (state.view.name !== 'agent' || state.view.tab !== 'files' || state.view.id !== a.id) return;
-    body.innerHTML = files.length
-      ? `<div class="task-list">${files.map((f) => `<button class="file" data-file="${esc(f.name)}"><span>📄 ${esc(f.name)}</span><small>${esc(relTime(f.modified))}</small></button>`).join('')}</div>`
-      : `<p class="empty">${esc(t('agent.noFiles'))}</p>`;
+    let html = '';
+    if (features.uploads) {
+      html += `
+        <h3>${esc(t('files.yours', { name: a.name }))}</h3>
+        <p class="hint">${esc(t('files.hint', { name: a.name }))}</p>
+        <label class="upload-btn"><input type="file" id="file-input" multiple accept="${ACCEPT}" hidden />📎 ${esc(t('files.add'))}</label>
+        ${uploads.length
+          ? `<div class="task-list" style="margin-top:10px">${uploads.map((f) => `
+            <div class="file-row">
+              <button class="file" data-upload="${esc(f.id)}"><span>${FILE_ICONS[f.kind] || '📄'} ${esc(f.name)}</span><small>${esc(fmtSize(f.size))}</small></button>
+              <button class="icon danger" data-remove-upload="${esc(f.id)}" aria-label="${esc(t('files.remove'))}" title="${esc(t('files.remove'))}">🗑</button>
+            </div>`).join('')}</div>`
+          : `<p class="empty">${esc(t('files.none'))}</p>`}`;
+    }
+    if (features.files) {
+      html += `<h3>${esc(t('files.made', { name: a.name }))}</h3>` + (notes.length
+        ? `<div class="task-list">${notes.map((f) => `<button class="file" data-file="${esc(f.name)}"><span>📄 ${esc(f.name)}</span><small>${esc(relTime(f.modified))}</small></button>`).join('')}</div>`
+        : `<p class="empty">${esc(t('agent.noFiles'))}</p>`);
+    }
+    body.innerHTML = html;
   } catch (err) {
-    body.innerHTML = `<p class="empty">${esc(err.message)}</p>`;
+    body.innerHTML = `<p class="empty">${esc(t(err.message))}</p>`;
+  }
+}
+
+const FILE_ICONS = { image: '🖼️', pdf: '📕', text: '📄' };
+
+function fmtSize(bytes) {
+  return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function readBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+    reader.onerror = () => reject(new Error('files.readFailed'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function uploadFiles(agentId, fileList) {
+  for (const file of fileList) {
+    const vars = { file: file.name, max: fmtSize(UPLOAD_MAX) };
+    if (!fileKind(file.name) && !file.type.startsWith('image/')) {
+      toast(t('files.unsupported', vars));
+      continue;
+    }
+    if (file.size > UPLOAD_MAX) {
+      toast(t('files.tooBig', vars));
+      continue;
+    }
+    toast(t('files.reading', vars));
+    try {
+      // iPad photos can arrive as "image.jpg" or without an extension; name them so the type is clear.
+      const name = fileKind(file.name) ? file.name : `${file.name || 'photo'}.jpg`;
+      await api(`/api/agents/${agentId}/files`, { method: 'POST', body: { name, data: await readBase64(file) } });
+      toast(t('files.added', vars));
+    } catch (err) {
+      toast(t(err.message, vars));
+    }
+  }
+  const a = agentById(agentId);
+  if (a && state.view.name === 'agent' && state.view.id === agentId && state.view.tab === 'files') renderFiles(a);
+}
+
+async function openUpload(agentId, fileId) {
+  try {
+    const f = await api(`/api/agents/${agentId}/files/${fileId}`);
+    $('#viewer-title').textContent = f.name;
+    if (f.kind === 'image') $('#viewer-body').innerHTML = `<img src="${esc(f.dataUrl)}" alt="${esc(f.name)}" style="max-width:100%;border-radius:8px" />`;
+    else if (f.kind === 'text') {
+      $('#viewer-body').innerHTML = (/\.(md|markdown|txt)$/i.test(f.name) ? markdown(f.text) : `<pre>${esc(f.text)}</pre>`) +
+        (f.truncated ? `<p class="note">${esc(t('files.truncated'))}</p>` : '');
+    } else $('#viewer-body').innerHTML = `<p class="hint">${esc(t('files.pdfPreview', { name: agentById(agentId)?.name }))}</p>`;
+    $('#viewer').showModal();
+  } catch (err) {
+    toast(t(err.message));
   }
 }
 
@@ -457,8 +580,15 @@ function replaceAgent(view) {
   updateGameLabels();
 }
 
+panel.addEventListener('change', (e) => {
+  if (e.target.id === 'file-input' && e.target.files?.length) {
+    uploadFiles(state.view.id, [...e.target.files]);
+    e.target.value = '';
+  }
+});
+
 panel.addEventListener('click', async (e) => {
-  const target = e.target.closest('[data-agent],[data-task],[data-tab],[data-file],[data-action]');
+  const target = e.target.closest('[data-agent],[data-task],[data-tab],[data-file],[data-upload],[data-remove-upload],[data-action]');
   if (!target) return;
   if (target.dataset.agent) return openAgent(target.dataset.agent);
   if (target.dataset.task) return openTask(target.dataset.task);
@@ -467,6 +597,17 @@ panel.addEventListener('click', async (e) => {
     return renderPanel();
   }
   if (target.dataset.file) return openFile(state.view.id, target.dataset.file);
+  if (target.dataset.upload) return openUpload(state.view.id, target.dataset.upload);
+  if (target.dataset.removeUpload) {
+    try {
+      await api(`/api/agents/${state.view.id}/files/${target.dataset.removeUpload}`, { method: 'DELETE' });
+      toast(t('files.removed'));
+      renderFiles(agentById(state.view.id));
+    } catch (err) {
+      toast(t(err.message));
+    }
+    return;
+  }
   const action = target.dataset.action;
   try {
     if (action === 'team') backToTeam();
@@ -557,8 +698,10 @@ function openSettings() {
 function accountSettings(s) {
   return `
         <p class="hint" style="margin-top:8px">${esc(t('settings.accountNote'))}</p>
-        <label>${esc(t('settings.depth'))}</label>
-        <select name="modelTier">${['quick', 'default', 'complex'].map((d) => `<option value="${d}" ${s.modelTier === d ? 'selected' : ''}>${esc(t(`depth.${d}`))}</option>`).join('')}</select>`;
+        <h3>${esc(t('settings.teamBrain'))}</h3>
+        ${modelPicker('model', s.model, t('model.auto'), false)}
+        ${effortPicker('effort', s.effort, t('effort.auto'))}
+        <p class="note">${esc(t('settings.teamBrainNote'))}</p>`;
 }
 
 function providerSettings(s) {
@@ -569,9 +712,7 @@ function providerSettings(s) {
           <option value="auto">${esc(t('settings.auto'))}</option>
           ${PROVIDERS.map((p) => `<option value="${p}" ${s.defaultProvider === p ? 'selected' : ''}>${esc(t(`brain.${p}`))}</option>`).join('')}
         </select>
-        <label>${esc(t('settings.model'))}</label>
-        <input name="defaultModel" value="${esc(s.defaultModel)}" placeholder="${esc(t('brain.modelHint'))}" list="model-suggestions-s" />
-        <datalist id="model-suggestions-s"><option value="claude-opus-5-5"></option><option value="claude-sonnet-5-5"></option><option value="claude-haiku-5-5"></option></datalist>
+        ${modelPicker('defaultModel', s.defaultModel, t('brain.modelHint'), true)}
         <h3>${esc(t('settings.keys'))}</h3>
         ${keyField('anthropicApiKey', t('settings.anthropicKey'), s.anthropicApiKeySet, s.anthropicApiKeyFromEnv)}
         ${keyField('openaiApiKey', t('settings.openaiKey'), s.openaiApiKeySet, s.openaiApiKeyFromEnv)}
@@ -583,7 +724,7 @@ function providerSettings(s) {
         <h3>${esc(t('settings.work'))}</h3>
         <div class="row">
           <div><label>${esc(t('settings.effort'))}</label>
-            <select name="effort">${['low', 'medium', 'high', 'xhigh', 'max'].map((e) => `<option ${s.effort === e ? 'selected' : ''}>${e}</option>`).join('')}</select></div>
+            <select name="effort">${EFFORTS.map((e) => `<option value="${e}" ${s.effort === e ? 'selected' : ''}>${esc(t(`effort.${e}`))}</option>`).join('')}</select></div>
           <div><label>${esc(t('settings.maxSteps'))}</label><input name="maxSteps" type="number" min="1" max="100" value="${esc(s.maxSteps)}" /></div>
         </div>
         <p class="note">🔒 ${esc(t('settings.note'))}</p>`;
@@ -609,6 +750,11 @@ function bindSettingsForm(dlg) {
         if (el.value) body[el.name] = el.value;
         else if (cleared.has(el.name)) body[el.name] = null;
       } else body[el.name] = el.value;
+    }
+    for (const picker of form.querySelectorAll('[data-model-picker]')) {
+      const name = picker.dataset.modelPicker;
+      body[name] = pickedModel(form, name);
+      delete body[`${name}Choice`];
     }
     try {
       state.settings = await api('/api/settings', { method: 'PUT', body });
@@ -766,6 +912,9 @@ function connect() {
         }
         break;
       }
+      case 'uploads':
+        if (state.view.name === 'agent' && state.view.id === data.agentId && state.view.tab === 'files') renderFiles(agentById(data.agentId));
+        break;
       case 'notes':
         if (state.view.name === 'agent' && state.view.id === data.agentId && state.view.tab === 'files') renderFiles(agentById(data.agentId));
         break;

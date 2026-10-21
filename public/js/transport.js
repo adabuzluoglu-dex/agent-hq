@@ -6,6 +6,8 @@ export const features = {
   providers: true, // choose AI provider, model and API keys
   repeat: true, // recurring tasks
   files: true, // agents save files
+  uploads: true, // you attach files to agents
+  models: true, // choose a Claude model per agent
   ipad: true, // "open on iPad" QR code
   tokens: true, // token usage stats
   hintKey: 'team.hint',
@@ -34,7 +36,7 @@ export async function api(path, { method = 'GET', body } = {}) {
   return data;
 }
 
-const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'paused'];
+const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused'];
 
 // Calls on(name, data) for every live event, plus 'connected'/'disconnected'.
 export function subscribe(on) {

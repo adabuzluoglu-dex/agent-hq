@@ -82,6 +82,26 @@ Click an agent in the office or in the side panel, type the task, and choose how
 
 Each agent works on one task at a time; all ten work in parallel. Results show up in the task view, and longer deliverables are saved as files in the agent's **Files** tab (stored in `data/workspace/<agent>/`).
 
+### Giving an agent files
+
+Open an agent, go to the **Files** tab and tap **Add files**. Add PDFs, photos, or text files (notes, CSV, code, and so on). The agent reads all of its files with every task. For example, give Ledger your bank statement PDF, or give Pixel photos of a room you want to redecorate. An agent can have up to 12 files.
+
+- In the full version, Claude reads PDFs and images directly, and text files are included as text. Images can be up to 5 MB and PDFs up to 20 MB. OpenAI-compatible providers can't read PDFs, so they get only the file names.
+- In the web version, photos are shrunk before they're saved, and PDFs are turned into text. A scanned PDF has no text, so add photos of its pages instead.
+
+### Choosing how strong each agent's AI is
+
+In ⚙️ **Settings** pick the team's model and thinking effort. To override them for one agent, use that agent's **AI brain** tab.
+
+| Model | Best for |
+|---|---|
+| Claude Fable 5.1 | The hardest tasks. Most capable and slowest. |
+| Claude Opus 5.5 | Hard tasks that need careful work |
+| Claude Sonnet 5.5 | Most tasks. Fast and strong. |
+| Claude Haiku 5.5 | Simple, quick tasks |
+
+**Thinking effort** sets how long the agent thinks before answering. Higher effort gives better answers to hard tasks, but takes longer and costs more. In the web version, if your Claude plan doesn't include the model you picked, Claude answers with the closest model available, and the task's activity log says so.
+
 ### What agents can do
 
 - 🔎 **Search the web** and 🌐 **read web pages** (Claude uses Anthropic's server-side tools; other providers use built-in DuckDuckGo/Bing search and a page reader)

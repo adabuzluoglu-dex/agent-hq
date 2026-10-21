@@ -14,7 +14,7 @@ const DEFAULTS = {
   effort: 'medium',
   maxSteps: 25,
   language: 'en',
-  agents: {}, // per-agent overrides: { provider, model, apiKey, baseUrl, instructions, name }
+  agents: {}, // per-agent overrides: { provider, model, effort, apiKey, baseUrl, instructions, name }
 };
 
 export const PROVIDER_DEFAULT_MODELS = {
@@ -24,6 +24,7 @@ export const PROVIDER_DEFAULT_MODELS = {
   mock: 'demo',
 };
 
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const SECRET_KEYS = ['anthropicApiKey', 'openaiApiKey', 'compatibleApiKey'];
 
 export class Config {
@@ -87,9 +88,10 @@ export class Config {
 
   updateAgent(id, patch) {
     const current = this.data.agents[id] || {};
-    for (const key of ['provider', 'model', 'baseUrl', 'instructions', 'name']) {
+    for (const key of ['provider', 'model', 'effort', 'baseUrl', 'instructions', 'name']) {
       if (typeof patch[key] === 'string') current[key] = patch[key].trim();
     }
+    if (current.effort && !EFFORTS.includes(current.effort)) delete current.effort;
     if (patch.apiKey === null) delete current.apiKey;
     else if (typeof patch.apiKey === 'string' && patch.apiKey.trim()) current.apiKey = patch.apiKey.trim();
     this.data.agents[id] = current;
@@ -116,7 +118,8 @@ export class Config {
       apiKey ||= this.data.compatibleApiKey;
       baseUrl ||= this.data.compatibleBaseUrl;
     }
-    return { provider, model, apiKey, baseUrl, instructions: own.instructions || '' };
+    const effort = own.effort || this.data.effort || 'medium';
+    return { provider, model, effort, apiKey, baseUrl, instructions: own.instructions || '' };
   }
 
   publicSettings() {
@@ -137,11 +140,12 @@ export class Config {
     return {
       provider: own.provider || 'default',
       model: own.model || '',
+      effort: own.effort || '',
       baseUrl: own.baseUrl || '',
       instructions: own.instructions || '',
       name: own.name || '',
       apiKeySet: Boolean(own.apiKey),
-      effective: { provider: brain.provider, model: brain.model },
+      effective: { provider: brain.provider, model: brain.model, effort: brain.effort },
     };
   }
 }

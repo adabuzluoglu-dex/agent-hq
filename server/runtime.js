@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { AGENTS, getAgent } from './agents.js';
 import { runTool, toolStatus, toolsFor } from './tools.js';
 import { runWithProvider } from './providers.js';
+import { loadAttachments } from './uploads.js';
 
 const LANGUAGE_NAMES = { en: 'English', tr: 'Turkish (Türkçe)', es: 'Spanish (Español)', de: 'German (Deutsch)' };
 
@@ -11,11 +12,12 @@ const LANGUAGE_NAMES = { en: 'English', tr: 'Turkish (Türkçe)', es: 'Spanish (
 // Events: 'agent' (live status), 'task' (task changed), 'log' (new log line),
 // 'notes' (an agent's workspace changed).
 export class Runtime extends EventEmitter {
-  constructor({ store, config, workspaceDir }) {
+  constructor({ store, config, workspaceDir, uploadsDir }) {
     super();
     this.store = store;
     this.config = config;
     this.workspaceDir = workspaceDir;
+    this.uploadsDir = uploadsDir;
     this.running = new Map(); // agentId -> { task, controller }
     this.live = Object.fromEntries(AGENTS.map((a) => [a.id, { status: 'idle', activity: '', taskId: null }]));
   }
@@ -126,6 +128,8 @@ export class Runtime extends EventEmitter {
     this.log(task, 'info', `Run #${task.runs} started with ${brain.provider}${brain.model ? ` / ${brain.model}` : ''}`);
     this.emit('task', this.store.summary(task));
     this.setLive(agent.id, 'thinking', task.prompt);
+    const attachments = await loadAttachments(this.uploadsDir, agent.id).catch(() => []);
+    if (attachments.length) this.log(task, 'info', `Reading ${attachments.length} attached file(s): ${attachments.map((f) => f.name).join(', ')}`);
 
     const ctx = {
       agent,
@@ -134,7 +138,8 @@ export class Runtime extends EventEmitter {
       workspaceDir: this.workspaceDir,
       signal: controller.signal,
       maxSteps: this.config.data.maxSteps,
-      effort: this.config.data.effort || 'medium',
+      effort: brain.effort,
+      attachments,
       system: this.systemPrompt(agent, brain),
       taskText: task.prompt,
       prompt: `Task from ${task.from === 'you' ? 'the user' : `your teammate ${getAgent(task.from)?.name || task.from}`} (assigned ${new Date().toString()}):\n\n${task.prompt}` +

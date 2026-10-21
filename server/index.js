@@ -8,11 +8,13 @@ import { Store } from './store.js';
 import { Runtime } from './runtime.js';
 import { listNotes, readNote } from './tools.js';
 import { lanUrls, loadAccessToken, printQr, qrSvg } from './connect.js';
+import { deleteUpload, listUploads, readUpload, saveUpload } from './uploads.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data'));
 const WORKSPACE_DIR = path.join(DATA_DIR, 'workspace');
+const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const PORT = Number(process.env.PORT) || 3000;
 // `npm run ipad` (--lan) makes the HQ reachable from other devices on your Wi-Fi.
 const HOST = process.env.HOST || (process.argv.includes('--lan') ? '0.0.0.0' : '127.0.0.1');
@@ -22,7 +24,7 @@ const TOKEN_COOKIE = 'hq_token';
 
 const config = new Config(DATA_DIR);
 const store = new Store(DATA_DIR);
-const runtime = new Runtime({ store, config, workspaceDir: WORKSPACE_DIR });
+const runtime = new Runtime({ store, config, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR });
 
 // ---------- live updates (Server-Sent Events) ----------
 
@@ -47,7 +49,16 @@ function agentView(agent) {
     live: runtime.live[agent.id],
     brain: cfg,
     stats: store.stats[agent.id] || { done: 0, failed: 0, inputTokens: 0, outputTokens: 0 },
+    files: uploadCount(agent.id),
   };
+}
+
+function uploadCount(agentId) {
+  try {
+    return fs.readdirSync(path.join(UPLOADS_DIR, agentId)).filter((n) => n.includes('--')).length;
+  } catch {
+    return 0;
+  }
 }
 
 function snapshot() {
@@ -64,13 +75,13 @@ function send(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-function readJson(req) {
+function readJson(req, maxBytes = 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > 1024 * 1024) {
+      if (size > maxBytes) {
         reject(new Error('Body too large'));
         req.destroy();
       } else chunks.push(c);
@@ -189,6 +200,25 @@ async function api(req, res, url) {
       const view = agentView(agent);
       broadcast('agentConfig', view);
       return send(res, 200, view);
+    }
+    if (c === 'files') {
+      if (!d && method === 'GET') return send(res, 200, await listUploads(UPLOADS_DIR, agent.id));
+      if (!d && method === 'POST') {
+        const file = await saveUpload(UPLOADS_DIR, agent.id, await readJson(req, 30 * 1024 * 1024));
+        broadcast('uploads', { agentId: agent.id });
+        broadcast('agentConfig', agentView(agent));
+        return send(res, 201, file);
+      }
+      if (d && method === 'GET') {
+        const file = await readUpload(UPLOADS_DIR, agent.id, d);
+        return file ? send(res, 200, file) : send(res, 404, { error: 'File not found' });
+      }
+      if (d && method === 'DELETE') {
+        const deleted = await deleteUpload(UPLOADS_DIR, agent.id, d);
+        broadcast('uploads', { agentId: agent.id });
+        broadcast('agentConfig', agentView(agent));
+        return send(res, 200, { deleted });
+      }
     }
     if (c === 'notes' && method === 'GET') {
       if (!d) return send(res, 200, await listNotes(WORKSPACE_DIR, agent.id));

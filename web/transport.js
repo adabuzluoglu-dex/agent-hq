@@ -9,11 +9,14 @@
 // Limits compared with the server version: the page can't reach the web,
 // agents work only while the page is open, and nothing runs on a timer.
 import { AGENTS } from './agents.js';
+import { CLAUDE_MODELS, fileKind, modelName } from './models.js';
 
 export const features = {
   providers: false,
   repeat: false,
   files: false,
+  uploads: true,
+  models: true,
   ipad: false,
   tokens: false,
   hintKey: 'web.hint',
@@ -24,11 +27,19 @@ const MAX_LOG = 60;
 const MAX_RESULT = 120_000;
 const STALE_RUN_MS = 15 * 60_000;
 const LANGUAGE_NAMES = { en: 'English', tr: 'Turkish (Türkçe)' };
-const TIER_LABELS = { quick: 'fast', default: 'balanced', complex: 'deep' };
+const EFFORTS = ['low', 'medium', 'high'];
+const MAX_FILES = 12;
+const UPLOAD_LIMIT = 25 * 1024 * 1024;
+const FILE_TEXT_BYTES = 200_000; // one file's text, to fit a database document
+const PROMPT_FILE_BYTES = 200_000; // all files' text in one task (Claude reads at most 256 KiB)
+const IMAGE_BYTES = 170_000; // shrunk JPEG per image
+const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
 
 const state = {
   tasks: new Map(),
-  settings: { language: 'en', modelTier: 'default', paused: false, agents: {} },
+  files: new Map(), // files the user attached to agents (id -> file)
+  // model: '' means automatic (Claude's balanced model); effort: '' means Claude decides
+  settings: { language: 'en', model: '', effort: '', paused: false, agents: {} },
   live: Object.fromEntries(AGENTS.map((a) => [a.id, { status: 'idle', activity: '', taskId: null }])),
   // Queued work starts only after a tap in this visit (Claude is never
   // called on page load), then keeps going through the queue.
@@ -77,8 +88,12 @@ function stats(agentId) {
   return s;
 }
 
+const modelOf = (id) => own(id).model || state.settings.model;
+const effortOf = (id) => own(id).effort || state.settings.effort;
+
 function agentView(a) {
   const { persona, ...rest } = a;
+  const model = modelOf(a.id);
   return {
     ...rest,
     name: nameOf(a),
@@ -87,11 +102,22 @@ function agentView(a) {
       provider: 'default',
       name: own(a.id).name || '',
       instructions: own(a.id).instructions || '',
-      effective: { provider: state.brain === 'none' ? 'none' : 'claude', model: TIER_LABELS[state.settings.modelTier] },
+      model: own(a.id).model || '',
+      effort: own(a.id).effort || '',
+      effective: { provider: state.brain === 'none' ? 'none' : 'claude', model: model ? modelName(model) : '', effort: effortOf(a.id) },
     },
+    files: filesOf(a.id).length,
     stats: stats(a.id),
   };
 }
+
+function filesOf(agentId) {
+  return [...state.files.values()].filter((f) => f.agentId === agentId).sort((a, b) => a.createdAt - b.createdAt);
+}
+
+// In memory a file is { id, agentId, name, type: image|pdf|text, size, createdAt,
+// text? | image? (base64 JPEG), truncated }; in the database it also has kind: 'file'.
+const fileInfo = ({ id, agentId, name, type, size, createdAt, truncated }) => ({ id, agentId, name, kind: type, size, createdAt, truncated });
 
 function summary(task) {
   const { log, ...rest } = task;
@@ -102,7 +128,7 @@ function snapshot() {
   return {
     agents: AGENTS.map(agentView),
     tasks: [...state.tasks.values()].sort((a, b) => b.createdAt - a.createdAt).map(summary),
-    settings: { language: state.settings.language, modelTier: state.settings.modelTier },
+    settings: { language: state.settings.language, model: state.settings.model, effort: state.settings.effort },
     paused: state.settings.paused,
   };
 }
@@ -203,6 +229,7 @@ async function initStorage() {
       // the screen; the echo of this page's own writes is skipped.
       let settingsChanged = false;
       const changed = [];
+      const filesChanged = new Set();
       for (const change of snap.docChanges()) {
         const data = change.doc.data();
         if (change.type === 'removed') {
@@ -210,6 +237,13 @@ async function initStorage() {
             state.tasks.delete(data.id);
             changed.push({ id: data.id, deleted: true, agentId: data.agentId });
           }
+          if (data?.kind === 'file' && state.files.delete(data.id)) filesChanged.add(data.agentId);
+          continue;
+        }
+        if (data?.kind === 'file') {
+          if (!state.files.has(data.id)) filesChanged.add(data.agentId);
+          const { kind, ...file } = data;
+          state.files.set(data.id, file);
           continue;
         }
         if (data?.kind === 'settings') {
@@ -223,7 +257,10 @@ async function initStorage() {
       }
       state.saving = 'ready';
       if (first || settingsChanged) emit('snapshot', snapshot());
-      else for (const task of changed) emit('task', task);
+      else {
+        for (const task of changed) emit('task', task);
+        for (const agentId of filesChanged) emitFiles(agentId);
+      }
       first = false;
       emitNotices();
     },
@@ -244,7 +281,34 @@ function addLog(task, kind, text) {
   emit('log', { taskId: task.id, agentId: task.agentId, entry });
 }
 
-function buildPrompt(agent, task) {
+// Cuts text to at most `bytes` bytes of UTF-8.
+function clip(text, bytes) {
+  const enc = new TextEncoder();
+  if (enc.encode(text).length <= bytes) return { text, cut: false };
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (enc.encode(text.slice(0, mid)).length <= bytes) lo = mid;
+    else hi = mid - 1;
+  }
+  return { text: text.slice(0, lo), cut: true };
+}
+
+// The text part of the agent's files, shared fairly within the prompt budget.
+function filesForPrompt(files, imagesSent) {
+  if (!files.length) return '';
+  const texts = files.filter((f) => f.text);
+  const share = Math.floor(PROMPT_FILE_BYTES / Math.max(1, texts.length));
+  const parts = files.map((f) => {
+    if (f.type === 'image') return `- ${f.name} (image${imagesSent.includes(f) ? ', attached' : ", couldn't be attached this time"})`;
+    const { text, cut } = clip(f.text || '', share);
+    return `<file name="${f.name}"${f.type === 'pdf' ? ' type="text of a PDF"' : ''}>\n${text}${cut || f.truncated ? '\n…[the rest of this file is cut off]' : ''}\n</file>`;
+  });
+  return `\n\nFiles the user gave you to work with (use them whenever they're relevant):\n${parts.join('\n')}`;
+}
+
+function buildPrompt(agent, task, files = [], imagesSent = []) {
   const lang = LANGUAGE_NAMES[state.settings.language] || 'English';
   const team = AGENTS.filter((a) => a.id !== agent.id)
     .map((a) => `- ${nameOf(a)}, ${a.role}`)
@@ -266,7 +330,7 @@ function buildPrompt(agent, task) {
     '',
     `Task (given ${new Date(task.createdAt).toLocaleString()}):`,
     task.prompt,
-  ].join('\n');
+  ].join('\n') + filesForPrompt(files, imagesSent);
 }
 
 const ERROR_KEYS = {
@@ -290,11 +354,21 @@ async function run(agent, task) {
   emit('task', summary(task));
   setLive(agent.id, 'thinking', task.prompt);
 
+  const files = filesOf(agent.id);
+  const imageFiles = files.filter((f) => f.type === 'image').slice(0, await imageLimit());
+  if (files.length) addLog(task, 'info', `Reading ${files.length} attached file(s): ${files.map((f) => f.name).join(', ')}`);
+  const model = modelOf(agent.id);
+  const effort = effortOf(agent.id);
+  const choice = CLAUDE_MODELS.find((m) => m.id === model);
+
   let lastEmit = 0;
   try {
-    const { text, truncated } = await sample(buildPrompt(agent, task), {
+    const { text, truncated, modelApplied, modelTierApplied } = await sample(buildPrompt(agent, task, files, imageFiles), {
       signal: ctl.signal,
-      modelTier: state.settings.modelTier,
+      modelTier: choice?.tier || 'default',
+      ...(choice ? { model: choice.id } : {}),
+      ...(effort ? { effort } : {}),
+      ...(imageFiles.length ? { images: imageFiles.map(imageBlob) } : {}),
       cache: false,
       onText: ({ text }) => {
         task.result = text;
@@ -314,6 +388,8 @@ async function run(agent, task) {
     task.result = text + (truncated ? '\n\n…' : '');
     task.status = 'done';
     task.lastOutcome = 'done';
+    if (choice && modelApplied !== choice.id) addLog(task, 'info', `${choice.name} isn't available on your Claude plan here, so the ${modelTierApplied} model answered`);
+    else addLog(task, 'info', `Answered by ${choice ? choice.name : `Claude (${modelTierApplied} model)`}${effort ? `, ${effort} effort` : ''}`);
     addLog(task, 'result', truncated ? 'Finished (answer was cut short)' : 'Finished');
     setLive(agent.id, 'done', task.prompt);
     state.brain = 'ready';
@@ -370,6 +446,132 @@ function arm() {
   emitNotices();
 }
 
+// ---------- files attached to agents ----------
+
+function emitFiles(agentId) {
+  emit('uploads', { agentId });
+  const agent = AGENTS.find((a) => a.id === agentId);
+  if (agent) emit('agentConfig', agentView(agent));
+}
+
+let imageMax = null;
+async function imageLimit() {
+  if (imageMax === null) imageMax = (await sample?.limits?.().catch(() => null))?.images?.maxCount ?? 0;
+  return imageMax;
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function bytesToBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+const imageBlob = (f) => new Blob([base64ToBytes(f.image)], { type: 'image/jpeg' });
+
+// Shrinks a photo to a JPEG small enough to store and send.
+async function shrinkImage(blob) {
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(blob);
+  } catch {
+    throw new Error('files.badImage');
+  }
+  for (const side of [1400, 1000, 700]) {
+    const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    for (const quality of [0.85, 0.7, 0.55]) {
+      const out = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+      if (out && out.size <= IMAGE_BYTES) return bytesToBase64(new Uint8Array(await out.arrayBuffer()));
+    }
+  }
+  throw new Error('files.badImage');
+}
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const el = document.createElement('script');
+    el.src = src;
+    el.onload = resolve;
+    el.onerror = () => reject(new Error('files.pdfFailed'));
+    document.head.append(el);
+  });
+}
+
+// PDF text comes from pdf.js, loaded only when a PDF is added. Its worker
+// script runs in the page (pdf.js's fallback), as the page can't start
+// workers from another site.
+let pdfjs = null;
+async function pdfText(bytes) {
+  if (!pdfjs) {
+    await loadScript(`${PDFJS}pdf.min.js`);
+    await loadScript(`${PDFJS}pdf.worker.min.js`);
+    pdfjs = globalThis.pdfjsLib;
+    pdfjs.GlobalWorkerOptions.workerSrc = `${PDFJS}pdf.worker.min.js`;
+  }
+  const doc = await pdfjs.getDocument({ data: bytes, isEvalSupported: false }).promise;
+  let text = '';
+  for (let i = 1; i <= doc.numPages && text.length < FILE_TEXT_BYTES; i++) {
+    const content = await (await doc.getPage(i)).getTextContent();
+    text += `\n\n[Page ${i}]\n` + content.items.map((it) => it.str + (it.hasEOL ? '\n' : ' ')).join('');
+  }
+  text = text.trim();
+  if (!text) throw new Error('files.pdfNoText');
+  return text;
+}
+
+async function addFile(agent, { name, data }) {
+  name = String(name || 'file').slice(0, 120);
+  const kind = fileKind(name);
+  if (!kind) throw new Error('files.unsupported');
+  if (filesOf(agent.id).length >= MAX_FILES) throw new Error('files.tooMany');
+  const bytes = base64ToBytes(String(data || ''));
+  if (!bytes.length) throw new Error('files.empty');
+  if (bytes.length > UPLOAD_LIMIT) throw new Error('files.tooBig');
+  const file = { id: crypto.randomUUID().slice(0, 8), agentId: agent.id, name, type: kind, size: bytes.length, createdAt: Date.now() };
+  if (kind === 'image') file.image = await shrinkImage(new Blob([bytes]));
+  else {
+    let text;
+    try {
+      text = kind === 'pdf' ? await pdfText(bytes) : new TextDecoder().decode(bytes);
+    } catch (e) {
+      throw new Error(String(e?.message).startsWith('files.') ? e.message : 'files.pdfFailed');
+    }
+    const clipped = clip(text, FILE_TEXT_BYTES);
+    Object.assign(file, { text: clipped.text, truncated: clipped.cut });
+  }
+  state.files.set(file.id, file);
+  persist(`file-${file.id}`, { kind: 'file', ...file });
+  emitFiles(agent.id);
+  return fileInfo(state.files.get(file.id));
+}
+
+async function filesApi(agent, method, fileId, body) {
+  if (!fileId && method === 'GET') return filesOf(agent.id).map(fileInfo);
+  if (!fileId && method === 'POST') return addFile(agent, body);
+  const file = state.files.get(fileId);
+  if (!file || file.agentId !== agent.id) throw new Error('files.notFound');
+  if (method === 'GET') {
+    return file.image ? { name: file.name, kind: 'image', dataUrl: `data:image/jpeg;base64,${file.image}` } : { name: file.name, kind: 'text', text: file.text, truncated: file.truncated };
+  }
+  if (method === 'DELETE') {
+    state.files.delete(fileId);
+    persist(`file-${fileId}`, 'delete');
+    emitFiles(agent.id);
+    return { deleted: true };
+  }
+  throw new Error('Not available in the web version.');
+}
+
 // ---------- api() ----------
 
 function newTask(agentId, prompt) {
@@ -416,9 +618,12 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
       arm();
       return summary(task);
     }
+    if (c === 'files') return filesApi(agent, method, path.split('/').filter(Boolean)[4], body);
     if (c === 'config' && method === 'PUT') {
       const next = { ...own(agent.id) };
       for (const k of ['name', 'instructions']) if (typeof body[k] === 'string') next[k] = body[k].trim().slice(0, k === 'name' ? 24 : 4000);
+      if (typeof body.model === 'string') next.model = CLAUDE_MODELS.some((m) => m.id === body.model) ? body.model : '';
+      if (typeof body.effort === 'string') next.effort = EFFORTS.includes(body.effort) ? body.effort : '';
       state.settings.agents = { ...state.settings.agents, [agent.id]: next };
       saveSettings();
       return agentView(agent);
@@ -427,7 +632,8 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
 
   if (a === 'settings' && method === 'PUT') {
     if (LANGUAGE_NAMES[body.language]) state.settings.language = body.language;
-    if (TIER_LABELS[body.modelTier]) state.settings.modelTier = body.modelTier;
+    if (typeof body.model === 'string') state.settings.model = CLAUDE_MODELS.some((m) => m.id === body.model) ? body.model : '';
+    if (typeof body.effort === 'string') state.settings.effort = EFFORTS.includes(body.effort) ? body.effort : '';
     saveSettings();
     emit('snapshot', snapshot());
     return snapshot().settings;
