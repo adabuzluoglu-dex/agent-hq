@@ -14,6 +14,36 @@ Each agent has their own room (desk, computer, bed, bookshelf). The building als
 
 ## Quick start
 
+### Windows 10 / 11: nothing to install
+
+1. Download the Windows package. Open this repository's **Actions** tab on GitHub, click the latest **Windows package** run, and download **AgentHQ-Windows-x64** under *Artifacts*. A tagged release has the same file as `AgentHQ-Windows-x64.zip`.
+2. Unzip it anywhere (right-click › **Extract All**), for example to your Documents folder.
+3. Double-click **Start Agent HQ**. The office opens in your browser.
+
+The package includes Node.js, so nothing else is needed. If Windows shows "Windows protected your PC", click **More info › Run anyway**: the app isn't from the Microsoft Store. Keep the black window open while the agents work, and close it to stop them. The other launchers in the folder are:
+
+- **Start Agent HQ (iPad mode)**: also opens the office to an iPad or phone on your Wi-Fi.
+- **Start with Windows**: starts the agents automatically every time you sign in, so they keep working 24/7. Undo it with **Stop starting with Windows**.
+
+To build the package yourself, run `npm run build:windows` (on any OS). It writes `dist/AgentHQ-Windows-x64.zip`; add `-- --arch arm64` for Windows on ARM.
+
+### PC requirements
+
+| | Minimum | Recommended |
+|---|---|---|
+| Operating system | Windows 10 (64-bit), macOS 12 or Linux | Windows 11 (64-bit) |
+| Processor | 2 cores (Intel Core i3 / AMD Ryzen 3, 2015 or newer) | 4 cores or more |
+| Memory | 4 GB | 8 GB |
+| Free disk space | 500 MB | 2 GB (more for many agent files) |
+| Screen | 1280 × 720 | 1920 × 1080 |
+| Graphics | Any (built-in is fine) | Any |
+| Browser | Edge, Chrome or Firefox from 2023 or newer | Microsoft Edge |
+| Internet | Broadband | Always-on, for 24/7 work |
+
+The AI runs online, so no graphics card or powerful PC is needed. **Settings › Minimum PC requirements** checks your PC against this table.
+
+### Any OS, from source
+
 Requires Node.js 20 or newer.
 
 ```bash
@@ -84,10 +114,18 @@ Each agent works on one task at a time; all ten work in parallel. Results show u
 
 ### Giving an agent files
 
-Open an agent, go to the **Files** tab and tap **Add files**. Add PDFs, photos, or text files (notes, CSV, code, and so on). The agent reads all of its files with every task. For example, give Ledger your bank statement PDF, or give Pixel photos of a room you want to redecorate. An agent can have up to 12 files.
+Open an agent, go to the **Files** tab and tap **Add files**. Any file can be added. The agent reads all of its files with every task. For example, give Ledger your bank statement PDF, give Pixel photos of a room you want to redecorate, or give Byte a .zip of a project. An agent can have up to 20 files, of up to 100 MB each in the full version and 50 MB each in the web version.
 
-- In the full version, Claude reads PDFs and images directly, and text files are included as text. Images can be up to 5 MB and PDFs up to 20 MB. OpenAI-compatible providers can't read PDFs, so they get only the file names.
-- In the web version, photos are shrunk before they're saved, and PDFs are turned into text. A scanned PDF has no text, so add photos of its pages instead.
+| File | What the agent gets |
+|---|---|
+| Photos (JPG, PNG, GIF, WebP) | The picture itself |
+| PDF | Full version: the document itself (Claude reads text, tables and pictures). Web version: its text |
+| Word, Excel, PowerPoint (.docx, .xlsx, .pptx) and OpenDocument | Their text. Excel sheets become tables |
+| Text and code (.txt, .csv, .json, .md, .py, …), and any other file that contains text | The text |
+| **.zip** | Its list of files, and every file inside it read as above (up to 500 files and 200 MB unpacked) |
+| Anything else (audio, video, programs, .rar, HEIC photos in the web version on Windows) | The file's name, size and what kind of file it is, so the agent knows it's there |
+
+Zips are unpacked in memory only: nothing inside them is saved or run on your PC. Old Office formats (.doc, .xls, .ppt) and RAR/7-Zip archives can't be read: save them as .docx/.xlsx/.pptx or .zip. OpenAI-compatible providers can't read PDFs, so they get only the PDF's name.
 
 ### Choosing how strong each agent's AI is
 
@@ -114,7 +152,7 @@ Agents can't run code, spend money, send emails, or touch files outside their wo
 
 The agents work for as long as the server runs, including when the browser is closed. Tasks and results are saved to `data/`, so after a restart everything picks up where it left off.
 
-To keep it running in the background:
+On Windows, run **Start with Windows** in the package folder, and set sleep to *Never* (Settings › System › Power › Screen and sleep). On other systems, or for a server, keep it running in the background like this:
 
 ```bash
 # pm2
@@ -153,6 +191,11 @@ The interface ships in **English** and **Türkçe**. Agents answer in the select
 server/
   index.js      HTTP server, REST API, live updates (Server-Sent Events)
   connect.js    iPad mode: access code, Wi-Fi addresses, QR codes
+  uploads.js    Files given to agents: storage, and what each task gets
+  system.js     PC check for Settings, opening the browser
+windows/        Double-click launchers and README for the Windows package
+scripts/build-windows.js  Builds the Windows package (`npm run build:windows`)
+.github/workflows/windows.yml  Builds and tests the package on Windows for every push
 web/
   transport.js  In-page engine for the web version (Claude via your account, saved tasks)
 scripts/build-web.js  Bundles the web version into one HTML file (`npm run build:web`)
@@ -168,6 +211,7 @@ public/
   js/game.js    Agent movement and behaviour, camera (drag to pan, scroll/pinch to zoom)
   js/ui.js      Side panel, task views, settings, live updates
   js/transport.js  Connection to the server (swapped out in the web version)
+  js/extract.js Reads any file: zips, Office documents, text detection
   locales/      Translations
   manifest.webmanifest, icons/   Home Screen app (iPad/iPhone/Android)
 scripts/check.js  Checks that every room and spot is reachable (`npm run check`)

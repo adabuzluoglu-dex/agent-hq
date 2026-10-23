@@ -129,7 +129,10 @@ export class Runtime extends EventEmitter {
     this.emit('task', this.store.summary(task));
     this.setLive(agent.id, 'thinking', task.prompt);
     const attachments = await loadAttachments(this.uploadsDir, agent.id).catch(() => []);
-    if (attachments.length) this.log(task, 'info', `Reading ${attachments.length} attached file(s): ${attachments.map((f) => f.name).join(', ')}`);
+    if (attachments.length) {
+      const names = [...new Set(attachments.map((f) => f.name.split('/')[0]))];
+      this.log(task, 'info', `Reading attached files: ${names.slice(0, 8).join(', ')}${names.length > 8 ? ` and ${names.length - 8} more` : ''}`);
+    }
 
     const ctx = {
       agent,

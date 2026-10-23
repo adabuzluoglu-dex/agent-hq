@@ -1,0 +1,68 @@
+# Builds the ready-to-run Windows package on a real Windows machine, checks
+# that it starts and works, and offers it for download (Actions > the run >
+# Artifacts). Pushing a tag like v1.0.0 also attaches it to a GitHub release.
+name: Windows package
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build:windows
+
+      - name: Smoke test (starts the real launcher)
+        shell: pwsh
+        run: |
+          $app = Resolve-Path build/AgentHQ
+          $launcher = Start-Process -FilePath "$app\Start Agent HQ.cmd" -ArgumentList '--background' -WorkingDirectory $app -PassThru
+          $state = $null
+          foreach ($i in 1..30) {
+            try { $state = Invoke-RestMethod http://127.0.0.1:3000/api/state; break } catch { Start-Sleep -Seconds 1 }
+          }
+          if (-not $state) { throw 'Agent HQ did not start' }
+          if ($state.agents.Count -ne 10) { throw "Expected 10 agents, got $($state.agents.Count)" }
+
+          $sys = Invoke-RestMethod http://127.0.0.1:3000/api/system
+          Write-Host "System check: $($sys.os.name), $($sys.cpuCores) cores, $([math]::Round($sys.totalMemGB,1)) GB RAM"
+          if ($sys.os.platform -ne 'win32' -or $sys.os.name -notlike 'Windows*') { throw 'System check did not detect Windows' }
+
+          # Upload a zip to an agent and check its contents are read.
+          New-Item -ItemType Directory -Force zipme | Out-Null
+          Set-Content zipme/notes.txt 'Budget is 4200 TRY'
+          Compress-Archive -Path zipme/* -DestinationPath test.zip -Force
+          $headers = @{ 'Content-Type' = 'application/octet-stream' }
+          $zip = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:3000/api/agents/nova/files?name=test.zip' -Headers $headers -InFile test.zip
+          if ($zip.kind -ne 'archive') { throw "Zip upload failed: $($zip | ConvertTo-Json)" }
+          $view = Invoke-RestMethod "http://127.0.0.1:3000/api/agents/nova/files/$($zip.id)"
+          if ($view.text -notlike '*4200 TRY*') { throw "Zip contents not read: $($view.text)" }
+          Write-Host 'Zip upload and reading: OK'
+
+          Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-Process cmd -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $launcher.Id } | Stop-Process -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AgentHQ-Windows-x64
+          path: build/AgentHQ
+
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/AgentHQ-Windows-x64.zip

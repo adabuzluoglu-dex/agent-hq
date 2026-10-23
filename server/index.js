@@ -8,7 +8,13 @@ import { Store } from './store.js';
 import { Runtime } from './runtime.js';
 import { listNotes, readNote } from './tools.js';
 import { lanUrls, loadAccessToken, printQr, qrSvg } from './connect.js';
-import { deleteUpload, listUploads, readUpload, saveUpload } from './uploads.js';
+import { MAX_FILE_BYTES, deleteUpload, listUploads, readUpload, saveUpload } from './uploads.js';
+import { openBrowser, systemInfo } from './system.js';
+
+if (Number(process.versions.node.split('.')[0]) < 20) {
+  console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
+  process.exit(1);
+}
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -75,6 +81,22 @@ function send(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+function readBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > maxBytes) {
+        reject(new Error(`The file is too big (max ${Math.round(maxBytes / 1024 / 1024)} MB).`));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
 function readJson(req, maxBytes = 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
@@ -110,7 +132,9 @@ function guard(req, url) {
       return 'Bad origin';
     }
   }
-  if (req.method !== 'GET' && req.method !== 'DELETE' && !/application\/json/.test(req.headers['content-type'] || '')) {
+  // JSON, or raw bytes for file uploads. Both make browsers check with the
+  // server before a cross-site request, which this server never allows.
+  if (req.method !== 'GET' && req.method !== 'DELETE' && !/application\/(json|octet-stream)/.test(req.headers['content-type'] || '')) {
     return 'Content-Type must be application/json';
   }
   if (ACCESS_TOKEN && givenToken(req, url) !== ACCESS_TOKEN) return 'Access token required';
@@ -165,6 +189,7 @@ async function api(req, res, url) {
     return;
   }
   if (a === 'state' && method === 'GET') return send(res, 200, snapshot());
+  if (a === 'system' && method === 'GET') return send(res, 200, systemInfo(DATA_DIR));
 
   if (a === 'connect' && method === 'GET') {
     if (LOOPBACK) return send(res, 200, { lan: false });
@@ -204,7 +229,11 @@ async function api(req, res, url) {
     if (c === 'files') {
       if (!d && method === 'GET') return send(res, 200, await listUploads(UPLOADS_DIR, agent.id));
       if (!d && method === 'POST') {
-        const file = await saveUpload(UPLOADS_DIR, agent.id, await readJson(req, 30 * 1024 * 1024));
+        if (Number(req.headers['content-length']) > MAX_FILE_BYTES) {
+          res.setHeader('Connection', 'close');
+          return send(res, 413, { error: `${url.searchParams.get('name') || 'The file'} is too big (max ${MAX_FILE_BYTES / 1024 / 1024} MB).` });
+        }
+        const file = await saveUpload(UPLOADS_DIR, agent.id, url.searchParams.get('name') || 'file', await readBody(req, MAX_FILE_BYTES));
         broadcast('uploads', { agentId: agent.id });
         broadcast('agentConfig', agentView(agent));
         return send(res, 201, file);
@@ -264,10 +293,32 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+const OPEN_BROWSER = process.argv.includes('--open');
+const shownHost = HOST === '0.0.0.0' ? 'localhost' : HOST;
+const localUrl = `http://${shownHost}:${PORT}/${ACCESS_TOKEN ? `?token=${ACCESS_TOKEN}` : ''}`;
+
+// Started twice (e.g. the Windows launcher double-clicked again)? Then just
+// open the copy that's already running.
+server.on('error', async (err) => {
+  if (err.code !== 'EADDRINUSE') throw err;
+  const running = await fetch(`http://127.0.0.1:${PORT}/api/state`, { headers: ACCESS_TOKEN ? { 'X-Access-Token': ACCESS_TOKEN } : {} })
+    .then((r) => r.json())
+    .then((j) => Array.isArray(j.agents))
+    .catch(() => false);
+  if (running) {
+    console.log(`\n🏢 AI Agent HQ is already running at ${localUrl}`);
+    if (OPEN_BROWSER) openBrowser(localUrl);
+    process.exit(0);
+  }
+  console.error(`\nPort ${PORT} is used by another program. Close it, or start Agent HQ on another port, e.g.:  set PORT=3001`);
+  process.exit(1);
+});
+
 server.listen(PORT, HOST, async () => {
   runtime.start();
-  const shown = HOST === '0.0.0.0' ? 'localhost' : HOST;
-  console.log(`\n🏢 AI Agent HQ is open at http://${shown}:${PORT}${ACCESS_TOKEN ? `/?token=${ACCESS_TOKEN}` : ''}`);
+  console.log(`\n🏢 AI Agent HQ is open at ${localUrl}`);
+  console.log('   Keep this window open: the agents work while it runs. Close it (or press Ctrl+C) to stop them.');
+  if (OPEN_BROWSER) openBrowser(localUrl);
   if (!LOOPBACK) {
     const urls = lanUrls(PORT, ACCESS_TOKEN);
     if (urls.length) {

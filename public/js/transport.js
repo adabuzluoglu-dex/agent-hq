@@ -7,6 +7,8 @@ export const features = {
   repeat: true, // recurring tasks
   files: true, // agents save files
   uploads: true, // you attach files to agents
+  uploadMax: 100 * 1024 * 1024,
+  system: true, // "this PC" check against the PC requirements
   models: true, // choose a Claude model per agent
   ipad: true, // "open on iPad" QR code
   tokens: true, // token usage stats
@@ -30,6 +32,18 @@ export async function api(path, { method = 'GET', body } = {}) {
     method,
     headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(TOKEN ? { 'X-Access-Token': TOKEN } : {}) },
     body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+// Sends a file's raw bytes (any type, up to features.uploadMax).
+export async function uploadFile(agentId, file) {
+  const res = await fetch(`/api/agents/${agentId}/files?name=${encodeURIComponent(file.name)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream', ...(TOKEN ? { 'X-Access-Token': TOKEN } : {}) },
+    body: file,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || res.statusText);

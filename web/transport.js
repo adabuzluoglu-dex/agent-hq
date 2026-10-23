@@ -10,12 +10,15 @@
 // agents work only while the page is open, and nothing runs on a timer.
 import { AGENTS } from './agents.js';
 import { CLAUDE_MODELS, fileKind, modelName } from './models.js';
+import { binaryNote, decodeText, kindOf, officeText, readZip, sizeLabel } from './extract.js';
 
 export const features = {
   providers: false,
   repeat: false,
   files: false,
   uploads: true,
+  uploadMax: 50 * 1024 * 1024,
+  system: false,
   models: true,
   ipad: false,
   tokens: false,
@@ -28,12 +31,13 @@ const MAX_RESULT = 120_000;
 const STALE_RUN_MS = 15 * 60_000;
 const LANGUAGE_NAMES = { en: 'English', tr: 'Turkish (Türkçe)' };
 const EFFORTS = ['low', 'medium', 'high'];
-const MAX_FILES = 12;
-const UPLOAD_LIMIT = 25 * 1024 * 1024;
+const MAX_FILES = 20;
+const UPLOAD_LIMIT = features.uploadMax;
 const FILE_TEXT_BYTES = 200_000; // one file's text, to fit a database document
 const PROMPT_FILE_BYTES = 200_000; // all files' text in one task (Claude reads at most 256 KiB)
 const IMAGE_BYTES = 170_000; // shrunk JPEG per image
 const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+const FFLATE = 'https://cdn.jsdelivr.net/npm/fflate@0.8.3/umd/index.js';
 
 const state = {
   tasks: new Map(),
@@ -301,8 +305,9 @@ function filesForPrompt(files, imagesSent) {
   const texts = files.filter((f) => f.text);
   const share = Math.floor(PROMPT_FILE_BYTES / Math.max(1, texts.length));
   const parts = files.map((f) => {
-    if (f.type === 'image') return `- ${f.name} (image${imagesSent.includes(f) ? ', attached' : ", couldn't be attached this time"})`;
-    const { text, cut } = clip(f.text || '', share);
+    if (f.image) return `- ${f.name} (image${imagesSent.includes(f) ? ', attached' : ", couldn't be attached this time"})`;
+    if (!f.text) return `- ${f.name}: ${f.note || binaryNote(f.name, f.size)}`;
+    const { text, cut } = clip(f.text, share);
     return `<file name="${f.name}"${f.type === 'pdf' ? ' type="text of a PDF"' : ''}>\n${text}${cut || f.truncated ? '\n…[the rest of this file is cut off]' : ''}\n</file>`;
   });
   return `\n\nFiles the user gave you to work with (use them whenever they're relevant):\n${parts.join('\n')}`;
@@ -355,7 +360,7 @@ async function run(agent, task) {
   setLive(agent.id, 'thinking', task.prompt);
 
   const files = filesOf(agent.id);
-  const imageFiles = files.filter((f) => f.type === 'image').slice(0, await imageLimit());
+  const imageFiles = files.filter((f) => f.image).slice(0, await imageLimit());
   if (files.length) addLog(task, 'info', `Reading ${files.length} attached file(s): ${files.map((f) => f.name).join(', ')}`);
   const model = modelOf(agent.id);
   const effort = effortOf(agent.id);
@@ -502,7 +507,7 @@ function loadScript(src) {
     const el = document.createElement('script');
     el.src = src;
     el.onload = resolve;
-    el.onerror = () => reject(new Error('files.pdfFailed'));
+    el.onerror = () => reject(new Error('files.loadFailed'));
     document.head.append(el);
   });
 }
@@ -529,39 +534,96 @@ async function pdfText(bytes) {
   return text;
 }
 
-async function addFile(agent, { name, data }) {
+// fflate (zip reading) is loaded only when a zip or Office file is added.
+let fflate = null;
+async function loadFflate() {
+  if (!fflate) {
+    await loadScript(FFLATE);
+    fflate = globalThis.fflate;
+  }
+  return fflate;
+}
+
+// A zip as text: its file list, then the text of every file that has some.
+async function zipText(bytes, unzipSync) {
+  const { entries, skipped } = readZip(bytes, unzipSync);
+  const parts = [
+    `Contents of this zip (${entries.length + skipped.length} files):`,
+    ...entries.map((e) => `${e.path} (${sizeLabel(e.size)})`),
+    ...skipped.map((e) => `${e.path} (${sizeLabel(e.size)}, skipped: ${e.reason})`),
+  ];
+  for (const e of entries) {
+    let text;
+    try {
+      if (e.kind === 'text') text = decodeText(e.bytes);
+      else if (e.kind === 'office') text = officeText(e.path, e.bytes, unzipSync);
+      else if (e.kind === 'pdf') text = await pdfText(e.bytes);
+      else if (e.kind === 'image') text = '(an image: add it on its own to let the agent see it)';
+      else text = `(${binaryNote(e.path, e.size)})`;
+    } catch {
+      text = "(couldn't be read)";
+    }
+    parts.push(`── ${e.path} ──\n${clip(text, 60_000).text}`);
+  }
+  return parts.join('\n\n');
+}
+
+// Any file: photos are shrunk, documents and zips become text, and anything
+// else is kept as a name and description the agent can see.
+async function addFile(agent, name, bytes, mime = '') {
   name = String(name || 'file').slice(0, 120);
-  const kind = fileKind(name);
-  if (!kind) throw new Error('files.unsupported');
   if (filesOf(agent.id).length >= MAX_FILES) throw new Error('files.tooMany');
-  const bytes = base64ToBytes(String(data || ''));
   if (!bytes.length) throw new Error('files.empty');
   if (bytes.length > UPLOAD_LIMIT) throw new Error('files.tooBig');
+  const kind = kindOf(name, bytes);
   const file = { id: crypto.randomUUID().slice(0, 8), agentId: agent.id, name, type: kind, size: bytes.length, createdAt: Date.now() };
-  if (kind === 'image') file.image = await shrinkImage(new Blob([bytes]));
+  // Photos the browser can open but the AI can't read directly (e.g. HEIC on iPad) are converted too.
+  if (kind === 'image' || (kind === 'other' && (mime.startsWith('image/') || /\.hei[cf]$/i.test(name)))) {
+    try {
+      file.image = await shrinkImage(new Blob([bytes], { type: mime }));
+      file.type = 'image';
+    } catch {
+      file.note = binaryNote(name, bytes.length);
+    }
+  } else if (kind === 'other') file.note = binaryNote(name, bytes.length);
   else {
     let text;
     try {
-      text = kind === 'pdf' ? await pdfText(bytes) : new TextDecoder().decode(bytes);
+      if (kind === 'text') text = decodeText(bytes);
+      else if (kind === 'pdf') text = await pdfText(bytes);
+      else if (kind === 'office') text = officeText(name, bytes, (await loadFflate()).unzipSync);
+      else text = await zipText(bytes, (await loadFflate()).unzipSync);
     } catch (e) {
-      throw new Error(String(e?.message).startsWith('files.') ? e.message : 'files.pdfFailed');
+      if (String(e?.message).startsWith('files.')) throw e;
+      file.type = 'other';
+      file.note = `${sizeLabel(bytes.length)}, couldn't be opened (the file may be damaged or password-protected)`;
     }
-    const clipped = clip(text, FILE_TEXT_BYTES);
-    Object.assign(file, { text: clipped.text, truncated: clipped.cut });
+    if (text !== undefined) {
+      const clipped = clip(text, FILE_TEXT_BYTES);
+      Object.assign(file, { text: clipped.text, truncated: clipped.cut });
+    }
   }
   state.files.set(file.id, file);
   persist(`file-${file.id}`, { kind: 'file', ...file });
   emitFiles(agent.id);
-  return fileInfo(state.files.get(file.id));
+  return fileInfo(file);
+}
+
+export async function uploadFile(agentId, file) {
+  const agent = AGENTS.find((a) => a.id === agentId);
+  if (!agent) throw new Error('Unknown agent');
+  if (file.size > UPLOAD_LIMIT) throw new Error('files.tooBig');
+  return addFile(agent, file.name, new Uint8Array(await file.arrayBuffer()), file.type);
 }
 
 async function filesApi(agent, method, fileId, body) {
   if (!fileId && method === 'GET') return filesOf(agent.id).map(fileInfo);
-  if (!fileId && method === 'POST') return addFile(agent, body);
   const file = state.files.get(fileId);
   if (!file || file.agentId !== agent.id) throw new Error('files.notFound');
   if (method === 'GET') {
-    return file.image ? { name: file.name, kind: 'image', dataUrl: `data:image/jpeg;base64,${file.image}` } : { name: file.name, kind: 'text', text: file.text, truncated: file.truncated };
+    if (file.image) return { name: file.name, kind: 'image', dataUrl: `data:image/jpeg;base64,${file.image}` };
+    if (file.text) return { name: file.name, kind: 'text', text: file.text, truncated: file.truncated };
+    return { name: file.name, kind: 'other', note: file.note || binaryNote(file.name, file.size) };
   }
   if (method === 'DELETE') {
     state.files.delete(fileId);

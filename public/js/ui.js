@@ -1,14 +1,13 @@
 import { Game } from './game.js';
 import { LANGUAGES, applyStatic, loadLanguage, t } from './i18n.js';
-import { api, features, subscribe } from './transport.js';
-import { CLAUDE_MODELS, FILE_KINDS, fileKind, modelName } from './models.js';
+import { api, features, subscribe, uploadFile } from './transport.js';
+import { CLAUDE_MODELS, modelName } from './models.js';
 const REPEATS = [0, 15, 60, 360, 1440, 10080];
 const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating']);
 const PROVIDERS = ['anthropic', 'openai', 'compatible', 'mock'];
 // Effort levels each version offers (claude.ai pages take up to "high").
 const EFFORTS = features.providers ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high'];
-const UPLOAD_MAX = 25 * 1024 * 1024;
-const ACCEPT = ['image/*', ...Object.values(FILE_KINDS).flat().map((e) => `.${e}`)].join(',');
+
 
 const state = {
   agents: [],
@@ -403,7 +402,7 @@ async function renderFiles(a) {
       html += `
         <h3>${esc(t('files.yours', { name: a.name }))}</h3>
         <p class="hint">${esc(t('files.hint', { name: a.name }))}</p>
-        <label class="upload-btn"><input type="file" id="file-input" multiple accept="${ACCEPT}" hidden />📎 ${esc(t('files.add'))}</label>
+        <label class="upload-btn"><input type="file" id="file-input" multiple hidden />📎 ${esc(t('files.add'))}</label>
         ${uploads.length
           ? `<div class="task-list" style="margin-top:10px">${uploads.map((f) => `
             <div class="file-row">
@@ -423,37 +422,22 @@ async function renderFiles(a) {
   }
 }
 
-const FILE_ICONS = { image: '🖼️', pdf: '📕', text: '📄' };
+const FILE_ICONS = { image: '🖼️', pdf: '📕', text: '📄', office: '📝', archive: '🗜️', other: '📦' };
 
 function fmtSize(bytes) {
   return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function readBase64(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
-    reader.onerror = () => reject(new Error('files.readFailed'));
-    reader.readAsDataURL(file);
-  });
-}
-
 async function uploadFiles(agentId, fileList) {
   for (const file of fileList) {
-    const vars = { file: file.name, max: fmtSize(UPLOAD_MAX) };
-    if (!fileKind(file.name) && !file.type.startsWith('image/')) {
-      toast(t('files.unsupported', vars));
-      continue;
-    }
-    if (file.size > UPLOAD_MAX) {
+    const vars = { file: file.name, max: fmtSize(features.uploadMax) };
+    if (file.size > features.uploadMax) {
       toast(t('files.tooBig', vars));
       continue;
     }
     toast(t('files.reading', vars));
     try {
-      // iPad photos can arrive as "image.jpg" or without an extension; name them so the type is clear.
-      const name = fileKind(file.name) ? file.name : `${file.name || 'photo'}.jpg`;
-      await api(`/api/agents/${agentId}/files`, { method: 'POST', body: { name, data: await readBase64(file) } });
+      await uploadFile(agentId, file);
       toast(t('files.added', vars));
     } catch (err) {
       toast(t(err.message, vars));
@@ -471,7 +455,8 @@ async function openUpload(agentId, fileId) {
     else if (f.kind === 'text') {
       $('#viewer-body').innerHTML = (/\.(md|markdown|txt)$/i.test(f.name) ? markdown(f.text) : `<pre>${esc(f.text)}</pre>`) +
         (f.truncated ? `<p class="note">${esc(t('files.truncated'))}</p>` : '');
-    } else $('#viewer-body').innerHTML = `<p class="hint">${esc(t('files.pdfPreview', { name: agentById(agentId)?.name }))}</p>`;
+    } else if (f.kind === 'other') $('#viewer-body').innerHTML = `<p class="hint">${esc(t('files.otherPreview', { name: agentById(agentId)?.name, note: f.note }))}</p>`;
+    else $('#viewer-body').innerHTML = `<p class="hint">${esc(t('files.pdfPreview', { name: agentById(agentId)?.name }))}</p>`;
     $('#viewer').showModal();
   } catch (err) {
     toast(t(err.message));
@@ -684,6 +669,7 @@ function openSettings() {
       <div class="dialog-body">
         <h2>⚙️ ${esc(t('settings.title'))}</h2>
         ${features.providers ? providerSettings(s) : accountSettings(s)}
+        ${requirementsSection()}
       </div>
       <div class="dialog-foot">
         <button value="cancel" formnovalidate>${esc(t('settings.close'))}</button>
@@ -692,6 +678,90 @@ function openSettings() {
     </form>`;
   bindSettingsForm(dlg);
   dlg.showModal();
+  fillDeviceCheck();
+}
+
+// ---------- PC requirements ----------
+
+// [label, minimum, recommended, check id] — the texts are translation keys.
+const REQUIREMENTS = features.system
+  ? [
+      ['req.os', 'req.os.min', 'req.os.rec', 'os'],
+      ['req.cpu', 'req.cpu.min', 'req.cpu.rec', 'cpu'],
+      ['req.ram', 'req.ram.min', 'req.ram.rec', 'ram'],
+      ['req.disk', 'req.disk.min', 'req.disk.rec', 'disk'],
+      ['req.screen', 'req.screen.min', 'req.screen.rec', 'screen'],
+      ['req.gpu', 'req.gpu.min', 'req.gpu.rec', 'gpu'],
+      ['req.browser', 'req.browser.min', 'req.browser.rec', 'browser'],
+      ['req.internet', 'req.internet.min', 'req.internet.rec', 'internet'],
+    ]
+  : [
+      ['reqWeb.device', 'reqWeb.device.min', 'reqWeb.device.rec', 'cpu'],
+      ['req.ram', 'reqWeb.ram.min', 'reqWeb.ram.rec', 'ram'],
+      ['req.screen', 'reqWeb.screen.min', 'req.screen.rec', 'screen'],
+      ['req.browser', 'reqWeb.browser.min', 'reqWeb.browser.rec', 'browser'],
+      ['req.internet', 'req.internet.min', 'req.internet.rec', 'internet'],
+      ['reqWeb.account', 'reqWeb.account.min', 'reqWeb.account.rec', 'account'],
+    ];
+
+function requirementsSection() {
+  const rows = REQUIREMENTS.map(
+    ([label, min, rec, id]) => `<tr><th scope="row">${esc(t(label))}</th><td>${esc(t(min))}</td><td>${esc(t(rec))}</td><td data-check="${id}">${esc(t('req.checking'))}</td></tr>`,
+  ).join('');
+  return `
+        <h3>${esc(t(features.system ? 'req.title' : 'reqWeb.title'))}</h3>
+        <p class="note" style="margin-top:4px">${esc(t(features.system ? 'req.intro' : 'reqWeb.intro'))}</p>
+        <div class="req-wrap">
+          <table class="req">
+            <thead><tr><th scope="col">${esc(t('req.item'))}</th><th scope="col">${esc(t('req.min'))}</th><th scope="col">${esc(t('req.rec'))}</th><th scope="col">${esc(t(features.system ? 'req.this' : 'req.thisDevice'))}</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+        ${features.system ? `<p class="note">${esc(t('req.note247'))}</p>` : ''}`;
+}
+
+// level: ok (meets recommended), fine (meets minimum), warn (below minimum).
+function grade(value, min, rec) {
+  if (value == null) return 'unknown';
+  return value >= rec ? 'ok' : value >= min ? 'fine' : 'warn';
+}
+
+async function fillDeviceCheck() {
+  const set = (id, level, text) => {
+    const cell = $(`#settings [data-check="${id}"]`);
+    if (!cell) return;
+    const icon = { ok: '✅', fine: '✅', warn: '⚠️', unknown: '❔' }[level];
+    cell.className = `check-${level}`;
+    cell.textContent = `${icon} ${text}`;
+    cell.title = t(`req.level.${level}`);
+  };
+  const width = Math.round(screen.width * (window.devicePixelRatio || 1));
+  const height = Math.round(screen.height * (window.devicePixelRatio || 1));
+  set('screen', width >= 1920 && height >= 1080 ? 'ok' : width >= 1280 ? 'fine' : 'warn', `${width} × ${height}`);
+  set('gpu', 'ok', t('req.gpu.this'));
+  const modern = typeof HTMLDialogElement === 'function' && CSS.supports('color', 'color-mix(in srgb, red, blue)');
+  set('browser', modern ? 'ok' : 'warn', t(modern ? 'req.browser.ok' : 'req.browser.old'));
+  set('internet', navigator.onLine ? 'ok' : 'warn', t(navigator.onLine ? 'req.online' : 'req.offline'));
+  set('account', 'ok', t('reqWeb.account.this'));
+  if (!features.system) {
+    const cores = navigator.hardwareConcurrency || null;
+    set('cpu', grade(cores, 2, 4), cores ? t('req.cores', { n: cores }) : t('req.unknown'));
+    const mem = navigator.deviceMemory || null; // Chrome/Edge only, rounded and capped at 8
+    set('ram', grade(mem, 2, 4), mem ? t('req.gb', { n: mem >= 8 ? '8+' : mem }) : t('req.unknown'));
+    return;
+  }
+  try {
+    const sys = await api('/api/system');
+    const win = sys.os.platform === 'win32';
+    const osOk = !['ia32', 'arm'].includes(sys.arch) && (!win || sys.os.build >= 19041);
+    set('os', !osOk ? 'warn' : win && sys.os.build < 22000 ? 'fine' : 'ok', `${sys.os.name}${sys.os.build ? ` (build ${sys.os.build})` : ''}, ${sys.arch === 'x64' || sys.arch === 'arm64' ? '64-bit' : sys.arch}`);
+    set('cpu', grade(sys.cpuCores, 2, 4), t('req.cores', { n: sys.cpuCores }) + (sys.cpuModel ? ` · ${sys.cpuModel}` : ''));
+    // A "4 GB" PC reports a little less than 4, so the thresholds sit just below.
+    set('ram', grade(sys.totalMemGB, 3.5, 7.5), t('req.gb', { n: sys.totalMemGB.toFixed(1) }));
+    set('disk', grade(sys.freeDiskGB, 0.5, 2), sys.freeDiskGB == null ? t('req.unknown') : t('req.free', { n: sys.freeDiskGB.toFixed(1) }));
+  } catch {
+    for (const id of ['os', 'cpu', 'ram', 'disk']) set(id, 'unknown', t('req.unknown'));
+  }
 }
 
 // Settings when the agents run on Claude through the viewer's own account.

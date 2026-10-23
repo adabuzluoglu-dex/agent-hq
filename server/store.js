@@ -38,7 +38,13 @@ export class Store {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const body = JSON.stringify({ tasks: [...this.tasks.values()], paused: this.paused, stats: this.stats });
     fs.writeFileSync(this.file + '.tmp', body);
-    fs.renameSync(this.file + '.tmp', this.file);
+    try {
+      fs.renameSync(this.file + '.tmp', this.file);
+    } catch {
+      // Windows can refuse the swap while antivirus scans the file; write directly instead.
+      fs.writeFileSync(this.file, body);
+      fs.rmSync(this.file + '.tmp', { force: true });
+    }
   }
 
   createTask({ agentId, prompt, repeatMinutes = 0, from = 'you', parentId = null }) {
