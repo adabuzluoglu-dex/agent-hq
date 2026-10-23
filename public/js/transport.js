@@ -11,7 +11,12 @@ export const features = {
   system: true, // "this PC" check against the PC requirements
   models: true, // choose a Claude model per agent
   ipad: true, // "open on iPad" QR code
-  tokens: true, // token usage stats
+  tokens: true, // token usage and cost stats
+  setup: true, // first-run "connect your AI" wizard
+  team: true, // whole-team projects led by Sage
+  memory: true, // each agent's editable memory
+  notifications: true, // desktop notifications when tasks finish
+  download: true, // save a result as a .md file
   hintKey: 'team.hint',
 };
 
@@ -50,7 +55,7 @@ export async function uploadFile(agentId, file) {
   return data;
 }
 
-const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused'];
+const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'budget'];
 
 // Calls on(name, data) for every live event, plus 'connected'/'disconnected'.
 export function subscribe(on) {

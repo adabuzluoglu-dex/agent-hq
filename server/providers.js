@@ -1,11 +1,14 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { attachmentText } from './uploads.js';
+import { ProviderError, explainError, httpError } from './errors.js';
 
 // Each provider runs one task to completion as a tool-use loop and returns
 // the agent's final answer. They all talk to the runtime through `ctx`:
 //   ctx.system, ctx.prompt, ctx.attachments, ctx.tools, ctx.maxSteps, ctx.signal
 //   ctx.callTool(name, input) -> { content, is_error? }
-//   ctx.log(kind, text), ctx.setStatus(status, activity), ctx.addUsage(input, output)
+//   ctx.log(kind, text), ctx.setStatus(status, activity)
+//   ctx.addUsage(model, usage) and ctx.checkBudget() (throws when today's limit is reached)
+// Failures are thrown as ProviderError (see errors.js).
 
 // Models that support the dynamic-filtering web tools and server-side fallbacks.
 const NEW_WEB_TOOLS = /^claude-(opus-(5|5-5|4-[678])|sonnet-(5|5-5|4-6))$/;
@@ -25,6 +28,9 @@ function anthropicTaskContent(ctx) {
   if (blocks.length) blocks[blocks.length - 1].cache_control = { type: 'ephemeral' };
   return [...blocks, { type: 'text', text: ctx.prompt + attachmentText(files) }];
 }
+
+// A tool call cut off by the length limit has incomplete input: never run it.
+const CUT_OFF = 'Your previous message was cut off by the length limit, so this tool call was not run. Continue in smaller steps.';
 
 async function runAnthropic(ctx) {
   const { model } = ctx.brain;
@@ -52,13 +58,18 @@ async function runAnthropic(ctx) {
   }
 
   for (let step = 0; step < ctx.maxSteps; step++) {
+    ctx.checkBudget();
     ctx.setStatus('thinking');
-    const res = await client.beta.messages.create(params, { signal: ctx.signal });
-    ctx.addUsage(res.usage?.input_tokens || 0, res.usage?.output_tokens || 0);
-
-    if (res.stop_reason === 'refusal') {
-      throw new Error(res.stop_details?.explanation || 'The model declined this task.');
+    let res;
+    try {
+      res = await client.beta.messages.create(params, { signal: ctx.signal });
+    } catch (err) {
+      if (ctx.signal.aborted) throw err;
+      throw explainError(err);
     }
+    ctx.addUsage(res.model || model, res.usage || {});
+
+    if (res.stop_reason === 'refusal') throw new ProviderError('err.refused', { detail: res.stop_details?.explanation || '' });
     const text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
     const toolUses = res.content.filter((b) => b.type === 'tool_use');
     for (const b of res.content) {
@@ -75,16 +86,21 @@ async function runAnthropic(ctx) {
       continue; // server-side tool loop paused; re-send to let it resume
     }
     if (res.stop_reason !== 'tool_use' || !toolUses.length) {
-      if (res.stop_reason === 'max_tokens' && !text) throw new Error('Response was cut off (max_tokens).');
+      if (res.stop_reason === 'max_tokens' && !text) throw new ProviderError('err.cutOff');
       return text;
     }
     if (text) ctx.log('thought', text);
+    const cutOff = res.stop_reason === 'max_tokens';
     const results = await Promise.all(
-      toolUses.map(async (u) => ({ type: 'tool_result', tool_use_id: u.id, ...(await ctx.callTool(u.name, u.input)) })),
+      toolUses.map(async (u) => ({
+        type: 'tool_result',
+        tool_use_id: u.id,
+        ...(cutOff ? { content: CUT_OFF, is_error: true } : await ctx.callTool(u.name, u.input)),
+      })),
     );
     params.messages.push({ role: 'user', content: results });
   }
-  throw new Error(`Step limit reached (${ctx.maxSteps}). Raise "Max steps" in Settings for bigger tasks.`);
+  throw new ProviderError('err.steps');
 }
 
 // OpenAI, OpenRouter, Groq, … — anything that speaks the
@@ -92,8 +108,8 @@ async function runAnthropic(ctx) {
 async function runOpenAICompatible(ctx) {
   const { model, apiKey } = ctx.brain;
   const baseUrl = (ctx.brain.baseUrl || '').replace(/\/+$/, '');
-  if (!baseUrl) throw new Error('No base URL configured for this provider.');
-  if (!model) throw new Error('No model configured. Set one in the agent\'s Brain settings.');
+  if (!baseUrl) throw new ProviderError('err.noBaseUrl');
+  if (!model) throw new ProviderError('err.noModel');
   const tools = ctx.tools.map((t) => ({
     type: 'function',
     function: { name: t.name, description: t.description, parameters: t.schema },
@@ -113,21 +129,28 @@ async function runOpenAICompatible(ctx) {
     },
   ];
   for (let step = 0; step < ctx.maxSteps; step++) {
+    ctx.checkBudget();
     ctx.setStatus('thinking');
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      signal: ctx.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-      },
-      body: JSON.stringify({ model, messages, tools }),
-    });
-    if (!res.ok) throw new Error(`${res.status} from ${baseUrl}: ${(await res.text()).slice(0, 400)}`);
-    const data = await res.json();
-    ctx.addUsage(data.usage?.prompt_tokens || 0, data.usage?.completion_tokens || 0);
+    let data;
+    try {
+      const res = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        signal: ctx.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+        },
+        body: JSON.stringify({ model, messages, tools }),
+      });
+      if (!res.ok) throw httpError(res.status, await res.text());
+      data = await res.json();
+    } catch (err) {
+      if (ctx.signal.aborted) throw err;
+      throw explainError(err);
+    }
+    ctx.addUsage(model, { input_tokens: data.usage?.prompt_tokens || 0, output_tokens: data.usage?.completion_tokens || 0 });
     const msg = data.choices?.[0]?.message;
-    if (!msg) throw new Error('Empty response from model');
+    if (!msg) throw new ProviderError('err.empty');
     messages.push(msg);
     const calls = msg.tool_calls || [];
     if (!calls.length) return (msg.content || '').trim();
@@ -143,32 +166,7 @@ async function runOpenAICompatible(ctx) {
       messages.push({ role: 'tool', tool_call_id: call.id, content: out.content });
     }
   }
-  throw new Error(`Step limit reached (${ctx.maxSteps}). Raise "Max steps" in Settings for bigger tasks.`);
-}
-
-// Demo brain: no API key needed. Simulates the work so you can watch the
-// office come alive, and writes a real note to the agent's workspace.
-async function runMock(ctx) {
-  const sleep = (ms) =>
-    new Promise((resolve, reject) => {
-      const t = setTimeout(resolve, ms);
-      ctx.signal.addEventListener('abort', () => (clearTimeout(t), reject(new Error('aborted'))), { once: true });
-    });
-  const topic = ctx.taskText.replace(/\s+/g, ' ').slice(0, 80);
-  const steps = [
-    ['thinking', 'Planning how to tackle the task'],
-    ['searching', `web_search: ${topic}`],
-    ['browsing', 'Reading the top results'],
-    ['thinking', 'Comparing sources'],
-  ];
-  for (const [status, text] of steps) {
-    ctx.setStatus(status, text);
-    ctx.log(status === 'thinking' ? 'thought' : 'tool', text);
-    await sleep(2500 + Math.random() * 3500);
-  }
-  const report = `# ${topic}\n\nThis is a demo result from ${ctx.agent.name}.\n\nConnect a real AI brain (Claude, OpenAI or another online AI) in Settings and ${ctx.agent.name} will actually research the web and complete this task.\n`;
-  await ctx.callTool('save_note', { filename: 'demo-result.md', content: report });
-  return `✅ (Demo mode) ${ctx.agent.name} pretended to work on: "${topic}".\n\nOpen ⚙️ Settings and add an Anthropic or OpenAI API key to give the team a real brain.`;
+  throw new ProviderError('err.steps');
 }
 
 export function runWithProvider(ctx) {
@@ -178,9 +176,7 @@ export function runWithProvider(ctx) {
     case 'openai':
     case 'compatible':
       return runOpenAICompatible(ctx);
-    case 'mock':
-      return runMock(ctx);
     default:
-      throw new Error(`Unknown provider "${ctx.brain.provider}"`);
+      throw new ProviderError('err.noProvider');
   }
 }

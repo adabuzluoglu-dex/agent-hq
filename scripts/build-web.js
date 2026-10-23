@@ -16,9 +16,9 @@ const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
 const MODULES = [
   ['./world.js', 'public/js/world.js'],
   ['./render.js', 'public/js/render.js'],
+  ['./models.js', 'public/js/models.js'],
   ['./game.js', 'public/js/game.js'],
   ['./i18n.js', 'public/js/i18n.js'],
-  ['./models.js', 'public/js/models.js'],
   ['./extract.js', 'public/js/extract.js'],
   ['./agents.js', 'server/agents.js'],
   ['./transport.js', 'web/transport.js'],

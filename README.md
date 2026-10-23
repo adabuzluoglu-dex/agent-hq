@@ -51,7 +51,7 @@ npm install
 npm start
 ```
 
-Open **http://localhost:3000**. With no API key, the team runs in **demo mode**: they act out the work so you can see the office, but they don't think. To give them a real brain, see below.
+Open **http://localhost:3000**. The first time, a setup window asks for an AI provider and API key (see below). Until one is connected, the tasks you give wait in the queue.
 
 ## Play on your iPad
 
@@ -69,6 +69,7 @@ Compared with the full version below, the web version:
 - **only works while the page is open.** Tasks that are still waiting when you come back start when you tap **Start working**.
 - **can't repeat tasks automatically.** Tap **Run again** on a task to repeat it.
 - **runs two agents at a time.** The others wait their turn.
+- **has no team projects, downloads, notifications or spending limit.** Memory, replies, levels and ideas work the same.
 
 The web version is built from the same code as the full version, with `web/transport.js` in place of the server. To rebuild it after changing the game, run `npm run build:web`, which writes `web/dist/agent-hq.html`.
 
@@ -91,7 +92,7 @@ The iPad link includes a private access code, created automatically and saved in
 
 ## Give the agents a brain
 
-Open **⚙️ Settings** in the game. You can give the whole team one brain, or give each agent its own (open an agent → **AI brain** tab).
+The first time you open the office, a **setup window** asks you to pick a provider, paste an API key and set a daily spending limit. **Test and connect** checks the key and model with a free request before saving them, and tells you clearly what's wrong if they don't work. You can open it again from the banner, and change everything later in **⚙️ Settings**. You can give the whole team one brain, or give each agent its own (open an agent → **AI brain** tab).
 
 | Provider | What you need | Notes |
 |---|---|---|
@@ -102,6 +103,12 @@ Open **⚙️ Settings** in the game. You can give the whole team one brain, or 
 You can also set keys as environment variables: `ANTHROPIC_API_KEY=… npm start`.
 
 Keys are saved only on your computer in `data/config.json`.
+
+### What it costs
+
+You pay the AI provider for what the agents use. The top bar shows what the team has spent today, each task shows its own cost, and each agent's card shows its total. Set a **daily spending limit** (default $5; 0 means no limit) in the setup window or in Settings: when it's reached, work in progress stops and goes back into the queue, and the team continues when the limit allows (the next day, or after you raise it). Costs are estimated from the provider's token counts and list prices.
+
+If the AI provider is busy or the internet drops, the task waits and tries again by itself after 1, 5 and 15 minutes. Problems the agent can't fix by waiting (a wrong key, no credit, a model you don't have access to) stop the task with a message saying what to do.
 
 ## Giving tasks
 
@@ -144,7 +151,21 @@ In ⚙️ **Settings** pick the team's model and thinking effort. To override th
 
 - 🔎 **Search the web** and 🌐 **read web pages** (Claude uses Anthropic's server-side tools; other providers use built-in DuckDuckGo/Bing search and a page reader)
 - 📝 **Save, read and list files** in their own workspace
-- 📨 **Delegate** part of a task to a teammate. Sage, the strategist, is good at splitting big goals across the team.
+- 📨 **Delegate** part of a task to a teammate, then ⏳ **wait for their results** and use them. Sage, the strategist, is good at splitting big goals across the team.
+- 🧠 **Remember** things about you for later tasks
+
+### Working together and remembering
+
+These ideas come from earlier multi-agent projects: Stanford's *Generative Agents* (memory), *AI Town* (agents chatting in a shared space), and *ChatDev*, *MetaGPT* and *CrewAI* (a team that splits a project into roles).
+
+- 👥 **Team projects** (full version). In **Quick task**, choose **Whole team**. Sage plans the project, hands parts to the right teammates (they work in parallel), waits for their results and combines everything into one deliverable.
+- 🧠 **Memory.** Each agent keeps a notebook: a line for every finished task, plus anything it decides to `remember` about you (preferences, goals, facts). The notebook goes into every task, so agents get better at working for you. Read or edit it in the agent's **AI brain** tab.
+- 💬 **Replies.** Under every finished result, write a reply ("make it shorter", "turn it into a table") and the same agent continues from its earlier answer.
+- ⭐ **Levels.** Agents level up as they finish tasks; the level shows on their name tag and card.
+- 💡 **Ideas.** Each agent suggests example tasks that fit their role. Tap one to fill in the task box.
+- 📋 **Copy** any result, or **download** it as Markdown (full version).
+- 🔔 **Notifications** (full version). When a task finishes while the tab is in the background, your browser shows a notification (if you allow it).
+- ☕ In the office, agents who meet in the living room or kitchen chat for a moment.
 
 Agents can't run code, spend money, send emails, or touch files outside their workspace. The page reader also refuses to open local or private-network addresses, so a malicious web page can't make an agent reach into your computer or home network. If you want more abilities, add tools in `server/tools.js`.
 
@@ -190,29 +211,33 @@ The interface ships in **English** and **Türkçe**. Agents answer in the select
 ```
 server/
   index.js      HTTP server, REST API, live updates (Server-Sent Events)
+  runtime.js    24/7 scheduler: runs each agent's queue, recurring tasks, retries, daily budget
+  providers.js  AI brains: Claude (Anthropic SDK), OpenAI and compatible APIs
+  errors.js     Clear messages for AI provider errors, and the free key test
+  tools.js      What agents can do: web search, page reader, files, delegation, memory
+  memory.js     Each agent's notebook (data/memory/<agent>.md)
+  agents.js     The 10 agents and their personalities
+  config.js     Settings and per-agent brain overrides
+  store.js      Task persistence and spending (data/state.json)
   connect.js    iPad mode: access code, Wi-Fi addresses, QR codes
   uploads.js    Files given to agents: storage, and what each task gets
   system.js     PC check for Settings, opening the browser
-windows/        Double-click launchers and README for the Windows package
-scripts/build-windows.js  Builds the Windows package (`npm run build:windows`)
-.github/workflows/windows.yml  Builds and tests the package on Windows for every push
-web/
-  transport.js  In-page engine for the web version (Claude via your account, saved tasks)
-scripts/build-web.js  Bundles the web version into one HTML file (`npm run build:web`)
-  runtime.js    24/7 scheduler: runs each agent's queue, recurring tasks, pause/cancel
-  providers.js  AI brains: Claude (Anthropic SDK), OpenAI and compatible APIs, demo
-  tools.js      What agents can do: web search, page reader, files, delegation
-  agents.js     The 10 agents and their personalities
-  config.js     Settings and per-agent brain overrides
-  store.js      Task persistence (data/state.json)
 public/
   js/world.js   Floor plan: rooms, doors, furniture, hangout spots, pathfinding
   js/render.js  Isometric 2.5D renderer
-  js/game.js    Agent movement and behaviour, camera (drag to pan, scroll/pinch to zoom)
-  js/ui.js      Side panel, task views, settings, live updates
+  js/game.js    Agent movement and behaviour, chats, camera (drag to pan, scroll/pinch to zoom)
+  js/ui.js      Side panel, task views, setup, settings, live updates
+  js/models.js  Models, prices, file kinds, levels
   js/transport.js  Connection to the server (swapped out in the web version)
   js/extract.js Reads any file: zips, Office documents, text detection
   locales/      Translations
   manifest.webmanifest, icons/   Home Screen app (iPad/iPhone/Android)
-scripts/check.js  Checks that every room and spot is reachable (`npm run check`)
+web/
+  transport.js  In-page engine for the web version (Claude via your account, saved tasks)
+windows/        Double-click launchers and README for the Windows package
+scripts/
+  build-web.js      Bundles the web version into one HTML file (`npm run build:web`)
+  build-windows.js  Builds the Windows package (`npm run build:windows`)
+  check.js          Checks that every room and spot is reachable (`npm run check`)
+.github/workflows/windows.yml  Builds and tests the package on Windows for every push
 ```

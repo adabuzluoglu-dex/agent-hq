@@ -11,9 +11,14 @@ from the Microsoft Store. Click "More info", then "Run anyway".
 
 Give the agents a brain
 -----------------------
-In the office, click Settings (top right) and paste an Anthropic API key
-(from https://console.anthropic.com) or an OpenAI API key. Without a key the
-agents only pretend to work (demo mode).
+The first time, a setup window opens in the office. Paste an Anthropic API key
+(from https://console.anthropic.com) or an OpenAI API key and click "Test and
+connect". The key is checked for free before it's saved. Until a key is
+connected, the tasks you give wait in the queue.
+
+You pay the AI provider for what the agents use. Set a daily spending limit in
+the setup window or in Settings: work pauses when it's reached and continues
+the next day. The top bar shows what was spent today.
 
 Other launchers
 ---------------

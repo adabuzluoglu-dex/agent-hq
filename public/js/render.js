@@ -210,7 +210,8 @@ function drawPiece(ctx, item, scene) {
 
 function drawLabel(ctx, room, text) {
   // text painted flat onto the floor, along the room's front edge
-  const [ox, oy] = iso(room.x + 0.3, room.y + room.h - 0.25);
+  // a little inside the room's front edge, so the low front wall doesn't cover it
+  const [ox, oy] = iso(room.x + 0.35, room.y + room.h - 0.55);
   ctx.save();
   // local x runs along the grid's x axis, local y along its y axis
   ctx.transform(1, 0.5, -1, 0.5, ox, oy);

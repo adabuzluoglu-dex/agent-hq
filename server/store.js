@@ -12,7 +12,8 @@ export class Store {
     this.file = path.join(dataDir, 'state.json');
     this.tasks = new Map();
     this.paused = false;
-    this.stats = {}; // agentId -> { done, failed, inputTokens, outputTokens }
+    this.stats = {}; // agentId -> { done, failed, inputTokens, outputTokens, costUSD }
+    this.spend = {}; // 'YYYY-MM-DD' (local date) -> dollars spent that day
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       for (const t of raw.tasks || []) {
@@ -22,6 +23,7 @@ export class Store {
       }
       this.paused = Boolean(raw.paused);
       this.stats = raw.stats || {};
+      this.spend = raw.spend || {};
     } catch {
       // first run
     }
@@ -36,7 +38,7 @@ export class Store {
   flush() {
     clearTimeout(this.saveTimer);
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    const body = JSON.stringify({ tasks: [...this.tasks.values()], paused: this.paused, stats: this.stats });
+    const body = JSON.stringify({ tasks: [...this.tasks.values()], paused: this.paused, stats: this.stats, spend: this.spend });
     fs.writeFileSync(this.file + '.tmp', body);
     try {
       fs.renameSync(this.file + '.tmp', this.file);
@@ -47,13 +49,15 @@ export class Store {
     }
   }
 
-  createTask({ agentId, prompt, repeatMinutes = 0, from = 'you', parentId = null }) {
+  createTask({ agentId, prompt, repeatMinutes = 0, from = 'you', parentId = null, team = false, followUpOf = null }) {
     const task = {
       id: crypto.randomUUID().slice(0, 8),
       agentId,
       prompt,
       from,
       parentId,
+      team,
+      followUpOf,
       status: 'queued',
       repeatMinutes: repeatMinutes > 0 ? repeatMinutes : 0,
       nextRunAt: Date.now(),
@@ -89,8 +93,25 @@ export class Store {
     return best;
   }
 
+  static today() {
+    return new Date().toLocaleDateString('sv'); // YYYY-MM-DD in local time
+  }
+
+  spentToday() {
+    return this.spend[Store.today()] || 0;
+  }
+
+  addSpend(dollars) {
+    if (!dollars) return;
+    const day = Store.today();
+    this.spend[day] = (this.spend[day] || 0) + dollars;
+    // keep 90 days
+    for (const d of Object.keys(this.spend).sort().slice(0, -90)) delete this.spend[d];
+    this.save();
+  }
+
   bumpStat(agentId, field, amount = 1) {
-    const s = (this.stats[agentId] ||= { done: 0, failed: 0, inputTokens: 0, outputTokens: 0 });
+    const s = (this.stats[agentId] ||= { done: 0, failed: 0, inputTokens: 0, outputTokens: 0, costUSD: 0 });
     s[field] = (s[field] || 0) + amount;
     this.save();
   }

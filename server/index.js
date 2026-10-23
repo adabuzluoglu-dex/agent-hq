@@ -10,6 +10,8 @@ import { listNotes, readNote } from './tools.js';
 import { lanUrls, loadAccessToken, printQr, qrSvg } from './connect.js';
 import { MAX_FILE_BYTES, deleteUpload, listUploads, readUpload, saveUpload } from './uploads.js';
 import { openBrowser, systemInfo } from './system.js';
+import { Memory } from './memory.js';
+import { testConnection } from './errors.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -30,7 +32,8 @@ const TOKEN_COOKIE = 'hq_token';
 
 const config = new Config(DATA_DIR);
 const store = new Store(DATA_DIR);
-const runtime = new Runtime({ store, config, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR });
+const memory = new Memory(path.join(DATA_DIR, 'memory'));
+const runtime = new Runtime({ store, config, memory, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR });
 
 // ---------- live updates (Server-Sent Events) ----------
 
@@ -39,7 +42,7 @@ function broadcast(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of clients) res.write(payload);
 }
-for (const event of ['agent', 'task', 'log', 'notes']) runtime.on(event, (data) => broadcast(event, data));
+for (const event of ['agent', 'task', 'log', 'notes', 'budget']) runtime.on(event, (data) => broadcast(event, data));
 setInterval(() => {
   for (const res of clients) res.write(': ping\n\n');
 }, 25000);
@@ -73,6 +76,9 @@ function snapshot() {
     tasks: [...store.tasks.values()].sort((a, b) => b.createdAt - a.createdAt).map((t) => store.summary(t)),
     settings: config.publicSettings(),
     paused: store.paused,
+    budget: runtime.budget(),
+    // true once at least one agent has a working AI connection
+    aiReady: AGENTS.some((a) => config.resolveBrain(a.id).ready),
   };
 }
 
@@ -196,6 +202,34 @@ async function api(req, res, url) {
     return send(res, 200, { lan: true, urls: lanUrls(PORT, ACCESS_TOKEN).map((u) => ({ ...u, qr: qrSvg(u.url) })) });
   }
 
+  // First-run setup: checks the key with a free request, then saves it.
+  if (a === 'setup' && method === 'POST') {
+    const body = await readJson(req);
+    const provider = ['anthropic', 'openai', 'compatible'].includes(body.provider) ? body.provider : 'anthropic';
+    const apiKey = String(body.apiKey || '').trim() || (provider === 'anthropic' ? config.anthropicKey() : provider === 'openai' ? config.openaiKey() : config.data.compatibleApiKey);
+    const baseUrl = provider === 'openai' ? config.data.openaiBaseUrl : provider === 'compatible' ? String(body.baseUrl || '').trim() : '';
+    const model = String(body.model || '').trim() || { anthropic: 'claude-opus-5-5', openai: 'gpt-4.1', compatible: '' }[provider];
+    if (!apiKey && provider !== 'compatible') return send(res, 400, { error: 'err.apiKey' });
+    const result = await testConnection({ provider, apiKey, baseUrl, model });
+    if (!result.ok) return send(res, 400, { error: result.error, detail: result.detail });
+    const patch = { defaultProvider: provider, defaultModel: model };
+    if (provider === 'anthropic') patch.anthropicApiKey = apiKey;
+    if (provider === 'openai') patch.openaiApiKey = apiKey;
+    if (provider === 'compatible') Object.assign(patch, { compatibleBaseUrl: baseUrl, compatibleApiKey: apiKey });
+    if (body.dailyBudget !== undefined) patch.dailyBudget = body.dailyBudget;
+    config.update(patch);
+    broadcast('snapshot', snapshot());
+    return send(res, 200, { ok: true, name: result.name });
+  }
+
+  // A whole-team project: Sage plans it, hands parts to teammates and combines their results.
+  if (a === 'team' && b === 'tasks' && method === 'POST') {
+    const prompt = String((await readJson(req)).prompt || '').trim();
+    if (!prompt) return send(res, 400, { error: 'Task text is required' });
+    const task = runtime.addTask({ agentId: 'sage', prompt: prompt.slice(0, 20000), team: true });
+    return send(res, 201, store.summary(task));
+  }
+
   if (a === 'settings' && method === 'PUT') {
     config.update(await readJson(req));
     broadcast('snapshot', snapshot());
@@ -249,6 +283,13 @@ async function api(req, res, url) {
         return send(res, 200, { deleted });
       }
     }
+    if (c === 'memory') {
+      if (method === 'GET') return send(res, 200, { text: memory.read(agent.id) });
+      if (method === 'PUT') {
+        memory.write(agent.id, String((await readJson(req)).text || ''));
+        return send(res, 200, { text: memory.read(agent.id) });
+      }
+    }
     if (c === 'notes' && method === 'GET') {
       if (!d) return send(res, 200, await listNotes(WORKSPACE_DIR, agent.id));
       try {
@@ -265,10 +306,16 @@ async function api(req, res, url) {
     if (!c && method === 'GET') return send(res, 200, task);
     if (!c && method === 'DELETE') return send(res, 200, { deleted: runtime.deleteTask(b) });
     if (c === 'cancel' && method === 'POST') return send(res, 200, store.summary(runtime.cancelTask(b)));
+    if (c === 'followup' && method === 'POST') {
+      const prompt = String((await readJson(req)).prompt || '').trim();
+      if (!prompt) return send(res, 400, { error: 'Task text is required' });
+      return send(res, 201, store.summary(runtime.followUp(task, prompt.slice(0, 20000))));
+    }
     if (c === 'retry' && method === 'POST') {
       if (task.status === 'running') return send(res, 409, { error: 'Task is running' });
       task.status = 'queued';
       task.nextRunAt = Date.now();
+      task.attempts = 0;
       store.save();
       runtime.emit('task', store.summary(task));
       return send(res, 200, store.summary(task));
@@ -328,8 +375,8 @@ server.listen(PORT, HOST, async () => {
     }
   }
   const brain = config.resolveBrain(AGENTS[0].id);
-  console.log(`   Default brain: ${brain.provider}${brain.model ? ` (${brain.model})` : ''}`);
-  if (brain.provider === 'mock') console.log('   Demo mode — add an API key in ⚙️ Settings to give the agents a real brain.');
+  if (brain.ready) console.log(`   AI: ${brain.provider} (${brain.model})`);
+  else console.log('   The AI isn\'t connected yet: follow the setup in the office to add your API key.');
 });
 
 function shutdown() {

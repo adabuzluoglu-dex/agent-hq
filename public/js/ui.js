@@ -1,10 +1,10 @@
 import { Game } from './game.js';
 import { LANGUAGES, applyStatic, loadLanguage, t } from './i18n.js';
 import { api, features, subscribe, uploadFile } from './transport.js';
-import { CLAUDE_MODELS, modelName } from './models.js';
+import { CLAUDE_MODELS, levelOf, modelName } from './models.js';
 const REPEATS = [0, 15, 60, 360, 1440, 10080];
-const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating']);
-const PROVIDERS = ['anthropic', 'openai', 'compatible', 'mock'];
+const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting']);
+const PROVIDERS = ['anthropic', 'openai', 'compatible'];
 // Effort levels each version offers (claude.ai pages take up to "high").
 const EFFORTS = features.providers ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high'];
 
@@ -18,6 +18,8 @@ const state = {
   openTask: null, // full task (with log) shown in the task view
   connected: false,
   notices: [], // extra banners from the transport: [{key, vars?, action?, actionKey?, bad?}]
+  budget: null, // { spentToday, limit, over } (server version)
+  aiReady: true, // false until an AI is connected (server version)
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -137,6 +139,13 @@ function renderTop() {
   $('#chip-working').textContent = `● ${t('top.working', { n: working })}`;
   $('#chip-queued').textContent = t('top.queued', { n: tasks.filter((x) => x.status === 'queued').length });
   $('#chip-done').textContent = t('top.done', { n: state.agents.reduce((s, a) => s + (a.stats?.done || 0), 0) });
+  const cost = $('#chip-cost');
+  cost.hidden = !state.budget;
+  if (state.budget) {
+    const { spentToday, limit } = state.budget;
+    cost.textContent = limit ? t('top.costLimit', { spent: money(spentToday), limit: money(limit) }) : t('top.cost', { spent: money(spentToday) });
+    cost.classList.toggle('over', Boolean(state.budget.over));
+  }
   const pause = $('#btn-pause');
   pause.innerHTML = `<span aria-hidden="true">${state.paused ? '▶' : '⏸'}</span> <span class="label">${esc(t(state.paused ? 'top.resume' : 'top.pause'))}</span>`;
   pause.title = t(state.paused ? 'top.resume' : 'top.pause');
@@ -144,7 +153,12 @@ function renderTop() {
   const banners = [];
   if (!state.connected) banners.push(`<div class="banner bad">${esc(t('conn.lost'))}</div>`);
   if (state.paused) banners.push(`<div class="banner">${esc(t('top.paused'))}</div>`);
-  if (state.agents.some((a) => a.brain.effective.provider === 'mock')) banners.push(`<div class="banner">🧪 ${esc(t('top.demo'))}</div>`);
+  if (features.setup && !state.aiReady) {
+    banners.push(`<div class="banner bad">🔌 ${esc(t('setup.banner'))} <button class="primary" data-ui-action="setup">${esc(t('setup.open'))}</button></div>`);
+  }
+  if (state.budget?.over) {
+    banners.push(`<div class="banner">💸 ${esc(t('budget.reached', { limit: money(state.budget.limit) }))} <button data-ui-action="settings">${esc(t('top.settings'))}</button></div>`);
+  }
   for (const n of state.notices) {
     const button = n.action ? ` <button class="primary" data-notice-action="${esc(n.action)}">${esc(t(n.actionKey))}</button>` : '';
     banners.push(`<div class="banner${n.bad ? ' bad' : ''}">${esc(t(n.key, n.vars))}${button}</div>`);
@@ -157,6 +171,7 @@ function updateClock() {
 }
 
 function updateGameLabels() {
+  game.setChatLines(t('chat.lines').split('|').map((l) => l.trim()).filter(Boolean));
   const labels = { living: t('rooms.living'), kitchen: t('rooms.kitchen'), meeting: t('rooms.meeting'), server: t('rooms.server') };
   for (const a of state.agents) labels[`office${a.office}`] = `${a.emoji} ${t('rooms.office', { name: a.name.toLocaleUpperCase() })}`;
   game.setLabels(labels);
@@ -176,7 +191,10 @@ function renderTeam() {
     <div class="agent-list" id="agent-list"></div>
     <h3>${esc(t('team.broadcast'))}</h3>
     <form id="quick-form" class="box">
-      <select name="agent">${state.agents.map((a) => `<option value="${a.id}">${esc(a.emoji)} ${esc(a.name)} — ${esc(t(`roles.${a.role}`))}</option>`).join('')}</select>
+      <select name="agent">
+        ${features.team ? `<option value="team">👥 ${esc(t('team.whole'))}</option>` : ''}
+        ${state.agents.map((a) => `<option value="${a.id}">${esc(a.emoji)} ${esc(a.name)} — ${esc(t(`roles.${a.role}`))}</option>`).join('')}
+      </select>
       <label></label>
       <textarea name="prompt" required placeholder="${esc(t('team.broadcastPlaceholder'))}"></textarea>
       <div class="row" style="margin-top:8px">
@@ -188,7 +206,8 @@ function renderTeam() {
   $('#quick-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
-    await assignTask(f.agent.value, f.prompt.value, Number(f.repeat.value));
+    if (f.agent.value === 'team') await assignTeamTask(f.prompt.value);
+    else await assignTask(f.agent.value, f.prompt.value, Number(f.repeat.value));
     f.prompt.value = '';
   });
 }
@@ -200,10 +219,10 @@ function renderAgentList() {
     .map((a) => {
       const live = a.live || {};
       const queued = tasksFor(a.id).filter((x) => x.status === 'queued').length;
-      const sub = live.activity && live.status !== 'idle' ? live.activity : t(`roles.${a.role}`);
+      const sub = live.activity && live.status !== 'idle' ? t(live.activity) : t(`roles.${a.role}`);
       return `<button class="agent-card" data-agent="${a.id}">
         ${avatar(a)}
-        <div><div class="name">${esc(a.name)}</div><div class="sub">${esc(sub)}</div></div>
+        <div><div class="name">${esc(a.name)} <span class="lvl" title="${esc(t('level.title'))}">${esc(t('level.short', { n: levelOf(a.stats?.done) }))}</span></div><div class="sub">${esc(sub)}</div></div>
         <div style="text-align:right">${statusPill(live.status || 'idle')}${queued ? `<div class="sub">${esc(t('top.queued', { n: queued }))}</div>` : ''}</div>
       </button>`;
     })
@@ -231,7 +250,7 @@ function renderAgent() {
     <div class="agent-head">
       ${avatar(a)}
       <div class="meta">
-        <h2>${esc(a.name)}</h2>
+        <h2>${esc(a.name)} <span class="lvl" title="${esc(t('level.title'))}">${esc(t('level.short', { n: levelOf(a.stats?.done) }))}</span></h2>
         <div id="agent-live"></div>
       </div>
     </div>
@@ -239,6 +258,7 @@ function renderAgent() {
       <label for="task-prompt" style="margin-top:0">${esc(t('agent.giveTask', { name: a.name }))}</label>
       <textarea id="task-prompt" name="prompt" required placeholder="${esc(t('agent.placeholder'))}"></textarea>
       ${a.files ? `<p class="note" style="margin:6px 0 0">📎 ${esc(t('files.attachedHint', { n: a.files, name: a.name }))}</p>` : ''}
+      <div class="ideas" aria-label="${esc(t('ideas.label'))}">${ideasFor(a).map((idea) => `<button type="button" class="idea" data-idea="${esc(idea)}">💡 ${esc(idea)}</button>`).join('')}</div>
       <div class="row" style="margin-top:8px">
         ${repeatSelect(t('agent.repeat'))}
         <button class="primary" type="submit">${esc(t('agent.assign'))}</button>
@@ -266,7 +286,7 @@ function renderAgentLive() {
   const live = a.live || {};
   el.innerHTML = `
     <div class="pills" style="margin-top:2px">${statusPill(live.status || 'idle')}<span class="pill">${esc(t(`roles.${a.role}`))}</span></div>
-    <div class="activity">${esc(live.status !== 'idle' ? live.activity : t(features.tokens ? 'agent.stats' : 'agent.statsShort', { done: a.stats.done, failed: a.stats.failed, tokens: fmtTokens(a.stats.inputTokens + a.stats.outputTokens) }))}</div>`;
+    <div class="activity">${esc(live.status !== 'idle' ? t(live.activity) : t(features.tokens ? 'agent.stats' : 'agent.statsShort', { done: a.stats.done, failed: a.stats.failed, tokens: fmtTokens(a.stats.inputTokens + a.stats.outputTokens), cost: money(a.stats.costUSD || 0) }))}</div>`;
 }
 
 function renderAgentTasks() {
@@ -280,11 +300,12 @@ function renderAgentTasks() {
 
 function taskRow(task) {
   const from = task.from === 'you' ? '' : `<span>${esc(t('task.from', { who: agentById(task.from)?.name || task.from }))}</span>`;
-  const repeat = task.repeatMinutes ? `<span>🔁 ${esc(t(`repeat.${task.repeatMinutes}`) || task.repeatMinutes + 'm')}</span>` : '';
+  const repeat = task.repeatMinutes ? `<span>🔁 ${esc(repeatLabel(task.repeatMinutes))}</span>` : '';
+  const kind = task.team ? `<span>👥 ${esc(t('team.badge'))}</span>` : task.followUpOf ? `<span>↩️ ${esc(t('followup.badge'))}</span>` : '';
   const when = task.status === 'queued' && task.nextRunAt > Date.now() ? relTime(task.nextRunAt) : relTime(task.createdAt);
   return `<button class="task-item" data-task="${task.id}">
     <div class="prompt">${esc(task.prompt)}</div>
-    <div class="meta">${taskPill(task.status)}${repeat}${from}<span>${esc(when)}</span></div>
+    <div class="meta">${taskPill(task.status)}${kind}${repeat}${from}<span>${esc(when)}</span></div>
   </button>`;
 }
 
@@ -297,6 +318,9 @@ function renderBrain(a) {
     <form id="brain-form">
       <p class="hint" style="margin-top:10px">${esc(using)}</p>
       ${features.providers ? providerFields(a) : accountBrainFields(a)}
+      ${features.memory ? `<label for="memory-text">${esc(t('memory.label', { name: a.name }))}</label>
+      <textarea id="memory-text" name="memory" rows="6" placeholder="${esc(t('memory.empty'))}" disabled>…</textarea>
+      <p class="note" style="margin-top:4px">${esc(t('memory.hint', { name: a.name }))}</p>` : ''}
       <label>${esc(t('brain.name'))}</label>
       <input name="name" value="${esc(b.name)}" placeholder="${esc(a.name)}" maxlength="24" />
       <label>${esc(t('brain.instructions'))}</label>
@@ -311,8 +335,24 @@ function renderBrain(a) {
       Object.assign(body, { provider: f.provider.value, baseUrl: f.baseUrl.value });
       if (f.apiKey.value) body.apiKey = f.apiKey.value;
     }
+    if (features.memory && !f.memory.disabled && f.memory.value !== f.memory.defaultValue) {
+      await api(`/api/agents/${a.id}/memory`, { method: 'PUT', body: { text: f.memory.value } }).catch((err) => toast(t(err.message)));
+    }
     await saveAgentConfig(a.id, body);
   });
+  if (features.memory) loadMemory(a.id);
+}
+
+async function loadMemory(agentId) {
+  try {
+    const { text } = await api(`/api/agents/${agentId}/memory`);
+    const box = $('#memory-text');
+    if (!box || state.view.id !== agentId) return;
+    box.value = box.defaultValue = text;
+    box.disabled = false;
+  } catch {
+    // leave it disabled
+  }
 }
 
 // A Claude model picker. With allowCustom, "Other model" reveals a text box
@@ -496,8 +536,25 @@ function renderTask() {
     <div class="topnav"><button class="ghost" data-action="back-agent">${esc(t('task.back'))}</button></div>
     <div class="agent-head">${avatar(a)}<div class="meta"><h2>${esc(a.name)}</h2><div class="activity">${esc(t(`roles.${a.role}`))}</div></div></div>
     <div class="box md" style="white-space:pre-wrap">${esc(task.prompt)}</div>
-    <div id="task-details"></div>`;
+    <div id="task-details"></div>
+    <form id="followup-form" class="box" style="margin-top:14px">
+      <label for="followup-text" style="margin-top:0">${esc(t('followup.label', { name: a.name }))}</label>
+      <textarea id="followup-text" name="prompt" required placeholder="${esc(t('followup.placeholder'))}"></textarea>
+      <div class="row" style="margin-top:8px"><span></span><button class="primary" type="submit">${esc(t('followup.send'))}</button></div>
+    </form>`;
   renderTaskDetails();
+  $('#followup-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const next = await api(`/api/tasks/${task.id}/followup`, { method: 'POST', body: { prompt: e.target.prompt.value } });
+      state.tasks.set(next.id, next);
+      toast(t('toast.assigned', { name: a.name }));
+      askNotificationPermission();
+      openTask(next.id);
+    } catch (err) {
+      toast(t(err.message));
+    }
+  });
 }
 
 function renderTaskDetails() {
@@ -506,23 +563,30 @@ function renderTaskDetails() {
   if (!el || !summary) return;
   // Live summaries cut long results short; the full text comes with the opened task.
   const full = state.openTask?.id === summary.id && summary.resultTruncated ? { ...summary, result: state.openTask.result } : summary;
+  const retrying = summary.status === 'queued' && summary.lastOutcome === 'retrying';
   const meta = [
     taskPill(summary.status),
+    summary.team ? `<span class="pill">👥 ${esc(t('team.badge'))}</span>` : '',
     summary.runs ? `<span class="pill">${esc(t('task.runs', { n: summary.runs }))}</span>` : '',
-    summary.repeatMinutes ? `<span class="pill">🔁 ${esc(t(`repeat.${summary.repeatMinutes}`))}</span>` : '',
-    summary.repeatMinutes && summary.status === 'queued' ? `<span class="pill">${esc(t('task.next', { time: relTime(summary.nextRunAt) }))}</span>` : '',
+    summary.costUSD ? `<span class="pill">💲 ${esc(money(summary.costUSD))}</span>` : '',
+    summary.repeatMinutes ? `<span class="pill">🔁 ${esc(repeatLabel(summary.repeatMinutes))}</span>` : '',
+    (summary.repeatMinutes || retrying) && summary.status === 'queued' ? `<span class="pill">${esc(t(retrying ? 'task.retryAt' : 'task.next', { time: relTime(summary.nextRunAt) }))}</span>` : '',
   ].join(' ');
   const running = summary.status === 'running';
   const actions = [
     running || summary.status === 'queued' ? `<button data-action="cancel-task">⏹ ${esc(t('task.cancel'))}</button>` : '',
     !running ? `<button data-action="retry-task">↻ ${esc(t('task.retry'))}</button>` : '',
+    full.result && !running ? `<button data-action="copy-result">📋 ${esc(t('task.copy'))}</button>` : '',
+    full.result && !running && features.download ? `<button data-action="download-result">⬇️ ${esc(t('task.download'))}</button>` : '',
     `<button class="danger" data-action="delete-task">🗑 ${esc(t('task.delete'))}</button>`,
   ].join('');
   let result = '';
   if (full.result) result = `<h3>${esc(t('task.result'))}</h3><div class="box md">${markdown(full.result)}</div>`;
   else if (running) result = `<p class="hint" style="margin-top:12px">⏳ ${esc(t('task.waiting'))}</p>`;
   else if (summary.status === 'queued') result = `<p class="hint" style="margin-top:12px">${esc(t('task.queuedMsg'))}</p>`;
-  if (summary.error) result += `<h3>${esc(t('task.error'))}</h3><div class="box" style="color:var(--bad)">${esc(t(summary.error))}</div>`;
+  if (summary.error) {
+    result += `<h3>${esc(t(retrying ? 'task.retrying' : 'task.error'))}</h3><div class="box" style="color:${retrying ? 'var(--warn)' : 'var(--bad)'}">${esc(t(summary.error))}</div>`;
+  }
   const log = state.openTask?.id === summary.id ? state.openTask.log : [];
   el.innerHTML = `
     <div class="pills">${meta}</div>
@@ -545,10 +609,56 @@ async function assignTask(agentId, prompt, repeatMinutes) {
   try {
     const task = await api(`/api/agents/${agentId}/tasks`, { method: 'POST', body: { prompt, repeatMinutes } });
     state.tasks.set(task.id, task);
-    toast(t('toast.assigned', { name: agentById(agentId)?.name }));
+    toast(t(state.aiReady ? 'toast.assigned' : 'toast.assignedWaiting', { name: agentById(agentId)?.name }));
+    askNotificationPermission();
     refresh();
   } catch (err) {
-    toast(err.message);
+    toast(t(err.message));
+  }
+}
+
+async function assignTeamTask(prompt) {
+  if (!prompt.trim()) return;
+  try {
+    const task = await api('/api/team/tasks', { method: 'POST', body: { prompt } });
+    state.tasks.set(task.id, task);
+    toast(t('team.assigned', { name: agentById('sage')?.name }));
+    askNotificationPermission();
+    refresh();
+  } catch (err) {
+    toast(t(err.message));
+  }
+}
+
+const money = (usd) => `$${usd < 1 ? usd.toFixed(3) : usd.toFixed(2)}`;
+
+function repeatLabel(minutes) {
+  const key = `repeat.${minutes}`;
+  return t(key) === key ? `${minutes} min` : t(key);
+}
+
+// Task ideas for each agent, from the translations ("idea one|idea two|...").
+function ideasFor(a) {
+  const key = `ideas.${a.id}`;
+  const text = t(key);
+  return text === key ? [] : text.split('|').map((s) => s.trim()).filter(Boolean);
+}
+
+// Desktop notifications when a task finishes while the HQ is in the background.
+function askNotificationPermission() {
+  try {
+    if (features.notifications && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+  } catch {
+    // not available here
+  }
+}
+
+function notify(title, body) {
+  try {
+    if (!features.notifications || !document.hidden || Notification.permission !== 'granted') return;
+    new Notification(title, { body: body.slice(0, 140), icon: '/icons/icon-192.png', tag: 'agent-hq' });
+  } catch {
+    // not available here
   }
 }
 
@@ -573,6 +683,13 @@ panel.addEventListener('change', (e) => {
 });
 
 panel.addEventListener('click', async (e) => {
+  const idea = e.target.closest('[data-idea]')?.dataset.idea;
+  if (idea) {
+    const box = $('#task-prompt');
+    box.value = idea;
+    box.focus();
+    return;
+  }
   const target = e.target.closest('[data-agent],[data-task],[data-tab],[data-file],[data-upload],[data-remove-upload],[data-action]');
   if (!target) return;
   if (target.dataset.agent) return openAgent(target.dataset.agent);
@@ -601,6 +718,18 @@ panel.addEventListener('click', async (e) => {
     if (action === 'clear-agent-key') await saveAgentConfig(state.view.id, { apiKey: null });
     if (action === 'cancel-task') await api(`/api/tasks/${state.view.id}/cancel`, { method: 'POST', body: {} });
     if (action === 'retry-task') await api(`/api/tasks/${state.view.id}/retry`, { method: 'POST', body: {} });
+    if (action === 'copy-result' || action === 'download-result') {
+      const full = state.openTask?.id === state.view.id ? state.openTask : await api(`/api/tasks/${state.view.id}`);
+      if (action === 'copy-result') {
+        await navigator.clipboard.writeText(full.result).then(() => toast(t('task.copied')), () => toast(t('task.copyFailed')));
+      } else {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([full.result], { type: 'text/markdown' }));
+        link.download = `${agentById(full.agentId)?.name || 'agent'}-${full.prompt.slice(0, 40).replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'result'}.md`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+      }
+    }
     if (action === 'delete-task') {
       const agentId = state.view.agentId;
       await api(`/api/tasks/${state.view.id}`, { method: 'DELETE' });
@@ -625,6 +754,9 @@ $('#btn-recenter').addEventListener('click', () => game.resetCamera());
 $('#btn-ipad').addEventListener('click', openIpadDialog);
 $('#btn-ipad').hidden = !features.ipad;
 $('#banners').addEventListener('click', async (e) => {
+  const uiAction = e.target.closest('[data-ui-action]')?.dataset.uiAction;
+  if (uiAction === 'setup') return openSetup();
+  if (uiAction === 'settings') return openSettings();
   const action = e.target.closest('[data-notice-action]')?.dataset.noticeAction;
   if (!action) return;
   try {
@@ -679,6 +811,83 @@ function openSettings() {
   bindSettingsForm(dlg);
   dlg.showModal();
   fillDeviceCheck();
+}
+
+// ---------- first-run setup (server version) ----------
+
+const SETUP_PROVIDERS = [
+  { id: 'anthropic', icon: '🟠', keyUrl: 'https://console.anthropic.com/settings/keys' },
+  { id: 'openai', icon: '🟢', keyUrl: 'https://platform.openai.com/api-keys' },
+  { id: 'compatible', icon: '🔗', keyUrl: '' },
+];
+
+function openSetup() {
+  const dlg = $('#setup');
+  const s = state.settings;
+  dlg.innerHTML = `
+    <form id="setup-form">
+      <div class="dialog-body">
+        <h2>🔌 ${esc(t('setup.title'))}</h2>
+        <p class="hint" style="margin-top:6px">${esc(t('setup.intro'))}</p>
+        <fieldset class="choices">
+          <legend>${esc(t('setup.provider'))}</legend>
+          ${SETUP_PROVIDERS.map((p, i) => `
+            <label class="choice"><input type="radio" name="provider" value="${p.id}" ${i === 0 ? 'checked' : ''} />
+              <span><strong>${p.icon} ${esc(t(`setup.p.${p.id}`))}</strong><small>${esc(t(`setup.p.${p.id}.note`))}</small></span></label>`).join('')}
+        </fieldset>
+        <label for="setup-key">${esc(t('setup.key'))}</label>
+        <input id="setup-key" name="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(s.anthropicApiKeyFromEnv ? t('settings.keyEnv') : 'sk-ant-…')}" />
+        <p class="note" id="setup-key-help"></p>
+        <div id="setup-compatible" hidden>
+          <label for="setup-base">${esc(t('brain.baseUrl'))}</label>
+          <input id="setup-base" name="baseUrl" placeholder="https://openrouter.ai/api/v1" />
+          <label for="setup-model">${esc(t('model.label'))}</label>
+          <input id="setup-model" name="model" placeholder="anthropic/claude-sonnet-5.5" />
+        </div>
+        <label for="setup-budget">${esc(t('budget.label'))}</label>
+        <input id="setup-budget" name="dailyBudget" type="number" min="0" step="0.5" value="${esc(s.dailyBudget ?? 5)}" />
+        <p class="note">${esc(t('setup.costNote'))}</p>
+        <p class="setup-error" id="setup-error" role="alert" hidden></p>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" value="later">${esc(t('setup.later'))}</button>
+        <button class="primary" type="submit">${esc(t('setup.connect'))}</button>
+      </div>
+    </form>`;
+  const form = $('#setup-form');
+  const update = () => {
+    const p = SETUP_PROVIDERS.find((x) => x.id === form.provider.value);
+    $('#setup-compatible').hidden = p.id !== 'compatible';
+    form.apiKey.placeholder = { anthropic: 'sk-ant-…', openai: 'sk-…', compatible: t('setup.keyOptional') }[p.id];
+    $('#setup-key-help').innerHTML = p.keyUrl
+      ? `${esc(t('setup.keyHelp'))} <a href="${p.keyUrl}" target="_blank" rel="noopener noreferrer">${esc(p.keyUrl.replace('https://', ''))}</a>`
+      : esc(t('setup.keyHelpCompatible'));
+  };
+  form.addEventListener('change', update);
+  update();
+  form.querySelector('[value=later]').addEventListener('click', () => dlg.close());
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const button = form.querySelector('[type=submit]');
+    const error = $('#setup-error');
+    button.disabled = true;
+    button.textContent = t('setup.checking');
+    error.hidden = true;
+    try {
+      const body = { provider: form.provider.value, apiKey: form.apiKey.value, baseUrl: form.baseUrl.value, model: form.model.value, dailyBudget: form.dailyBudget.value };
+      const res = await api('/api/setup', { method: 'POST', body });
+      dlg.close();
+      toast(t('setup.done', { name: res.name }));
+    } catch (err) {
+      error.textContent = t(err.message);
+      error.hidden = false;
+    } finally {
+      button.disabled = false;
+      button.textContent = t('setup.connect');
+    }
+  });
+  dlg.showModal();
+  form.apiKey.focus();
 }
 
 // ---------- PC requirements ----------
@@ -796,6 +1005,11 @@ function providerSettings(s) {
           <div><label>${esc(t('settings.effort'))}</label>
             <select name="effort">${EFFORTS.map((e) => `<option value="${e}" ${s.effort === e ? 'selected' : ''}>${esc(t(`effort.${e}`))}</option>`).join('')}</select></div>
           <div><label>${esc(t('settings.maxSteps'))}</label><input name="maxSteps" type="number" min="1" max="100" value="${esc(s.maxSteps)}" /></div>
+        </div>
+        <label>${esc(t('budget.label'))}</label>
+        <div class="row">
+          <input name="dailyBudget" type="number" min="0" step="0.5" value="${esc(s.dailyBudget ?? 5)}" aria-describedby="budget-note" />
+          <span class="note" id="budget-note" style="margin:0">${esc(t('budget.note'))}</span>
         </div>
         <p class="note">🔒 ${esc(t('settings.note'))}</p>`;
 }
@@ -919,6 +1133,8 @@ function applySnapshot(snap) {
   state.tasks = new Map(snap.tasks.map((x) => [x.id, x]));
   state.settings = snap.settings;
   state.paused = snap.paused;
+  state.budget = snap.budget || null;
+  state.aiReady = snap.aiReady ?? true;
   game.setAgents(state.agents);
   for (const a of state.agents) game.setStatus(a.id, a.live?.status || 'idle');
   updateGameLabels();
@@ -936,13 +1152,21 @@ function connect() {
           renderTop();
           renderPanel();
         }
+        if (firstLoad && features.setup && !state.aiReady) openSetup();
         break;
       }
       case 'agent': {
         const a = agentById(data.id);
         if (!a) return;
         a.live = { status: data.status, activity: data.activity, taskId: data.taskId };
-        if (data.stats) a.stats = data.stats;
+        if (data.stats) {
+          const before = levelOf(a.stats?.done);
+          a.stats = data.stats;
+          if (levelOf(a.stats.done) > before) {
+            toast(t('level.up', { name: a.name, n: levelOf(a.stats.done) }));
+            game.celebrate(a.id);
+          }
+        }
         game.setStatus(a.id, data.status);
         refresh();
         break;
@@ -959,8 +1183,15 @@ function connect() {
           state.tasks.set(task.id, task);
           const agentName = agentById(task.agentId)?.name;
           const finished = prev?.status === 'running' && task.status !== 'running';
-          if (finished && task.lastOutcome === 'done') toast(t('toast.done', { name: agentName }));
-          if (finished && task.lastOutcome === 'failed') toast(t('toast.failed', { name: agentName }));
+          if (finished && task.lastOutcome === 'done') {
+            toast(t('toast.done', { name: agentName }));
+            notify(t('toast.done', { name: agentName }), task.prompt);
+          }
+          if (finished && task.lastOutcome === 'failed') {
+            toast(t('toast.failed', { name: agentName }));
+            notify(t('toast.failed', { name: agentName }), t(task.error));
+          }
+          if (finished && task.lastOutcome === 'retrying') toast(t('toast.retrying', { name: agentName }));
           if (finished && state.openTask?.id === task.id) {
             api(`/api/tasks/${task.id}`).then((full) => {
               state.openTask = full;
@@ -987,6 +1218,10 @@ function connect() {
         break;
       case 'notes':
         if (state.view.name === 'agent' && state.view.id === data.agentId && state.view.tab === 'files') renderFiles(agentById(data.agentId));
+        break;
+      case 'budget':
+        state.budget = data;
+        renderTop();
         break;
       case 'paused':
         state.paused = data.paused;

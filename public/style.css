@@ -99,7 +99,20 @@ label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px
 .chips { display: flex; gap: 6px; flex-wrap: wrap; flex: 1; }
 .chip { background: var(--soft); border-radius: 999px; padding: 3px 10px; font-size: 12px; color: var(--muted); }
 .chip.working { color: var(--accent); font-weight: 600; }
-.chip.clock { font-variant-numeric: tabular-nums; }
+.chip.clock, .chip.cost { font-variant-numeric: tabular-nums; }
+.chip.cost.over { color: var(--bad); font-weight: 600; }
+.lvl { font-size: 11px; font-weight: 600; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); border-radius: 999px; padding: 1px 7px; vertical-align: middle; }
+.ideas { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.idea { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--panel-solid); color: var(--muted); white-space: normal; text-align: left; }
+.idea:hover { color: var(--text); }
+.choices { border: 0; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
+.choices legend { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.choice { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; cursor: pointer; color: var(--text); font-size: 14px; }
+.choice:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.choice input { width: auto; margin-top: 3px; }
+.choice span { display: grid; gap: 2px; }
+.choice small { color: var(--muted); font-size: 12px; }
+.setup-error { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); border-radius: 10px; padding: 8px 12px; font-size: 13px; }
 .actions { display: flex; gap: 6px; align-items: center; }
 .actions select { width: auto; }
 

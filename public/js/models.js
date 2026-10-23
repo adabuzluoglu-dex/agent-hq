@@ -7,6 +7,35 @@ export const CLAUDE_MODELS = [
   { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', tier: 'quick', noteKey: 'model.haiku' },
 ];
 
+// US dollars per million tokens [input, output], for the cost display and
+// the daily spending limit. Cache writes cost 1.25x input, cache reads 0.1x.
+export const PRICES = {
+  'claude-fable-5-1': [10, 50],
+  'claude-opus-5-5': [4, 20],
+  'claude-sonnet-5-5': [2, 10],
+  'claude-haiku-5-5': [0.1, 0.5],
+};
+export const WEB_SEARCH_PRICE = 0.01; // per search
+
+// Cost of one API response in dollars, or 0 for models without a known price.
+export function costOf(model, usage = {}) {
+  const price = PRICES[model];
+  if (!price) return 0;
+  const [inp, out] = price.map((p) => p / 1e6);
+  return (
+    (usage.input_tokens || 0) * inp +
+    (usage.cache_creation_input_tokens || 0) * inp * 1.25 +
+    (usage.cache_read_input_tokens || 0) * inp * 0.1 +
+    (usage.output_tokens || 0) * out +
+    (usage.server_tool_use?.web_search_requests || 0) * WEB_SEARCH_PRICE
+  );
+}
+
+// Agents level up as they finish tasks: 1 task → level 2, 4 → 3, 9 → 4, ...
+export function levelOf(done) {
+  return Math.floor(Math.sqrt(done || 0)) + 1;
+}
+
 export function modelName(id) {
   return CLAUDE_MODELS.find((m) => m.id === id)?.name || id;
 }

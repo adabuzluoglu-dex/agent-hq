@@ -22,6 +22,11 @@ export const features = {
   models: true,
   ipad: false,
   tokens: false,
+  setup: false, // always connected through the viewer's Claude account
+  team: false, // a hosted page only calls Claude on a tap, so no autonomous team runs
+  memory: true,
+  notifications: false,
+  download: false, // claude.ai pages can't start downloads
   hintKey: 'web.hint',
 };
 
@@ -319,6 +324,11 @@ function buildPrompt(agent, task, files = [], imagesSent = []) {
     .map((a) => `- ${nameOf(a)}, ${a.role}`)
     .join('\n');
   const extra = own(agent.id).instructions;
+  const memory = (own(agent.id).memory || '').trim();
+  const earlier = task.followUpOf && state.tasks.get(task.followUpOf);
+  const taskPart = earlier
+    ? ['This is a follow-up to an earlier task of yours.', '', 'Earlier task:', earlier.prompt, '', 'Your earlier answer:', earlier.result.slice(0, 12000), '', `The user now asks (${new Date(task.createdAt).toLocaleString()}):`, task.prompt]
+    : [`Task (given ${new Date(task.createdAt).toLocaleString()}):`, task.prompt];
   return [
     `You are ${nameOf(agent)}, the ${agent.role} on the user's personal AI team. You work in a virtual office with nine teammates.`,
     agent.persona,
@@ -329,12 +339,12 @@ function buildPrompt(agent, task, files = [], imagesSent = []) {
     '- Format the answer in Markdown with clear headings and lists. Be concrete and practical.',
     `- Write your answer in ${lang}.`,
     extra ? `\nExtra instructions from the user:\n${extra}` : '',
+    memory ? `\nYour memory (notes from earlier work, kept by you and the user):\n${memory}` : '',
     '',
     'Your teammates, for context:',
     team,
     '',
-    `Task (given ${new Date(task.createdAt).toLocaleString()}):`,
-    task.prompt,
+    ...taskPart,
   ].join('\n') + filesForPrompt(files, imagesSent);
 }
 
@@ -393,6 +403,7 @@ async function run(agent, task) {
     task.result = text + (truncated ? '\n\n…' : '');
     task.status = 'done';
     task.lastOutcome = 'done';
+    remember(agent.id, task);
     if (choice && modelApplied !== choice.id) addLog(task, 'info', `${choice.name} isn't available on your Claude plan here, so the ${modelTierApplied} model answered`);
     else addLog(task, 'info', `Answered by ${choice ? choice.name : `Claude (${modelTierApplied} model)`}${effort ? `, ${effort} effort` : ''}`);
     addLog(task, 'result', truncated ? 'Finished (answer was cut short)' : 'Finished');
@@ -636,11 +647,29 @@ async function filesApi(agent, method, fileId, body) {
 
 // ---------- api() ----------
 
-function newTask(agentId, prompt) {
+// Each agent's memory (as in "Generative Agents"): a line per finished task,
+// kept in the settings document and shown to the agent with every task.
+const MEMORY_CHARS = 6000;
+function setMemory(agentId, text) {
+  let memory = String(text);
+  while (memory.length > MEMORY_CHARS && memory.includes('\n')) memory = memory.slice(memory.indexOf('\n') + 1);
+  state.settings.agents = { ...state.settings.agents, [agentId]: { ...own(agentId), memory: memory.slice(-MEMORY_CHARS) } };
+  saveSettings();
+}
+
+function remember(agentId, task) {
+  const answer = task.result.replace(/[#*`>]/g, '').split('\n').map((l) => l.replace(/^\s*(?:[-•]|\d+[.)])\s+/, '').trim()).find((l) => l.length > 20) || '';
+  const line = `- ${new Date().toISOString().slice(0, 10)}: Did "${task.prompt.slice(0, 120)}" → ${answer.slice(0, 180)}`.replace(/\s+/g, ' ');
+  const current = (own(agentId).memory || '').trimEnd();
+  setMemory(agentId, current ? `${current}\n${line}` : line);
+}
+
+function newTask(agentId, prompt, followUpOf = null) {
   const task = {
     id: crypto.randomUUID().slice(0, 8),
     agentId,
     prompt: String(prompt).trim().slice(0, 20000),
+    followUpOf,
     from: 'you',
     status: 'queued',
     createdAt: Date.now(),
@@ -681,6 +710,11 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
       return summary(task);
     }
     if (c === 'files') return filesApi(agent, method, path.split('/').filter(Boolean)[4], body);
+    if (c === 'memory' && method === 'GET') return { text: own(agent.id).memory || '' };
+    if (c === 'memory' && method === 'PUT') {
+      setMemory(agent.id, body.text || '');
+      return { text: own(agent.id).memory || '' };
+    }
     if (c === 'config' && method === 'PUT') {
       const next = { ...own(agent.id) };
       for (const k of ['name', 'instructions']) if (typeof body[k] === 'string') next[k] = body[k].trim().slice(0, k === 'name' ? 24 : 4000);
@@ -724,6 +758,12 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
     const task = state.tasks.get(b);
     if (!task) throw new Error('This task no longer exists.');
     if (!c && method === 'GET') return { ...task, log: [...task.log] };
+    if (c === 'followup' && method === 'POST') {
+      if (!String(body.prompt || '').trim()) throw new Error('Write a task first.');
+      const next = newTask(task.agentId, body.prompt, task.id);
+      arm();
+      return summary(next);
+    }
     if (c === 'cancel') {
       cancel(task);
       return summary(task);

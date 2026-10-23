@@ -9,6 +9,8 @@ const MAX_BODY = 3 * 1024 * 1024;
 const MAX_PAGE_CHARS = 15000;
 const MAX_NOTE_BYTES = 200 * 1024;
 const MAX_DELEGATIONS = 3;
+const MAX_TEAM_DELEGATIONS = 8; // team projects split work more widely
+const WAIT_LIMIT_MS = 20 * 60_000;
 
 // ---------- internet access ----------
 
@@ -287,20 +289,62 @@ const DEFINITIONS = {
       if (!target) throw new Error(`Unknown teammate "${agent_id}"`);
       if (target.id === ctx.agent.id) throw new Error('You cannot delegate to yourself');
       if (ctx.task.parentId) throw new Error('Delegated tasks cannot be delegated further; do it yourself.');
-      if ((ctx.delegations = (ctx.delegations || 0) + 1) > MAX_DELEGATIONS) {
-        throw new Error(`Delegation limit reached (${MAX_DELEGATIONS} per task)`);
-      }
+      const limit = ctx.task.team ? MAX_TEAM_DELEGATIONS : MAX_DELEGATIONS;
+      if ((ctx.delegated ||= []).length >= limit) throw new Error(`Delegation limit reached (${limit} per task)`);
       const created = ctx.delegate(target.id, String(task));
-      return `Queued task ${created.id} for ${target.name}.`;
+      ctx.delegated.push(created.id);
+      return `Queued task ${created.id} for ${target.name}. Call wait_for_teammates when you need the results.`;
+    },
+  },
+  wait_for_teammates: {
+    status: 'waiting',
+    description: 'Wait until the teammates you delegated to in this task have finished, then get their results. Waits up to 20 minutes.',
+    schema: { type: 'object', properties: {} },
+    run: async (_input, ctx) => {
+      const ids = ctx.delegated || [];
+      if (!ids.length) throw new Error('You have not delegated anything in this task.');
+      const deadline = Date.now() + WAIT_LIMIT_MS;
+      const finished = (t) => !t || ['done', 'failed', 'cancelled'].includes(t.status);
+      while (Date.now() < deadline && !ids.every((id) => finished(ctx.getTask(id)))) {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 2000);
+          ctx.signal.addEventListener('abort', () => (clearTimeout(timer), reject(new Error('aborted'))), { once: true });
+        });
+      }
+      return ids
+        .map((id) => {
+          const t = ctx.getTask(id);
+          if (!t) return `## Task ${id}\n(deleted by the user)`;
+          const who = getAgent(t.agentId)?.name || t.agentId;
+          if (!finished(t)) return `## ${who} (task ${id}): still working\nTheir result will appear in their task list for the user.`;
+          const body = t.status === 'done' ? t.result.slice(0, 8000) : `(${t.status}${t.error ? `: ${t.error}` : ''})`;
+          return `## ${who} (task ${id}): ${t.status}\n${body}`;
+        })
+        .join('\n\n');
+    },
+  },
+  remember: {
+    status: 'writing',
+    description: "Save a short note to your long-term memory, e.g. a preference or fact about the user that will matter in future tasks. Your memory is shown to you in every task.",
+    schema: {
+      type: 'object',
+      properties: { note: { type: 'string', description: 'One short sentence' } },
+      required: ['note'],
+    },
+    run: ({ note }, ctx) => {
+      ctx.remember(String(note).slice(0, 400));
+      return 'Saved to your memory.';
     },
   },
 };
 
 // Anthropic models get Anthropic's own server-side web search/fetch tools
 // instead of the DuckDuckGo-based ones.
-export function toolsFor(provider) {
+// Delegated tasks can't hand work on, so they don't get the team tools.
+export function toolsFor(provider, { delegated = false } = {}) {
   return Object.entries(DEFINITIONS)
     .filter(([name]) => provider !== 'anthropic' || !['web_search', 'fetch_url'].includes(name))
+    .filter(([name]) => !delegated || !['delegate_task', 'wait_for_teammates'].includes(name))
     .map(([name, d]) => ({ name, description: d.description, schema: d.schema }));
 }
 

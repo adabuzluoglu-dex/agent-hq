@@ -1,10 +1,15 @@
 import { spots, deskSpots, bedSpots, findPath, roomOf, officeRoom } from './world.js';
 import { drawScene, iso, screenToGrid, shade, worldBounds } from './render.js';
+import { levelOf } from './models.js';
 
-const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating']);
+const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting']);
 const STATUS_ICON = {
-  thinking: '💭', searching: '🔎', browsing: '🌐', writing: '📝', reading: '📖', delegating: '📨', done: '✅', error: '⚠️',
+  thinking: '💭', searching: '🔎', browsing: '🌐', writing: '📝', reading: '📖', delegating: '📨', waiting: '⏳', done: '✅', error: '⚠️',
 };
+// Idle agents who end up at one of these spots near each other chat a little (as in AI Town).
+const SOCIAL = new Set(['chat', 'eat', 'sofa', 'coffee', 'water', 'tv', 'armchair', 'cook']);
+const CHAT_SECONDS = 4.5;
+const CHAT_COOLDOWN = 25;
 const SPOT_ICON = { coffee: '☕', eat: '🍩', tv: '📺', bed: '💤', console: '🖥️', water: '💧', cook: '🍳', present: '📊', chat: '💬', inspect: '🔧' };
 const SKIN = ['#f1c9a5', '#e0ac69', '#c68642', '#8d5524', '#f5d0b5', '#d4a373', '#ffdbac', '#a0673c', '#e8b98a', '#b07a4f'];
 const SPEED = 2.6; // tiles per second
@@ -35,6 +40,8 @@ class Resident {
     this.dwellUntil = 0;
     this.desk = desk;
     this.emote = null; // { icon, until }
+    this.speech = null; // { text, until }
+    this.chattedAt = -CHAT_COOLDOWN;
   }
 }
 
@@ -47,6 +54,7 @@ export class Game {
     this.reserved = new Map(); // spot -> resident id
     this.selected = null;
     this.labels = {};
+    this.chatLines = [];
     this.cam = { x: 0, y: 0, zoom: 1 };
     this.userMovedCamera = false;
     this.rightInset = 0;
@@ -79,11 +87,31 @@ export class Game {
     const was = r.status;
     r.status = status;
     if (status === 'done' && was !== 'done') r.emote = { icon: '🎉', until: this.time + 4 };
-    if (WORKING.has(status) && r.spot !== r.desk) this.goTo(r, r.desk);
+    const target = this.workSpot(r);
+    if (target && r.spot !== target) this.goTo(r, target);
+  }
+
+  // Where a busy agent works: their desk, or the meeting room while waiting
+  // for teammates' results.
+  workSpot(r) {
+    if (!WORKING.has(r.status)) return null;
+    if (r.status !== 'waiting') return r.desk;
+    if (r.spot?.room === 'meeting') return r.spot;
+    return spots.find((s) => s.tag === 'present' && !this.reserved.has(s)) || spots.find((s) => s.room === 'meeting' && !this.reserved.has(s)) || r.desk;
   }
 
   setLabels(labels) {
     this.labels = labels;
+  }
+
+  setChatLines(lines) {
+    this.chatLines = lines;
+  }
+
+  // Level-up: a little jump of joy.
+  celebrate(id) {
+    const r = this.residents.get(id);
+    if (r) r.emote = { icon: '⭐', until: this.time + 5, jump: true };
   }
 
   select(id) {
@@ -184,8 +212,9 @@ export class Game {
       }
       return;
     }
-    if (WORKING.has(r.status)) {
-      if (r.spot !== r.desk) this.goTo(r, r.desk);
+    const work = this.workSpot(r);
+    if (work) {
+      if (r.spot !== work) this.goTo(r, work);
       return;
     }
     if (this.time >= r.dwellUntil) {
@@ -203,6 +232,25 @@ export class Game {
     r.walk = 0;
     const sleeping = s.pose === 'sleep';
     r.dwellUntil = this.time + (sleeping ? 40 + Math.random() * 40 : 8 + Math.random() * 14);
+    this.maybeChat(r);
+  }
+
+  maybeChat(r) {
+    if (!this.chatLines.length || !SOCIAL.has(r.spot?.tag) || WORKING.has(r.status) || this.time - r.chattedAt < CHAT_COOLDOWN) return;
+    const other = [...this.residents.values()].find(
+      (o) => o !== r && !o.path?.length && !WORKING.has(o.status) && o.spot?.room === r.spot.room && Math.hypot(o.x - r.x, o.y - r.y) < 3.5 && this.time - o.chattedAt >= CHAT_COOLDOWN,
+    );
+    if (!other) return;
+    const pick = () => this.chatLines[Math.floor(Math.random() * this.chatLines.length)];
+    const first = pick();
+    let second = pick();
+    if (second === first && this.chatLines.length > 1) second = this.chatLines[(this.chatLines.indexOf(first) + 1) % this.chatLines.length];
+    r.speech = { text: first, until: this.time + CHAT_SECONDS };
+    other.speech = { text: second, until: this.time + CHAT_SECONDS * 2 };
+    other.speechFrom = this.time + CHAT_SECONDS * 0.6; // answers a moment later
+    r.chattedAt = other.chattedAt = this.time;
+    r.dwellUntil = Math.max(r.dwellUntil, this.time + CHAT_SECONDS * 2);
+    other.dwellUntil = Math.max(other.dwellUntil, this.time + CHAT_SECONDS * 2);
   }
 
   // ---------- drawing ----------
@@ -211,7 +259,8 @@ export class Game {
     const color = r.data.color;
     const [px, py] = iso(r.x, r.y, r.z);
     const walking = Boolean(r.path?.length);
-    const bob = walking ? Math.abs(Math.sin(r.walk)) * 2 : 0;
+    const jumping = r.emote?.jump && r.emote.until > this.time;
+    const bob = walking ? Math.abs(Math.sin(r.walk)) * 2 : jumping ? Math.abs(Math.sin(this.time * 9)) * 6 : 0;
     const selected = this.selected === r.id;
     const [gx, gy] = iso(r.x, r.y, 0);
     // characters are drawn a bit larger than the furniture scale for readability
@@ -274,8 +323,9 @@ export class Game {
       this.drawHead(ctx, r, px, headY, r.front);
     }
 
-    // name tag
-    const name = r.data.name;
+    // name tag, with the agent's level once they've earned one
+    const level = levelOf(r.data.stats?.done);
+    const name = level > 1 ? `${r.data.name} ★${level}` : r.data.name;
     ctx.font = '600 10px system-ui, sans-serif';
     const tw = ctx.measureText(name).width + 10;
     const tagY = headY - 26;
@@ -311,9 +361,33 @@ export class Game {
       ctx.fillText(icon, px + 14, by + 1);
       ctx.globalAlpha = 1;
     }
+    // small talk
+    if (r.speech && r.speech.until > this.time && !(r.speechFrom > this.time)) {
+      this.drawSpeech(ctx, px, tagY - (icon ? 30 : 6), r.speech.text);
+    }
     ctx.textAlign = 'start';
     ctx.textBaseline = 'alphabetic';
     ctx.restore();
+  }
+
+  drawSpeech(ctx, x, bottom, text) {
+    ctx.font = '500 9px system-ui, sans-serif';
+    const w = Math.min(130, ctx.measureText(text).width + 12);
+    const h = 16;
+    ctx.fillStyle = 'rgba(255,255,255,0.96)';
+    roundRect(ctx, x - w / 2, bottom - h, w, h, 8);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(x - 4, bottom - 1);
+    ctx.lineTo(x, bottom + 5);
+    ctx.lineTo(x + 4, bottom - 1);
+    ctx.fill();
+    ctx.fillStyle = '#1f2937';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    let shown = text;
+    while (ctx.measureText(shown).width > w - 10 && shown.length > 4) shown = shown.slice(0, -2);
+    ctx.fillText(shown === text ? text : `${shown.trimEnd()}…`, x, bottom - h / 2 + 0.5);
   }
 
   drawHead(ctx, r, x, y, front, asleep = false) {
