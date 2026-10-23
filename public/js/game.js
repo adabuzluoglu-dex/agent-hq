@@ -2,9 +2,9 @@ import { spots, deskSpots, bedSpots, findPath, roomOf, officeRoom } from './worl
 import { drawScene, iso, screenToGrid, shade, worldBounds } from './render.js';
 import { levelOf } from './models.js';
 
-const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting']);
+const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running']);
 const STATUS_ICON = {
-  thinking: '💭', searching: '🔎', browsing: '🌐', writing: '📝', reading: '📖', delegating: '📨', waiting: '⏳', done: '✅', error: '⚠️',
+  thinking: '💭', searching: '🔎', browsing: '🌐', writing: '📝', reading: '📖', delegating: '📨', waiting: '⏳', running: '⚙️', done: '✅', error: '⚠️',
 };
 // Idle agents who end up at one of these spots near each other chat a little (as in AI Town).
 const SOCIAL = new Set(['chat', 'eat', 'sofa', 'coffee', 'water', 'tv', 'armchair', 'cook']);

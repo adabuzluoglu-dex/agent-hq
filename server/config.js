@@ -15,7 +15,7 @@ const DEFAULTS = {
   maxSteps: 25,
   dailyBudget: 5, // US dollars per day; 0 = no limit
   language: 'en',
-  agents: {}, // per-agent overrides: { provider, model, effort, apiKey, baseUrl, instructions, name }
+  agents: {}, // per-agent overrides: { provider, model, effort, apiKey, baseUrl, instructions, name, apps }
 };
 
 export const PROVIDER_DEFAULT_MODELS = {
@@ -108,6 +108,15 @@ export class Config {
     this.save();
   }
 
+  // The user's own programs this agent may run (already checked by normalizeApps).
+  setApps(id, apps) {
+    const current = this.data.agents[id] || {};
+    if (apps.length) current.apps = apps;
+    else delete current.apps;
+    this.data.agents[id] = current;
+    this.save();
+  }
+
   // Which provider/model/key an agent actually uses right now.
   resolveBrain(agentId) {
     const own = this.data.agents[agentId] || {};
@@ -162,6 +171,7 @@ export class Config {
       instructions: own.instructions || '',
       name: own.name || '',
       apiKeySet: Boolean(own.apiKey),
+      apps: own.apps || [],
       effective: { provider: brain.provider, model: brain.model, effort: brain.effort, ready: brain.ready, problem: brain.problem },
     };
   }

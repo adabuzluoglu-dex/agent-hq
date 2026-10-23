@@ -20,11 +20,12 @@ class BudgetReached extends Error {}
 // Events: 'agent' (live status), 'task' (task changed), 'log' (new log line),
 // 'notes' (an agent's workspace changed), 'budget' (spending changed).
 export class Runtime extends EventEmitter {
-  constructor({ store, config, memory, workspaceDir, uploadsDir }) {
+  constructor({ store, config, memory, dataDir, workspaceDir, uploadsDir }) {
     super();
     this.store = store;
     this.config = config;
     this.memory = memory;
+    this.dataDir = dataDir;
     this.workspaceDir = workspaceDir;
     this.uploadsDir = uploadsDir;
     this.running = new Map(); // agentId -> { task, controller }
@@ -135,8 +136,13 @@ export class Runtime extends EventEmitter {
       'Your teammates:',
       team,
       memory ? `\nYour memory (notes from earlier work, kept by you and the user):\n${memory}` : '',
+      this.apps(agent.id).length ? `\nThe user gave you their own apps to use with run_app: ${this.apps(agent.id).map((a) => a.name).join(', ')}. Use them whenever a task calls for what they do.` : '',
       brain.instructions ? `\nExtra instructions from the user:\n${brain.instructions}` : '',
     ].join('\n');
+  }
+
+  apps(agentId) {
+    return this.config.data.agents[agentId]?.apps || [];
   }
 
   taskPrompt(task) {
@@ -177,7 +183,10 @@ export class Runtime extends EventEmitter {
       agent,
       task,
       brain,
+      agentName: this.config.data.agents[agent.id]?.name || agent.name,
+      dataDir: this.dataDir,
       workspaceDir: this.workspaceDir,
+      apps: this.apps(agent.id),
       signal: controller.signal,
       maxSteps: this.config.data.maxSteps,
       effort: brain.effort,
@@ -185,7 +194,7 @@ export class Runtime extends EventEmitter {
       system: this.systemPrompt(agent, brain),
       taskText: task.prompt,
       prompt: this.taskPrompt(task),
-      tools: toolsFor(brain.provider, { delegated: Boolean(task.parentId) }),
+      tools: toolsFor(brain.provider, { delegated: Boolean(task.parentId), apps: this.apps(agent.id) }),
       log: (kind, text) => this.log(task, kind, text),
       setStatus: (status, activity) => this.setLive(agent.id, status, activity ?? this.live[agent.id].activity),
       addUsage: (model, usage) => {
@@ -205,7 +214,7 @@ export class Runtime extends EventEmitter {
       remember: (note) => this.memory.add(agent.id, note),
       onNotesChanged: () => this.emit('notes', { agentId: agent.id }),
       callTool: async (name, input) => {
-        const detail = input?.query || input?.url || input?.filename || input?.agent_id || input?.note || '';
+        const detail = input?.app || input?.query || input?.url || input?.filename || input?.agent_id || input?.note || '';
         this.setLive(agent.id, toolStatus(name), detail);
         this.log(task, 'tool', `${name}: ${detail}`);
         const out = await runTool(name, input, ctx);

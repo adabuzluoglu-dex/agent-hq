@@ -6,12 +6,13 @@ import { AGENTS, AGENT_IDS, getAgent } from './agents.js';
 import { Config } from './config.js';
 import { Store } from './store.js';
 import { Runtime } from './runtime.js';
-import { listNotes, readNote } from './tools.js';
+import { agentDir, listNotes, readNote } from './tools.js';
 import { lanUrls, loadAccessToken, printQr, qrSvg } from './connect.js';
 import { MAX_FILE_BYTES, deleteUpload, listUploads, readUpload, saveUpload } from './uploads.js';
 import { openBrowser, systemInfo } from './system.js';
 import { Memory } from './memory.js';
 import { testConnection } from './errors.js';
+import { normalizeApps, runApp } from './apps.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -33,7 +34,7 @@ const TOKEN_COOKIE = 'hq_token';
 const config = new Config(DATA_DIR);
 const store = new Store(DATA_DIR);
 const memory = new Memory(path.join(DATA_DIR, 'memory'));
-const runtime = new Runtime({ store, config, memory, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR });
+const runtime = new Runtime({ store, config, memory, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR });
 
 // ---------- live updates (Server-Sent Events) ----------
 
@@ -281,6 +282,36 @@ async function api(req, res, url) {
         broadcast('uploads', { agentId: agent.id });
         broadcast('agentConfig', agentView(agent));
         return send(res, 200, { deleted });
+      }
+    }
+    if (c === 'apps') {
+      if (!d && method === 'PUT') {
+        try {
+          config.setApps(agent.id, normalizeApps((await readJson(req)).apps, DATA_DIR));
+        } catch (err) {
+          return send(res, 400, { error: err.message, vars: err.vars });
+        }
+        const view = agentView(agent);
+        broadcast('agentConfig', view);
+        return send(res, 200, view);
+      }
+      // "Test" in the Apps tab: runs a saved app with the given input.
+      if (d === 'test' && method === 'POST') {
+        const body = await readJson(req);
+        const app = runtime.apps(agent.id).find((x) => x.name === body.name);
+        if (!app) return send(res, 404, { error: 'apps.err.unknown' });
+        try {
+          const run = await runApp(app, {
+            args: Array.isArray(body.args) ? body.args : [],
+            input: body.input,
+            dataDir: DATA_DIR,
+            env: { AGENT_ID: agent.id, AGENT_NAME: agentView(agent).name, AGENT_WORKSPACE: agentDir(WORKSPACE_DIR, agent.id) },
+          });
+          broadcast('notes', { agentId: agent.id });
+          return send(res, 200, run);
+        } catch (err) {
+          return send(res, 400, { error: err.message.startsWith('apps.err.') ? err.message : 'apps.err.start', vars: { name: app.name, ...err.vars, detail: err.message } });
+        }
       }
     }
     if (c === 'memory') {

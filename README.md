@@ -153,6 +153,39 @@ In ⚙️ **Settings** pick the team's model and thinking effort. To override th
 - 📝 **Save, read and list files** in their own workspace
 - 📨 **Delegate** part of a task to a teammate, then ⏳ **wait for their results** and use them. Sage, the strategist, is good at splitting big goals across the team.
 - 🧠 **Remember** things about you for later tasks
+- ⚙️ **Run your own apps** (`.bat`, `.exe`, …) that you added in their **Apps** tab
+
+### Giving an agent your own apps
+
+Agents can run programs you made, like a `.bat` file that posts to social media or exports a report. Open the agent (for example Echo, the marketer), go to the **Apps** tab and tap **Add app**:
+
+- **Name** and **What it does**: the agent reads these to decide when and how to use the app. Say what arguments and input it expects and what it prints.
+- **Full path to the file**: in File Explorer, hold Shift, right-click the file, choose **Copy as path** and paste it.
+- **Test** runs the app right there with the arguments and input you type, and shows what it printed.
+
+Windows apps can be `.bat`, `.cmd`, `.exe` or PowerShell `.ps1` files (on macOS/Linux, any executable file). When the agent runs one, the app gets:
+
+| What | How the app reads it |
+|---|---|
+| Arguments the agent picks | `%1`, `%2`, … (`%~1` without quotes) |
+| Text the agent sends (a post, an email, a list) | Standard input (`set /p TEXT=`), the `AGENT_INPUT` environment variable, or the file named by `AGENT_INPUT_FILE` (best for long text) |
+| Where to save files for the user | The folder in `AGENT_WORKSPACE`: files saved there show up in the agent's **Files** tab |
+| Who is running it | `AGENT_NAME`, `AGENT_ID` |
+
+The app runs in its own folder. Everything it prints, and its exit code, goes back to the agent. It's stopped if it runs past its time limit (10 minutes by default) or the task is cancelled.
+
+A minimal example:
+
+```bat
+@echo off
+rem post.bat  platform  (the post text comes on standard input)
+set /p TEXT=
+echo Posting to %~1: %TEXT%
+rem … your own code …
+echo Done: https://example.com/post/123
+```
+
+Only add programs you trust: the agent runs them without asking each time, with input it chooses, also while you're away. For safety, command shells and script runners (cmd, PowerShell, Python, …) can't be added, apps can't be inside the `data` folder (agents can write there), and arguments for `.bat`/`.cmd` files can't contain `" % ! ^ & | < >` (cmd would treat them as commands); the agent is told to send such text as input instead. Apps aren't available in the web version.
 
 ### Working together and remembering
 
@@ -167,7 +200,7 @@ These ideas come from earlier multi-agent projects: Stanford's *Generative Agent
 - 🔔 **Notifications** (full version). When a task finishes while the tab is in the background, your browser shows a notification (if you allow it).
 - ☕ In the office, agents who meet in the living room or kitchen chat for a moment.
 
-Agents can't run code, spend money, send emails, or touch files outside their workspace. The page reader also refuses to open local or private-network addresses, so a malicious web page can't make an agent reach into your computer or home network. If you want more abilities, add tools in `server/tools.js`.
+Agents can't run code (other than the apps you give them), spend money, send emails, or touch files outside their workspace. The page reader also refuses to open local or private-network addresses, so a malicious web page can't make an agent reach into your computer or home network. If you want more abilities, add tools in `server/tools.js`.
 
 ## Running 24/7
 
@@ -216,6 +249,7 @@ server/
   errors.js     Clear messages for AI provider errors, and the free key test
   tools.js      What agents can do: web search, page reader, files, delegation, memory
   memory.js     Each agent's notebook (data/memory/<agent>.md)
+  apps.js       Runs the user's own programs (.bat, .exe…) for the run_app tool
   agents.js     The 10 agents and their personalities
   config.js     Settings and per-agent brain overrides
   store.js      Task persistence and spending (data/state.json)

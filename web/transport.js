@@ -27,6 +27,7 @@ export const features = {
   memory: true,
   notifications: false,
   download: false, // claude.ai pages can't start downloads
+  apps: false, // a web page can't run programs on your computer
   hintKey: 'web.hint',
 };
 

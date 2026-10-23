@@ -3,7 +3,7 @@ import { LANGUAGES, applyStatic, loadLanguage, t } from './i18n.js';
 import { api, features, subscribe, uploadFile } from './transport.js';
 import { CLAUDE_MODELS, levelOf, modelName } from './models.js';
 const REPEATS = [0, 15, 60, 360, 1440, 10080];
-const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting']);
+const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running']);
 const PROVIDERS = ['anthropic', 'openai', 'compatible'];
 // Effort levels each version offers (claude.ai pages take up to "high").
 const EFFORTS = features.providers ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high'];
@@ -265,13 +265,14 @@ function renderAgent() {
       </div>
     </form>
     <div class="tabs">
-      ${['tasks', 'brain', ...(features.files || features.uploads ? ['files'] : [])].map((k) => `<button data-tab="${k}" class="${tab === k ? 'active' : ''}">${esc(t(`agent.${k}`))}</button>`).join('')}
+      ${['tasks', 'brain', ...(features.files || features.uploads ? ['files'] : []), ...(features.apps ? ['apps'] : [])].map((k) => `<button data-tab="${k}" class="${tab === k ? 'active' : ''}">${esc(t(`agent.${k}`))}</button>`).join('')}
     </div>
     <div id="tab-body"></div>`;
   renderAgentLive();
   if (tab === 'tasks') renderAgentTasks();
   if (tab === 'brain') renderBrain(a);
   if (tab === 'files') renderFiles(a);
+  if (tab === 'apps') renderApps(a);
   $('#task-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     await assignTask(a.id, e.target.prompt.value, Number(e.target.repeat.value));
@@ -460,6 +461,123 @@ async function renderFiles(a) {
   } catch (err) {
     body.innerHTML = `<p class="empty">${esc(t(err.message))}</p>`;
   }
+}
+
+// The user's own programs (.bat, .exe…) this agent may run.
+function appRow(app = {}) {
+  return `
+    <fieldset class="box app-row">
+      <label>${esc(t('apps.name'))}</label>
+      <input name="name" value="${esc(app.name || '')}" maxlength="40" placeholder="${esc(t('apps.namePlaceholder'))}" data-saved-name="${esc(app.name || '')}" />
+      <label>${esc(t('apps.path'))}</label>
+      <input name="path" value="${esc(app.path || '')}" spellcheck="false" autocomplete="off" placeholder="C:\\Users\\…\\marketing\\app.bat" />
+      <label>${esc(t('apps.description'))}</label>
+      <textarea name="description" rows="3" placeholder="${esc(t('apps.descriptionPlaceholder'))}">${esc(app.description || '')}</textarea>
+      <label>${esc(t('apps.timeout'))}</label>
+      <input name="timeoutMinutes" type="number" min="1" max="120" value="${esc(app.timeoutMinutes || 10)}" />
+      <details class="app-test">
+        <summary>▶ ${esc(t('apps.test'))}</summary>
+        <label>${esc(t('apps.testArgs'))}</label>
+        <textarea name="testArgs" rows="2" spellcheck="false"></textarea>
+        <label>${esc(t('apps.testInput'))}</label>
+        <textarea name="testInput" rows="2"></textarea>
+        <div class="row" style="margin-top:8px"><span></span><button type="button" data-app-action="test">▶ ${esc(t('apps.run'))}</button></div>
+        <pre class="app-output" hidden></pre>
+      </details>
+      <div class="row" style="margin-top:8px"><span></span><button type="button" class="danger" data-app-action="remove">🗑 ${esc(t('apps.remove'))}</button></div>
+    </fieldset>`;
+}
+
+function renderApps(a) {
+  const apps = a.brain.apps || [];
+  $('#tab-body').innerHTML = `
+    <form id="apps-form">
+      <p class="hint" style="margin-top:10px">${esc(t('apps.hint', { name: a.name }))}</p>
+      <p class="note">${esc(t('apps.pathHelp'))}</p>
+      <div id="app-rows">${apps.map(appRow).join('')}</div>
+      ${apps.length ? '' : `<p class="empty" id="apps-empty">${esc(t('apps.none', { name: a.name }))}</p>`}
+      <p class="setup-error" id="apps-error" role="alert" hidden></p>
+      <div class="row" style="margin-top:10px">
+        <button type="button" data-app-action="add">＋ ${esc(t('apps.add'))}</button>
+        <button class="primary" type="submit">${esc(t('brain.save'))}</button>
+      </div>
+      <p class="note">${esc(t('apps.safety', { name: a.name }))}</p>
+    </form>`;
+  const form = $('#apps-form');
+  const rows = () => [...form.querySelectorAll('.app-row')];
+  const showError = (err) => {
+    const box = $('#apps-error');
+    box.textContent = err ? t(err.message, err.vars || {}) : '';
+    box.hidden = !err;
+  };
+  const save = async () => {
+    const body = {
+      apps: rows().map((row) => ({
+        name: row.querySelector('[name=name]').value,
+        path: row.querySelector('[name=path]').value,
+        description: row.querySelector('[name=description]').value,
+        timeoutMinutes: row.querySelector('[name=timeoutMinutes]').value,
+      })),
+    };
+    showError(null);
+    try {
+      const view = await api(`/api/agents/${a.id}/apps`, { method: 'PUT', body });
+      replaceAgent(view);
+      // Show the cleaned-up paths (e.g. without the quotes from "Copy as path").
+      rows().forEach((row, i) => {
+        const app = view.brain.apps[i];
+        row.querySelector('[name=path]').value = app.path;
+        row.querySelector('[name=name]').value = row.querySelector('[name=name]').dataset.savedName = app.name;
+      });
+      return true;
+    } catch (err) {
+      showError(err);
+      return false;
+    }
+  };
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (await save()) toast(t('apps.saved'));
+  });
+  form.addEventListener('click', async (e) => {
+    const button = e.target.closest('[data-app-action]');
+    if (!button) return;
+    const action = button.dataset.appAction;
+    const row = button.closest('.app-row');
+    if (action === 'add') {
+      $('#apps-empty')?.remove();
+      $('#app-rows').insertAdjacentHTML('beforeend', appRow());
+      rows().at(-1).querySelector('[name=name]').focus();
+    }
+    if (action === 'remove') row.remove();
+    if (action === 'test') {
+      const out = row.querySelector('.app-output');
+      button.disabled = true;
+      out.hidden = false;
+      out.textContent = t('apps.saving');
+      if (!(await save())) {
+        out.hidden = true;
+        button.disabled = false;
+        return;
+      }
+      out.textContent = t('apps.running');
+      const args = row.querySelector('[name=testArgs]').value.split('\n').map((s) => s.trim()).filter(Boolean);
+      try {
+        const run = await api(`/api/agents/${a.id}/apps/test`, {
+          method: 'POST',
+          body: { name: row.querySelector('[name=name]').value.trim(), args, input: row.querySelector('[name=testInput]').value },
+        });
+        const how = run.timedOut ? t('apps.timedOut') : t('apps.exitCode', { code: run.exitCode ?? '?' });
+        out.textContent = `${how} · ${run.seconds.toFixed(1)} s\n\n${run.output || t('apps.noOutput')}`;
+        out.classList.toggle('bad', run.timedOut || run.exitCode !== 0);
+      } catch (err) {
+        out.textContent = t(err.message, err.vars || {});
+        out.classList.add('bad');
+      } finally {
+        button.disabled = false;
+      }
+    }
+  });
 }
 
 const FILE_ICONS = { image: '🖼️', pdf: '📕', text: '📄', office: '📝', archive: '🗜️', other: '📦' };

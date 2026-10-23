@@ -20,6 +20,15 @@ You pay the AI provider for what the agents use. Set a daily spending limit in
 the setup window or in Settings: work pauses when it's reached and continues
 the next day. The top bar shows what was spent today.
 
+Your own apps (.bat, .exe)
+--------------------------
+An agent can run programs you made. Open the agent, go to the Apps tab, click
+"Add app" and paste the file's full path (in File Explorer: Shift + right-click
+the file > "Copy as path"). Describe what the app does and what input it takes,
+then click Test. The app gets the agent's arguments as %1 %2 ..., its text on
+standard input (set /p TEXT=) and in AGENT_INPUT / AGENT_INPUT_FILE. Files it
+saves in the AGENT_WORKSPACE folder show up in the agent's Files tab.
+
 Other launchers
 ---------------
 Start Agent HQ (iPad mode)    Also lets an iPad or phone on your Wi-Fi open the office.

@@ -3,6 +3,7 @@ import path from 'node:path';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { AGENTS, getAgent } from './agents.js';
+import { runApp, describeRun } from './apps.js';
 
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36 AgentHQ/1.0';
 const MAX_BODY = 3 * 1024 * 1024;
@@ -323,6 +324,34 @@ const DEFINITIONS = {
         .join('\n\n');
     },
   },
+  run_app: {
+    status: 'running',
+    description: '(built per agent by appTool)',
+    schema: { type: 'object', properties: {}, required: ['app'] },
+    run: async ({ app: name, args, input }, ctx) => {
+      const app = (ctx.apps || []).find((a) => a.name === name);
+      if (!app) throw new Error(`Unknown app "${name}". Your apps: ${(ctx.apps || []).map((a) => a.name).join(', ') || 'none'}`);
+      let run;
+      try {
+        run = await runApp(app, {
+          args,
+          input,
+          signal: ctx.signal,
+          dataDir: ctx.dataDir,
+          env: { AGENT_ID: ctx.agent.id, AGENT_NAME: ctx.agentName || ctx.agent.name, AGENT_WORKSPACE: agentDir(ctx.workspaceDir, ctx.agent.id) },
+        });
+      } catch (err) {
+        if (ctx.signal?.aborted) throw err;
+        if (err.message.startsWith('apps.err.')) {
+          throw new Error(`The app "${name}" can't be started (${err.message.slice(9)}${err.vars?.path ? `: ${err.vars.path}` : ''}). Tell the user to check it in your Apps tab.`);
+        }
+        throw new Error(`The app "${name}" couldn't be started: ${err.message}`);
+      }
+      ctx.onNotesChanged?.(); // the app may have saved files in the workspace
+      ctx.log?.('info', `${name}: ${run.timedOut ? 'stopped (time limit)' : `exit code ${run.exitCode}`}, ${run.seconds.toFixed(1)} s, ${run.output.length} characters of output`);
+      return describeRun(app, run);
+    },
+  },
   remember: {
     status: 'writing',
     description: "Save a short note to your long-term memory, e.g. a preference or fact about the user that will matter in future tasks. Your memory is shown to you in every task.",
@@ -338,14 +367,39 @@ const DEFINITIONS = {
   },
 };
 
+// run_app lists the apps this agent was given.
+function appTool(apps) {
+  return {
+    name: 'run_app',
+    description: [
+      "Run one of the user's own apps on their computer and get what it printed. The user added these apps for you to use:",
+      ...apps.map((a) => `- "${a.name}"${a.description ? `: ${a.description}` : ''}`),
+      'The app gets "args" as command-line arguments (%1 %2 … in a .bat file) and "input" on standard input and in the AGENT_INPUT and AGENT_INPUT_FILE environment variables. Put long or free-form text (posts, emails, lists) in "input". Files the app saves in the folder named by AGENT_WORKSPACE appear in your workspace.',
+    ].join('\n'),
+    schema: {
+      type: 'object',
+      properties: {
+        app: { type: 'string', enum: apps.map((a) => a.name) },
+        args: { type: 'array', items: { type: 'string' }, description: 'Command-line arguments, if the app takes any' },
+        input: { type: 'string', description: 'Text for the app (standard input / AGENT_INPUT)' },
+      },
+      required: ['app'],
+    },
+  };
+}
+
 // Anthropic models get Anthropic's own server-side web search/fetch tools
 // instead of the DuckDuckGo-based ones.
 // Delegated tasks can't hand work on, so they don't get the team tools.
-export function toolsFor(provider, { delegated = false } = {}) {
-  return Object.entries(DEFINITIONS)
+// run_app is only there for agents the user gave apps to.
+export function toolsFor(provider, { delegated = false, apps = [] } = {}) {
+  const tools = Object.entries(DEFINITIONS)
     .filter(([name]) => provider !== 'anthropic' || !['web_search', 'fetch_url'].includes(name))
     .filter(([name]) => !delegated || !['delegate_task', 'wait_for_teammates'].includes(name))
+    .filter(([name]) => name !== 'run_app')
     .map(([name, d]) => ({ name, description: d.description, schema: d.schema }));
+  if (apps.length) tools.push(appTool(apps));
+  return tools;
 }
 
 export function toolStatus(name) {

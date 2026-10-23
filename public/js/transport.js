@@ -17,6 +17,7 @@ export const features = {
   memory: true, // each agent's editable memory
   notifications: true, // desktop notifications when tasks finish
   download: true, // save a result as a .md file
+  apps: true, // run the user's own programs (.bat, .exe…)
   hintKey: 'team.hint',
 };
 
@@ -39,7 +40,7 @@ export async function api(path, { method = 'GET', body } = {}) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { vars: data.vars });
   return data;
 }
 

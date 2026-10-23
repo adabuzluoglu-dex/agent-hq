@@ -269,3 +269,11 @@ dialog h3 { margin: 18px 0 2px; font-size: 13px; text-transform: uppercase; lett
 .steps { margin: 10px 0 0; padding-left: 20px; }
 .steps li { margin: 6px 0; }
 code.cmd { background: var(--soft); border-radius: 6px; padding: 2px 6px; font-size: 13px; }
+
+/* Apps tab */
+.app-row { margin: 10px 0 0; border: 1px solid var(--line); }
+.app-row label:first-child { margin-top: 0; }
+.app-test { margin-top: 10px; }
+.app-test summary { cursor: pointer; font-weight: 600; }
+.app-output { margin: 8px 0 0; padding: 10px; border-radius: 8px; background: var(--panel-solid); border: 1px solid var(--line); white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; font-size: 12px; }
+.app-output.bad { color: var(--bad); }

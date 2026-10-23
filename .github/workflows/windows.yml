@@ -54,6 +54,52 @@ jobs:
           if ($view.text -notlike '*4200 TRY*') { throw "Zip contents not read: $($view.text)" }
           Write-Host 'Zip upload and reading: OK'
 
+          # Give Echo a .bat app (in a folder with a space) and a PowerShell app, and run them.
+          $apps = Join-Path $env:RUNNER_TEMP 'My Apps'
+          New-Item -ItemType Directory -Force $apps | Out-Null
+          $bat = @(
+            '@echo off',
+            'echo Marketing app',
+            'echo Platform: %~1',
+            'set /p POST=',
+            'echo Post: %POST%',
+            'echo Env: %AGENT_INPUT%',
+            'echo saved> "%AGENT_WORKSPACE%\app-report.md"',
+            'exit /b 3'
+          )
+          Set-Content -Path "$apps\marketing.bat" -Value $bat -Encoding ascii
+          Set-Content -Path "$apps\hello.ps1" -Value 'param($p) Write-Output "ps1 got $p"' -Encoding ascii
+          $api = 'http://127.0.0.1:3000/api/agents/echo/apps'
+          $body = @{ apps = @(
+            @{ name = 'Poster'; path = "`"$apps\marketing.bat`""; description = 'Posts text' },
+            @{ name = 'Hello'; path = "$apps\hello.ps1" }
+          ) } | ConvertTo-Json -Depth 5
+          $saved = Invoke-RestMethod -Method Put -Uri $api -ContentType 'application/json' -Body $body
+          if ($saved.brain.apps[0].path -ne "$apps\marketing.bat") { throw "Path not cleaned: $($saved.brain.apps[0].path)" }
+
+          $run = Invoke-RestMethod -Method Post -Uri "$api/test" -ContentType 'application/json' -Body (@{ name = 'Poster'; args = @('instagram story'); input = 'Big sale today' } | ConvertTo-Json)
+          Write-Host "Poster output (exit $($run.exitCode)):`n$($run.output)"
+          if ($run.exitCode -ne 3) { throw "Expected exit code 3, got $($run.exitCode)" }
+          foreach ($want in 'Platform: instagram story', 'Post: Big sale today', 'Env: Big sale today') {
+            if ($run.output -notlike "*$want*") { throw "Missing '$want' in the app output" }
+          }
+          if (-not (Test-Path 'build/AgentHQ/data/workspace/echo/app-report.md')) { throw 'The app could not save to the agent workspace' }
+
+          $ps = Invoke-RestMethod -Method Post -Uri "$api/test" -ContentType 'application/json' -Body (@{ name = 'Hello'; args = @('a & b') } | ConvertTo-Json)
+          if ($ps.output -notlike '*ps1 got a & b*') { throw "PowerShell app output: $($ps.output)" }
+
+          function Expect-Refused($uri, $json, $key) {
+            try { Invoke-RestMethod -Method Post -Uri $uri -ContentType 'application/json' -Body $json | Out-Null }
+            catch { if ($_.ErrorDetails.Message -like "*$key*") { return } ; throw "Unexpected error: $($_.ErrorDetails.Message)" }
+            throw "Expected $key"
+          }
+          Expect-Refused "$api/test" (@{ name = 'Poster'; args = @('x & calc') } | ConvertTo-Json) 'apps.err.start'
+          try {
+            Invoke-RestMethod -Method Put -Uri $api -ContentType 'application/json' -Body (@{ apps = @(@{ name = 'Shell'; path = "$env:SystemRoot\System32\cmd.exe" }) } | ConvertTo-Json -Depth 5) | Out-Null
+            throw 'cmd.exe was accepted as an app'
+          } catch { if ($_.ErrorDetails.Message -notlike '*apps.err.shell*') { throw } }
+          Write-Host 'Apps (.bat with arguments, input and environment; .ps1; refusals): OK'
+
           Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Process cmd -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $launcher.Id } | Stop-Process -Force
 
