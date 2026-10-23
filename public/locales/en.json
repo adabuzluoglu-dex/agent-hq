@@ -363,5 +363,16 @@
   "apps.err.noName": "Every app needs a name.",
   "apps.err.sameName": "Two apps are called \"{name}\". Give each a different name.",
   "apps.err.unknown": "Save the app first.",
-  "apps.err.start": "\"{name}\" couldn't be started: {detail}"
+  "apps.err.start": "\"{name}\" couldn't be started: {detail}",
+  "debug.button": "Debug with AI",
+  "debug.title": "AI debugger",
+  "debug.working": "The AI debugger is reading this task's activity and error…",
+  "debug.meta": "Checked {time} by {model} using the team's general AI · {cost}",
+  "debug.suggested": "Suggested task text",
+  "debug.runSuggested": "Run again with this",
+  "debug.busy": "The AI debugger is already looking at this task.",
+  "debug.running": "Wait until the task stops running, then debug it.",
+  "debug.noAi": "The AI debugger uses the team's general AI connection. Connect one in Settings first.",
+  "debug.timeout": "The AI debugger took too long. Try again.",
+  "budget.reachedShort": "Today's spending limit is reached. Raise it in Settings to continue."
 }

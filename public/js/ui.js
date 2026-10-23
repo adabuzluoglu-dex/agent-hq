@@ -17,6 +17,7 @@ const state = {
   view: { name: 'team' },
   openTask: null, // full task (with log) shown in the task view
   connected: false,
+  debugPending: null, // task id the AI debugger is working on
   notices: [], // extra banners from the transport: [{key, vars?, action?, actionKey?, bad?}]
   budget: null, // { spentToday, limit, over } (server version)
   aiReady: true, // false until an AI is connected (server version)
@@ -694,6 +695,7 @@ function renderTaskDetails() {
   const actions = [
     running || summary.status === 'queued' ? `<button data-action="cancel-task">⏹ ${esc(t('task.cancel'))}</button>` : '',
     !running ? `<button data-action="retry-task">↻ ${esc(t('task.retry'))}</button>` : '',
+    !running && features.debugger ? `<button data-action="debug-task" class="${summary.status === 'failed' ? 'primary' : ''}" ${state.debugPending === summary.id ? 'disabled' : ''}>🐞 ${esc(t('debug.button'))}</button>` : '',
     full.result && !running ? `<button data-action="copy-result">📋 ${esc(t('task.copy'))}</button>` : '',
     full.result && !running && features.download ? `<button data-action="download-result">⬇️ ${esc(t('task.download'))}</button>` : '',
     `<button class="danger" data-action="delete-task">🗑 ${esc(t('task.delete'))}</button>`,
@@ -705,6 +707,7 @@ function renderTaskDetails() {
   if (summary.error) {
     result += `<h3>${esc(t(retrying ? 'task.retrying' : 'task.error'))}</h3><div class="box" style="color:${retrying ? 'var(--warn)' : 'var(--bad)'}">${esc(t(summary.error))}</div>`;
   }
+  result += debugSection(summary);
   const log = state.openTask?.id === summary.id ? state.openTask.log : [];
   el.innerHTML = `
     <div class="pills">${meta}</div>
@@ -714,6 +717,23 @@ function renderTaskDetails() {
     <div class="box log" id="task-log">${log.map(logLine).join('')}</div>`;
   const logEl = $('#task-log');
   logEl.scrollTop = logEl.scrollHeight;
+}
+
+// The AI debugger's report on a task.
+function debugSection(summary) {
+  if (!features.debugger) return '';
+  if (state.debugPending === summary.id) return `<h3>🐞 ${esc(t('debug.title'))}</h3><p class="hint">⏳ ${esc(t('debug.working'))}</p>`;
+  const debug = state.openTask?.id === summary.id ? state.openTask.debug : null;
+  if (!debug) return '';
+  return `
+    <h3>🐞 ${esc(t('debug.title'))}</h3>
+    <div class="box md debug-report">${markdown(debug.text)}</div>
+    <p class="note">${esc(t('debug.meta', { model: modelName(debug.model) || debug.model, time: relTime(debug.at), cost: money(debug.costUSD || 0) }))}</p>
+    ${debug.retry ? `<div class="box" style="margin-top:8px">
+      <label style="margin-top:0">${esc(t('debug.suggested'))}</label>
+      <textarea id="debug-retry-text" rows="4">${esc(debug.retry)}</textarea>
+      <div class="row" style="margin-top:8px"><span></span><button class="primary" data-action="debug-retry">↻ ${esc(t('debug.runSuggested'))}</button></div>
+    </div>` : ''}`;
 }
 
 function logLine(e) {
@@ -846,6 +866,30 @@ panel.addEventListener('click', async (e) => {
         link.download = `${agentById(full.agentId)?.name || 'agent'}-${full.prompt.slice(0, 40).replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'result'}.md`;
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+      }
+    }
+    if (action === 'debug-task') {
+      const id = state.view.id;
+      state.debugPending = id;
+      renderTaskDetails();
+      try {
+        const debug = await api(`/api/tasks/${id}/debug`, { method: 'POST', body: {} });
+        if (state.openTask?.id === id) state.openTask.debug = debug;
+      } catch (err) {
+        toast(t(err.message));
+      } finally {
+        state.debugPending = null;
+        if (state.view.name === 'task' && state.view.id === id) renderTaskDetails();
+      }
+    }
+    if (action === 'debug-retry') {
+      const prompt = $('#debug-retry-text')?.value.trim();
+      const agentId = state.view.agentId;
+      if (prompt) {
+        const task = await api(`/api/agents/${agentId}/tasks`, { method: 'POST', body: { prompt } });
+        state.tasks.set(task.id, task);
+        toast(t('toast.assigned', { name: agentById(agentId)?.name }));
+        openTask(task.id);
       }
     }
     if (action === 'delete-task') {

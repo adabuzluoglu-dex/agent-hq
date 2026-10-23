@@ -342,6 +342,15 @@ async function api(req, res, url) {
       if (!prompt) return send(res, 400, { error: 'Task text is required' });
       return send(res, 201, store.summary(runtime.followUp(task, prompt.slice(0, 20000))));
     }
+    // The AI debugger, using the team's general AI connection.
+    if (c === 'debug' && method === 'POST') {
+      if (task.status === 'running') return send(res, 409, { error: 'debug.running' });
+      try {
+        return send(res, 200, await runtime.debugTask(task));
+      } catch (err) {
+        return send(res, 400, { error: err.key || err.message, detail: err.detail || '' });
+      }
+    }
     if (c === 'retry' && method === 'POST') {
       if (task.status === 'running') return send(res, 409, { error: 'Task is running' });
       task.status = 'queued';

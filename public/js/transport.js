@@ -18,6 +18,7 @@ export const features = {
   notifications: true, // desktop notifications when tasks finish
   download: true, // save a result as a .md file
   apps: true, // run the user's own programs (.bat, .exe…)
+  debugger: true, // AI debugger in the task view (team's general AI)
   hintKey: 'team.hint',
 };
 

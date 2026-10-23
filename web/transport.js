@@ -28,6 +28,7 @@ export const features = {
   notifications: false,
   download: false, // claude.ai pages can't start downloads
   apps: false, // a web page can't run programs on your computer
+  debugger: false, // needs the server's general AI connection
   hintKey: 'web.hint',
 };
 

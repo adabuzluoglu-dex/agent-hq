@@ -3,7 +3,7 @@ import { AGENTS, getAgent } from './agents.js';
 import { runTool, toolStatus, toolsFor } from './tools.js';
 import { runWithProvider } from './providers.js';
 import { loadAttachments } from './uploads.js';
-import { explainError } from './errors.js';
+import { ProviderError, explainError } from './errors.js';
 import { costOf } from '../public/js/models.js';
 
 const LANGUAGE_NAMES = { en: 'English', tr: 'Turkish (Türkçe)', es: 'Spanish (Español)', de: 'German (Deutsch)' };
@@ -29,6 +29,7 @@ export class Runtime extends EventEmitter {
     this.workspaceDir = workspaceDir;
     this.uploadsDir = uploadsDir;
     this.running = new Map(); // agentId -> { task, controller }
+    this.debugging = new Set(); // task ids the AI debugger is looking at
     this.live = Object.fromEntries(AGENTS.map((a) => [a.id, { status: 'idle', activity: '', taskId: null }]));
   }
 
@@ -159,6 +160,89 @@ export class Runtime extends EventEmitter {
       prompt += `\n\nThis is a recurring task. Your previous result was:\n${task.result.slice(0, 3000)}\n\nFocus on what is new or changed since then.`;
     }
     return prompt;
+  }
+
+  // The AI debugger: the team's general AI reads a task's prompt, activity
+  // log, error and result, and explains what went wrong and how to fix it.
+  // Its report is kept on the task (task.debug).
+  async debugTask(task) {
+    if (this.debugging.has(task.id)) throw new Error('debug.busy');
+    const brain = this.config.generalBrain();
+    if (!brain.ready) throw new Error('debug.noAi');
+    if (this.budget().over) throw new Error('budget.reachedShort');
+    this.debugging.add(task.id);
+    const agent = getAgent(task.agentId);
+    const own = this.config.data.agents[agent.id] || {};
+    const agentBrain = this.config.resolveBrain(agent.id);
+    const lang = LANGUAGE_NAMES[this.config.data.language] || 'English';
+    const earlier = task.followUpOf && this.store.tasks.get(task.followUpOf);
+    const children = [...this.store.tasks.values()].filter((t) => t.parentId === task.id);
+    const report = [
+      `# Task ${task.id}`,
+      `Agent: ${own.name || agent.name} (${agent.id}, ${agent.role})`,
+      `Agent's AI: ${agentBrain.provider} / ${agentBrain.model || '(none)'}, effort ${agentBrain.effort}${agentBrain.problem ? `, NOT READY: ${agentBrain.problem}` : ''}`,
+      own.instructions ? `Agent's extra instructions from the user:\n${own.instructions}` : '',
+      this.apps(agent.id).length ? `Apps the agent may run with run_app:\n${this.apps(agent.id).map((a) => `- ${a.name}: ${a.path} (time limit ${a.timeoutMinutes} min)${a.description ? ` — ${a.description}` : ''}`).join('\n')}` : 'Apps: none',
+      `Status: ${task.status}${task.lastOutcome ? ` (last outcome: ${task.lastOutcome})` : ''}, runs: ${task.runs}, retry attempts: ${task.attempts || 0}${task.repeatMinutes ? `, repeats every ${task.repeatMinutes} min` : ''}${task.team ? ', team project' : ''}${task.parentId ? `, delegated by ${task.from}` : ''}`,
+      task.error ? `Error code shown to the user: ${task.error}` : '',
+      `Daily budget: spent $${this.budget().spentToday.toFixed(2)} of ${this.budget().limit ? `$${this.budget().limit}` : 'no limit'}; paused: ${this.store.paused}`,
+      '',
+      '## Task prompt',
+      task.prompt,
+      earlier ? `\n## This is a follow-up to\n${earlier.prompt.slice(0, 2000)}` : '',
+      children.length ? `\n## Sub-tasks it delegated\n${children.map((c) => `- ${c.agentId}: ${c.status}${c.error ? ` (${c.error})` : ''} — ${c.prompt.slice(0, 200)}`).join('\n')}` : '',
+      '',
+      '## Activity log (oldest first)',
+      task.log.slice(-150).map((e) => `${new Date(e.t).toISOString().slice(11, 19)} [${e.kind}] ${e.text}`).join('\n') || '(empty)',
+      '',
+      '## Result',
+      task.result ? task.result.slice(0, 15000) : '(no result)',
+    ].filter((line) => line !== '').join('\n');
+    let spent = 0;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5 * 60_000);
+    const ctx = {
+      brain,
+      effort: brain.effort,
+      signal: controller.signal,
+      maxSteps: 4,
+      tools: [],
+      attachments: [],
+      system: [
+        "You are the AI debugger of Agent HQ, an app where ten AI agents work on the user's tasks. Agents use web search, save notes, delegate to teammates, remember things and run the user's own apps (.bat/.cmd/.exe/.ps1) with run_app.",
+        'You get one task: its prompt, settings, activity log, error and result. Work out what went wrong (or what could be better if it succeeded) and how the user can fix it.',
+        'Error codes: err.apiKey = key rejected; err.credit = no credit left; err.permission/err.model = no access to the model; err.rateLimit/err.overloaded/err.network = temporary, retried automatically; err.tooLarge = the request (often attached files) was too big; err.cutOff = answer hit the length limit; err.steps = the agent used up its steps (Settings > max steps); err.refused = the model declined. For apps: a non-zero exit code, a time limit stop, arguments refused for unsafe characters, or a missing file.',
+        `Write in ${lang}, in Markdown, short and concrete, with these sections: **What happened**, **Why**, **How to fix it** (numbered steps the user can do in the app, or changes to their .bat file or task text). If the task succeeded and nothing went wrong, say so in one sentence and give at most two tips.`,
+        'If a reworded task would work better, end with the improved task text inside <retry>…</retry> (in the language the user wrote the task in). Do not invent log lines.',
+      ].join('\n\n'),
+      prompt: report,
+      log: () => {},
+      setStatus: () => {},
+      callTool: async () => ({ content: 'No tools are available.', is_error: true }),
+      checkBudget: () => {
+        if (this.budget().over) throw new ProviderError('budget.reachedShort');
+      },
+      addUsage: (model, usage) => {
+        const cost = costOf(model, usage);
+        this.store.addSpend(cost);
+        spent += cost;
+        this.emit('budget', this.budget());
+      },
+    };
+    try {
+      const text = await runWithProvider(ctx);
+      const retry = text.match(/<retry>([\s\S]*?)<\/retry>/)?.[1]?.trim() || '';
+      task.debug = { text: text.replace(/<retry>[\s\S]*?<\/retry>/, '').trim(), retry, at: Date.now(), model: brain.model, costUSD: spent };
+      this.store.save();
+      if (this.store.tasks.has(task.id)) this.emit('task', this.store.summary(task));
+      return task.debug;
+    } catch (err) {
+      if (controller.signal.aborted) throw new Error('debug.timeout');
+      throw explainError(err);
+    } finally {
+      clearTimeout(timer);
+      this.debugging.delete(task.id);
+    }
   }
 
   async run(agent, task) {

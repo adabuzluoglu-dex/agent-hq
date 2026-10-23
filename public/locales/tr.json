@@ -363,5 +363,16 @@
   "apps.err.noName": "Her uygulamanın bir adı olmalı.",
   "apps.err.sameName": "İki uygulamanın adı \"{name}\". Her birine farklı bir ad ver.",
   "apps.err.unknown": "Önce uygulamayı kaydet.",
-  "apps.err.start": "\"{name}\" başlatılamadı: {detail}"
+  "apps.err.start": "\"{name}\" başlatılamadı: {detail}",
+  "debug.button": "Yapay zekâ ile hata ayıkla",
+  "debug.title": "Yapay zekâ hata ayıklayıcı",
+  "debug.working": "Hata ayıklayıcı bu görevin etkinliğini ve hatasını okuyor…",
+  "debug.meta": "{time}, {model} tarafından ekibin genel yapay zekâsıyla incelendi · {cost}",
+  "debug.suggested": "Önerilen görev metni",
+  "debug.runSuggested": "Bununla tekrar çalıştır",
+  "debug.busy": "Hata ayıklayıcı bu göreve zaten bakıyor.",
+  "debug.running": "Görevin çalışması bitene kadar bekle, sonra hata ayıkla.",
+  "debug.noAi": "Hata ayıklayıcı ekibin genel yapay zekâ bağlantısını kullanır. Önce Ayarlar'dan bir bağlantı kur.",
+  "debug.timeout": "Hata ayıklayıcı çok uzun sürdü. Tekrar dene.",
+  "budget.reachedShort": "Bugünkü harcama sınırına ulaşıldı. Devam etmek için Ayarlar'dan sınırı yükselt."
 }

@@ -155,6 +155,12 @@ In ⚙️ **Settings** pick the team's model and thinking effort. To override th
 - 🧠 **Remember** things about you for later tasks
 - ⚙️ **Run your own apps** (`.bat`, `.exe`, …) that you added in their **Apps** tab
 
+### AI debugger
+
+When a task fails (or the result isn't what you wanted), open it and tap **🐞 Debug with AI**. The debugger reads the task, its activity log, the error, the result, the agent's AI settings and its apps, and explains **what happened**, **why** and **how to fix it**: a setting to change, a fix for your `.bat` file, or a better way to word the task. When rewording would help, it suggests new task text that you can edit and run with **Run again with this**.
+
+It always uses the team's general AI connection from ⚙️ Settings (the default provider, key and model), not the agent's own brain, so it still works when an agent's own key or model is the problem. A check usually costs a cent or two and counts toward the daily spending limit. The report is saved with the task. Not available in the web version.
+
 ### Giving an agent your own apps
 
 Agents can run programs you made, like a `.bat` file that posts to social media or exports a report. Open the agent (for example Echo, the marketer), go to the **Apps** tab and tap **Add app**:
@@ -247,6 +253,7 @@ server/
   runtime.js    24/7 scheduler: runs each agent's queue, recurring tasks, retries, daily budget
   providers.js  AI brains: Claude (Anthropic SDK), OpenAI and compatible APIs
   errors.js     Clear messages for AI provider errors, and the free key test
+                (the AI debugger lives in runtime.js: debugTask)
   tools.js      What agents can do: web search, page reader, files, delegation, memory
   memory.js     Each agent's notebook (data/memory/<agent>.md)
   apps.js       Runs the user's own programs (.bat, .exe…) for the run_app tool

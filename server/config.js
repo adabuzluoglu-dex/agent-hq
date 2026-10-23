@@ -117,6 +117,11 @@ export class Config {
     this.save();
   }
 
+  // The team's general AI connection from Settings, ignoring any agent's own brain.
+  generalBrain() {
+    return this.resolveBrain('');
+  }
+
   // Which provider/model/key an agent actually uses right now.
   resolveBrain(agentId) {
     const own = this.data.agents[agentId] || {};

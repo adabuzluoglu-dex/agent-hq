@@ -126,7 +126,7 @@ export class Store {
   }
 
   summary(task) {
-    const { log, ...rest } = task;
-    return { ...rest, result: rest.result.slice(0, 600), resultTruncated: rest.result.length > 600, logCount: log.length };
+    const { log, debug, ...rest } = task;
+    return { ...rest, result: rest.result.slice(0, 600), resultTruncated: rest.result.length > 600, logCount: log.length, debugged: Boolean(debug) };
   }
 }
