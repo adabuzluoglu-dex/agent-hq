@@ -1,33 +1,51 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { isRecurring } from './schedule.js';
 
 const MAX_TASKS = 600;
 const MAX_LOG = 200;
+const KEEP_DAYS = 90;
+export const PRIORITIES = { normal: 0, high: 1, urgent: 2 };
+const FINISHED = ['done', 'failed', 'cancelled'];
 
 // Tasks and their logs, persisted to data/state.json so the team picks up
 // where it left off after a restart.
 export class Store {
   constructor(dataDir) {
     this.file = path.join(dataDir, 'state.json');
+    this.saveTimer = null;
+    this.load();
+  }
+
+  load() {
     this.tasks = new Map();
     this.paused = false;
     this.stats = {}; // agentId -> { done, failed, inputTokens, outputTokens, costUSD }
-    this.spend = {}; // 'YYYY-MM-DD' (local date) -> dollars spent that day
+    this.daily = {}; // 'YYYY-MM-DD' (local date) -> { cost, done, failed }
+    this.agentSpend = {}; // 'YYYY-MM-DD' -> { agentId: dollars }
+    this.achievements = {}; // achievement id -> unlocked at (ms)
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       for (const t of raw.tasks || []) {
         // a task that was mid-run when the server stopped goes back in the queue
         if (t.status === 'running') t.status = 'queued';
+        // a question asked by a run that no longer exists is asked again if needed
+        if (t.question && !t.question.answer) delete t.question;
+        t.priority ||= 'normal';
+        t.log ||= [];
         this.tasks.set(t.id, t);
       }
       this.paused = Boolean(raw.paused);
       this.stats = raw.stats || {};
-      this.spend = raw.spend || {};
+      this.daily = raw.daily || {};
+      // older versions kept only the money spent per day
+      for (const [day, cost] of Object.entries(raw.spend || {})) this.day(day).cost ||= cost;
+      this.agentSpend = raw.agentSpend || {};
+      this.achievements = raw.achievements || {};
     } catch {
       // first run
     }
-    this.saveTimer = null;
   }
 
   save() {
@@ -38,7 +56,14 @@ export class Store {
   flush() {
     clearTimeout(this.saveTimer);
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    const body = JSON.stringify({ tasks: [...this.tasks.values()], paused: this.paused, stats: this.stats, spend: this.spend });
+    const body = JSON.stringify({
+      tasks: [...this.tasks.values()],
+      paused: this.paused,
+      stats: this.stats,
+      daily: this.daily,
+      agentSpend: this.agentSpend,
+      achievements: this.achievements,
+    });
     fs.writeFileSync(this.file + '.tmp', body);
     try {
       fs.renameSync(this.file + '.tmp', this.file);
@@ -49,7 +74,11 @@ export class Store {
     }
   }
 
-  createTask({ agentId, prompt, repeatMinutes = 0, from = 'you', parentId = null, team = false, followUpOf = null }) {
+  createTask({
+    agentId, prompt, repeatMinutes = 0, schedule = null, startAt = 0, from = 'you', parentId = null, team = false,
+    followUpOf = null, priority = 'normal', then = [], handoffFrom = null, chainStep = 0, chainLength = 0,
+  }) {
+    const now = Date.now();
     const task = {
       id: crypto.randomUUID().slice(0, 8),
       agentId,
@@ -58,15 +87,23 @@ export class Store {
       parentId,
       team,
       followUpOf,
+      priority: PRIORITIES[priority] !== undefined ? priority : 'normal',
       status: 'queued',
       repeatMinutes: repeatMinutes > 0 ? repeatMinutes : 0,
-      nextRunAt: Date.now(),
-      createdAt: Date.now(),
+      schedule,
+      // the next steps of a hand-off chain: [{ agentId, prompt }]
+      then: Array.isArray(then) ? then : [],
+      handoffFrom,
+      chainStep,
+      chainLength,
+      nextRunAt: Math.max(now, Number(startAt) || 0),
+      createdAt: now,
       startedAt: null,
       finishedAt: null,
       runs: 0,
       result: '',
       error: '',
+      qa: [], // questions the agent asked you, with your answers
       log: [],
     };
     this.tasks.set(task.id, task);
@@ -83,12 +120,15 @@ export class Store {
     return entry;
   }
 
+  // The task an agent should do next: the most urgent due task, oldest first.
   nextDue(agentId) {
     const now = Date.now();
     let best = null;
     for (const t of this.tasks.values()) {
       if (t.agentId !== agentId || t.status !== 'queued' || t.nextRunAt > now) continue;
-      if (!best || t.nextRunAt < best.nextRunAt) best = t;
+      const rank = PRIORITIES[t.priority] || 0;
+      const bestRank = best ? PRIORITIES[best.priority] || 0 : -1;
+      if (!best || rank > bestRank || (rank === bestRank && t.nextRunAt < best.nextRunAt)) best = t;
     }
     return best;
   }
@@ -97,17 +137,41 @@ export class Store {
     return new Date().toLocaleDateString('sv'); // YYYY-MM-DD in local time
   }
 
-  spentToday() {
-    return this.spend[Store.today()] || 0;
+  day(date = Store.today()) {
+    return (this.daily[date] ||= { cost: 0, done: 0, failed: 0 });
   }
 
-  addSpend(dollars) {
+  spentToday() {
+    return this.daily[Store.today()]?.cost || 0;
+  }
+
+  agentSpentToday(agentId) {
+    return this.agentSpend[Store.today()]?.[agentId] || 0;
+  }
+
+  addSpend(dollars, agentId = null) {
     if (!dollars) return;
-    const day = Store.today();
-    this.spend[day] = (this.spend[day] || 0) + dollars;
-    // keep 90 days
-    for (const d of Object.keys(this.spend).sort().slice(0, -90)) delete this.spend[d];
+    const today = Store.today();
+    this.day(today).cost += dollars;
+    if (agentId) {
+      const spend = (this.agentSpend[today] ||= {});
+      spend[agentId] = (spend[agentId] || 0) + dollars;
+    }
+    this.trimDays();
     this.save();
+  }
+
+  countOutcome(outcome) {
+    if (outcome !== 'done' && outcome !== 'failed') return;
+    this.day()[outcome] += 1;
+    this.trimDays();
+    this.save();
+  }
+
+  trimDays() {
+    for (const map of [this.daily, this.agentSpend]) {
+      for (const d of Object.keys(map).sort().slice(0, -KEEP_DAYS)) delete map[d];
+    }
   }
 
   bumpStat(agentId, field, amount = 1) {
@@ -120,13 +184,41 @@ export class Store {
   prune() {
     if (this.tasks.size <= MAX_TASKS) return;
     const finished = [...this.tasks.values()]
-      .filter((t) => !t.repeatMinutes && ['done', 'failed', 'cancelled'].includes(t.status))
+      .filter((t) => !isRecurring(t) && FINISHED.includes(t.status))
       .sort((a, b) => a.createdAt - b.createdAt);
     for (const t of finished.slice(0, this.tasks.size - MAX_TASKS)) this.tasks.delete(t.id);
   }
 
+  // Finished one-off tasks (of one agent, or everyone's) that can be cleared away.
+  finishedTasks(agentId = null) {
+    return [...this.tasks.values()].filter((t) => (!agentId || t.agentId === agentId) && !isRecurring(t) && FINISHED.includes(t.status));
+  }
+
+  // Full-text search over task prompts, results and errors.
+  search(query, limit = 80) {
+    const words = String(query).toLocaleLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    const out = [];
+    for (const t of [...this.tasks.values()].sort((a, b) => b.createdAt - a.createdAt)) {
+      const hay = `${t.prompt}\n${t.result}\n${t.error}`.toLocaleLowerCase();
+      if (!words.every((w) => hay.includes(w))) continue;
+      const at = hay.indexOf(words[0]);
+      const text = `${t.prompt}\n${t.result}`;
+      out.push({ ...this.summary(t), snippet: text.slice(Math.max(0, at - 60), at + 180).replace(/\s+/g, ' ').trim() });
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
   summary(task) {
-    const { log, debug, ...rest } = task;
-    return { ...rest, result: rest.result.slice(0, 600), resultTruncated: rest.result.length > 600, logCount: log.length, debugged: Boolean(debug) };
+    const { log, debug, draft, qa, ...rest } = task;
+    return {
+      ...rest,
+      result: rest.result.slice(0, 600),
+      resultTruncated: rest.result.length > 600,
+      logCount: log.length,
+      debugged: Boolean(debug),
+      qaCount: qa?.length || 0,
+    };
   }
 }

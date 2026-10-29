@@ -25,10 +25,19 @@ function fromStatus(status, message) {
   return new ProviderError('err.request', { detail, status });
 }
 
+// Errors sent inside a stream carry their type but no HTTP status.
+const STREAM_ERRORS = { overloaded_error: 529, rate_limit_error: 429, api_error: 500, authentication_error: 401, permission_error: 403, not_found_error: 404, request_too_large: 413, invalid_request_error: 400 };
+
 export function explainError(err) {
   if (err instanceof ProviderError) return err;
   if (err instanceof Anthropic.APIConnectionError) return new ProviderError('err.network', { transient: true, detail: err.message });
   if (err instanceof Anthropic.APIError && err.status) return fromStatus(err.status, err.error?.error?.message || err.message);
+  if (err instanceof Anthropic.APIError || err instanceof Anthropic.AnthropicError) {
+    const type = err.error?.error?.type || err.error?.type || (/overloaded/i.test(err.message) ? 'overloaded_error' : '');
+    if (STREAM_ERRORS[type]) return fromStatus(STREAM_ERRORS[type], err.error?.error?.message || err.message);
+    // the connection dropped in the middle of a reply
+    if (/terminated|socket|ECONNRESET|stream ended|premature/i.test(err.message)) return new ProviderError('err.network', { transient: true, detail: err.message });
+  }
   // fetch() failing to connect (OpenAI-compatible providers)
   if (err instanceof TypeError && /fetch failed|ECONN|ENOTFOUND|ETIMEDOUT/i.test(`${err.message} ${err.cause?.code || ''}`)) {
     return new ProviderError('err.network', { transient: true, detail: err.cause?.code || err.message });

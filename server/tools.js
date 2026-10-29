@@ -4,6 +4,9 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import { AGENTS, getAgent } from './agents.js';
 import { runApp, describeRun } from './apps.js';
+import { calculate } from './calc.js';
+import { comparePage, describeComparison } from './watch.js';
+import { binaryNote, decodeText, imageType, kindOf, officeText } from '../public/js/extract.js';
 
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36 AgentHQ/1.0';
 const MAX_BODY = 3 * 1024 * 1024;
@@ -180,8 +183,9 @@ async function fetchUrl({ url }, { signal }) {
 
 // ---------- workspace notes ----------
 
+// Letters (any language), digits, spaces and . _ - only.
 function noteName(raw) {
-  let name = path.basename(String(raw || 'note')).replace(/[^\w.\- ]+/g, '_').slice(0, 80).trim();
+  let name = path.basename(String(raw || 'note')).normalize('NFC').replace(/[^\p{L}\p{N}._\- ]+/gu, '_').slice(0, 80).trim();
   if (!name || name.startsWith('.')) name = 'note' + name;
   if (!path.extname(name)) name += '.md';
   return name;
@@ -206,14 +210,50 @@ export async function listNotes(workspaceDir, agentId) {
   }
 }
 
+// A workspace file by the name the user or the agent gave. Only files that
+// really are in the agent's folder can be found (apps may save any name there).
+async function findNote(workspaceDir, agentId, raw) {
+  const notes = await listNotes(workspaceDir, agentId);
+  const wanted = String(raw || '');
+  return notes.find((n) => n.name === wanted) || notes.find((n) => n.name === noteName(wanted)) || null;
+}
+
 export async function readNote(workspaceDir, agentId, name) {
-  return fs.readFile(path.join(agentDir(workspaceDir, agentId), noteName(name)), 'utf8');
+  const note = await findNote(workspaceDir, agentId, name);
+  if (!note) throw new Error(`There is no file named "${name}" in your workspace`);
+  return fs.readFile(path.join(agentDir(workspaceDir, agentId), note.name), 'utf8');
+}
+
+// Raw bytes of a workspace file, for downloading it.
+export async function noteFile(workspaceDir, agentId, name) {
+  const note = await findNote(workspaceDir, agentId, name);
+  return note ? { name: note.name, data: await fs.readFile(path.join(agentDir(workspaceDir, agentId), note.name)) } : null;
+}
+
+// For the file viewer: text, a picture, or a description of another kind of file.
+export async function noteForViewer(workspaceDir, agentId, name, unzipSync) {
+  const file = await noteFile(workspaceDir, agentId, name);
+  if (!file) return null;
+  const { data } = file;
+  const kind = kindOf(file.name, data);
+  if (kind === 'image' && data.length <= 8 * 1024 * 1024) return { name: file.name, kind: 'image', dataUrl: `data:${imageType(data)};base64,${data.toString('base64')}` };
+  if (kind === 'text') return { name: file.name, kind: 'text', content: decodeText(data).slice(0, 400_000) };
+  if (kind === 'office') {
+    try {
+      return { name: file.name, kind: 'text', content: officeText(file.name, data, unzipSync).slice(0, 400_000) };
+    } catch {
+      // fall through to the description
+    }
+  }
+  return { name: file.name, kind: 'other', note: binaryNote(file.name, data.length) };
 }
 
 // ---------- tool definitions ----------
+// `ability` is the switch in the agent's AI brain tab that turns a tool on or off.
 
 const DEFINITIONS = {
   web_search: {
+    ability: 'web',
     status: 'searching',
     description: 'Search the web (DuckDuckGo). Returns titles, URLs and snippets. Use it to find current information.',
     schema: {
@@ -224,6 +264,7 @@ const DEFINITIONS = {
     run: (input, ctx) => webSearch(input, ctx),
   },
   fetch_url: {
+    ability: 'web',
     status: 'browsing',
     description: 'Open a web page and return its readable text content.',
     schema: {
@@ -233,7 +274,39 @@ const DEFINITIONS = {
     },
     run: (input, ctx) => fetchUrl(input, ctx),
   },
+  watch_page: {
+    ability: 'watch',
+    status: 'browsing',
+    description: 'Check a web page for changes since the last time you checked it. You keep your own record of each page, so the result says what appeared or disappeared since your previous check (the first check only records the page). Use it in recurring tasks to report only real changes: prices, availability, news, job posts.',
+    schema: {
+      type: 'object',
+      properties: { url: { type: 'string', description: 'Full http(s) URL of the page to check' } },
+      required: ['url'],
+    },
+    run: async ({ url }, ctx) => {
+      const { res, url: finalUrl } = await safeFetch(url, { signal: ctx.signal });
+      if (!res.ok) return `HTTP ${res.status} when fetching ${finalUrl}; nothing compared.`;
+      const body = await readLimited(res);
+      const type = res.headers.get('content-type') || '';
+      const text = /html/.test(type) ? htmlToText(body).text : body;
+      const result = await comparePage(ctx.watchDir, ctx.agent.id, url, text);
+      if (result.changed) ctx.onPageChanged?.();
+      return describeComparison(url, result, text.length);
+    },
+  },
+  calculate: {
+    ability: 'calc',
+    status: 'thinking',
+    description: 'Exact arithmetic. Supports + - * / ^ ( ), "15%" (= 0.15), variables ("price = 1499; price * 1.18") and functions sqrt, round(x, digits), floor, ceil, abs, min, max, sum, avg, pow, mod, ln, log, exp, sin, cos, tan, plus pi and e. Separate several calculations with ";" or new lines. Use it whenever the numbers matter: money, totals, percentages, conversions.',
+    schema: {
+      type: 'object',
+      properties: { expression: { type: 'string', description: 'e.g. "rent = 18500; rent * 12 * 1.05"' } },
+      required: ['expression'],
+    },
+    run: ({ expression }) => calculate(expression),
+  },
   save_note: {
+    ability: 'files',
     status: 'writing',
     description: 'Save a file (Markdown recommended) to your personal workspace so the user can open it later. Overwrites a file with the same name.',
     schema: {
@@ -256,6 +329,7 @@ const DEFINITIONS = {
     },
   },
   read_note: {
+    ability: 'files',
     status: 'reading',
     description: 'Read a file from your personal workspace.',
     schema: {
@@ -266,6 +340,7 @@ const DEFINITIONS = {
     run: ({ filename }, ctx) => readNote(ctx.workspaceDir, ctx.agent.id, filename),
   },
   list_notes: {
+    ability: 'files',
     status: 'reading',
     description: 'List the files in your personal workspace.',
     schema: { type: 'object', properties: {} },
@@ -274,7 +349,62 @@ const DEFINITIONS = {
       return notes.length ? notes.map((n) => `${n.name} (${n.size} bytes)`).join('\n') : 'Your workspace is empty.';
     },
   },
+  library_list: {
+    ability: 'library',
+    status: 'studying',
+    description: "List the documents in the team library: knowledge shared by the whole team and the user (style guides, product facts, research, decisions). Check it when a task may build on what the team already knows.",
+    schema: { type: 'object', properties: {} },
+    run: (_input, ctx) => {
+      const docs = ctx.library.list();
+      return docs.length ? docs.map((d) => `${d.name} (${d.size} bytes${d.by ? `, by ${d.by}` : ''}, updated ${new Date(d.updated).toLocaleDateString()})`).join('\n') : 'The team library is empty.';
+    },
+  },
+  library_search: {
+    ability: 'library',
+    status: 'studying',
+    description: 'Search the team library for documents containing all the given words. Returns matching document names with a snippet.',
+    schema: {
+      type: 'object',
+      properties: { query: { type: 'string' } },
+      required: ['query'],
+    },
+    run: ({ query }, ctx) => {
+      const hits = ctx.library.search(query);
+      return hits.length ? hits.map((h) => `${h.name}: …${h.snippet}…`).join('\n\n') : `Nothing in the library matches "${query}".`;
+    },
+  },
+  library_read: {
+    ability: 'library',
+    status: 'studying',
+    description: 'Read a document from the team library.',
+    schema: {
+      type: 'object',
+      properties: { name: { type: 'string', description: 'Document name, as listed' } },
+      required: ['name'],
+    },
+    run: ({ name }, ctx) => ctx.library.readForAgent(name),
+  },
+  library_write: {
+    ability: 'library',
+    status: 'studying',
+    description: 'Write a document to the team library so teammates (and you, in later tasks) can use it. Save lasting knowledge here, not one-off results: facts about the user\'s business, decisions, reference lists, how-tos. Set append to true to add to the end of an existing document instead of replacing it.',
+    schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'e.g. "brand-voice.md"' },
+        content: { type: 'string', description: 'Markdown text' },
+        append: { type: 'boolean', description: 'Add to the end of the document instead of replacing it' },
+      },
+      required: ['name', 'content'],
+    },
+    run: ({ name, content, append }, ctx) => {
+      const saved = ctx.library.write(name, content, { by: ctx.agentName || ctx.agent.name, append: Boolean(append) });
+      ctx.onLibraryChanged?.();
+      return `${append ? 'Added to' : 'Saved'} ${saved.name} in the team library (${saved.size} bytes).`;
+    },
+  },
   delegate_task: {
+    ability: 'team',
     status: 'delegating',
     description: `Hand a self-contained sub-task to a teammate. It runs in parallel in their queue and its result appears in their task list for the user. Teammates: ${AGENTS.map((a) => `${a.id} (${a.role})`).join(', ')}.`,
     schema: {
@@ -290,6 +420,8 @@ const DEFINITIONS = {
       if (!target) throw new Error(`Unknown teammate "${agent_id}"`);
       if (target.id === ctx.agent.id) throw new Error('You cannot delegate to yourself');
       if (ctx.task.parentId) throw new Error('Delegated tasks cannot be delegated further; do it yourself.');
+      const problem = ctx.teammateProblem?.(target.id);
+      if (problem) throw new Error(`${target.name} can't take work right now (${problem}). Pick another teammate or do this part yourself.`);
       const limit = ctx.task.team ? MAX_TEAM_DELEGATIONS : MAX_DELEGATIONS;
       if ((ctx.delegated ||= []).length >= limit) throw new Error(`Delegation limit reached (${limit} per task)`);
       const created = ctx.delegate(target.id, String(task));
@@ -298,6 +430,7 @@ const DEFINITIONS = {
     },
   },
   wait_for_teammates: {
+    ability: 'team',
     status: 'waiting',
     description: 'Wait until the teammates you delegated to in this task have finished, then get their results. Waits up to 20 minutes.',
     schema: { type: 'object', properties: {} },
@@ -324,7 +457,41 @@ const DEFINITIONS = {
         .join('\n\n');
     },
   },
+  ask_user: {
+    ability: 'ask',
+    status: 'asking',
+    description: "Ask the user a question and wait for the answer. Use it only when you can't do the task well without them: a choice only they can make, information only they have, or approval before something important. One short, clear question; offer up to 4 options when the answer is a choice. The user may take a while; if they don't answer in time you'll be told to continue on your own.",
+    schema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string' },
+        options: { type: 'array', items: { type: 'string' }, description: 'Up to 4 suggested answers (optional)' },
+      },
+      required: ['question'],
+    },
+    run: async ({ question, options }, ctx) => {
+      const choices = Array.isArray(options) ? options.map((o) => String(o).trim().slice(0, 120)).filter(Boolean).slice(0, 4) : [];
+      const answer = await ctx.askUser(String(question).trim().slice(0, 2000), choices);
+      if (answer === null) return `The user didn't answer within ${ctx.askTimeoutHours} hours. Continue on your own: make the most sensible choice and state clearly what you assumed.`;
+      return `The user answered: ${answer}`;
+    },
+  },
+  remember: {
+    ability: 'memory',
+    status: 'writing',
+    description: "Save a short note to your long-term memory, e.g. a preference or fact about the user that will matter in future tasks. Your memory is shown to you in every task.",
+    schema: {
+      type: 'object',
+      properties: { note: { type: 'string', description: 'One short sentence' } },
+      required: ['note'],
+    },
+    run: ({ note }, ctx) => {
+      ctx.remember(String(note).slice(0, 400));
+      return 'Saved to your memory.';
+    },
+  },
   run_app: {
+    ability: 'apps',
     status: 'running',
     description: '(built per agent by appTool)',
     schema: { type: 'object', properties: {}, required: ['app'] },
@@ -348,21 +515,9 @@ const DEFINITIONS = {
         throw new Error(`The app "${name}" couldn't be started: ${err.message}`);
       }
       ctx.onNotesChanged?.(); // the app may have saved files in the workspace
+      ctx.onAppRun?.();
       ctx.log?.('info', `${name}: ${run.timedOut ? 'stopped (time limit)' : `exit code ${run.exitCode}`}, ${run.seconds.toFixed(1)} s, ${run.output.length} characters of output`);
       return describeRun(app, run);
-    },
-  },
-  remember: {
-    status: 'writing',
-    description: "Save a short note to your long-term memory, e.g. a preference or fact about the user that will matter in future tasks. Your memory is shown to you in every task.",
-    schema: {
-      type: 'object',
-      properties: { note: { type: 'string', description: 'One short sentence' } },
-      required: ['note'],
-    },
-    run: ({ note }, ctx) => {
-      ctx.remember(String(note).slice(0, 400));
-      return 'Saved to your memory.';
     },
   },
 };
@@ -388,22 +543,28 @@ function appTool(apps) {
   };
 }
 
-// Anthropic models get Anthropic's own server-side web search/fetch tools
-// instead of the DuckDuckGo-based ones.
-// Delegated tasks can't hand work on, so they don't get the team tools.
-// run_app is only there for agents the user gave apps to.
-export function toolsFor(provider, { delegated = false, apps = [] } = {}) {
+const ALL_ON = new Proxy({}, { get: () => true });
+
+// The tools an agent gets for a task:
+// - Anthropic models get Anthropic's own server-side web search/fetch tools
+//   instead of the DuckDuckGo-based ones (see providers.js);
+// - delegated tasks can't hand work on, so they don't get the team tools;
+// - run_app only for agents the user gave apps to;
+// - abilities the user switched off are left out.
+export function toolsFor(provider, { delegated = false, apps = [], abilities = ALL_ON } = {}) {
   const tools = Object.entries(DEFINITIONS)
+    .filter(([, d]) => abilities[d.ability] !== false)
     .filter(([name]) => provider !== 'anthropic' || !['web_search', 'fetch_url'].includes(name))
     .filter(([name]) => !delegated || !['delegate_task', 'wait_for_teammates'].includes(name))
     .filter(([name]) => name !== 'run_app')
     .map(([name, d]) => ({ name, description: d.description, schema: d.schema }));
-  if (apps.length) tools.push(appTool(apps));
+  if (apps.length && abilities.apps !== false) tools.push(appTool(apps));
   return tools;
 }
 
 export function toolStatus(name) {
   if (name === 'web_fetch') return 'browsing';
+  if (name === 'web_search') return 'searching';
   return DEFINITIONS[name]?.status || 'thinking';
 }
 
@@ -418,6 +579,7 @@ function validate(def, input) {
 export async function runTool(name, input, ctx) {
   const def = DEFINITIONS[name];
   if (!def) return { content: `Unknown tool "${name}"`, is_error: true };
+  if (ctx.abilities && ctx.abilities[def.ability] === false) return { content: `The user switched off the "${def.ability}" ability for you, so ${name} isn't available.`, is_error: true };
   const problem = validate(def, input);
   if (problem) return { content: problem, is_error: true };
   try {

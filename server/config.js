@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 
 // Settings that can be changed from the in-game Settings window. API keys may
 // also come from the environment (ANTHROPIC_API_KEY / OPENAI_API_KEY).
@@ -15,7 +16,14 @@ const DEFAULTS = {
   maxSteps: 25,
   dailyBudget: 5, // US dollars per day; 0 = no limit
   language: 'en',
-  agents: {}, // per-agent overrides: { provider, model, effort, apiKey, baseUrl, instructions, name, apps }
+  askTimeoutHours: 24, // how long an agent waits for your answer before it carries on
+  // Messages to your phone or chat app when something happens (see notify.js).
+  notifyUrl: '',
+  notifyOn: { done: true, failed: true, question: true },
+  templates: [], // saved tasks: [{ id, name, prompt, agentId, priority }]
+  // per-agent overrides: { provider, model, effort, apiKey, baseUrl, instructions,
+  // name, apps, abilities, paused, dailyBudget }
+  agents: {},
 };
 
 export const PROVIDER_DEFAULT_MODELS = {
@@ -24,18 +32,37 @@ export const PROVIDER_DEFAULT_MODELS = {
   compatible: '',
 };
 
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-const SECRET_KEYS = ['anthropicApiKey', 'openaiApiKey', 'compatibleApiKey'];
+const PROVIDERS = ['auto', 'anthropic', 'openai', 'compatible'];
+const AGENT_PROVIDERS = ['default', 'anthropic', 'openai', 'compatible'];
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const SECRET_KEYS = ['anthropicApiKey', 'openaiApiKey', 'compatibleApiKey', 'notifyUrl'];
+const MAX_TEMPLATES = 60;
+
+// What an agent is allowed to do. Each ability switches a group of tools on
+// or off (see tools.js); all are on unless the user turns one off.
+export const ABILITIES = ['web', 'watch', 'files', 'library', 'team', 'memory', 'calc', 'ask', 'apps'];
+
+const clampNumber = (value, min, max, fallback) => {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+};
 
 export class Config {
   constructor(dataDir) {
     this.file = path.join(dataDir, 'config.json');
+    this.load();
+  }
+
+  load() {
     this.data = structuredClone(DEFAULTS);
     try {
       Object.assign(this.data, JSON.parse(fs.readFileSync(this.file, 'utf8')));
     } catch {
       // first run: keep defaults
     }
+    if (!this.data.agents || typeof this.data.agents !== 'object') this.data.agents = {};
+    if (!Array.isArray(this.data.templates)) this.data.templates = [];
+    this.data.notifyOn = { ...DEFAULTS.notifyOn, ...(this.data.notifyOn || {}) };
     this.dropLocalModels();
     this.dropDemoMode();
   }
@@ -79,16 +106,24 @@ export class Config {
   // null clears it, anything else leaves it untouched.
   update(patch) {
     for (const key of Object.keys(DEFAULTS)) {
-      if (key === 'agents' || !(key in patch)) continue;
+      if (['agents', 'templates'].includes(key) || !(key in patch)) continue;
       const value = patch[key];
       if (SECRET_KEYS.includes(key)) {
         if (value === null) this.data[key] = '';
         else if (typeof value === 'string' && value.trim()) this.data[key] = value.trim();
       } else if (key === 'maxSteps') {
-        this.data.maxSteps = Math.min(100, Math.max(1, parseInt(value, 10) || DEFAULTS.maxSteps));
+        this.data.maxSteps = Math.round(clampNumber(parseInt(value, 10), 1, 100, DEFAULTS.maxSteps));
       } else if (key === 'dailyBudget') {
         const n = Number(value);
         if (Number.isFinite(n)) this.data.dailyBudget = Math.min(10000, Math.max(0, Math.round(n * 100) / 100));
+      } else if (key === 'askTimeoutHours') {
+        this.data.askTimeoutHours = clampNumber(value, 0.25, 168, DEFAULTS.askTimeoutHours);
+      } else if (key === 'notifyOn') {
+        if (value && typeof value === 'object') for (const k of Object.keys(DEFAULTS.notifyOn)) if (k in value) this.data.notifyOn[k] = Boolean(value[k]);
+      } else if (key === 'defaultProvider') {
+        if (PROVIDERS.includes(value)) this.data.defaultProvider = value;
+      } else if (key === 'effort') {
+        if (EFFORTS.includes(value)) this.data.effort = value;
       } else if (typeof value === 'string') {
         this.data[key] = value.trim();
       }
@@ -96,16 +131,41 @@ export class Config {
     this.save();
   }
 
+  agent(id) {
+    return this.data.agents[id] || {};
+  }
+
   updateAgent(id, patch) {
-    const current = this.data.agents[id] || {};
-    for (const key of ['provider', 'model', 'effort', 'baseUrl', 'instructions', 'name']) {
-      if (typeof patch[key] === 'string') current[key] = patch[key].trim();
+    const current = { ...this.agent(id) };
+    for (const key of ['model', 'baseUrl', 'instructions', 'name']) {
+      if (typeof patch[key] === 'string') current[key] = patch[key].trim().slice(0, { instructions: 8000, name: 24 }[key] || 300);
     }
-    if (current.effort && !EFFORTS.includes(current.effort)) delete current.effort;
+    if (typeof patch.provider === 'string' && AGENT_PROVIDERS.includes(patch.provider)) current.provider = patch.provider;
+    if (typeof patch.effort === 'string') current.effort = EFFORTS.includes(patch.effort) ? patch.effort : '';
+    if (!current.effort) delete current.effort;
     if (patch.apiKey === null) delete current.apiKey;
     else if (typeof patch.apiKey === 'string' && patch.apiKey.trim()) current.apiKey = patch.apiKey.trim();
+    if (typeof patch.paused === 'boolean') current.paused = patch.paused;
+    if ('dailyBudget' in patch) {
+      const n = clampNumber(patch.dailyBudget, 0, 10000, 0);
+      if (n) current.dailyBudget = Math.round(n * 100) / 100;
+      else delete current.dailyBudget;
+    }
+    if (patch.abilities && typeof patch.abilities === 'object') {
+      const off = ABILITIES.filter((a) => patch.abilities[a] === false);
+      if (off.length) current.abilities = Object.fromEntries(off.map((a) => [a, false]));
+      else delete current.abilities;
+    }
     this.data.agents[id] = current;
     this.save();
+  }
+
+  // Which abilities an agent has (all on unless switched off).
+  abilities(id) {
+    const off = this.agent(id).abilities || {};
+    const on = Object.fromEntries(ABILITIES.map((a) => [a, off[a] !== false]));
+    if (!on.web) on.watch = false; // watching pages needs the internet too
+    return on;
   }
 
   // The user's own programs this agent may run (already checked by normalizeApps).
@@ -115,6 +175,29 @@ export class Config {
     else delete current.apps;
     this.data.agents[id] = current;
     this.save();
+  }
+
+  // ---------- saved tasks ----------
+
+  addTemplate({ name, prompt, agentId, priority }) {
+    const template = {
+      id: crypto.randomUUID().slice(0, 8),
+      name: String(name || prompt || '').trim().slice(0, 80) || 'Task',
+      prompt: String(prompt || '').trim().slice(0, 20000),
+      agentId: String(agentId || ''),
+      priority: ['normal', 'high', 'urgent'].includes(priority) ? priority : 'normal',
+    };
+    if (!template.prompt) throw new Error('Task text is required');
+    this.data.templates = [...this.data.templates, template].slice(-MAX_TEMPLATES);
+    this.save();
+    return template;
+  }
+
+  removeTemplate(id) {
+    const before = this.data.templates.length;
+    this.data.templates = this.data.templates.filter((t) => t.id !== id);
+    this.save();
+    return this.data.templates.length < before;
   }
 
   // The team's general AI connection from Settings, ignoring any agent's own brain.
@@ -162,6 +245,12 @@ export class Config {
     }
     out.anthropicApiKeyFromEnv = !this.data.anthropicApiKey && Boolean(process.env.ANTHROPIC_API_KEY);
     out.openaiApiKeyFromEnv = !this.data.openaiApiKey && Boolean(process.env.OPENAI_API_KEY);
+    // Enough to recognise the notification target without revealing its token.
+    try {
+      out.notifyHost = this.data.notifyUrl ? new URL(this.data.notifyUrl).host : '';
+    } catch {
+      out.notifyHost = '';
+    }
     return out;
   }
 
@@ -177,7 +266,20 @@ export class Config {
       name: own.name || '',
       apiKeySet: Boolean(own.apiKey),
       apps: own.apps || [],
+      abilities: this.abilities(id),
+      paused: Boolean(own.paused),
+      dailyBudget: own.dailyBudget || 0,
       effective: { provider: brain.provider, model: brain.model, effort: brain.effort, ready: brain.ready, problem: brain.problem },
     };
+  }
+
+  // For backups: everything except secrets, unless asked.
+  exportData(withSecrets = false) {
+    const out = structuredClone(this.data);
+    if (!withSecrets) {
+      for (const key of SECRET_KEYS) out[key] = '';
+      for (const own of Object.values(out.agents)) delete own.apiKey;
+    }
+    return out;
   }
 }

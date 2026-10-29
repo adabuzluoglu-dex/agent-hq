@@ -1,0 +1,53 @@
+import { AGENTS } from './agents.js';
+import { levelOf } from '../public/js/models.js';
+
+// Milestones the guild unlocks along the way. Names and descriptions are in
+// the translations (ach.<id> and ach.<id>.desc); the order here is the order
+// on the trophy wall.
+export const ACHIEVEMENTS = [
+  { id: 'first_quest', icon: '🗡️' }, // the first finished task
+  { id: 'ten_quests', icon: '⚔️' }, // 10 finished tasks
+  { id: 'hundred_quests', icon: '👑' }, // 100 finished tasks
+  { id: 'all_hands', icon: '🏰' }, // every agent has finished a task
+  { id: 'team_player', icon: '🛡️' }, // a whole-team project finished
+  { id: 'chain_reaction', icon: '⛓️' }, // a hand-off chain of 3+ steps finished
+  { id: 'scholar', icon: '📜' }, // an agent reached level 5
+  { id: 'legend', icon: '🐉' }, // an agent reached level 10
+  { id: 'night_owl', icon: '🦉' }, // a task finished between midnight and 5
+  { id: 'early_bird', icon: '🐓' }, // a task finished between 5 and 7 in the morning
+  { id: 'marathon', icon: '🏃' }, // a recurring task ran 10 times
+  { id: 'thrifty', icon: '🪙' }, // 5 tasks finished in a day for under $0.50
+  { id: 'librarian', icon: '📚' }, // 5 documents in the team library
+  { id: 'watchman', icon: '🔔' }, // a watched page changed
+  { id: 'tinkerer', icon: '🔨' }, // an agent ran one of your apps
+  { id: 'conversation', icon: '💬' }, // you answered an agent's question
+  { id: 'debugger', icon: '🐞' }, // you used the AI debugger
+];
+
+const IDS = new Set(ACHIEVEMENTS.map((a) => a.id));
+
+// What finishing `task` unlocks, given the store after its stats were counted.
+export function onTaskDone(task, store) {
+  const ids = [];
+  const totalDone = Object.values(store.stats).reduce((s, x) => s + (x.done || 0), 0);
+  if (totalDone >= 1) ids.push('first_quest');
+  if (totalDone >= 10) ids.push('ten_quests');
+  if (totalDone >= 100) ids.push('hundred_quests');
+  if (AGENTS.every((a) => (store.stats[a.id]?.done || 0) > 0)) ids.push('all_hands');
+  if (task.team) ids.push('team_player');
+  if (task.chainLength >= 3 && task.chainStep === task.chainLength && !task.then?.length) ids.push('chain_reaction');
+  const level = levelOf(store.stats[task.agentId]?.done);
+  if (level >= 5) ids.push('scholar');
+  if (level >= 10) ids.push('legend');
+  const hour = new Date().getHours();
+  if (hour < 5) ids.push('night_owl');
+  else if (hour < 7) ids.push('early_bird');
+  if ((task.repeatMinutes || task.schedule) && task.runs >= 10) ids.push('marathon');
+  const today = store.day();
+  if (today.done >= 5 && today.cost < 0.5) ids.push('thrifty');
+  return ids;
+}
+
+export function isAchievement(id) {
+  return IDS.has(id);
+}

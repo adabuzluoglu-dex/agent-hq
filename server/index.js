@@ -2,17 +2,24 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { unzipSync } from 'fflate';
 import { AGENTS, AGENT_IDS, getAgent } from './agents.js';
 import { Config } from './config.js';
-import { Store } from './store.js';
+import { Store, PRIORITIES } from './store.js';
 import { Runtime } from './runtime.js';
-import { agentDir, listNotes, readNote } from './tools.js';
+import { agentDir, listNotes, noteFile, noteForViewer } from './tools.js';
 import { lanUrls, loadAccessToken, printQr, qrSvg } from './connect.js';
 import { MAX_FILE_BYTES, deleteUpload, listUploads, readUpload, saveUpload } from './uploads.js';
 import { openBrowser, systemInfo } from './system.js';
 import { Memory } from './memory.js';
+import { Library } from './library.js';
 import { testConnection } from './errors.js';
 import { normalizeApps, runApp } from './apps.js';
+import { normalizeSchedule } from './schedule.js';
+import { sendNotification } from './notify.js';
+import { createBackup, readBackup, restoreBackup } from './backup.js';
+import { ACHIEVEMENTS } from './achievements.js';
+import { levelOf } from '../public/js/models.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -30,11 +37,16 @@ const HOST = process.env.HOST || (process.argv.includes('--lan') ? '0.0.0.0' : '
 const LOOPBACK = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
 const ACCESS_TOKEN = LOOPBACK ? process.env.ACCESS_TOKEN || '' : loadAccessToken(DATA_DIR);
 const TOKEN_COOKIE = 'hq_token';
+const MAX_BACKUP_BYTES = 600 * 1024 * 1024;
+const MAX_CHAIN_STEPS = 5;
 
 const config = new Config(DATA_DIR);
 const store = new Store(DATA_DIR);
 const memory = new Memory(path.join(DATA_DIR, 'memory'));
-const runtime = new Runtime({ store, config, memory, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR });
+const library = new Library(path.join(DATA_DIR, 'library'));
+const runtime = new Runtime({
+  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'),
+});
 
 // ---------- live updates (Server-Sent Events) ----------
 
@@ -43,7 +55,7 @@ function broadcast(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of clients) res.write(payload);
 }
-for (const event of ['agent', 'task', 'log', 'notes', 'budget']) runtime.on(event, (data) => broadcast(event, data));
+for (const event of ['agent', 'task', 'log', 'notes', 'budget', 'draft', 'achievement', 'library']) runtime.on(event, (data) => broadcast(event, data));
 setInterval(() => {
   for (const res of clients) res.write(': ping\n\n');
 }, 25000);
@@ -59,6 +71,7 @@ function agentView(agent) {
     live: runtime.live[agent.id],
     brain: cfg,
     stats: store.stats[agent.id] || { done: 0, failed: 0, inputTokens: 0, outputTokens: 0 },
+    spentToday: store.agentSpentToday(agent.id),
     files: uploadCount(agent.id),
   };
 }
@@ -78,6 +91,8 @@ function snapshot() {
     settings: config.publicSettings(),
     paused: store.paused,
     budget: runtime.budget(),
+    achievements: store.achievements,
+    libraryCount: library.list().length,
     // true once at least one agent has a working AI connection
     aiReady: AGENTS.some((a) => config.resolveBrain(a.id).ready),
   };
@@ -86,6 +101,16 @@ function snapshot() {
 function send(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(body));
+}
+
+function sendFile(res, name, type, data) {
+  res.writeHead(200, {
+    'Content-Type': type,
+    'Content-Length': data.length,
+    'Cache-Control': 'no-store',
+    'Content-Disposition': `attachment; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+  });
+  res.end(data);
 }
 
 function readBody(req, maxBytes) {
@@ -162,11 +187,12 @@ const MIME = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.webmanifest': 'application/manifest+json',
+  '.woff2': 'font/woff2',
 };
 
 function serveStatic(req, res, url) {
   let file = path.normalize(path.join(PUBLIC_DIR, decodeURIComponent(url.pathname)));
-  if (!file.startsWith(PUBLIC_DIR)) return send(res, 403, { error: 'Forbidden' });
+  if (file !== PUBLIC_DIR && !file.startsWith(PUBLIC_DIR + path.sep)) return send(res, 403, { error: 'Forbidden' });
   if (url.pathname.endsWith('/')) file = path.join(file, 'index.html');
   fs.readFile(file, (err, body) => {
     if (err) return send(res, 404, { error: 'Not found' });
@@ -181,10 +207,55 @@ function serveStatic(req, res, url) {
   });
 }
 
+// ---------- reading task options from a request ----------
+
+const clip = (s, n) => String(s || '').trim().slice(0, n);
+
+function taskOptions(body) {
+  const opts = {
+    priority: PRIORITIES[body.priority] !== undefined ? body.priority : 'normal',
+    repeatMinutes: Math.max(0, Math.min(60 * 24 * 7, Number(body.repeatMinutes) || 0)),
+    schedule: normalizeSchedule(body.schedule),
+  };
+  if (opts.schedule) opts.repeatMinutes = 0;
+  const startAt = Number(body.startAt) || 0;
+  if (startAt > Date.now()) opts.startAt = Math.min(startAt, Date.now() + 366 * 86400_000);
+  if (Array.isArray(body.then)) {
+    opts.then = body.then
+      .filter((s) => AGENT_IDS.has(s?.agentId) && clip(s.prompt, 8000))
+      .slice(0, MAX_CHAIN_STEPS)
+      .map((s) => ({ agentId: s.agentId, prompt: clip(s.prompt, 8000) }));
+  }
+  return opts;
+}
+
+function stats() {
+  const days = [];
+  for (let i = 29; i >= 0; i--) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const date = d.toLocaleDateString('sv');
+    days.push({ date, ...{ cost: 0, done: 0, failed: 0 }, ...(store.daily[date] || {}) });
+  }
+  const agents = AGENTS.map((a) => {
+    const s = store.stats[a.id] || {};
+    return { id: a.id, done: s.done || 0, failed: s.failed || 0, costUSD: s.costUSD || 0, tokens: (s.inputTokens || 0) + (s.outputTokens || 0), level: levelOf(s.done) };
+  });
+  const tasks = [...store.tasks.values()];
+  return {
+    days,
+    agents,
+    open: tasks.filter((t) => t.status === 'queued' || t.status === 'running').length,
+    recurring: tasks.filter((t) => t.repeatMinutes || t.schedule).length,
+    library: library.list().length,
+    achievements: ACHIEVEMENTS.map((a) => ({ ...a, at: store.achievements[a.id] || null })),
+  };
+}
+
 // ---------- API ----------
 
 async function api(req, res, url) {
-  const parts = url.pathname.split('/').filter(Boolean).slice(1); // drop "api"
+  const parts = url.pathname.split('/').filter(Boolean).slice(1).map((p) => decodeURIComponent(p)); // drop "api"
   const [a, b, c, d] = parts;
   const method = req.method;
 
@@ -197,6 +268,8 @@ async function api(req, res, url) {
   }
   if (a === 'state' && method === 'GET') return send(res, 200, snapshot());
   if (a === 'system' && method === 'GET') return send(res, 200, systemInfo(DATA_DIR));
+  if (a === 'stats' && method === 'GET') return send(res, 200, stats());
+  if (a === 'search' && method === 'GET') return send(res, 200, store.search(url.searchParams.get('q') || ''));
 
   if (a === 'connect' && method === 'GET') {
     if (LOOPBACK) return send(res, 200, { lan: false });
@@ -225,9 +298,11 @@ async function api(req, res, url) {
 
   // A whole-team project: Sage plans it, hands parts to teammates and combines their results.
   if (a === 'team' && b === 'tasks' && method === 'POST') {
-    const prompt = String((await readJson(req)).prompt || '').trim();
+    const body = await readJson(req);
+    const prompt = clip(body.prompt, 20000);
     if (!prompt) return send(res, 400, { error: 'Task text is required' });
-    const task = runtime.addTask({ agentId: 'sage', prompt: prompt.slice(0, 20000), team: true });
+    const { priority, startAt } = taskOptions(body);
+    const task = runtime.addTask({ agentId: 'sage', prompt, team: true, priority, startAt });
     return send(res, 201, store.summary(task));
   }
 
@@ -235,6 +310,80 @@ async function api(req, res, url) {
     config.update(await readJson(req));
     broadcast('snapshot', snapshot());
     return send(res, 200, config.publicSettings());
+  }
+
+  if (a === 'notify' && b === 'test' && method === 'POST') {
+    if (!config.data.notifyUrl) return send(res, 400, { error: 'notify.noUrl' });
+    try {
+      await sendNotification(config.data.notifyUrl, { event: 'test', title: '🏰 Agent HQ', text: 'Notifications work! Your agents will tell you here when they finish a task or need you.', task: null });
+      return send(res, 200, { ok: true });
+    } catch (err) {
+      return send(res, 400, { error: err.message.startsWith('notify.') ? err.message : 'notify.failed', vars: { detail: err.message } });
+    }
+  }
+
+  if (a === 'templates') {
+    if (!b && method === 'POST') {
+      try {
+        const template = config.addTemplate(await readJson(req));
+        broadcast('snapshot', snapshot());
+        return send(res, 201, template);
+      } catch (err) {
+        return send(res, 400, { error: err.message });
+      }
+    }
+    if (b && method === 'DELETE') {
+      const removed = config.removeTemplate(b);
+      broadcast('snapshot', snapshot());
+      return send(res, 200, { removed });
+    }
+  }
+
+  if (a === 'library') {
+    if (!b && method === 'GET') return send(res, 200, library.list());
+    if (b && method === 'GET') {
+      const doc = library.read(b);
+      return doc ? send(res, 200, doc) : send(res, 404, { error: 'library.notFound' });
+    }
+    if (b && method === 'PUT') {
+      try {
+        const saved = library.write(b, String((await readJson(req, 512 * 1024)).content ?? ''), { by: 'you' });
+        broadcast('library', {});
+        return send(res, 200, saved);
+      } catch (err) {
+        return send(res, 400, { error: err.message });
+      }
+    }
+    if (b && method === 'DELETE') {
+      const removed = library.remove(b);
+      broadcast('library', {});
+      return send(res, 200, { removed });
+    }
+  }
+
+  if (a === 'backup') {
+    if (method === 'GET') {
+      try {
+        const zip = createBackup({ dataDir: DATA_DIR, store, config, withKeys: url.searchParams.get('keys') === '1', withFiles: url.searchParams.get('files') === '1' });
+        return sendFile(res, `agent-hq-backup-${new Date().toLocaleDateString('sv')}.zip`, 'application/zip', zip);
+      } catch (err) {
+        return send(res, 400, { error: err.message });
+      }
+    }
+    if (method === 'POST') {
+      const backup = readBackup(await readBody(req, MAX_BACKUP_BYTES));
+      // stop the agents, swap the data in, then pick up where the backup left off
+      const wasPaused = store.paused;
+      runtime.setPaused(true);
+      await runtime.settle();
+      restoreBackup({ dataDir: DATA_DIR, config }, backup);
+      config.load();
+      store.load();
+      if (wasPaused) store.paused = true;
+      store.save();
+      broadcast('snapshot', snapshot());
+      return send(res, 200, { ok: true, tasks: store.tasks.size });
+    }
   }
 
   if (a === 'pause' && method === 'POST') {
@@ -249,10 +398,9 @@ async function api(req, res, url) {
     const agent = getAgent(b);
     if (c === 'tasks' && method === 'POST') {
       const body = await readJson(req);
-      const prompt = String(body.prompt || '').trim();
+      const prompt = clip(body.prompt, 20000);
       if (!prompt) return send(res, 400, { error: 'Task text is required' });
-      const repeatMinutes = Math.max(0, Math.min(60 * 24 * 7, Number(body.repeatMinutes) || 0));
-      const task = runtime.addTask({ agentId: agent.id, prompt: prompt.slice(0, 20000), repeatMinutes });
+      const task = runtime.addTask({ agentId: agent.id, prompt, ...taskOptions(body) });
       return send(res, 201, store.summary(task));
     }
     if (c === 'config' && method === 'PUT') {
@@ -323,24 +471,42 @@ async function api(req, res, url) {
     }
     if (c === 'notes' && method === 'GET') {
       if (!d) return send(res, 200, await listNotes(WORKSPACE_DIR, agent.id));
-      try {
-        return send(res, 200, { name: d, content: await readNote(WORKSPACE_DIR, agent.id, d) });
-      } catch {
-        return send(res, 404, { error: 'Note not found' });
+      if (url.searchParams.get('download') === '1') {
+        const file = await noteFile(WORKSPACE_DIR, agent.id, d);
+        return file ? sendFile(res, file.name, 'application/octet-stream', file.data) : send(res, 404, { error: 'Note not found' });
       }
+      const view = await noteForViewer(WORKSPACE_DIR, agent.id, d, unzipSync);
+      return view ? send(res, 200, view) : send(res, 404, { error: 'Note not found' });
     }
+  }
+
+  if (a === 'tasks' && b === 'clear' && method === 'POST') {
+    const body = await readJson(req);
+    return send(res, 200, { removed: runtime.clearFinished(AGENT_IDS.has(body.agentId) ? body.agentId : null) });
   }
 
   if (a === 'tasks' && b) {
     const task = store.tasks.get(b);
     if (!task) return send(res, 404, { error: 'Unknown task' });
-    if (!c && method === 'GET') return send(res, 200, task);
+    if (!c && method === 'GET') return send(res, 200, { ...task, draft: runtime.drafts.get(task.id) || '' });
     if (!c && method === 'DELETE') return send(res, 200, { deleted: runtime.deleteTask(b) });
     if (c === 'cancel' && method === 'POST') return send(res, 200, store.summary(runtime.cancelTask(b)));
+    if (c === 'answer' && method === 'POST') {
+      const ok = runtime.answer(b, (await readJson(req)).answer);
+      return ok ? send(res, 200, store.summary(task)) : send(res, 409, { error: 'answer.notWaiting' });
+    }
     if (c === 'followup' && method === 'POST') {
-      const prompt = String((await readJson(req)).prompt || '').trim();
+      const prompt = clip((await readJson(req)).prompt, 20000);
       if (!prompt) return send(res, 400, { error: 'Task text is required' });
-      return send(res, 201, store.summary(runtime.followUp(task, prompt.slice(0, 20000))));
+      return send(res, 201, store.summary(runtime.followUp(task, prompt)));
+    }
+    if (c === 'priority' && method === 'POST') {
+      const { priority } = await readJson(req);
+      if (PRIORITIES[priority] === undefined) return send(res, 400, { error: 'Unknown priority' });
+      task.priority = priority;
+      store.save();
+      runtime.emit('task', store.summary(task));
+      return send(res, 200, store.summary(task));
     }
     // The AI debugger, using the team's general AI connection.
     if (c === 'debug' && method === 'POST') {
@@ -376,7 +542,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== 'GET') return send(res, 405, { error: 'Method not allowed' });
     serveStatic(req, res, url);
   } catch (err) {
-    send(res, 400, { error: err.message });
+    if (!res.headersSent) send(res, 400, { error: err.message });
   }
 });
 
@@ -393,7 +559,7 @@ server.on('error', async (err) => {
     .then((j) => Array.isArray(j.agents))
     .catch(() => false);
   if (running) {
-    console.log(`\n🏢 AI Agent HQ is already running at ${localUrl}`);
+    console.log(`\n🏰 AI Agent HQ is already running at ${localUrl}`);
     if (OPEN_BROWSER) openBrowser(localUrl);
     process.exit(0);
   }
@@ -403,7 +569,7 @@ server.on('error', async (err) => {
 
 server.listen(PORT, HOST, async () => {
   runtime.start();
-  console.log(`\n🏢 AI Agent HQ is open at ${localUrl}`);
+  console.log(`\n🏰 AI Agent HQ is open at ${localUrl}`);
   console.log('   Keep this window open: the agents work while it runs. Close it (or press Ctrl+C) to stop them.');
   if (OPEN_BROWSER) openBrowser(localUrl);
   if (!LOOPBACK) {

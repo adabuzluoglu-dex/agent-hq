@@ -5,15 +5,28 @@ import { ProviderError, explainError, httpError } from './errors.js';
 // Each provider runs one task to completion as a tool-use loop and returns
 // the agent's final answer. They all talk to the runtime through `ctx`:
 //   ctx.system, ctx.prompt, ctx.attachments, ctx.tools, ctx.maxSteps, ctx.signal
+//   ctx.webTools (false = no web search/fetch), ctx.effort
 //   ctx.callTool(name, input) -> { content, is_error? }
 //   ctx.log(kind, text), ctx.setStatus(status, activity)
+//   ctx.onDraft(text) while the answer is being written, ctx.onProgress(note)
 //   ctx.addUsage(model, usage) and ctx.checkBudget() (throws when today's limit is reached)
 // Failures are thrown as ProviderError (see errors.js).
 
-// Models that support the dynamic-filtering web tools and server-side fallbacks.
-const NEW_WEB_TOOLS = /^claude-(opus-(5|5-5|4-[678])|sonnet-(5|5-5|4-6))$/;
+// Models that support the dynamic-filtering web tools.
+const NEW_WEB_TOOLS = /^claude-(fable-5(-1)?|opus-(5|5-5|4-[678])|sonnet-(5|5-5|4-6))$/;
+// Server-side refusal fallbacks ("default" routing); Haiku has none.
 const FALLBACK_MODELS = new Set(['claude-fable-5-1', 'claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5']);
+// Models that return their between-tool progress notes as thinking blocks;
+// display "updates" makes those notes readable (otherwise they come back empty).
+const UPDATES_MODELS = new Set(['claude-fable-5-1', 'claude-fable-5', 'claude-opus-5-5', 'claude-sonnet-5-5']);
 const NO_EFFORT = /claude-(3|haiku-4|sonnet-4-5|opus-4-[01])/;
+const MAX_TOKENS = 64000;
+const SMALL_MAX_TOKENS = 8192; // for older models behind a custom endpoint
+
+// Optional request features: after the API rejects one, it's switched off
+// for that model for a while, so the agents keep working if the API changes.
+const declined = new Map(); // model -> time optional features were declined
+const DECLINE_MS = 60 * 60_000;
 
 // The task message with the agent's files: PDFs and images as their own
 // blocks, text files inlined. The file blocks are marked for prompt caching,
@@ -32,40 +45,95 @@ function anthropicTaskContent(ctx) {
 // A tool call cut off by the length limit has incomplete input: never run it.
 const CUT_OFF = 'Your previous message was cut off by the length limit, so this tool call was not run. Continue in smaller steps.';
 
+function optionalFeatures(model, official) {
+  if (!official) return {};
+  const since = declined.get(model);
+  if (since && Date.now() - since < DECLINE_MS) return {};
+  const betas = ['context-management-2025-06-27'];
+  const extra = {
+    // the growing conversation is cached between the steps of the loop
+    cache_control: { type: 'ephemeral' },
+    // long research tasks shed old tool results instead of growing without end
+    context_management: { edits: [{ type: 'clear_tool_uses_20250919' }] },
+  };
+  if (UPDATES_MODELS.has(model)) {
+    betas.push('thinking-display-updates-2026-08-18');
+    extra.thinking = { type: 'adaptive', display: 'updates' };
+  }
+  // If the model declines, let the API retry on Anthropic's recommended fallback model.
+  if (FALLBACK_MODELS.has(model)) {
+    betas.push('server-side-fallback-2026-07-01');
+    extra.fallbacks = 'default';
+  }
+  return { betas, ...extra };
+}
+
 async function runAnthropic(ctx) {
   const { model } = ctx.brain;
+  const official = !ctx.brain.baseUrl;
   const client = new Anthropic({
     ...(ctx.brain.apiKey ? { apiKey: ctx.brain.apiKey } : {}),
-    ...(ctx.brain.baseUrl ? { baseURL: ctx.brain.baseUrl } : {}),
+    ...(official ? {} : { baseURL: ctx.brain.baseUrl }),
   });
   const newWeb = NEW_WEB_TOOLS.test(model);
-  const params = {
+  const base = {
     model,
-    max_tokens: 16000,
-    system: ctx.system,
+    max_tokens: MAX_TOKENS,
+    system: [{ type: 'text', text: ctx.system, cache_control: { type: 'ephemeral' } }],
     tools: [
-      { type: newWeb ? 'web_search_20260209' : 'web_search_20250305', name: 'web_search', max_uses: 10 },
-      { type: newWeb ? 'web_fetch_20260209' : 'web_fetch_20250910', name: 'web_fetch', max_uses: 10 },
+      ...(ctx.webTools === false
+        ? []
+        : [
+            { type: newWeb ? 'web_search_20260209' : 'web_search_20250305', name: 'web_search', max_uses: 10 },
+            { type: newWeb ? 'web_fetch_20260209' : 'web_fetch_20250910', name: 'web_fetch', max_uses: 10 },
+          ]),
       ...ctx.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.schema })),
     ],
     messages: [{ role: 'user', content: anthropicTaskContent(ctx) }],
   };
-  if (!NO_EFFORT.test(model)) params.output_config = { effort: ctx.effort };
-  // If the model declines, let the API retry on Anthropic's recommended fallback model.
-  if (FALLBACK_MODELS.has(model) && !ctx.brain.baseUrl) {
-    params.betas = ['server-side-fallback-2026-07-01'];
-    params.fallbacks = 'default';
+  if (!NO_EFFORT.test(model)) base.output_config = { effort: ctx.effort };
+  let extras = optionalFeatures(model, official);
+  const request = () => ({ ...base, ...extras });
+
+  // One step: stream the response so long answers don't time out and the
+  // writing can be watched live.
+  async function step() {
+    const stream = client.beta.messages.stream(request(), { signal: ctx.signal });
+    let written = '';
+    stream.on('text', (_delta, snapshot) => ctx.onDraft?.(written + snapshot));
+    stream.on('contentBlock', (block) => {
+      if (block.type === 'text') written += block.text;
+    });
+    stream.on('thinking', (_delta, snapshot) => ctx.onProgress?.(snapshot));
+    return stream.finalMessage();
   }
 
-  for (let step = 0; step < ctx.maxSteps; step++) {
+  for (let n = 0; n < ctx.maxSteps; n++) {
     ctx.checkBudget();
     ctx.setStatus('thinking');
     let res;
-    try {
-      res = await client.beta.messages.create(params, { signal: ctx.signal });
-    } catch (err) {
-      if (ctx.signal.aborted) throw err;
-      throw explainError(err);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await step();
+        break;
+      } catch (err) {
+        if (ctx.signal.aborted) throw err;
+        // A 400 that names one of the optional features: try once more without them.
+        const message = String(err?.error?.error?.message || err?.message || '');
+        if (attempt === 0 && err instanceof Anthropic.BadRequestError) {
+          if (Object.keys(extras).length && /beta|context_management|display|thinking|fallback|cache_control|clear_tool/i.test(message)) {
+            declined.set(model, Date.now());
+            extras = {};
+            ctx.log('info', `The AI service declined an optional feature (${message.slice(0, 160)}); continuing without it`);
+            continue;
+          }
+          if (/max_tokens/i.test(message) && base.max_tokens > SMALL_MAX_TOKENS) {
+            base.max_tokens = SMALL_MAX_TOKENS;
+            continue;
+          }
+        }
+        throw explainError(err);
+      }
     }
     ctx.addUsage(res.model || model, res.usage || {});
 
@@ -78,15 +146,19 @@ async function runAnthropic(ctx) {
         ctx.setStatus(b.name === 'web_search' ? 'searching' : 'browsing', detail);
         ctx.log('tool', `${b.name}: ${detail}`);
       }
+      // progress notes between tool calls (display "updates")
+      if (b.type === 'thinking' && b.thinking?.trim()) ctx.log('thought', b.thinking.trim());
     }
-    params.messages.push({ role: 'assistant', content: res.content });
+    // The conversation only ever grows (earlier turns are never edited), which
+    // keeps the prompt cache and the models' thinking blocks valid.
+    base.messages.push({ role: 'assistant', content: res.content });
 
     if (res.stop_reason === 'pause_turn') {
       if (text) ctx.log('thought', text);
       continue; // server-side tool loop paused; re-send to let it resume
     }
     if (res.stop_reason !== 'tool_use' || !toolUses.length) {
-      if (res.stop_reason === 'max_tokens' && !text) throw new ProviderError('err.cutOff');
+      if ((res.stop_reason === 'max_tokens' || res.stop_reason === 'model_context_window_exceeded') && !text) throw new ProviderError('err.cutOff');
       return text;
     }
     if (text) ctx.log('thought', text);
@@ -98,7 +170,7 @@ async function runAnthropic(ctx) {
         ...(cutOff ? { content: CUT_OFF, is_error: true } : await ctx.callTool(u.name, u.input)),
       })),
     );
-    params.messages.push({ role: 'user', content: results });
+    base.messages.push({ role: 'user', content: results });
   }
   throw new ProviderError('err.steps');
 }
@@ -140,7 +212,7 @@ async function runOpenAICompatible(ctx) {
           'Content-Type': 'application/json',
           ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
         },
-        body: JSON.stringify({ model, messages, tools }),
+        body: JSON.stringify({ model, messages, ...(tools.length ? { tools } : {}) }),
       });
       if (!res.ok) throw httpError(res.status, await res.text());
       data = await res.json();
@@ -153,7 +225,11 @@ async function runOpenAICompatible(ctx) {
     if (!msg) throw new ProviderError('err.empty');
     messages.push(msg);
     const calls = msg.tool_calls || [];
-    if (!calls.length) return (msg.content || '').trim();
+    if (!calls.length) {
+      const answer = (msg.content || '').trim();
+      ctx.onDraft?.(answer);
+      return answer;
+    }
     if (msg.content) ctx.log('thought', msg.content);
     for (const call of calls) {
       let input;

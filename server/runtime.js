@@ -5,31 +5,42 @@ import { runWithProvider } from './providers.js';
 import { loadAttachments } from './uploads.js';
 import { ProviderError, explainError } from './errors.js';
 import { costOf } from '../public/js/models.js';
+import { isRecurring, nextOccurrence, nextRun } from './schedule.js';
+import { onTaskDone } from './achievements.js';
+import { sendNotification, taskMessage } from './notify.js';
 
 const LANGUAGE_NAMES = { en: 'English', tr: 'Turkish (Türkçe)', es: 'Spanish (Español)', de: 'German (Deutsch)' };
 // When the AI is busy or unreachable, try again after 1, 5 and 15 minutes.
 const RETRY_MINUTES = [1, 5, 15];
+const DRAFT_EVERY_MS = 400;
+const PROGRESS_EVERY_MS = 700;
+const FINISHED = ['done', 'failed', 'cancelled'];
 
 class BudgetReached extends Error {}
 
 // Runs every agent's queue around the clock. Each agent works on one task at
 // a time; all ten work in parallel. Recurring tasks re-queue themselves.
-// Agents whose AI isn't connected, and everyone once the daily spending limit
-// is reached, leave their tasks waiting in the queue.
+// Agents whose AI isn't connected, agents the user sent to rest, and everyone
+// once the daily spending limit is reached, leave their tasks waiting.
 //
 // Events: 'agent' (live status), 'task' (task changed), 'log' (new log line),
-// 'notes' (an agent's workspace changed), 'budget' (spending changed).
+// 'notes' (an agent's workspace changed), 'budget' (spending changed),
+// 'draft' (the answer being written), 'achievement' (unlocked), 'library'.
 export class Runtime extends EventEmitter {
-  constructor({ store, config, memory, dataDir, workspaceDir, uploadsDir }) {
+  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir }) {
     super();
     this.store = store;
     this.config = config;
     this.memory = memory;
+    this.library = library;
     this.dataDir = dataDir;
     this.workspaceDir = workspaceDir;
     this.uploadsDir = uploadsDir;
+    this.watchDir = watchDir;
     this.running = new Map(); // agentId -> { task, controller }
     this.debugging = new Set(); // task ids the AI debugger is looking at
+    this.answers = new Map(); // task id -> resolve(answer) while an agent waits for the user
+    this.drafts = new Map(); // task id -> the answer being written right now
     this.live = Object.fromEntries(AGENTS.map((a) => [a.id, { status: 'idle', activity: '', taskId: null }]));
   }
 
@@ -48,10 +59,24 @@ export class Runtime extends EventEmitter {
     return { spentToday, limit, over: limit > 0 && spentToday >= limit };
   }
 
+  // An agent's own daily limit (0 = only the team limit applies).
+  agentBudgetOver(agentId) {
+    const limit = Number(this.config.agent(agentId).dailyBudget) || 0;
+    return limit > 0 && this.store.agentSpentToday(agentId) >= limit;
+  }
+
+  // Why an agent can't start work right now, or null.
+  agentProblem(agentId) {
+    if (this.config.agent(agentId).paused) return 'resting';
+    if (!this.config.resolveBrain(agentId).ready) return 'no AI connected';
+    if (this.agentBudgetOver(agentId)) return 'its daily spending limit is reached';
+    return null;
+  }
+
   tick() {
     if (this.store.paused || this.budget().over) return;
     for (const agent of AGENTS) {
-      if (this.running.has(agent.id) || !this.config.resolveBrain(agent.id).ready) continue;
+      if (this.running.has(agent.id) || this.agentProblem(agent.id)) continue;
       const task = this.store.nextDue(agent.id);
       if (task) this.run(agent, task);
     }
@@ -69,22 +94,33 @@ export class Runtime extends EventEmitter {
     }
   }
 
+  // Waits (up to `ms`) until no agent is mid-run, e.g. before restoring a backup.
+  async settle(ms = 10_000) {
+    const until = Date.now() + ms;
+    while (this.running.size && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+  }
+
   setLive(agentId, status, activity = '') {
     const live = this.live[agentId];
     live.status = status;
-    if (activity !== undefined) live.activity = String(activity).slice(0, 140);
+    if (activity !== undefined) live.activity = String(activity).replace(/\s+/g, ' ').slice(0, 140);
     this.emit('agent', { id: agentId, ...live, stats: this.store.stats[agentId] });
   }
 
+  // opts: { agentId, prompt, repeatMinutes, schedule, startAt, priority, then, from, parentId, team, followUpOf, handoffFrom, chainStep, chainLength }
   addTask(opts) {
-    const task = this.store.createTask(opts);
+    const first = { ...opts };
+    // a clock schedule starts at its next time unless a start time was given
+    if (first.schedule && !first.startAt) first.startAt = nextRun(first.schedule);
+    if (first.then?.length && !first.chainLength) Object.assign(first, { chainStep: 1, chainLength: 1 + first.then.length });
+    const task = this.store.createTask(first);
     this.emit('task', this.store.summary(task));
     return task;
   }
 
   // A follow-up ("make it shorter") to a finished task, for the same agent.
   followUp(task, prompt) {
-    return this.addTask({ agentId: task.agentId, prompt, followUpOf: task.id, team: task.team });
+    return this.addTask({ agentId: task.agentId, prompt, followUpOf: task.id, team: task.team, priority: task.priority });
   }
 
   cancelTask(id) {
@@ -94,6 +130,12 @@ export class Runtime extends EventEmitter {
     if (run?.task === task) run.controller.abort();
     else if (task.status === 'queued') task.status = 'cancelled';
     task.repeatMinutes = 0;
+    task.schedule = null;
+    task.then = [];
+    // the parts a team lead handed out stop too
+    for (const child of this.store.tasks.values()) {
+      if (child.parentId === id && !FINISHED.includes(child.status)) this.cancelTask(child.id);
+    }
     this.store.save();
     this.emit('task', this.store.summary(task));
     return task;
@@ -104,8 +146,37 @@ export class Runtime extends EventEmitter {
     if (!task) return false;
     this.cancelTask(id);
     this.store.tasks.delete(id);
+    this.drafts.delete(id);
     this.store.save();
     this.emit('task', { id, deleted: true, agentId: task.agentId });
+    return true;
+  }
+
+  // Deletes finished one-off tasks (of one agent, or everyone's).
+  clearFinished(agentId = null) {
+    const gone = this.store.finishedTasks(agentId);
+    for (const t of gone) this.store.tasks.delete(t.id);
+    this.store.save();
+    for (const t of gone) this.emit('task', { id: t.id, deleted: true, agentId: t.agentId });
+    return gone.length;
+  }
+
+  // The user's answer to an agent's question.
+  answer(id, text) {
+    const task = this.store.tasks.get(id);
+    if (!task?.question || task.question.answer) return false;
+    const answer = String(text).trim().slice(0, 4000);
+    if (!answer) return false;
+    task.question.answer = answer;
+    task.question.answeredAt = Date.now();
+    (task.qa ||= []).push({ q: task.question.text, a: answer, at: Date.now() });
+    this.log(task, 'info', `You answered: ${answer.slice(0, 300)}`);
+    const resolve = this.answers.get(id);
+    if (resolve) resolve(answer);
+    else delete task.question; // the run that asked is gone; the next run gets the answer in its prompt
+    this.store.save();
+    this.emit('task', this.store.summary(task));
+    this.unlock('conversation');
     return true;
   }
 
@@ -114,57 +185,107 @@ export class Runtime extends EventEmitter {
     this.emit('log', { taskId: task.id, agentId: task.agentId, entry });
   }
 
-  systemPrompt(agent, brain) {
-    const name = this.config.data.agents[agent.id]?.name || agent.name;
-    const lang = LANGUAGE_NAMES[this.config.data.language] || 'English';
-    const team = AGENTS.filter((a) => a.id !== agent.id)
-      .map((a) => `- ${a.id}: ${this.config.data.agents[a.id]?.name || a.name}, ${a.role}`)
-      .join('\n');
-    const memory = this.memory.read(agent.id).trim();
-    return [
-      `You are ${name}, the ${agent.role} on the user's personal AI team. You live and work in a virtual HQ with nine teammates.`,
-      agent.persona,
-      '',
-      'How you work:',
-      '- Work autonomously until the task is fully done. Do not ask the user questions; make sensible assumptions and state them.',
-      '- You have internet access: search the web and open pages to get current, accurate information. Cite the URLs you used.',
-      '- Save substantial deliverables (reports, drafts, code, plans) with save_note so the user can open them later.',
-      '- If part of a big task clearly fits a teammate better, hand it over with delegate_task, then use wait_for_teammates to get their results.',
-      '- When you learn something about the user that will matter later (preferences, goals, facts), save it with remember.',
-      '- End with a clear, well-structured final answer: what you did, the results, and sources.',
-      `- Write your answer in ${lang}.`,
-      '',
-      'Your teammates:',
-      team,
-      memory ? `\nYour memory (notes from earlier work, kept by you and the user):\n${memory}` : '',
-      this.apps(agent.id).length ? `\nThe user gave you their own apps to use with run_app: ${this.apps(agent.id).map((a) => a.name).join(', ')}. Use them whenever a task calls for what they do.` : '',
-      brain.instructions ? `\nExtra instructions from the user:\n${brain.instructions}` : '',
-    ].join('\n');
+  // ---------- achievements & notifications ----------
+
+  unlock(id) {
+    if (this.store.achievements[id]) return;
+    this.store.achievements[id] = Date.now();
+    this.store.save();
+    this.emit('achievement', { id, at: this.store.achievements[id] });
   }
+
+  notifyUser(event, task) {
+    const { notifyUrl, notifyOn } = this.config.data;
+    if (!notifyUrl || !notifyOn?.[event] || task.parentId) return;
+    const name = this.config.agent(task.agentId).name || getAgent(task.agentId)?.name || task.agentId;
+    sendNotification(notifyUrl, taskMessage(event, task, name)).catch((err) => console.warn(`Notification failed: ${err.message}`));
+  }
+
+  // ---------- prompts ----------
 
   apps(agentId) {
     return this.config.data.agents[agentId]?.apps || [];
   }
 
+  systemPrompt(agent, brain, abilities) {
+    const name = this.config.data.agents[agent.id]?.name || agent.name;
+    const lang = LANGUAGE_NAMES[this.config.data.language] || 'English';
+    const team = AGENTS.filter((a) => a.id !== agent.id)
+      .map((a) => `- ${a.id}: ${this.config.data.agents[a.id]?.name || a.name}, ${a.role}`)
+      .join('\n');
+    const memory = abilities.memory ? this.memory.read(agent.id).trim() : '';
+    const docs = abilities.library ? this.library.list() : [];
+    return [
+      `You are ${name}, the ${agent.role} on the user's personal AI team. You live and work in a virtual guild hall with nine teammates.`,
+      agent.persona,
+      '',
+      'How you work:',
+      '- Work autonomously until the task is fully done.',
+      abilities.ask
+        ? "- If you truly can't do the task well without the user (a decision only they can make, information only they have), ask with ask_user. Otherwise don't ask: make sensible assumptions and state them."
+        : "- Do not ask the user questions; make sensible assumptions and state them.",
+      abilities.web ? '- You have internet access: search the web and open pages to get current, accurate information. Cite the URLs you used.' : "- You have no internet access for this task; work from what you know and say when something may be out of date.",
+      abilities.files ? '- Save substantial deliverables (reports, drafts, code, plans) with save_note so the user can open them later.' : '',
+      abilities.calc ? '- Use calculate for any arithmetic whose result matters.' : '',
+      abilities.library ? '- The team library holds knowledge shared by the whole team. Check it when a task may build on it, and save lasting knowledge there with library_write.' : '',
+      abilities.team ? '- If part of a big task clearly fits a teammate better, hand it over with delegate_task, then use wait_for_teammates to get their results.' : '',
+      abilities.memory ? '- When you learn something about the user that will matter later (preferences, goals, facts), save it with remember.' : '',
+      '- End with a clear, well-structured final answer in Markdown: what you did, the results, and sources.',
+      `- Write your answer in ${lang}.`,
+      '',
+      'Your teammates:',
+      team,
+      memory ? `\nYour memory (notes from earlier work, kept by you and the user):\n${memory}` : '',
+      docs.length ? `\nDocuments in the team library: ${docs.slice(0, 40).map((d) => d.name).join(', ')}${docs.length > 40 ? ` and ${docs.length - 40} more` : ''}` : '',
+      abilities.apps && this.apps(agent.id).length ? `\nThe user gave you their own apps to use with run_app: ${this.apps(agent.id).map((a) => a.name).join(', ')}. Use them whenever a task calls for what they do.` : '',
+      brain.instructions ? `\nExtra instructions from the user:\n${brain.instructions}` : '',
+    ].filter((line) => line !== '').join('\n');
+  }
+
+  nameOf(agentId) {
+    return this.config.agent(agentId).name || getAgent(agentId)?.name || agentId;
+  }
+
+  // Sub-tasks this task handed out since it last finished successfully, so a
+  // run that was interrupted (restart, retry) collects them instead of
+  // handing the same work out again.
+  openChildren(task) {
+    return [...this.store.tasks.values()].filter((t) => t.parentId === task.id && t.status !== 'cancelled' && t.createdAt > (task.lastDoneAt || 0));
+  }
+
   taskPrompt(task) {
-    const from = task.from === 'you' ? 'the user' : `your teammate ${getAgent(task.from)?.name || task.from}`;
-    let prompt = `Task from ${from} (assigned ${new Date().toString()}):\n\n${task.prompt}`;
+    const from = task.from === 'you' ? 'the user' : `your teammate ${this.nameOf(task.from)}`;
+    const now = new Date().toString();
+    let prompt = `Task from ${from} (assigned ${now}):\n\n${task.prompt}`;
     const earlier = task.followUpOf && this.store.tasks.get(task.followUpOf);
     if (earlier) {
-      prompt = `This is a follow-up to an earlier task of yours.\n\nEarlier task:\n${earlier.prompt}\n\nYour earlier answer:\n${earlier.result.slice(0, 12000)}\n\nThe user now asks (${new Date().toString()}):\n${task.prompt}`;
+      prompt = `This is a follow-up to an earlier task of yours.\n\nEarlier task:\n${earlier.prompt}\n\nYour earlier answer:\n${earlier.result.slice(0, 12000)}\n\nThe user now asks (${now}):\n${task.prompt}`;
+    }
+    const previous = task.handoffFrom && this.store.tasks.get(task.handoffFrom);
+    if (previous) {
+      prompt = `This is step ${task.chainStep} of ${task.chainLength} in a hand-off chain the user set up. Your teammate ${this.nameOf(previous.agentId)} finished the step before yours.\n\nTheir step:\n${previous.prompt}\n\nTheir result:\n${previous.result.slice(0, 15000)}\n\nYour step (${now}):\n${task.prompt}`;
     }
     if (task.team) {
       prompt += '\n\nThis is a TEAM PROJECT and you lead it. Plan the work, hand the right parts to the right teammates with delegate_task (they work in parallel), call wait_for_teammates to collect their results, then combine everything into one polished final deliverable and save it with save_note.';
     }
-    if (task.repeatMinutes && task.result) {
+    const children = this.openChildren(task);
+    if (children.length) {
+      prompt += `\n\nYou already handed out these parts earlier in this task (they keep running, don't hand them out again):\n${children.map((c) => `- ${this.nameOf(c.agentId)} (task ${c.id}, ${c.status}): ${c.prompt.slice(0, 200)}`).join('\n')}\nCall wait_for_teammates to collect their results.`;
+    }
+    if (task.qa?.length) {
+      prompt += `\n\nEarlier in this task you asked the user, and they answered:\n${task.qa.map((x) => `Q: ${x.q}\nA: ${x.a}`).join('\n\n')}`;
+    }
+    if (isRecurring(task) && task.result) {
       prompt += `\n\nThis is a recurring task. Your previous result was:\n${task.result.slice(0, 3000)}\n\nFocus on what is new or changed since then.`;
     }
     return prompt;
   }
 
-  // The AI debugger: the team's general AI reads a task's prompt, activity
-  // log, error and result, and explains what went wrong and how to fix it.
-  // Its report is kept on the task (task.debug).
+  // ---------- the AI debugger ----------
+
+  // The team's general AI reads a task's prompt, activity log, error and
+  // result, and explains what went wrong and how to fix it. Its report is
+  // kept on the task (task.debug).
   async debugTask(task) {
     if (this.debugging.has(task.id)) throw new Error('debug.busy');
     const brain = this.config.generalBrain();
@@ -174,16 +295,18 @@ export class Runtime extends EventEmitter {
     const agent = getAgent(task.agentId);
     const own = this.config.data.agents[agent.id] || {};
     const agentBrain = this.config.resolveBrain(agent.id);
+    const abilities = this.config.abilities(agent.id);
     const lang = LANGUAGE_NAMES[this.config.data.language] || 'English';
     const earlier = task.followUpOf && this.store.tasks.get(task.followUpOf);
     const children = [...this.store.tasks.values()].filter((t) => t.parentId === task.id);
     const report = [
       `# Task ${task.id}`,
-      `Agent: ${own.name || agent.name} (${agent.id}, ${agent.role})`,
+      `Agent: ${own.name || agent.name} (${agent.id}, ${agent.role})${own.paused ? ' - resting (paused by the user)' : ''}`,
       `Agent's AI: ${agentBrain.provider} / ${agentBrain.model || '(none)'}, effort ${agentBrain.effort}${agentBrain.problem ? `, NOT READY: ${agentBrain.problem}` : ''}`,
+      `Abilities switched off: ${Object.entries(abilities).filter(([, on]) => !on).map(([k]) => k).join(', ') || 'none'}`,
       own.instructions ? `Agent's extra instructions from the user:\n${own.instructions}` : '',
       this.apps(agent.id).length ? `Apps the agent may run with run_app:\n${this.apps(agent.id).map((a) => `- ${a.name}: ${a.path} (time limit ${a.timeoutMinutes} min)${a.description ? ` — ${a.description}` : ''}`).join('\n')}` : 'Apps: none',
-      `Status: ${task.status}${task.lastOutcome ? ` (last outcome: ${task.lastOutcome})` : ''}, runs: ${task.runs}, retry attempts: ${task.attempts || 0}${task.repeatMinutes ? `, repeats every ${task.repeatMinutes} min` : ''}${task.team ? ', team project' : ''}${task.parentId ? `, delegated by ${task.from}` : ''}`,
+      `Status: ${task.status}${task.lastOutcome ? ` (last outcome: ${task.lastOutcome})` : ''}, priority ${task.priority}, runs: ${task.runs}, retry attempts: ${task.attempts || 0}${task.repeatMinutes ? `, repeats every ${task.repeatMinutes} min` : ''}${task.schedule ? `, schedule ${JSON.stringify(task.schedule)}` : ''}${task.team ? ', team project' : ''}${task.parentId ? `, delegated by ${task.from}` : ''}${task.chainLength ? `, hand-off chain step ${task.chainStep}/${task.chainLength}` : ''}`,
       task.error ? `Error code shown to the user: ${task.error}` : '',
       `Daily budget: spent $${this.budget().spentToday.toFixed(2)} of ${this.budget().limit ? `$${this.budget().limit}` : 'no limit'}; paused: ${this.store.paused}`,
       '',
@@ -191,6 +314,7 @@ export class Runtime extends EventEmitter {
       task.prompt,
       earlier ? `\n## This is a follow-up to\n${earlier.prompt.slice(0, 2000)}` : '',
       children.length ? `\n## Sub-tasks it delegated\n${children.map((c) => `- ${c.agentId}: ${c.status}${c.error ? ` (${c.error})` : ''} — ${c.prompt.slice(0, 200)}`).join('\n')}` : '',
+      task.qa?.length ? `\n## Questions it asked the user\n${task.qa.map((x) => `Q: ${x.q}\nA: ${x.a}`).join('\n')}` : '',
       '',
       '## Activity log (oldest first)',
       task.log.slice(-150).map((e) => `${new Date(e.t).toISOString().slice(11, 19)} [${e.kind}] ${e.text}`).join('\n') || '(empty)',
@@ -207,9 +331,10 @@ export class Runtime extends EventEmitter {
       signal: controller.signal,
       maxSteps: 4,
       tools: [],
+      webTools: false,
       attachments: [],
       system: [
-        "You are the AI debugger of Agent HQ, an app where ten AI agents work on the user's tasks. Agents use web search, save notes, delegate to teammates, remember things and run the user's own apps (.bat/.cmd/.exe/.ps1) with run_app.",
+        "You are the AI debugger of Agent HQ, an app where ten AI agents work on the user's tasks. Agents use web search, save notes, keep a team library, ask the user questions, delegate to teammates, remember things, calculate, watch pages for changes and run the user's own apps (.bat/.cmd/.exe/.ps1) with run_app. The user can switch abilities off per agent, send an agent to rest, and set daily spending limits.",
         'You get one task: its prompt, settings, activity log, error and result. Work out what went wrong (or what could be better if it succeeded) and how the user can fix it.',
         'Error codes: err.apiKey = key rejected; err.credit = no credit left; err.permission/err.model = no access to the model; err.rateLimit/err.overloaded/err.network = temporary, retried automatically; err.tooLarge = the request (often attached files) was too big; err.cutOff = answer hit the length limit; err.steps = the agent used up its steps (Settings > max steps); err.refused = the model declined. For apps: a non-zero exit code, a time limit stop, arguments refused for unsafe characters, or a missing file.',
         `Write in ${lang}, in Markdown, short and concrete, with these sections: **What happened**, **Why**, **How to fix it** (numbered steps the user can do in the app, or changes to their .bat file or task text). If the task succeeded and nothing went wrong, say so in one sentence and give at most two tips.`,
@@ -235,6 +360,7 @@ export class Runtime extends EventEmitter {
       task.debug = { text: text.replace(/<retry>[\s\S]*?<\/retry>/, '').trim(), retry, at: Date.now(), model: brain.model, costUSD: spent };
       this.store.save();
       if (this.store.tasks.has(task.id)) this.emit('task', this.store.summary(task));
+      this.unlock('debugger');
       return task.debug;
     } catch (err) {
       if (controller.signal.aborted) throw new Error('debug.timeout');
@@ -245,62 +371,128 @@ export class Runtime extends EventEmitter {
     }
   }
 
+  // ---------- running a task ----------
+
+  // ask_user: shows the question to the user and waits for the answer.
+  askUser(agent, task, controller, question, options) {
+    task.question = { text: question, options, askedAt: Date.now() };
+    this.log(task, 'info', `Asked you: ${question}`);
+    this.store.save();
+    this.emit('task', this.store.summary(task));
+    this.setLive(agent.id, 'asking', question);
+    this.notifyUser('question', task);
+    const hours = Number(this.config.data.askTimeoutHours) || 24;
+    return new Promise((resolve, reject) => {
+      const done = (value) => {
+        clearTimeout(timer);
+        this.answers.delete(task.id);
+        controller.signal.removeEventListener('abort', onAbort);
+        if (value === null) {
+          this.log(task, 'info', `No answer after ${hours} hours; carrying on`);
+          delete task.question;
+          this.emit('task', this.store.summary(task));
+        } else delete task.question;
+        this.setLive(agent.id, 'thinking', '');
+        resolve(value);
+      };
+      const timer = setTimeout(() => done(null), hours * 3600_000);
+      const onAbort = () => {
+        clearTimeout(timer);
+        this.answers.delete(task.id);
+        reject(new Error('aborted'));
+      };
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+      this.answers.set(task.id, done);
+    });
+  }
+
   async run(agent, task) {
     const controller = new AbortController();
     this.running.set(agent.id, { task, controller });
     const brain = this.config.resolveBrain(agent.id);
+    const abilities = this.config.abilities(agent.id);
     task.status = 'running';
     task.startedAt = Date.now();
     task.error = '';
     task.runs += 1;
     this.live[agent.id].taskId = task.id;
-    this.log(task, 'info', `Run #${task.runs} started with ${brain.provider} / ${brain.model}${task.team ? ' (team project)' : ''}`);
+    this.log(task, 'info', `Run #${task.runs} started with ${brain.provider} / ${brain.model}${task.team ? ' (team project)' : ''}${task.chainLength ? ` (step ${task.chainStep} of ${task.chainLength})` : ''}`);
     this.emit('task', this.store.summary(task));
     this.setLive(agent.id, 'thinking', task.prompt);
-    const attachments = await loadAttachments(this.uploadsDir, agent.id).catch(() => []);
+    const attachments = abilities.files ? await loadAttachments(this.uploadsDir, agent.id).catch(() => []) : [];
     if (attachments.length) {
       const names = [...new Set(attachments.map((f) => f.name.split('/')[0]))];
       this.log(task, 'info', `Reading attached files: ${names.slice(0, 8).join(', ')}${names.length > 8 ? ` and ${names.length - 8} more` : ''}`);
     }
 
+    let lastDraft = 0;
+    let lastProgress = 0;
     const ctx = {
       agent,
       task,
       brain,
-      agentName: this.config.data.agents[agent.id]?.name || agent.name,
+      abilities,
+      agentName: this.nameOf(agent.id),
       dataDir: this.dataDir,
       workspaceDir: this.workspaceDir,
+      watchDir: this.watchDir,
+      library: this.library,
       apps: this.apps(agent.id),
       signal: controller.signal,
       maxSteps: this.config.data.maxSteps,
       effort: brain.effort,
       attachments,
-      system: this.systemPrompt(agent, brain),
+      webTools: abilities.web,
+      askTimeoutHours: Number(this.config.data.askTimeoutHours) || 24,
+      system: this.systemPrompt(agent, brain, abilities),
       taskText: task.prompt,
       prompt: this.taskPrompt(task),
-      tools: toolsFor(brain.provider, { delegated: Boolean(task.parentId), apps: this.apps(agent.id) }),
+      tools: toolsFor(brain.provider, { delegated: Boolean(task.parentId), apps: this.apps(agent.id), abilities }),
+      delegated: this.openChildren(task).map((c) => c.id),
       log: (kind, text) => this.log(task, kind, text),
       setStatus: (status, activity) => this.setLive(agent.id, status, activity ?? this.live[agent.id].activity),
+      onDraft: (text) => {
+        this.drafts.set(task.id, text);
+        const now = Date.now();
+        if (now - lastDraft < DRAFT_EVERY_MS) return;
+        lastDraft = now;
+        if (this.live[agent.id].status !== 'writing') this.setLive(agent.id, 'writing', task.prompt);
+        this.emit('draft', { taskId: task.id, agentId: agent.id, text: text.slice(-20000) });
+      },
+      onProgress: (note) => {
+        const now = Date.now();
+        if (!note.trim() || now - lastProgress < PROGRESS_EVERY_MS) return;
+        lastProgress = now;
+        this.setLive(agent.id, this.live[agent.id].status, note);
+      },
       addUsage: (model, usage) => {
         const cost = costOf(model, usage);
         this.store.bumpStat(agent.id, 'inputTokens', (usage.input_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0));
         this.store.bumpStat(agent.id, 'outputTokens', usage.output_tokens || 0);
         this.store.bumpStat(agent.id, 'costUSD', cost);
-        this.store.addSpend(cost);
+        this.store.addSpend(cost, agent.id);
         task.costUSD = (task.costUSD || 0) + cost;
         this.emit('budget', this.budget());
       },
       checkBudget: () => {
-        if (this.budget().over) throw new BudgetReached();
+        if (this.budget().over || this.agentBudgetOver(agent.id)) throw new BudgetReached();
       },
-      delegate: (targetId, prompt) => this.addTask({ agentId: targetId, prompt, from: agent.id, parentId: task.id }),
+      delegate: (targetId, prompt) => this.addTask({ agentId: targetId, prompt, from: agent.id, parentId: task.id, priority: 'high' }),
+      teammateProblem: (id) => this.agentProblem(id),
       getTask: (id) => this.store.tasks.get(id),
       remember: (note) => this.memory.add(agent.id, note),
+      askUser: (question, options) => this.askUser(agent, task, controller, question, options),
       onNotesChanged: () => this.emit('notes', { agentId: agent.id }),
+      onLibraryChanged: () => {
+        this.emit('library', {});
+        if (this.library.list().length >= 5) this.unlock('librarian');
+      },
+      onPageChanged: () => this.unlock('watchman'),
+      onAppRun: () => this.unlock('tinkerer'),
       callTool: async (name, input) => {
-        const detail = input?.app || input?.query || input?.url || input?.filename || input?.agent_id || input?.note || '';
+        const detail = input?.app || input?.query || input?.url || input?.filename || input?.name || input?.agent_id || input?.note || input?.question || input?.expression || '';
         this.setLive(agent.id, toolStatus(name), detail);
-        this.log(task, 'tool', `${name}: ${detail}`);
+        this.log(task, 'tool', `${name}: ${String(detail).slice(0, 300)}`);
         const out = await runTool(name, input, ctx);
         if (out.is_error) this.log(task, 'error', out.content);
         return out;
@@ -313,11 +505,16 @@ export class Runtime extends EventEmitter {
       task.result = result || '(no answer)';
       task.status = 'done';
       task.lastOutcome = 'done';
+      task.lastDoneAt = Date.now();
       task.attempts = 0;
       this.log(task, 'result', `Finished${task.costUSD ? ` (cost so far $${task.costUSD.toFixed(3)})` : ''}`);
       this.store.bumpStat(agent.id, 'done');
-      this.memory.addTask(agent.id, task);
+      this.store.countOutcome('done');
+      if (abilities.memory) this.memory.addTask(agent.id, task);
       this.setLive(agent.id, 'done', task.prompt);
+      this.handOff(task);
+      for (const id of onTaskDone(task, this.store)) this.unlock(id);
+      this.notifyUser('done', task);
     } catch (err) {
       if (err instanceof BudgetReached) {
         task.status = 'queued';
@@ -346,16 +543,21 @@ export class Runtime extends EventEmitter {
           task.lastOutcome = 'failed';
           task.attempts = 0;
           this.store.bumpStat(agent.id, 'failed');
+          this.store.countOutcome('failed');
           this.setLive(agent.id, 'error', e.key);
+          this.notifyUser('failed', task);
         }
       }
     } finally {
       const keepSchedule = task.requeue || retryIn;
       delete task.requeue;
+      delete task.question;
+      this.answers.delete(task.id);
+      this.drafts.delete(task.id);
       task.finishedAt = Date.now();
-      if (task.repeatMinutes && task.status !== 'cancelled' && !keepSchedule) {
+      if (isRecurring(task) && task.status !== 'cancelled' && !keepSchedule) {
         task.status = 'queued';
-        task.nextRunAt = Date.now() + task.repeatMinutes * 60_000;
+        task.nextRunAt = nextOccurrence(task);
       }
       this.running.delete(agent.id);
       this.live[agent.id].taskId = null;
@@ -369,6 +571,22 @@ export class Runtime extends EventEmitter {
       }, 6000);
     }
   }
+
+  // Hand-off chains: the next step goes to the next agent with this result.
+  handOff(task) {
+    if (!task.then?.length) return;
+    const [next, ...rest] = task.then;
+    if (!getAgent(next.agentId)) return;
+    const created = this.addTask({
+      agentId: next.agentId,
+      prompt: next.prompt,
+      from: task.agentId,
+      handoffFrom: task.id,
+      then: rest,
+      priority: task.priority,
+      chainStep: (task.chainStep || 1) + 1,
+      chainLength: task.chainLength || 1 + task.then.length,
+    });
+    this.log(task, 'info', `Handed the result to ${this.nameOf(next.agentId)} (task ${created.id})`);
+  }
 }
-
-
