@@ -376,7 +376,12 @@ async function api(req, res, url) {
       const wasPaused = store.paused;
       runtime.setPaused(true);
       await runtime.settle();
-      restoreBackup({ dataDir: DATA_DIR, config }, backup);
+      try {
+        restoreBackup({ dataDir: DATA_DIR, config }, backup);
+      } catch (err) {
+        runtime.setPaused(wasPaused);
+        throw err;
+      }
       config.load();
       store.load();
       if (wasPaused) store.paused = true;

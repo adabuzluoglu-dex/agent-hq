@@ -6,7 +6,23 @@
 //   Telegram  https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>
 //   ntfy      https://ntfy.sh/<topic> (or your own ntfy.* server)
 //   anything else: JSON {event, title, text, task}
+import fs from 'node:fs';
+
 const TIMEOUT_MS = 10_000;
+
+// Task errors are stored as keys (err.credit…); a phone message gets the
+// sentence the interface would show.
+let english = null;
+function errorText(key) {
+  if (!english) {
+    try {
+      english = JSON.parse(fs.readFileSync(new URL('../public/locales/en.json', import.meta.url), 'utf8'));
+    } catch {
+      english = {};
+    }
+  }
+  return english[key] || key;
+}
 
 function format(url, { event, title, text, task }) {
   const host = url.hostname;
@@ -48,6 +64,6 @@ export function taskMessage(event, task, name) {
   const result = task.result.replace(/[#*`>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 500);
   const info = { id: task.id, agentId: task.agentId, prompt: task.prompt.slice(0, 2000), status: task.status };
   if (event === 'done') return { event, title: `✅ ${name} finished: ${prompt}`, text: result, task: { ...info, result: task.result.slice(0, 8000) } };
-  if (event === 'failed') return { event, title: `⚠️ ${name} couldn't finish: ${prompt}`, text: task.error, task: info };
+  if (event === 'failed') return { event, title: `⚠️ ${name} couldn't finish: ${prompt}`, text: errorText(task.error), task: info };
   return { event, title: `❓ ${name} needs your answer`, text: `${task.question?.text || ''}\n\n(Task: ${prompt}) Answer in Agent HQ.`, task: info };
 }

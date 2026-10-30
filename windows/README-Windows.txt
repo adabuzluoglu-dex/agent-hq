@@ -3,7 +3,8 @@ AI AGENT HQ FOR WINDOWS
 
 Start
 -----
-Double-click "Start Agent HQ". A black window opens and your browser shows the office.
+Double-click "Start Agent HQ". A black window opens and your browser shows the
+guild hall, where your ten agents live and work.
 Keep the black window open: the agents work while it runs. Close it to stop them.
 
 The first time, Windows may say "Windows protected your PC" because this app isn't
@@ -19,6 +20,24 @@ connected, the tasks you give wait in the queue.
 You pay the AI provider for what the agents use. Set a daily spending limit in
 the setup window or in Settings: work pauses when it's reached and continues
 the next day. The top bar shows what was spent today.
+
+Giving tasks
+------------
+Click an agent and write the task. Under "More options" you can set a priority,
+repeat it (every hour, every day at 09:00, on weekdays...), start it later,
+hand the result on to another agent ("then give it to Quill to write a blog
+post") and save it as a template. Press ? in the app for all keyboard shortcuts.
+
+Agents can ask you a question when they need your decision: a ! appears above
+them and a banner shows the question. They also share a team Library of
+documents (add your own facts there), and the toolbar has the Quest log of all
+tasks, Records (30 days of work and costs) and Trophies.
+
+Phone notifications
+-------------------
+Settings > Phone notifications: paste an ntfy.sh topic link (free ntfy app),
+a Discord or Slack webhook, or a Telegram bot link, and your phone gets a
+message when a task finishes, fails or an agent asks you something.
 
 Your own apps (.bat, .exe)
 --------------------------
@@ -51,4 +70,6 @@ Settings > "Minimum PC requirements" checks this PC for you.
 Your data
 ---------
 Tasks, settings, API keys and the files you give agents are stored in the "data"
-folder next to this file. Back it up to keep them; delete it to start fresh.
+folder next to this file. Delete it to start fresh.
+To back up, use Settings > Backup > "Download backup". "Restore a backup" loads
+it again, also on another PC.

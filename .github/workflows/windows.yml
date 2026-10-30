@@ -100,6 +100,22 @@ jobs:
           } catch { if ($_.ErrorDetails.Message -notlike '*apps.err.shell*') { throw } }
           Write-Host 'Apps (.bat with arguments, input and environment; .ps1; refusals): OK'
 
+          # The team library, templates, records, a backup zip and the bundled font.
+          $base = 'http://127.0.0.1:3000'
+          $doc = Invoke-RestMethod -Method Put -Uri "$base/api/library/About%20us" -ContentType 'application/json' -Body (@{ content = "# About us`nWe bake bread." } | ConvertTo-Json)
+          $read = Invoke-RestMethod "$base/api/library/$([uri]::EscapeDataString($doc.name))"
+          if ($read.content -notlike '*bake bread*') { throw "Library read: $($read | ConvertTo-Json)" }
+          $tpl = Invoke-RestMethod -Method Post -Uri "$base/api/templates" -ContentType 'application/json' -Body (@{ name = 'Weekly'; prompt = 'Weekly report'; agentId = 'quill' } | ConvertTo-Json)
+          if (-not $tpl.id) { throw 'Template not saved' }
+          $stats = Invoke-RestMethod "$base/api/stats"
+          if ($stats.days.Count -ne 30 -or $stats.achievements.Count -lt 10) { throw "Stats: $($stats.days.Count) days, $($stats.achievements.Count) trophies" }
+          Invoke-WebRequest "$base/api/backup?files=1" -OutFile backup.zip
+          Expand-Archive backup.zip -DestinationPath backup -Force
+          if (-not (Test-Path 'backup/library') -or -not (Test-Path 'backup/state.json')) { throw 'The backup is missing the library or the tasks' }
+          $font = Invoke-WebRequest "$base/fonts/cinzel-latin.woff2"
+          if ("$($font.Headers['Content-Type'])" -notlike 'font/woff2*') { throw "Font served as $($font.Headers['Content-Type'])" }
+          Write-Host 'Library, templates, records, backup and font: OK'
+
           Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Process cmd -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $launcher.Id } | Stop-Process -Force
 

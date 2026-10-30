@@ -15,17 +15,31 @@ const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
 // Dependency order: every module comes after the modules it imports.
 const MODULES = [
   ['./world.js', 'public/js/world.js'],
+  ['./iso.js', 'public/js/iso.js'],
+  ['./art-room.js', 'public/js/art-room.js'],
+  ['./art-items.js', 'public/js/art-items.js'],
+  ['./sprites.js', 'public/js/sprites.js'],
   ['./render.js', 'public/js/render.js'],
   ['./models.js', 'public/js/models.js'],
   ['./game.js', 'public/js/game.js'],
   ['./i18n.js', 'public/js/i18n.js'],
+  ['./markdown.js', 'public/js/markdown.js'],
+  ['./sound.js', 'public/js/sound.js'],
   ['./extract.js', 'public/js/extract.js'],
   ['./agents.js', 'server/agents.js'],
   ['./transport.js', 'web/transport.js'],
   ['./ui.js', 'public/js/ui.js'],
 ];
 
-const varName = (spec) => `__mod_${path.basename(spec, '.js')}`;
+// The page can't load files from elsewhere, so fonts go in as data URIs.
+function inlineFonts(css) {
+  return css.replace(/url\('\/fonts\/([\w.-]+\.woff2)'\)/g, (_, file) => {
+    const data = fs.readFileSync(path.join(ROOT, 'public/fonts', file)).toString('base64');
+    return `url('data:font/woff2;base64,${data}')`;
+  });
+}
+
+const varName = (spec) => `__mod_${path.basename(spec, '.js').replace(/\W/g, '_')}`;
 
 function wrap(spec, source) {
   const exported = [];
@@ -66,7 +80,7 @@ function build() {
   // file starts with its own <title> and <style>.
   const out = [
     '<title>Agent HQ</title>',
-    `<style>\n${read('public/style.css')}</style>`,
+    `<style>\n${inlineFonts(read('public/style.css'))}</style>`,
     body.trim(),
     `<script type="module">\n${script}</script>`,
     '',

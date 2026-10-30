@@ -587,6 +587,7 @@ export class Runtime extends EventEmitter {
       chainStep: (task.chainStep || 1) + 1,
       chainLength: task.chainLength || 1 + task.then.length,
     });
+    task.handedTo = created.id;
     this.log(task, 'info', `Handed the result to ${this.nameOf(next.agentId)} (task ${created.id})`);
   }
 }

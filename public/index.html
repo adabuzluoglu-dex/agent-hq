@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
-  <title>AI Agent HQ</title>
-  <meta name="theme-color" content="#6d5dfc" />
+  <title>Agent HQ</title>
+  <meta name="theme-color" content="#1b140f" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Agent HQ" />
@@ -12,43 +12,61 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/icons/icon-180.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+  <link rel="preload" href="/fonts/cinzel-latin.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
-  <canvas id="world" aria-label="Isometric view of the AI agent headquarters"></canvas>
+  <canvas id="world" aria-label="The guild hall where the AI agents live and work"></canvas>
 
-  <header id="topbar">
-    <div class="brand"><span class="logo">🏢</span><span data-i18n="app.title">AI Agent HQ</span></div>
-    <div class="chips">
-      <span class="chip working" id="chip-working"></span>
-      <span class="chip" id="chip-queued"></span>
-      <span class="chip" id="chip-done"></span>
-      <span class="chip cost" id="chip-cost" hidden></span>
-      <span class="chip clock" id="clock"></span>
+  <header id="topbar" class="frame">
+    <div class="brand"><span class="crest" aria-hidden="true">🏰</span><span data-i18n="app.title">Agent HQ</span></div>
+    <div class="hud" id="hud">
+      <span class="stat working" id="chip-working"></span>
+      <span class="stat" id="chip-queued"></span>
+      <span class="stat" id="chip-done"></span>
+      <span class="stat purse" id="chip-cost" hidden><span aria-hidden="true">🪙</span><span id="cost-text"></span><span class="meter" aria-hidden="true"><span id="cost-fill"></span></span></span>
+      <span class="stat clock" id="clock"></span>
     </div>
     <div class="actions">
-      <button id="btn-recenter" class="icon" data-i18n-title="top.recenter" aria-label="Recenter">⌖</button>
-      <button id="btn-ipad" class="icon" data-i18n-title="ipad.button" aria-label="iPad">📱</button>
       <select id="lang" aria-label="Language"></select>
       <button id="btn-pause" class="ghost"></button>
-      <button id="btn-settings" class="primary"><span aria-hidden="true">⚙️</span> <span data-i18n="top.settings">Settings</span></button>
+      <button id="btn-settings" class="primary"><span aria-hidden="true">⚙️</span> <span class="label" data-i18n="top.settings">Settings</span></button>
     </div>
   </header>
+
+  <nav id="toolbar" class="frame" aria-label="Tools">
+    <button data-tool="questlog" data-i18n-title="tool.questlog" aria-label="Quest log">📜<span class="count" id="count-active" hidden></span></button>
+    <button data-tool="library" data-i18n-title="tool.library" aria-label="Library">📚</button>
+    <button data-tool="records" data-i18n-title="tool.records" aria-label="Records">📊</button>
+    <button data-tool="trophies" data-i18n-title="tool.trophies" aria-label="Trophies">🏆<span class="count" id="count-trophies" hidden></span></button>
+    <div class="sep" role="separator"></div>
+    <button data-tool="follow" data-i18n-title="tool.follow" aria-label="Follow">🎯</button>
+    <button data-tool="zoomin" data-i18n-title="tool.zoomin" aria-label="Zoom in">＋</button>
+    <button data-tool="zoomout" data-i18n-title="tool.zoomout" aria-label="Zoom out">－</button>
+    <button data-tool="recenter" data-i18n-title="tool.recenter" aria-label="Whole map">⌖</button>
+    <button data-tool="minimap" data-i18n-title="tool.minimap" aria-label="Minimap">🗺️</button>
+    <button data-tool="sound" data-i18n-title="tool.sound" aria-label="Sound">🔇</button>
+    <button data-tool="ipad" id="btn-ipad" data-i18n-title="ipad.button" aria-label="iPad">📱</button>
+    <button data-tool="help" data-i18n-title="tool.help" aria-label="Help">📖</button>
+  </nav>
+
+  <canvas id="minimap" class="frame" aria-label="Map overview"></canvas>
   <div id="banners"></div>
 
-  <aside id="panel-wrap">
+  <aside id="panel-wrap" class="frame">
     <button id="sheet-handle" aria-label="Show or hide the panel"><span></span></button>
     <div id="panel" aria-live="polite"></div>
   </aside>
 
-  <dialog id="settings"></dialog>
-  <dialog id="viewer">
-    <div class="viewer-head"><strong id="viewer-title"></strong><button class="icon" id="viewer-close" aria-label="Close">✕</button></div>
+  <dialog id="settings" class="frame"></dialog>
+  <dialog id="viewer" class="frame">
+    <div class="viewer-head"><strong id="viewer-title"></strong><button class="icon ghost" id="viewer-close" aria-label="Close">✕</button></div>
     <div id="viewer-body" class="md"></div>
+    <div id="viewer-foot" class="dialog-foot"></div>
   </dialog>
-
-  <dialog id="ipad"></dialog>
-  <dialog id="setup"></dialog>
+  <dialog id="ipad" class="frame"></dialog>
+  <dialog id="setup" class="frame"></dialog>
+  <dialog id="modal" class="frame wide"></dialog>
 
   <div id="toasts"></div>
 

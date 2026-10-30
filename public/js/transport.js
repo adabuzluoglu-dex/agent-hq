@@ -19,6 +19,20 @@ export const features = {
   download: true, // save a result as a .md file
   apps: true, // run the user's own programs (.bat, .exe…)
   debugger: true, // AI debugger in the task view (team's general AI)
+  priority: true, // normal / high / urgent tasks
+  schedule: true, // daily, weekday and weekly tasks at a set time, or a later start
+  chains: true, // "then hand the result to…" steps
+  templates: true, // saved task templates
+  questlog: true, // every task in one searchable list
+  library: true, // the team's shared documents
+  records: true, // stats and trophies
+  rest: true, // send an agent to rest (it takes no new tasks)
+  abilities: true, // turn tools on or off per agent
+  agentBudget: true, // a daily spending limit per agent
+  notify: true, // phone notifications through a webhook (ntfy, Discord, Slack, Telegram)
+  backup: true, // download and restore everything as a zip
+  clear: true, // clear finished tasks
+  search: true, // search every task and answer on the server
   hintKey: 'team.hint',
 };
 
@@ -57,7 +71,36 @@ export async function uploadFile(agentId, file) {
   return data;
 }
 
-const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'budget'];
+// Saves what the server sends at `path` (a backup, an agent's file) as a download.
+export async function downloadFile(path, filename) {
+  const res = await fetch(path, { headers: TOKEN ? { 'X-Access-Token': TOKEN } : {} });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || res.statusText);
+  }
+  const url = URL.createObjectURL(await res.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+// Sends a file's raw bytes to `path` (e.g. restoring a backup).
+export async function sendFile(path, file) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream', ...(TOKEN ? { 'X-Access-Token': TOKEN } : {}) },
+    body: file,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'budget', 'draft', 'achievement', 'library'];
 
 // Calls on(name, data) for every live event, plus 'connected'/'disconnected'.
 export function subscribe(on) {

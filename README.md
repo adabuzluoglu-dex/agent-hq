@@ -1,16 +1,18 @@
-# 🏢 AI Agent HQ
+# 🏰 AI Agent HQ
 
-A 2.5D isometric office where **10 AI agents** live, walk around and work on your tasks around the clock.
+A 2.5D isometric dungeon guild hall where **10 AI agents** live, walk around and work on your tasks around the clock.
 
-Each agent has their own room (desk, computer, bed, bookshelf). The building also has a living room, a kitchen, a meeting room, a server room and hallways. When an agent is idle they wander around: they watch TV, get coffee, sit in meetings or sleep at night. When you give them a task they walk to their desk, their monitor turns on, and a bubble shows what they're doing (💭 thinking, 🔎 searching, 🌐 reading a page, 📝 writing…).
+Each agent has a stone chamber of their own, with a bed, a desk, a bookshelf, a chest and their banner. Around the chambers lie the **Great Hall** with its long feast table and fireplace, the **Tavern**, the **War Room** with its map table, the **Arcane Vault** with a glowing crystal fountain, the **Treasury**, the **Library** and the **Forge**. Torches flicker, the crystals glow, and day and night follow your clock.
 
-| Agent | Role | | Agent | Role |
-|---|---|---|---|---|
-| 🔭 Nova | Researcher | | 🧭 Sage | Strategist & team lead |
-| 📈 Atlas | Market analyst | | 🎨 Pixel | Designer |
-| ✍️ Quill | Writer | | 💰 Ledger | Finance |
-| 💻 Byte | Engineer | | 📰 Scout | News scout |
-| 📣 Echo | Marketer | | 🗂️ Hermes | Personal assistant |
+When agents are idle they wander: they warm up by the fire, have an ale in the tavern, read in the library, or go to bed at night. When you give them a task they walk to their desk, their crystal ball lights up, and a bubble shows what they're doing (💭 thinking, 🔎 searching, 🌐 reading a page, 📝 writing…). They study in the library while using the team library, hammer at the forge while running your apps, gather in the War Room while waiting for teammates, and stand at the quest board with a ❗ when they need your answer.
+
+| Agent | Class | Role | | Agent | Class | Role |
+|---|---|---|---|---|---|---|
+| 🔭 Nova | Archmage | Researcher | | 🧭 Sage | Paladin | Strategist & team lead |
+| 📈 Atlas | Alchemist | Market analyst | | 🎨 Pixel | Illusionist | Designer |
+| ✍️ Quill | Bard | Writer | | 💰 Ledger | Merchant | Finance |
+| 💻 Byte | Artificer | Engineer | | 📰 Scout | Ranger | News scout |
+| 📣 Echo | Herald | Marketer | | 🗂️ Hermes | Courier | Personal assistant |
 
 ## Quick start
 
@@ -67,9 +69,9 @@ Compared with the full version below, the web version:
 
 - **can't browse the web.** Agents answer from what Claude already knows, and say when something may be out of date.
 - **only works while the page is open.** Tasks that are still waiting when you come back start when you tap **Start working**.
-- **can't repeat tasks automatically.** Tap **Run again** on a task to repeat it.
+- **can't repeat or schedule tasks.** Tap **Run again** on a task to repeat it.
 - **runs two agents at a time.** The others wait their turn.
-- **has no team projects, downloads, notifications or spending limit.** Memory, replies, levels and ideas work the same.
+- **has no team projects, team library, questions, records, trophies, notifications, backups, downloads or spending limits.** Memory, replies, priorities, hand-off chains, templates, the quest log, resting, levels and ideas work the same.
 
 The web version is built from the same code as the full version, with `web/transport.js` in place of the server. To rebuild it after changing the game, run `npm run build:web`, which writes `web/dist/agent-hq.html`.
 
@@ -112,12 +114,15 @@ If the AI provider is busy or the internet drops, the task waits and tries again
 
 ## Giving tasks
 
-Click an agent in the office or in the side panel, type the task, and choose how often it should run:
+Click an agent on the map or in the side panel and type the task. While the agent works, its answer appears in the task view as it's being written. Open **More options** to choose:
 
-- **Just once**: the agent does it and reports back.
-- **Every 15 min / hour / 6 hours / day / week**: the task re-runs on that schedule, forever, as long as the app is running. Each run receives the previous result, so the agent can report only what changed. Good for news monitoring, price tracking and daily briefings.
+- **Priority**: *Normal*, *High* (⬆️) or *Urgent* (🔥). An agent always picks its most urgent waiting task first. You can change the priority of a waiting task in its view.
+- **Repeat**: *Just once*, or *every 15 min / hour / 6 hours / day / week*, or at a set time: *every day*, *weekdays* or *every week on a set day*, for example "every weekday at 08:30". Each run receives the previous result, so the agent can report only what changed. Good for news monitoring, price tracking and daily briefings.
+- **Start later**: a date and time for the task to start.
+- **Hand-off chain**: *Then hand the result to…* another agent with its own instructions, up to three more steps. For example: Nova researches → Quill writes a blog post from the research → Echo turns it into social posts. Each step starts when the one before finishes, with its result.
+- **Templates**: *Save as template* keeps a task you give often; pick it next time from the template list. Delete templates in ⚙️ Settings.
 
-Each agent works on one task at a time; all ten work in parallel. Results show up in the task view, and longer deliverables are saved as files in the agent's **Files** tab (stored in `data/workspace/<agent>/`).
+Each agent works on one task at a time; all ten work in parallel. Results show up in the task view, and longer deliverables are saved as files in the agent's **Files** tab (stored in `data/workspace/<agent>/`). To give an agent a break, tap **💤** in its view: a resting agent goes to bed and takes no new tasks until you wake it with **☀️**.
 
 ### Giving an agent files
 
@@ -150,10 +155,61 @@ In ⚙️ **Settings** pick the team's model and thinking effort. To override th
 ### What agents can do
 
 - 🔎 **Search the web** and 🌐 **read web pages** (Claude uses Anthropic's server-side tools; other providers use built-in DuckDuckGo/Bing search and a page reader)
+- 🔔 **Watch a web page**: in a recurring task ("tell me when the price on this page drops"), the agent sees exactly which lines changed since the last check
 - 📝 **Save, read and list files** in their own workspace
+- 📚 **Read and write the team library**, documents the whole team shares (see below)
 - 📨 **Delegate** part of a task to a teammate, then ⏳ **wait for their results** and use them. Sage, the strategist, is good at splitting big goals across the team.
 - 🧠 **Remember** things about you for later tasks
+- 🧮 **Calculate** exactly (sums, percentages, loans, unit prices) instead of guessing
+- ❓ **Ask you a question** when they can't decide alone (see below)
 - ⚙️ **Run your own apps** (`.bat`, `.exe`, …) that you added in their **Apps** tab
+
+Each agent's **AI brain** tab has an **Abilities** list: switch off what you don't want that agent to do, for example the web for an agent that should only work from your files. The same tab sets a **daily limit** for that agent alone, on top of the team's spending limit.
+
+### Questions for you
+
+When an agent needs something only you know ("Which color should the logo be?"), it asks. A **❗** appears above it at the quest board, a banner shows the question, and the task waits. Answer in the banner or the task view, by tapping one of the suggested answers or writing your own, and the agent carries on with it. If you don't answer within 24 hours (change this in ⚙️ Settings), the agent continues without your answer and says what it assumed.
+
+### The team library
+
+**📚 Library** in the toolbar holds documents the whole team shares, written in Markdown: facts about your business, your brand voice, product details, research to reuse. Agents look things up there when a task needs it and save what they learn for their teammates. Add, edit and delete documents yourself too. They're stored in `data/library/`.
+
+### Quest log, records and trophies
+
+- **📜 Quest log** lists every task of the whole team. Filter it (active, needs you, done, failed, recurring), pick one agent, or search all tasks and answers. Clear finished tasks there or in an agent's task list.
+- **📊 Records** shows the last 30 days: tasks done per day, AI cost per day, the success rate and each agent's totals, also as a table.
+- **🏆 Trophies**: the guild wins 17 trophies along the way, like *First Quest*, *Chain Reaction*, *Night Owl* and *Living Legend*.
+
+### Phone notifications
+
+In ⚙️ **Settings › Phone notifications**, paste a link and your phone gets a message when a task finishes, fails or an agent has a question (choose which):
+
+| Service | Link |
+|---|---|
+| [ntfy](https://ntfy.sh) (free app, no account) | `https://ntfy.sh/<a-topic-name-only-you-know>` |
+| Discord | A channel's webhook URL |
+| Slack | An incoming-webhook URL |
+| Telegram | `https://api.telegram.org/bot<token>/sendMessage?chat_id=<your-chat-id>` |
+| Anything else | Gets JSON: `{event, title, text, task}` |
+
+**Send a test** checks the link right away.
+
+### Backup and restore
+
+**⚙️ Settings › Backup › Download backup** saves everything in one `.zip`: tasks and results, settings, apps, templates, the agents' memories, the files they made and the library. Tick the boxes to also include the files you gave the agents, and the API keys. **Restore a backup** loads such a zip, here or on another PC. The agents stop for a moment, then carry on from the backup. API keys you've already set on this PC are kept.
+
+### Sound and keyboard
+
+**🔇** in the toolbar turns on sound: a quiet dungeon ambience with crackling torches, and chimes when tasks finish, agents level up or ask you something. Press **?** for help. Shortcuts:
+
+| Key | Does | | Key | Does |
+|---|---|---|---|---|
+| `/` | Write a task | | `F` | Follow the open agent with the camera |
+| `1` … `0` | Open agent 1 … 10 | | `+` `−` | Zoom |
+| `Esc` | Go back | | `C` | Show the whole map |
+| `L` | Quest log | | `M` | Sound on/off |
+| `B` | Library | | `N` | Minimap on/off |
+| `R` / `T` | Records / Trophies | | Arrow keys | Move the map |
 
 ### AI debugger
 
@@ -204,9 +260,9 @@ These ideas come from earlier multi-agent projects: Stanford's *Generative Agent
 - 💡 **Ideas.** Each agent suggests example tasks that fit their role. Tap one to fill in the task box.
 - 📋 **Copy** any result, or **download** it as Markdown (full version).
 - 🔔 **Notifications** (full version). When a task finishes while the tab is in the background, your browser shows a notification (if you allow it).
-- ☕ In the office, agents who meet in the living room or kitchen chat for a moment.
+- 🍺 Agents who meet in the tavern or the great hall chat for a moment.
 
-Agents can't run code (other than the apps you give them), spend money, send emails, or touch files outside their workspace. The page reader also refuses to open local or private-network addresses, so a malicious web page can't make an agent reach into your computer or home network. If you want more abilities, add tools in `server/tools.js`.
+Agents can't run code (other than the apps you give them), spend money, send emails (only the notifications you set up, to you), or touch files outside their workspace and the team library. The page reader also refuses to open local or private-network addresses, so a malicious web page can't make an agent reach into your computer or home network. If you want more abilities, add tools in `server/tools.js`.
 
 ## Running 24/7
 
@@ -254,8 +310,16 @@ server/
   providers.js  AI brains: Claude (Anthropic SDK), OpenAI and compatible APIs
   errors.js     Clear messages for AI provider errors, and the free key test
                 (the AI debugger lives in runtime.js: debugTask)
-  tools.js      What agents can do: web search, page reader, files, delegation, memory
+  tools.js      What agents can do: web search, page reader, files, delegation, memory,
+                the library, the calculator, page watching, questions for you
   memory.js     Each agent's notebook (data/memory/<agent>.md)
+  library.js    The team library (data/library/)
+  calc.js       The agents' safe calculator
+  watch.js      Page watching: what changed on a page since the last check
+  schedule.js   Clock schedules (daily, weekdays, weekly)
+  notify.js     Phone notifications (ntfy, Discord, Slack, Telegram, any webhook)
+  achievements.js  The trophies
+  backup.js     Backup zips and restoring them
   apps.js       Runs the user's own programs (.bat, .exe…) for the run_app tool
   agents.js     The 10 agents and their personalities
   config.js     Settings and per-agent brain overrides
@@ -265,9 +329,16 @@ server/
   system.js     PC check for Settings, opening the browser
 public/
   js/world.js   Floor plan: rooms, doors, furniture, hangout spots, pathfinding
-  js/render.js  Isometric 2.5D renderer
-  js/game.js    Agent movement and behaviour, chats, camera (drag to pan, scroll/pinch to zoom)
-  js/ui.js      Side panel, task views, setup, settings, live updates
+  js/iso.js     Isometric geometry and drawing helpers
+  js/art-room.js   Floors, stone walls, rugs, banners, torches
+  js/art-items.js  Furniture and props, still and animated (fire, crystals, forge)
+  js/sprites.js    The agents as fantasy adventurers, and their portraits
+  js/render.js  The renderer: cached sprites, depth sorting, light and shadow
+  js/game.js    Agent movement and behaviour, chats, camera, minimap
+  js/ui.js      Side panel, task views, quest log, library, records, settings, live updates
+  js/markdown.js   Safe Markdown for agents' answers
+  js/sound.js   Sound effects and ambience (Web Audio, no files)
+  fonts/        Cinzel, the title font (SIL Open Font License)
   js/models.js  Models, prices, file kinds, levels
   js/transport.js  Connection to the server (swapped out in the web version)
   js/extract.js Reads any file: zips, Office documents, text detection

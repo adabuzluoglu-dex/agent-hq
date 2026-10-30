@@ -29,6 +29,20 @@ export const features = {
   download: false, // claude.ai pages can't start downloads
   apps: false, // a web page can't run programs on your computer
   debugger: false, // needs the server's general AI connection
+  priority: true,
+  schedule: false, // nothing runs on a timer in a web page
+  chains: true,
+  templates: true,
+  questlog: true,
+  library: false,
+  records: false,
+  rest: true,
+  abilities: false,
+  agentBudget: false,
+  notify: false,
+  backup: false,
+  clear: true,
+  search: false, // the quest log searches the tasks in the page instead
   hintKey: 'web.hint',
 };
 
@@ -45,12 +59,16 @@ const PROMPT_FILE_BYTES = 200_000; // all files' text in one task (Claude reads 
 const IMAGE_BYTES = 170_000; // shrunk JPEG per image
 const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
 const FFLATE = 'https://cdn.jsdelivr.net/npm/fflate@0.8.3/umd/index.js';
+const PRIORITY_RANK = { normal: 0, high: 1, urgent: 2 };
+const FINISHED = ['done', 'failed', 'cancelled'];
+const MAX_TEMPLATES = 40;
+const MAX_CHAIN_STEPS = 3;
 
 const state = {
   tasks: new Map(),
   files: new Map(), // files the user attached to agents (id -> file)
   // model: '' means automatic (Claude's balanced model); effort: '' means Claude decides
-  settings: { language: 'en', model: '', effort: '', paused: false, agents: {} },
+  settings: { language: 'en', model: '', effort: '', paused: false, agents: {}, templates: [] },
   live: Object.fromEntries(AGENTS.map((a) => [a.id, { status: 'idle', activity: '', taskId: null }])),
   // Queued work starts only after a tap in this visit (Claude is never
   // called on page load), then keeps going through the queue.
@@ -115,6 +133,7 @@ function agentView(a) {
       instructions: own(a.id).instructions || '',
       model: own(a.id).model || '',
       effort: own(a.id).effort || '',
+      paused: Boolean(own(a.id).paused),
       effective: { provider: state.brain === 'none' ? 'none' : 'claude', model: model ? modelName(model) : '', effort: effortOf(a.id) },
     },
     files: filesOf(a.id).length,
@@ -139,7 +158,7 @@ function snapshot() {
   return {
     agents: AGENTS.map(agentView),
     tasks: [...state.tasks.values()].sort((a, b) => b.createdAt - a.createdAt).map(summary),
-    settings: { language: state.settings.language, model: state.settings.model, effort: state.settings.effort },
+    settings: { language: state.settings.language, model: state.settings.model, effort: state.settings.effort, templates: state.settings.templates || [] },
     paused: state.settings.paused,
   };
 }
@@ -328,9 +347,19 @@ function buildPrompt(agent, task, files = [], imagesSent = []) {
   const extra = own(agent.id).instructions;
   const memory = (own(agent.id).memory || '').trim();
   const earlier = task.followUpOf && state.tasks.get(task.followUpOf);
-  const taskPart = earlier
-    ? ['This is a follow-up to an earlier task of yours.', '', 'Earlier task:', earlier.prompt, '', 'Your earlier answer:', earlier.result.slice(0, 12000), '', `The user now asks (${new Date(task.createdAt).toLocaleString()}):`, task.prompt]
-    : [`Task (given ${new Date(task.createdAt).toLocaleString()}):`, task.prompt];
+  const previous = task.handoffFrom && state.tasks.get(task.handoffFrom);
+  const given = new Date(task.createdAt).toLocaleString();
+  let taskPart = [`Task (given ${given}):`, task.prompt];
+  if (earlier) {
+    taskPart = ['This is a follow-up to an earlier task of yours.', '', 'Earlier task:', earlier.prompt, '', 'Your earlier answer:', earlier.result.slice(0, 12000), '', `The user now asks (${given}):`, task.prompt];
+  }
+  if (previous) {
+    const by = AGENTS.find((x) => x.id === previous.agentId);
+    taskPart = [
+      `This is step ${task.chainStep} of ${task.chainLength} in a hand-off chain the user set up. Your teammate ${by ? nameOf(by) : previous.agentId} finished the step before yours.`,
+      '', 'Their step:', previous.prompt, '', 'Their result:', previous.result.slice(0, 15000), '', `Your step (${given}):`, task.prompt,
+    ];
+  }
   return [
     `You are ${nameOf(agent)}, the ${agent.role} on the user's personal AI team. You work in a virtual office with nine teammates.`,
     agent.persona,
@@ -409,6 +438,7 @@ async function run(agent, task) {
     if (choice && modelApplied !== choice.id) addLog(task, 'info', `${choice.name} isn't available on your Claude plan here, so the ${modelTierApplied} model answered`);
     else addLog(task, 'info', `Answered by ${choice ? choice.name : `Claude (${modelTierApplied} model)`}${effort ? `, ${effort} effort` : ''}`);
     addLog(task, 'result', truncated ? 'Finished (answer was cut short)' : 'Finished');
+    handOff(task);
     setLive(agent.id, 'done', task.prompt);
     state.brain = 'ready';
   } catch (e) {
@@ -434,8 +464,11 @@ async function run(agent, task) {
     delete task.requeue;
     task.finishedAt = Date.now();
     running.delete(agent.id);
-    saveTask(task);
-    emit('task', summary(task));
+    // A task deleted while it ran stays deleted.
+    if (state.tasks.has(task.id)) {
+      saveTask(task);
+      emit('task', summary(task));
+    }
     setTimeout(() => {
       if (!running.has(agent.id)) setLive(agent.id, 'idle', '');
     }, 6000);
@@ -444,13 +477,34 @@ async function run(agent, task) {
   }
 }
 
-// Start queued tasks, oldest first, while there's room.
+// Hand-off chains: the next step goes to the next agent with this result.
+function handOff(task) {
+  if (!task.then?.length) return;
+  const [next, ...rest] = task.then;
+  const agent = AGENTS.find((a) => a.id === next.agentId);
+  if (!agent) return;
+  const created = newTask(agent.id, next.prompt, {
+    from: task.agentId,
+    handoffFrom: task.id,
+    then: rest,
+    priority: task.priority,
+    chainStep: (task.chainStep || 1) + 1,
+    chainLength: task.chainLength || 1 + task.then.length,
+  });
+  task.handedTo = created.id;
+  emit('task', summary(created));
+  addLog(task, 'info', `Handed the result to ${nameOf(agent)}`);
+}
+
+// Start queued tasks, most urgent then oldest first, while there's room.
+// Resting agents take no new tasks.
 function pump() {
   if (!sample || !state.armed || state.settings.paused || state.brain === 'blocked' || state.brain === 'limited') return;
-  const queued = [...state.tasks.values()].filter((t) => t.status === 'queued').sort((a, b) => a.createdAt - b.createdAt);
+  const rank = (t) => PRIORITY_RANK[t.priority] || 0;
+  const queued = [...state.tasks.values()].filter((t) => t.status === 'queued').sort((a, b) => rank(b) - rank(a) || a.createdAt - b.createdAt);
   for (const task of queued) {
     if (running.size >= MAX_PARALLEL) break;
-    if (running.has(task.agentId)) continue;
+    if (running.has(task.agentId) || own(task.agentId).paused) continue;
     const agent = AGENTS.find((a) => a.id === task.agentId);
     if (agent) run(agent, task);
   }
@@ -666,13 +720,29 @@ function remember(agentId, task) {
   setMemory(agentId, current ? `${current}\n${line}` : line);
 }
 
-function newTask(agentId, prompt, followUpOf = null) {
+// The hand-off steps a new task was given: [{ agentId, prompt }], at most three.
+function chainSteps(then) {
+  if (!Array.isArray(then)) return [];
+  return then
+    .filter((s) => AGENTS.some((a) => a.id === s?.agentId) && String(s.prompt || '').trim())
+    .slice(0, MAX_CHAIN_STEPS)
+    .map((s) => ({ agentId: s.agentId, prompt: String(s.prompt).trim().slice(0, 20000) }));
+}
+
+function newTask(agentId, prompt, { followUpOf = null, priority = 'normal', then = [], from = 'you', handoffFrom = null, chainStep = 0, chainLength = 0 } = {}) {
+  const steps = chainSteps(then);
+  if (steps.length && !chainLength) [chainStep, chainLength] = [1, 1 + steps.length];
   const task = {
     id: crypto.randomUUID().slice(0, 8),
     agentId,
     prompt: String(prompt).trim().slice(0, 20000),
     followUpOf,
-    from: 'you',
+    from,
+    priority: PRIORITY_RANK[priority] !== undefined ? priority : 'normal',
+    then: steps,
+    handoffFrom,
+    chainStep,
+    chainLength,
     status: 'queued',
     createdAt: Date.now(),
     startedAt: null,
@@ -707,7 +777,7 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
     if (!agent) throw new Error('Unknown agent');
     if (c === 'tasks' && method === 'POST') {
       if (!String(body.prompt || '').trim()) throw new Error('Write a task first.');
-      const task = newTask(agent.id, body.prompt);
+      const task = newTask(agent.id, body.prompt, { priority: body.priority, then: body.then });
       arm();
       return summary(task);
     }
@@ -722,8 +792,10 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
       for (const k of ['name', 'instructions']) if (typeof body[k] === 'string') next[k] = body[k].trim().slice(0, k === 'name' ? 24 : 4000);
       if (typeof body.model === 'string') next.model = CLAUDE_MODELS.some((m) => m.id === body.model) ? body.model : '';
       if (typeof body.effort === 'string') next.effort = EFFORTS.includes(body.effort) ? body.effort : '';
+      if (typeof body.paused === 'boolean') next.paused = body.paused;
       state.settings.agents = { ...state.settings.agents, [agent.id]: next };
       saveSettings();
+      if (!next.paused) pump();
       return agentView(agent);
     }
   }
@@ -756,18 +828,63 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
     return {};
   }
 
+  if (a === 'templates') {
+    const list = state.settings.templates || [];
+    if (!b && method === 'POST') {
+      const prompt = String(body.prompt || '').trim().slice(0, 20000);
+      if (!prompt) throw new Error('templates.empty');
+      const template = {
+        id: crypto.randomUUID().slice(0, 8),
+        name: String(body.name || prompt).trim().slice(0, 80),
+        prompt,
+        agentId: AGENTS.some((x) => x.id === body.agentId) ? body.agentId : '',
+        priority: PRIORITY_RANK[body.priority] !== undefined ? body.priority : 'normal',
+      };
+      state.settings.templates = [...list, template].slice(-MAX_TEMPLATES);
+      saveSettings();
+      emit('snapshot', snapshot());
+      return template;
+    }
+    if (b && method === 'DELETE') {
+      state.settings.templates = list.filter((x) => x.id !== b);
+      saveSettings();
+      emit('snapshot', snapshot());
+      return { removed: state.settings.templates.length < list.length };
+    }
+  }
+
+  // Deletes finished tasks (of one agent, or everyone's).
+  if (a === 'tasks' && b === 'clear' && method === 'POST') {
+    const gone = [...state.tasks.values()].filter((t) => FINISHED.includes(t.status) && (!body.agentId || t.agentId === body.agentId));
+    for (const task of gone) {
+      state.tasks.delete(task.id);
+      persist(taskDocId(task.id), 'delete');
+      emit('task', { id: task.id, deleted: true, agentId: task.agentId });
+    }
+    emitNotices();
+    return { removed: gone.length };
+  }
+
   if (a === 'tasks' && b) {
     const task = state.tasks.get(b);
     if (!task) throw new Error('This task no longer exists.');
     if (!c && method === 'GET') return { ...task, log: [...task.log] };
     if (c === 'followup' && method === 'POST') {
       if (!String(body.prompt || '').trim()) throw new Error('Write a task first.');
-      const next = newTask(task.agentId, body.prompt, task.id);
+      const next = newTask(task.agentId, body.prompt, { followUpOf: task.id, priority: task.priority });
       arm();
       return summary(next);
     }
     if (c === 'cancel') {
       cancel(task);
+      return summary(task);
+    }
+    if (c === 'priority' && method === 'POST') {
+      if (PRIORITY_RANK[body.priority] === undefined) throw new Error('Unknown priority');
+      task.priority = body.priority;
+      saveTask(task);
+      emit('task', summary(task));
+      pump();
       return summary(task);
     }
     if (c === 'retry') {
@@ -788,6 +905,14 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
     }
   }
   throw new Error('Not available in the web version.');
+}
+
+// Downloads and uploading backups need the server version.
+export async function downloadFile() {
+  throw new Error('feature.serverOnly');
+}
+export async function sendFile() {
+  throw new Error('feature.serverOnly');
 }
 
 // ---------- subscribe() ----------

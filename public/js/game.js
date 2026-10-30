@@ -1,35 +1,44 @@
-import { spots, deskSpots, bedSpots, findPath, roomOf, officeRoom } from './world.js';
-import { drawScene, iso, screenToGrid, shade, worldBounds } from './render.js';
+import { spots, deskSpots, bedSpots, questSpots, anvilSpots, findPath, roomOf, officeRoom, items, rooms } from './world.js';
+import { Renderer, worldBounds, drawLightShafts } from './render.js';
+import { iso, screenToGrid, glow, roundRect, parse } from './iso.js';
+import { drawCharacter, skinOf } from './sprites.js';
 import { levelOf } from './models.js';
 
-const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running']);
+const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running', 'studying', 'asking']);
 const STATUS_ICON = {
-  thinking: '💭', searching: '🔎', browsing: '🌐', writing: '📝', reading: '📖', delegating: '📨', waiting: '⏳', running: '⚙️', done: '✅', error: '⚠️',
+  thinking: '💭', searching: '🔎', browsing: '🌐', writing: '📝', reading: '📖', delegating: '📨', waiting: '⏳', running: '⚒️', studying: '📚', done: '✅', error: '⚠️',
 };
 // Idle agents who end up at one of these spots near each other chat a little (as in AI Town).
-const SOCIAL = new Set(['chat', 'eat', 'sofa', 'coffee', 'water', 'tv', 'armchair', 'cook']);
+const SOCIAL = new Set(['chat', 'feast', 'couch', 'ale', 'fire', 'eat', 'cook', 'water', 'admire', 'armchair']);
 const CHAT_SECONDS = 4.5;
 const CHAT_COOLDOWN = 25;
-const SPOT_ICON = { coffee: '☕', eat: '🍩', tv: '📺', bed: '💤', console: '🖥️', water: '💧', cook: '🍳', present: '📊', chat: '💬', inspect: '🔧' };
-const SKIN = ['#f1c9a5', '#e0ac69', '#c68642', '#8d5524', '#f5d0b5', '#d4a373', '#ffdbac', '#a0673c', '#e8b98a', '#b07a4f'];
+const SPOT_ICON = {
+  ale: '🍺', eat: '🍖', feast: '🍗', fire: '🔥', bed: '💤', console: '🔮', water: '💧', cook: '🍲', present: '📜', chat: '💬', inspect: '✨',
+  read: '📖', browse: '📚', count: '🪙', admire: '💰', anvil: '⚒️', tinker: '🔧', war: '🗺️', armchair: '🍷', couch: '🔥',
+};
 const SPEED = 2.6; // tiles per second
+const CHAR_SCALE = 1.22;
+const MAX_PARTICLES = 450;
 
 // Where an idle agent likes to go, by weight.
 const HANGOUTS = [
-  ['own', 3], ['living', 4], ['kitchen', 3], ['meeting', 1.2], ['server', 0.8], ['hallN', 0.6], ['hallS', 0.6], ['bed', 0.8],
+  ['own', 3], ['hall', 4], ['tavern', 3], ['warroom', 1], ['vault', 0.7], ['library', 1.4], ['treasury', 0.8], ['forge', 0.5], ['hallN', 0.5], ['hallS', 0.5], ['bed', 0.7],
 ];
+
+const desks = Object.fromEntries(items.filter((it) => it.kind === 'desk').map((it) => [it.data.office, it]));
+const fires = items.filter((it) => ['brazier', 'fireplace', 'cauldron', 'furnace', 'candelabra'].includes(it.kind));
+const anvil = items.find((it) => it.kind === 'anvil');
 
 class Resident {
   constructor(data, index) {
     this.id = data.id;
     this.index = index;
     this.data = data;
-    this.skin = SKIN[index % SKIN.length];
+    this.skin = skinOf(index);
     this.status = data.live?.status || 'idle';
-    const desk = deskSpots[data.office];
     const room = officeRoom(data.office);
-    this.x = room.x + 1 + Math.random() * 2;
-    this.y = room.y + 3 + Math.random();
+    this.x = room.x + 2.6 + Math.random();
+    this.y = room.y + 4 + Math.random() * 0.8;
     this.z = 0;
     this.path = null;
     this.spot = null;
@@ -38,10 +47,13 @@ class Resident {
     this.dir = 1;
     this.walk = 0;
     this.dwellUntil = 0;
-    this.desk = desk;
-    this.emote = null; // { icon, until }
+    this.desk = deskSpots[data.office];
+    this.bed = bedSpots[data.office];
+    this.emote = null; // { icon, until, jump }
     this.speech = null; // { text, until }
     this.chattedAt = -CHAT_COOLDOWN;
+    this.blinkAt = Math.random() * 4;
+    this.fx = 0; // particle timer
   }
 }
 
@@ -50,22 +62,33 @@ export class Game {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.onSelect = onSelect;
+    this.renderer = new Renderer();
     this.residents = new Map();
     this.reserved = new Map(); // spot -> resident id
     this.selected = null;
+    this.followId = null;
     this.labels = {};
     this.chatLines = [];
+    this.world = { aiState: 'none', budgetLeft: 1 };
     this.cam = { x: 0, y: 0, zoom: 1 };
+    this.camTarget = null;
+    this.velocity = null;
     this.userMovedCamera = false;
     this.rightInset = 0;
     this.bottomInset = 0;
+    this.topInset = 60;
+    this.particles = [];
+    this.floaters = []; // floating texts: { x, y, text, color, until, born }
     this.last = performance.now();
     this.time = 0;
+    this.clock = { hour: 12, minute: 0, at: 0 };
     this.bindInput();
     window.addEventListener('resize', () => this.resize());
     this.resize();
     requestAnimationFrame((t) => this.frame(t));
   }
+
+  // ---------- data from the interface ----------
 
   setAgents(agents) {
     agents.forEach((a, i) => {
@@ -79,6 +102,14 @@ export class Game {
         res.dwellUntil = this.time + Math.random() * 3;
       }
     });
+    const look = {};
+    for (const a of agents) look[a.office] = { color: a.color, emoji: a.emoji, name: a.name };
+    this.renderer.setLook({ office: (i) => look[i] || { color: '#888888', emoji: '⭐' } }, JSON.stringify(Object.entries(look).map(([k, v]) => [k, v.color, v.emoji])));
+  }
+
+  // aiState: ok | none | busy; budgetLeft: 0..1 of today's limit left
+  setWorldState(state) {
+    Object.assign(this.world, state);
   }
 
   setStatus(id, status) {
@@ -86,18 +117,30 @@ export class Game {
     if (!r) return;
     const was = r.status;
     r.status = status;
-    if (status === 'done' && was !== 'done') r.emote = { icon: '🎉', until: this.time + 4 };
+    if (status === 'done' && was !== 'done') {
+      r.emote = { icon: '🎉', until: this.time + 4 };
+      this.burst(r, ['#ffd66b', '#fff2b0', r.data.color], 18);
+      this.floatText(r, '+1 ⭐', '#ffd66b');
+    }
+    if (status === 'error' && was !== 'error') r.emote = { icon: '⚠️', until: this.time + 5 };
     const target = this.workSpot(r);
     if (target && r.spot !== target) this.goTo(r, target);
   }
 
-  // Where a busy agent works: their desk, or the meeting room while waiting
-  // for teammates' results.
+  // Where a busy agent works: the desk, the forge when running your apps,
+  // the library when studying, the war room while waiting for teammates,
+  // the quest board when they need your answer.
   workSpot(r) {
     if (!WORKING.has(r.status)) return null;
-    if (r.status !== 'waiting') return r.desk;
-    if (r.spot?.room === 'meeting') return r.spot;
-    return spots.find((s) => s.tag === 'present' && !this.reserved.has(s)) || spots.find((s) => s.room === 'meeting' && !this.reserved.has(s)) || r.desk;
+    const free = (list) => list.find((s) => !this.reserved.has(s) || this.reserved.get(s) === r.id);
+    if (r.status === 'asking') return r.spot?.tag === 'quest' ? r.spot : free(questSpots) || r.desk;
+    if (r.status === 'running') return r.spot && anvilSpots.includes(r.spot) ? r.spot : free(anvilSpots) || r.desk;
+    if (r.status === 'studying') return r.spot?.room === 'library' && r.spot.tag === 'read' ? r.spot : free(spots.filter((s) => s.tag === 'read')) || r.desk;
+    if (r.status === 'waiting') {
+      if (r.spot?.room === 'warroom') return r.spot;
+      return free(spots.filter((s) => s.tag === 'present')) || free(spots.filter((s) => s.room === 'warroom')) || r.desk;
+    }
+    return r.desk;
   }
 
   setLabels(labels) {
@@ -108,34 +151,51 @@ export class Game {
     this.chatLines = lines;
   }
 
-  // Level-up: a little jump of joy.
-  celebrate(id) {
+  // Level-up: a jump of joy and a shower of stars.
+  celebrate(id, text = '') {
     const r = this.residents.get(id);
-    if (r) r.emote = { icon: '⭐', until: this.time + 5, jump: true };
+    if (!r) return;
+    r.emote = { icon: '⭐', until: this.time + 5, jump: true };
+    this.burst(r, ['#ffd66b', '#ffffff', '#ffb347', r.data.color], 40);
+    if (text) this.floatText(r, text, '#ffd66b', 3.5);
   }
 
   select(id) {
     this.selected = id;
+    if (!id) this.followId = null;
+  }
+
+  follow(id) {
+    this.followId = id;
+    if (id) this.userMovedCamera = true;
   }
 
   focus(id) {
     const r = this.residents.get(id);
     if (!r) return;
-    const [wx, wy] = iso(r.x, r.y);
-    const { w, h } = this.viewSize();
-    this.cam.x = w / 2 - wx * this.cam.zoom;
-    this.cam.y = h / 2 - wy * this.cam.zoom;
+    const [wx, wy] = iso(r.x, r.y, 30);
+    const { x, y } = this.viewCenter();
+    const zoom = Math.max(this.cam.zoom, 1.1);
+    this.camTarget = { x: x - wx * zoom, y: y - wy * zoom, zoom };
     this.userMovedCamera = true;
   }
 
-  setInsets(right, bottom) {
+  // The parts of the screen the panels cover (the map fits in the rest).
+  setInsets(right, bottom, top = 60) {
     this.rightInset = right;
     this.bottomInset = bottom;
+    this.topInset = top;
     if (!this.userMovedCamera) this.fit();
   }
 
   viewSize() {
     return { w: this.canvas.clientWidth - this.rightInset, h: this.canvas.clientHeight - this.bottomInset };
+  }
+
+  // The middle of the uncovered part of the screen.
+  viewCenter() {
+    const { w, h } = this.viewSize();
+    return { x: w / 2, y: this.topInset + (h - this.topInset) / 2 };
   }
 
   resize() {
@@ -148,10 +208,12 @@ export class Game {
   fit() {
     const b = worldBounds();
     const { w, h } = this.viewSize();
-    const zoom = Math.min((w - 24) / (b.maxX - b.minX), (h - 70) / (b.maxY - b.minY));
-    this.cam.zoom = Math.max(0.15, Math.min(2.2, zoom));
+    const top = Math.min(this.topInset, h * 0.4);
+    const zoom = Math.min((w - 24) / (b.maxX - b.minX), (h - top - 20) / (b.maxY - b.minY));
+    this.cam.zoom = Math.max(0.2, Math.min(2.2, zoom));
     this.cam.x = w / 2 - ((b.minX + b.maxX) / 2) * this.cam.zoom;
-    this.cam.y = 56 + (h - 56) / 2 - ((b.minY + b.maxY) / 2) * this.cam.zoom;
+    this.cam.y = top + (h - top) / 2 - ((b.minY + b.maxY) / 2) * this.cam.zoom;
+    this.camTarget = null;
   }
 
   // ---------- behaviour ----------
@@ -167,13 +229,18 @@ export class Game {
     r.spot = spot;
     r.pose = 'stand';
     r.z = 0;
-    if (spot !== r.desk && !bedSpots.includes(spot)) this.reserved.set(spot, r.id);
+    if (spot !== r.desk && spot !== r.bed) this.reserved.set(spot, r.id);
     return true;
   }
 
+  resting(r) {
+    return Boolean(r.data.brain?.paused) && !WORKING.has(r.status);
+  }
+
   pickIdleSpot(r) {
-    const hour = new Date().getHours();
-    if (hour >= 1 && hour < 6 && Math.random() < 0.7) return bedSpots[r.data.office];
+    if (this.resting(r)) return r.bed;
+    const hour = this.clock.hour;
+    if (hour >= 1 && hour < 6 && Math.random() < 0.75) return r.bed;
     const total = HANGOUTS.reduce((s, [, w]) => s + w, 0);
     let roll = Math.random() * total;
     let choice = 'own';
@@ -184,8 +251,11 @@ export class Game {
       }
     }
     if (choice === 'own') return r.desk;
-    if (choice === 'bed') return bedSpots[r.data.office];
-    const free = spots.filter((s) => s.room === choice && !this.reserved.has(s));
+    if (choice === 'bed') return r.bed;
+    // Ledger likes counting the gold; Nova likes the library
+    const favourite = { ledger: 'treasury', nova: 'library', byte: 'forge', sage: 'warroom' }[r.id];
+    if (favourite && Math.random() < 0.25) choice = favourite;
+    const free = spots.filter((s) => s.room === choice && !this.reserved.has(s) && !['quest', 'anvil', 'tinker'].includes(s.tag));
     return free.length ? free[Math.floor(Math.random() * free.length)] : r.desk;
   }
 
@@ -196,7 +266,7 @@ export class Game {
       const dy = target.y - r.y;
       const dist = Math.hypot(dx, dy);
       const step = SPEED * dt;
-      r.walk += dt * 10;
+      r.walk += dt * 11;
       if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
         r.front = dx + dy > 0.001 || Math.abs(dx + dy) < 0.001;
         r.dir = dx - dy >= 0 ? 1 : -1;
@@ -217,6 +287,10 @@ export class Game {
       if (r.spot !== work) this.goTo(r, work);
       return;
     }
+    if (this.resting(r) && r.spot !== r.bed) {
+      this.goTo(r, r.bed);
+      return;
+    }
     if (this.time >= r.dwellUntil) {
       const next = this.pickIdleSpot(r);
       if (next === r.spot || !this.goTo(r, next)) r.dwellUntil = this.time + 4 + Math.random() * 6;
@@ -227,8 +301,12 @@ export class Game {
     const s = r.spot;
     r.pose = s.pose;
     r.z = s.z;
-    r.front = s.face !== 'up';
-    r.dir = s.face === 'left' ? -1 : 1;
+    r.front = s.face !== 'up' && s.face !== 'left';
+    r.dir = s.face === 'left' || s.face === 'up' ? -1 : 1;
+    if (s.face === 'right') {
+      r.front = true;
+      r.dir = 1;
+    }
     r.walk = 0;
     const sleeping = s.pose === 'sleep';
     r.dwellUntil = this.time + (sleeping ? 40 + Math.random() * 40 : 8 + Math.random() * 14);
@@ -253,173 +331,389 @@ export class Game {
     other.dwellUntil = Math.max(other.dwellUntil, this.time + CHAT_SECONDS * 2);
   }
 
-  // ---------- drawing ----------
+  atWork(r) {
+    return WORKING.has(r.status) && !r.path?.length && r.spot === this.workSpot(r);
+  }
 
-  drawResident(ctx, r) {
-    const color = r.data.color;
-    const [px, py] = iso(r.x, r.y, r.z);
-    const walking = Boolean(r.path?.length);
-    const jumping = r.emote?.jump && r.emote.until > this.time;
-    const bob = walking ? Math.abs(Math.sin(r.walk)) * 2 : jumping ? Math.abs(Math.sin(this.time * 9)) * 6 : 0;
-    const selected = this.selected === r.id;
-    const [gx, gy] = iso(r.x, r.y, 0);
-    // characters are drawn a bit larger than the furniture scale for readability
-    ctx.save();
-    ctx.translate(px, py);
-    ctx.scale(1.3, 1.3);
-    ctx.translate(-px, -py);
+  // ---------- particles ----------
 
-    // shadow + selection ring
-    ctx.fillStyle = 'rgba(0,0,0,0.18)';
-    ctx.beginPath();
-    ctx.ellipse(gx, gy, 11, 5.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-    if (selected) {
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.ellipse(gx, gy, 16 + Math.sin(this.time * 4), 8, 0, 0, Math.PI * 2);
-      ctx.stroke();
+  spawn(p) {
+    if (this.particles.length < MAX_PARTICLES) this.particles.push(p);
+  }
+
+  burst(r, colors, n) {
+    const [px, py] = iso(r.x, r.y, r.z + 40);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const v = 30 + Math.random() * 70;
+      this.spawn({ kind: 'star', x: px, y: py, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 40, g: 90, life: 1.2 + Math.random() * 0.6, max: 1.8, size: 2 + Math.random() * 2, color: colors[i % colors.length] });
     }
+  }
 
-    let headY;
-    if (r.pose === 'sleep') {
-      // lying in bed: blanket bump + head on the pillow
-      ctx.fillStyle = shade(color, 0.15);
-      ctx.beginPath();
-      ctx.ellipse(px - 20, py + 10, 20, 8, -0.46, 0, Math.PI * 2);
-      ctx.fill();
-      headY = py - 5;
-      this.drawHead(ctx, r, px, headY, true, true);
-    } else {
-      const sit = r.pose === 'sit';
-      const legH = sit ? 4 : 9;
-      const bodyTop = py - legH - 17 - bob;
-      // legs
-      ctx.fillStyle = '#2d3748';
-      if (sit) {
-        ctx.fillRect(px - 6, py - legH, 5, legH);
-        ctx.fillRect(px + 1, py - legH, 5, legH);
-      } else {
-        const swing = walking ? Math.sin(r.walk) * 2.5 : 0;
-        ctx.fillRect(px - 6, py - legH - bob + swing * 0.3, 5, legH - swing * 0.3);
-        ctx.fillRect(px + 1, py - legH - bob - swing * 0.3, 5, legH + swing * 0.3);
+  floatText(r, text, color, seconds = 2.2) {
+    this.floaters.push({ id: r.id, text, color, born: this.time, until: this.time + seconds });
+  }
+
+  emit(dt) {
+    const vis = this.visibleWorld();
+    const inView = (x, y) => x > vis.x0 - 40 && x < vis.x1 + 40 && y > vis.y0 - 80 && y < vis.y1 + 40;
+    for (const it of fires) {
+      const big = it.kind !== 'candelabra';
+      if (!big || Math.random() > dt * (it.kind === 'fireplace' || it.kind === 'furnace' ? 6 : 2.2)) continue;
+      const cx = it.kind === 'fireplace' ? it.x + it.w + 0.15 : it.kind === 'furnace' ? it.x + it.w + 0.1 : it.x + it.w / 2;
+      const cy = it.y + it.d / 2;
+      const [x, y] = iso(cx, cy, it.kind === 'brazier' ? 30 : it.kind === 'cauldron' ? 6 : 14);
+      if (!inView(x, y)) continue;
+      this.spawn({ kind: 'ember', x: x + (Math.random() - 0.5) * 10, y, vx: (Math.random() - 0.5) * 12, vy: -25 - Math.random() * 30, g: -4, life: 1.2 + Math.random(), max: 2.2, size: 1 + Math.random() * 1.4, color: Math.random() < 0.5 ? '#ffb347' : '#ff7a2a' });
+      if (it.kind === 'cauldron' || it.kind === 'furnace') {
+        const [sx, sy] = it.kind === 'furnace' ? iso(it.x + 0.75, it.y + 0.85, it.h) : iso(cx, cy, 26);
+        this.spawn({ kind: 'smoke', x: sx + (Math.random() - 0.5) * 6, y: sy, vx: (Math.random() - 0.5) * 6 + 4, vy: -14 - Math.random() * 8, g: 0, life: 2.4 + Math.random(), max: 3.4, size: 4 + Math.random() * 3, color: it.kind === 'cauldron' ? '#cfe8c8' : '#8a8580' });
       }
-      // body
-      ctx.fillStyle = color;
-      roundRect(ctx, px - 9, bodyTop, 18, 19, 6);
-      ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.18)';
-      roundRect(ctx, px - 9, bodyTop, 18, 6, 4);
-      ctx.fill();
-      // arms
-      ctx.fillStyle = color;
-      const armSwing = walking ? Math.sin(r.walk) * 3 : WORKING.has(r.status) && sit ? Math.sin(this.time * 18) * 1.2 : 0;
-      roundRect(ctx, px - 13, bodyTop + 3 + armSwing, 5, 12, 2.5);
-      ctx.fill();
-      roundRect(ctx, px + 8, bodyTop + 3 - armSwing, 5, 12, 2.5);
-      ctx.fill();
-      headY = bodyTop - 9;
-      this.drawHead(ctx, r, px, headY, r.front);
     }
+    for (const r of this.residents.values()) {
+      r.fx -= dt;
+      if (r.fx > 0) continue;
+      const working = this.atWork(r);
+      if (r.pose === 'sleep' && !r.path?.length) {
+        const [x, y] = iso(r.x, r.y, r.z + 26);
+        this.spawn({ kind: 'z', x: x + 6, y, vx: 6, vy: -12, g: 0, life: 2.4, max: 2.4, size: 9, color: '#dfe7ff' });
+        r.fx = 1.6;
+      } else if (working && r.spot === r.desk && desks[r.data.office]) {
+        const d = desks[r.data.office];
+        const [x, y] = iso(d.x + d.w * 0.62, d.y + 0.28, 42);
+        for (let k = 0; k < 2; k++) this.spawn({ kind: 'spark', x: x + (Math.random() - 0.5) * 12, y: y + (Math.random() - 0.5) * 8, vx: (Math.random() - 0.5) * 10, vy: -12 - Math.random() * 14, g: 0, life: 0.9 + Math.random() * 0.6, max: 1.5, size: 1.2 + Math.random(), color: r.data.color });
+        r.fx = 0.18;
+      } else if (working && r.status === 'running' && anvil && r.spot?.tag === 'anvil') {
+        const [x, y] = iso(anvil.x + anvil.w / 2, anvil.y + anvil.d / 2, 22);
+        for (let k = 0; k < 8; k++) {
+          const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.2;
+          const v = 40 + Math.random() * 60;
+          this.spawn({ kind: 'ember', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, g: 160, life: 0.5 + Math.random() * 0.4, max: 0.9, size: 1.2, color: '#ffd27a' });
+        }
+        r.fx = 0.7;
+      } else if (working && r.status === 'studying') {
+        const [x, y] = iso(r.x, r.y - 0.4, r.z + 36);
+        this.spawn({ kind: 'spark', x: x + (Math.random() - 0.5) * 16, y, vx: 0, vy: -10, g: 0, life: 1.2, max: 1.2, size: 1.4, color: '#a8f0a0' });
+        r.fx = 0.3;
+      } else r.fx = 0.5;
+    }
+  }
 
-    // name tag, with the agent's level once they've earned one
-    const level = levelOf(r.data.stats?.done);
-    const name = level > 1 ? `${r.data.name} ★${level}` : r.data.name;
-    ctx.font = '600 10px system-ui, sans-serif';
-    const tw = ctx.measureText(name).width + 10;
-    const tagY = headY - 26;
-    ctx.fillStyle = selected ? color : 'rgba(255,255,255,0.88)';
-    roundRect(ctx, px - tw / 2, tagY, tw, 14, 7);
-    ctx.fill();
-    ctx.fillStyle = selected ? '#fff' : '#1f2937';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(name, px, tagY + 7.5);
+  updateParticles(dt) {
+    for (const p of this.particles) {
+      p.life -= dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += (p.g || 0) * dt;
+      if (p.kind === 'smoke') {
+        p.size += dt * 4;
+        p.vx *= 0.99;
+      }
+    }
+    this.particles = this.particles.filter((p) => p.life > 0);
+    this.floaters = this.floaters.filter((f) => f.until > this.time);
+  }
 
-    // status bubble
-    let icon = STATUS_ICON[r.status];
-    let faded = false;
-    if (r.emote && r.emote.until > this.time) icon = r.emote.icon;
-    else if (!icon && !walking && r.spot && SPOT_ICON[r.spot.tag]) {
-      icon = SPOT_ICON[r.spot.tag];
-      faded = true;
+  drawParticles(ctx) {
+    ctx.save();
+    for (const p of this.particles) {
+      const a = Math.max(0, Math.min(1, p.life / p.max));
+      if (p.kind === 'smoke') {
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.fillStyle = hexA(p.color, a * 0.22);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.kind === 'z') {
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.fillStyle = hexA(p.color, a);
+        ctx.font = `700 ${p.size * (1.2 - a * 0.4)}px Georgia, serif`;
+        ctx.fillText('z', p.x, p.y);
+      } else {
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.fillStyle = hexA(p.color, a);
+        if (p.kind === 'star') {
+          const s = p.size;
+          ctx.beginPath();
+          ctx.moveTo(p.x, p.y - s * 1.8);
+          ctx.lineTo(p.x + s * 0.5, p.y - s * 0.5);
+          ctx.lineTo(p.x + s * 1.8, p.y);
+          ctx.lineTo(p.x + s * 0.5, p.y + s * 0.5);
+          ctx.lineTo(p.x, p.y + s * 1.8);
+          ctx.lineTo(p.x - s * 0.5, p.y + s * 0.5);
+          ctx.lineTo(p.x - s * 1.8, p.y);
+          ctx.lineTo(p.x - s * 0.5, p.y - s * 0.5);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
     }
-    if (icon) {
-      const by = tagY - 14 + Math.sin(this.time * 3 + r.index) * 1.5;
-      ctx.globalAlpha = faded ? 0.75 : 1;
-      ctx.fillStyle = '#fff';
-      ctx.beginPath();
-      ctx.arc(px + 14, by, 11, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.moveTo(px + 7, by + 7);
-      ctx.lineTo(px + 4, by + 14);
-      ctx.lineTo(px + 12, by + 9);
-      ctx.fill();
-      ctx.font = '12px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
-      ctx.fillText(icon, px + 14, by + 1);
-      ctx.globalAlpha = 1;
-    }
-    // small talk
-    if (r.speech && r.speech.until > this.time && !(r.speechFrom > this.time)) {
-      this.drawSpeech(ctx, px, tagY - (icon ? 30 : 6), r.speech.text);
-    }
-    ctx.textAlign = 'start';
-    ctx.textBaseline = 'alphabetic';
     ctx.restore();
   }
 
-  drawSpeech(ctx, x, bottom, text) {
-    ctx.font = '500 9px system-ui, sans-serif';
-    const w = Math.min(130, ctx.measureText(text).width + 12);
-    const h = 16;
-    ctx.fillStyle = 'rgba(255,255,255,0.96)';
-    roundRect(ctx, x - w / 2, bottom - h, w, h, 8);
-    ctx.fill();
+  // ---------- drawing ----------
+
+  residentPose(r) {
+    if (r.path?.length) return 'walk';
+    return r.pose;
+  }
+
+  drawResident(ctx, r) {
+    const [px, py] = iso(r.x, r.y, r.z);
+    const walking = Boolean(r.path?.length);
+    const jumping = r.emote?.jump && r.emote.until > this.time;
+    const bob = walking ? Math.abs(Math.sin(r.walk)) * 1.8 : jumping ? Math.abs(Math.sin(this.time * 9)) * 7 : 0;
+    const [gx, gy] = iso(r.x, r.y, 0);
+    // shadow, and a magic circle under the selected agent
+    ctx.fillStyle = 'rgba(0,0,0,0.32)';
     ctx.beginPath();
-    ctx.moveTo(x - 4, bottom - 1);
-    ctx.lineTo(x, bottom + 5);
-    ctx.lineTo(x + 4, bottom - 1);
+    ctx.ellipse(gx, gy, 12, 6, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#1f2937';
+    if (this.selected === r.id) {
+      const [cr, cg, cb] = parse(r.data.color);
+      ctx.save();
+      ctx.translate(gx, gy);
+      ctx.scale(1, 0.5);
+      ctx.rotate(this.time * 0.8);
+      ctx.strokeStyle = `rgba(${cr},${cg},${cb},0.9)`;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, 21, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(0, 0, 26, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI * 2;
+        ctx.fillStyle = `rgba(${cr},${cg},${cb},0.9)`;
+        ctx.fillRect(Math.cos(a) * 23.5 - 1.5, Math.sin(a) * 23.5 - 1.5, 3, 3);
+      }
+      ctx.restore();
+    }
+    const mood = r.status === 'done' || r.spot?.tag === 'chat' || r.speech?.until > this.time ? 'happy' : r.status === 'error' ? 'worried' : (this.time + r.index * 1.7) % 4.2 < 0.13 ? 'blink' : '';
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.scale(CHAR_SCALE, CHAR_SCALE);
+    drawCharacter(ctx, { ...r.data, skin: r.skin, index: r.index }, {
+      x: 0, y: 0, pose: this.residentPose(r), front: r.front, dir: r.dir, walk: r.walk, t: this.time, working: this.atWork(r), mood, bob,
+    });
+    ctx.restore();
+  }
+
+  // Name plates, status icons, speech and quest markers, at a fixed size on screen.
+  drawOverlays(ctx) {
+    const dpr = pixelRatio();
+    const { zoom, x: cx, y: cy } = this.cam;
+    const k = Math.max(0.8, Math.min(1.15, 0.7 + zoom * 0.45));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const residents = [...this.residents.values()].sort((a, b) => a.x + a.y - (b.x + b.y));
+    const plates = [];
+    for (const r of residents) {
+      const sleeping = r.pose === 'sleep' && !r.path?.length;
+      const [wx, wy] = iso(r.x, r.y, r.z + (sleeping ? 22 : 58 * CHAR_SCALE));
+      const sx = wx * zoom + cx;
+      const sy = wy * zoom + cy;
+      if (sx < -80 || sy < -80 || sx > this.canvas.clientWidth + 80 || sy > this.canvas.clientHeight + 80) continue;
+      const level = levelOf(r.data.stats?.done);
+      ctx.font = `700 ${Math.round(10.5 * k)}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+      const lw = level > 1 ? 18 * k : 0;
+      const pw = ctx.measureText(r.data.name).width + 12 * k + lw;
+      const ph = 15 * k;
+      plates.push({ r, sx, sy, pw, ph, lw, level, top: sy - ph - 6 * k });
+    }
+    // Name plates of agents standing close together would cover each other:
+    // the lowest one on screen keeps its place and the others stack above it
+    // (eased, so they don't jump around while agents walk past each other).
+    const placed = [];
+    for (const p of [...plates].sort((a, b) => b.top - a.top)) {
+      let top = p.top;
+      for (let tries = 0; tries < 6; tries++) {
+        const hit = placed.find((q) => Math.abs(q.sx - p.sx) < (q.pw + p.pw) / 2 + 2 && top < q.target + q.ph + 2 && top + p.ph > q.target - 2);
+        if (!hit) break;
+        top = hit.target - p.ph - 3;
+      }
+      p.target = top;
+      placed.push(p);
+      const lift = p.top - top;
+      p.r.lift = p.r.lift === undefined ? lift : p.r.lift + (lift - p.r.lift) * 0.2;
+    }
+    // the selected agent's plate goes on top
+    plates.sort((a, b) => (a.r.id === this.selected) - (b.r.id === this.selected));
+    for (const { r, sx, pw, ph, lw, level, top: natural } of plates) {
+      const selected = this.selected === r.id;
+      const top = natural - r.lift;
+      if (r.lift > 4) {
+        // a thin line down to the agent this plate belongs to
+        ctx.strokeStyle = 'rgba(214,170,74,0.6)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(sx, top + ph);
+        ctx.lineTo(sx, natural + ph + 2 * k);
+        ctx.stroke();
+      }
+      // name plate with the level
+      ctx.font = `700 ${Math.round(10.5 * k)}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+      ctx.fillStyle = selected ? r.data.color : 'rgba(18,13,10,0.82)';
+      roundRect(ctx, sx - pw / 2, top, pw, ph, 4 * k);
+      ctx.fill();
+      ctx.strokeStyle = selected ? '#fff3c4' : 'rgba(214,170,74,0.75)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = '#fbf3df';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(r.data.name, sx - pw / 2 + 6 * k, top + ph / 2 + 0.5);
+      if (level > 1) {
+        ctx.fillStyle = '#ffd66b';
+        ctx.font = `800 ${Math.round(9 * k)}px system-ui, sans-serif`;
+        ctx.fillText(`★${level}`, sx + pw / 2 - lw - 2 * k, top + ph / 2 + 0.5);
+      }
+      // the yellow "!" of an agent who needs you
+      if (r.status === 'asking') {
+        const by = top - 14 * k - Math.abs(Math.sin(this.time * 4)) * 6 * k;
+        glow(ctx, sx, by, 18 * k, [255, 200, 60], 0.55);
+        ctx.font = `900 ${Math.round(24 * k)}px Georgia, serif`;
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#3a2200';
+        ctx.fillText('!', sx + 1.5, by + 1.5);
+        ctx.fillStyle = '#ffd84a';
+        ctx.fillText('!', sx, by);
+        continue;
+      }
+      // status bubble
+      let icon = STATUS_ICON[r.status];
+      let faded = false;
+      if (r.emote && r.emote.until > this.time) icon = r.emote.icon;
+      else if (!icon && !r.path?.length && r.spot && SPOT_ICON[r.spot.tag]) {
+        icon = SPOT_ICON[r.spot.tag];
+        faded = true;
+      }
+      let speechBottom = top - 4 * k;
+      if (icon) {
+        const bx = sx + pw / 2 + 4 * k;
+        const by = top + ph / 2 - 12 * k + Math.sin(this.time * 3 + r.index) * 1.5;
+        ctx.globalAlpha = faded ? 0.78 : 1;
+        ctx.fillStyle = 'rgba(250,244,228,0.96)';
+        ctx.beginPath();
+        ctx.arc(bx, by, 10.5 * k, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(120,85,30,0.8)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.font = `${Math.round(12 * k)}px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#000';
+        ctx.fillText(icon, bx, by + 1);
+        ctx.globalAlpha = 1;
+        speechBottom = top - 8 * k;
+      }
+      if (r.speech && r.speech.until > this.time && !(r.speechFrom > this.time)) this.drawSpeech(ctx, sx, speechBottom, r.speech.text, k);
+    }
+    // floating texts (+1 ⭐, LEVEL UP)
+    for (const f of this.floaters) {
+      const r = this.residents.get(f.id);
+      if (!r) continue;
+      const age = this.time - f.born;
+      const [wx, wy] = iso(r.x, r.y, r.z + 80 + age * 18);
+      const alpha = Math.min(1, (f.until - this.time) / 0.6);
+      ctx.globalAlpha = alpha;
+      ctx.font = `800 ${Math.round(14 * k)}px Georgia, serif`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(30,18,6,0.9)';
+      ctx.fillText(f.text, wx * zoom + cx + 1.5, wy * zoom + cy + 1.5);
+      ctx.fillStyle = f.color;
+      ctx.fillText(f.text, wx * zoom + cx, wy * zoom + cy);
+      ctx.globalAlpha = 1;
+    }
+    ctx.textAlign = 'start';
+    ctx.textBaseline = 'alphabetic';
+  }
+
+  drawSpeech(ctx, x, bottom, text, k) {
+    ctx.font = `500 ${Math.round(10 * k)}px system-ui, sans-serif`;
+    const w = Math.min(150 * k, ctx.measureText(text).width + 14 * k);
+    const h = 18 * k;
+    ctx.fillStyle = 'rgba(250,244,228,0.97)';
+    roundRect(ctx, x - w / 2, bottom - h, w, h, 8 * k);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(120,85,30,0.7)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x - 4, bottom - 0.5);
+    ctx.lineTo(x, bottom + 5);
+    ctx.lineTo(x + 4, bottom - 0.5);
+    ctx.fill();
+    ctx.fillStyle = '#2a1d10';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     let shown = text;
-    while (ctx.measureText(shown).width > w - 10 && shown.length > 4) shown = shown.slice(0, -2);
+    while (ctx.measureText(shown).width > w - 12 * k && shown.length > 4) shown = shown.slice(0, -2);
     ctx.fillText(shown === text ? text : `${shown.trimEnd()}…`, x, bottom - h / 2 + 0.5);
   }
 
-  drawHead(ctx, r, x, y, front, asleep = false) {
-    ctx.fillStyle = r.skin;
-    ctx.beginPath();
-    ctx.arc(x, y, 9, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = r.data.hair;
-    ctx.beginPath();
-    if (front) {
-      ctx.arc(x, y - 1, 9.4, Math.PI * 1.05, Math.PI * 1.95);
-      ctx.fill();
-      ctx.fillStyle = '#1f2937';
-      const ex = r.dir * 2;
-      if (asleep) {
-        ctx.fillRect(x - 4, y + 2, 3, 1);
-        ctx.fillRect(x + 1, y + 2, 3, 1);
-        return;
-      }
-      ctx.fillRect(x - 4 + ex, y + 1, 2, 2.6);
-      ctx.fillRect(x + 2 + ex, y + 1, 2, 2.6);
-      if (r.status === 'done' || r.spot?.tag === 'chat') {
-        ctx.strokeStyle = '#1f2937';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(x + ex, y + 4.5, 2.4, 0.15 * Math.PI, 0.85 * Math.PI);
-        ctx.stroke();
-      }
-    } else {
-      ctx.arc(x, y, 9.4, 0, Math.PI * 2);
-      ctx.fill();
+  // ---------- the scene ----------
+
+  updateClock() {
+    if (this.time - this.clock.at < 1) return;
+    const now = new Date();
+    this.clock = { hour: now.getHours(), minute: now.getMinutes(), at: this.time };
+  }
+
+  scene() {
+    const { hour, minute } = this.clock;
+    const t = hour + minute / 60;
+    // it's a dungeon: always dim, darker at night
+    const daylight = t >= 7 && t < 18 ? 1 : t >= 5.5 && t < 7 ? (t - 5.5) / 1.5 : t >= 18 && t < 20 ? (20 - t) / 2 : 0;
+    const workingOffices = new Set();
+    let workingCount = 0;
+    let asking = false;
+    let forgeBusy = false;
+    for (const r of this.residents.values()) {
+      if (!this.atWork(r)) continue;
+      workingCount++;
+      if (r.spot === r.desk) workingOffices.add(r.data.office);
+      if (r.status === 'asking') asking = true;
+      if (r.status === 'running') forgeBusy = true;
     }
+    return {
+      time: this.time, hour, minute, daylight, darkness: 0.7 - daylight * 0.22,
+      workingOffices, workingCount, asking, forgeBusy,
+      aiState: this.world.aiState === 'ok' && workingCount ? 'busy' : this.world.aiState,
+      budgetLeft: this.world.budgetLeft,
+      look: this.renderer.look,
+    };
+  }
+
+  liveLights(scene) {
+    const out = [];
+    for (const r of this.residents.values()) {
+      const selected = this.selected === r.id;
+      out.push({ x: r.x, y: r.y, z: 20, r: selected ? 2.2 : 1.4, color: [255, 220, 170], strength: selected ? 0.8 : 0.5 });
+      if (scene.workingOffices.has(r.data.office) && desks[r.data.office]) {
+        const d = desks[r.data.office];
+        out.push({ x: d.x + d.w * 0.62, y: d.y + 0.4, z: 40, r: 2.4, color: parse(r.data.color), strength: 0.9, flicker: 0.1 });
+      }
+    }
+    if (scene.daylight > 0) {
+      for (const d of [{ wall: 'north', at: 1 }, { wall: 'north', at: 7 }, { wall: 'north', at: 13 }, { wall: 'north', at: 19 }, { wall: 'north', at: 25 }, { wall: 'north', at: 31 }, { wall: 'west', at: 3 }, { wall: 'west', at: 17 }]) {
+        const [x, y] = d.wall === 'north' ? [d.at + 0.9, 1.4] : [1.4, d.at + 0.9];
+        out.push({ x, y, z: 0, r: 2.2, color: [200, 215, 255], strength: 0.55 * scene.daylight });
+      }
+    }
+    return out;
+  }
+
+  visibleWorld() {
+    const { zoom, x, y } = this.cam;
+    return { x0: -x / zoom, y0: -y / zoom, x1: (this.canvas.clientWidth - x) / zoom, y1: (this.canvas.clientHeight - y) / zoom };
   }
 
   // ---------- loop ----------
@@ -427,42 +721,145 @@ export class Game {
   frame(now) {
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
+    if (document.hidden) {
+      requestAnimationFrame((t) => this.frame(t));
+      return;
+    }
     this.time += dt;
+    this.updateClock();
     for (const r of this.residents.values()) this.updateResident(r, dt);
+    this.updateCamera(dt);
+    this.emit(dt);
+    this.updateParticles(dt);
     this.draw();
+    if (this.minimap && this.time - (this.minimapAt || 0) > 0.25) this.drawMinimap();
     requestAnimationFrame((t) => this.frame(t));
+  }
+
+  updateCamera(dt) {
+    if (this.followId) {
+      const r = this.residents.get(this.followId);
+      if (r) {
+        const [wx, wy] = iso(r.x, r.y, 30);
+        const { x, y } = this.viewCenter();
+        this.camTarget = { x: x - wx * this.cam.zoom, y: y - wy * this.cam.zoom, zoom: this.cam.zoom };
+      }
+    }
+    if (this.camTarget) {
+      const a = Math.min(1, dt * 7);
+      const t = this.camTarget;
+      this.cam.x += (t.x - this.cam.x) * a;
+      this.cam.y += (t.y - this.cam.y) * a;
+      this.cam.zoom += (t.zoom - this.cam.zoom) * a;
+      if (!this.followId && Math.abs(t.x - this.cam.x) < 0.5 && Math.abs(t.y - this.cam.y) < 0.5 && Math.abs(t.zoom - this.cam.zoom) < 0.002) this.camTarget = null;
+    } else if (this.velocity) {
+      this.cam.x += this.velocity.x * dt;
+      this.cam.y += this.velocity.y * dt;
+      this.velocity.x *= Math.pow(0.03, dt);
+      this.velocity.y *= Math.pow(0.03, dt);
+      if (Math.hypot(this.velocity.x, this.velocity.y) < 5) this.velocity = null;
+    }
   }
 
   draw() {
     const ctx = this.ctx;
     const dpr = pixelRatio();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    ctx.setTransform(dpr * this.cam.zoom, 0, 0, dpr * this.cam.zoom, dpr * this.cam.x, dpr * this.cam.y);
+    const scene = this.scene();
     const residents = [...this.residents.values()];
-    const officeColors = [];
-    const workingOffices = new Set();
-    for (const r of residents) {
-      officeColors[r.data.office] = r.data.color;
-      if (WORKING.has(r.status) && r.spot === r.desk && !r.path?.length) workingOffices.add(r.data.office);
-    }
-    const hour = new Date().getHours();
-    drawScene(ctx, {
-      time: this.time,
-      hour,
-      officeColors,
-      workingOffices,
-      labels: this.labels,
-      agents: residents.map((r) => ({ x: r.x, y: r.y, depthBias: r.pose === 'sleep' ? 1.2 : 0, r })),
-      drawAgent: (c, a) => this.drawResident(c, a.r),
+    const agents = residents.map((r) => {
+      const [px, py] = iso(r.x, r.y, r.z);
+      const sleeping = r.pose === 'sleep' && !r.path?.length;
+      return {
+        foot: [r.x, r.y],
+        onTop: !r.path?.length && Boolean(r.spot?.onTop),
+        bounds: { x0: px - 34, x1: px + 34, y0: py - (sleeping ? 30 : 80), y1: py + 16 },
+        draw: (c) => this.drawResident(c, r),
+      };
     });
-    // night-time tint
-    const night = hour >= 21 || hour < 6 ? 0.28 : hour >= 19 || hour < 7 ? 0.12 : 0;
-    if (night) {
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.fillStyle = `rgba(20,30,80,${night})`;
-      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    this.renderer.draw(ctx, {
+      cam: this.cam,
+      dpr,
+      width: this.canvas.width,
+      height: this.canvas.height,
+      scene,
+      labels: this.labels,
+      agents,
+      lights: this.liveLights(scene),
+    });
+    // after the lighting: daylight beams and glowing particles, in world space
+    ctx.setTransform(this.cam.zoom * dpr, 0, 0, this.cam.zoom * dpr, this.cam.x * dpr, this.cam.y * dpr);
+    drawLightShafts(ctx, scene);
+    this.drawParticles(ctx);
+    this.drawOverlays(ctx);
+  }
+
+  // ---------- minimap ----------
+
+  attachMinimap(canvas) {
+    this.minimap = canvas;
+    const pick = (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const m = this.minimapTransform();
+      const wx = (e.clientX - rect.left - m.ox) / m.k;
+      const wy = (e.clientY - rect.top - m.oy) / m.k;
+      const { x, y } = this.viewCenter();
+      this.followId = null;
+      this.camTarget = { x: x - wx * this.cam.zoom, y: y - wy * this.cam.zoom, zoom: this.cam.zoom };
+      this.userMovedCamera = true;
+    };
+    canvas.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      pick(e);
+    });
+  }
+
+  minimapTransform() {
+    const b = worldBounds();
+    const cw = this.minimap.clientWidth;
+    const ch = this.minimap.clientHeight;
+    const k = Math.min(cw / (b.maxX - b.minX), ch / (b.maxY - b.minY + 60));
+    return { k, ox: (cw - (b.maxX - b.minX) * k) / 2 - b.minX * k, oy: (ch - (b.maxY - b.minY) * k) / 2 - b.minY * k + 10 };
+  }
+
+  drawMinimap() {
+    this.minimapAt = this.time;
+    const c = this.minimap;
+    const dpr = pixelRatio();
+    if (c.width !== Math.round(c.clientWidth * dpr)) {
+      c.width = Math.round(c.clientWidth * dpr);
+      c.height = Math.round(c.clientHeight * dpr);
     }
+    const ctx = c.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, c.width, c.height);
+    const m = this.minimapTransform();
+    ctx.setTransform(m.k * dpr, 0, 0, m.k * dpr, m.ox * dpr, m.oy * dpr);
+    const colors = { office: '#6b4a2c', hallway: '#4f4a44', hall: '#7a3030', tavern: '#5a3a24', warroom: '#4f5560', vault: '#2c3150', treasury: '#9a8452', library: '#3f5a40', forge: '#5a3a30' };
+    for (const room of rooms) {
+      const pts = [iso(room.x, room.y), iso(room.x + room.w, room.y), iso(room.x + room.w, room.y + room.h), iso(room.x, room.y + room.h)];
+      ctx.fillStyle = colors[room.kind] || '#555';
+      ctx.beginPath();
+      pts.forEach((p, i) => (i ? ctx.lineTo(...p) : ctx.moveTo(...p)));
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+      ctx.lineWidth = 6;
+      ctx.stroke();
+    }
+    for (const r of this.residents.values()) {
+      const [x, y] = iso(r.x, r.y);
+      ctx.fillStyle = r.data.color;
+      ctx.beginPath();
+      ctx.arc(x, y, this.selected === r.id ? 34 : 24, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = r.status === 'asking' ? '#ffd84a' : '#fff';
+      ctx.lineWidth = r.status === 'asking' ? 12 : 6;
+      ctx.stroke();
+    }
+    const v = this.visibleWorld();
+    ctx.strokeStyle = 'rgba(255,230,160,0.9)';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(v.x0, v.y0, v.x1 - v.x0, v.y1 - v.y0);
   }
 
   // ---------- input ----------
@@ -479,7 +876,8 @@ export class Game {
     const sorted = [...this.residents.values()].sort((a, b) => b.x + b.y - (a.x + a.y));
     for (const r of sorted) {
       const [px, py] = iso(r.x, r.y, r.z);
-      if (Math.abs(wx - px) < 18 + slack && wy < py + 8 + slack && wy > py - 66 - slack) return r.id;
+      const tall = r.pose === 'sleep' && !r.path?.length ? 30 : 76;
+      if (Math.abs(wx - px) < 20 + slack && wy < py + 10 + slack && wy > py - tall - slack) return r.id;
     }
     const [gx, gy] = screenToGrid(wx, wy);
     const room = roomOf(Math.floor(gx), Math.floor(gy));
@@ -494,10 +892,13 @@ export class Game {
     const pointers = new Map();
     let drag = null;
     let pinch = null;
+    let lastTap = 0;
     c.addEventListener('pointerdown', (e) => {
       c.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (pointers.size === 1) drag = { x: e.clientX, y: e.clientY, cx: this.cam.x, cy: this.cam.y, moved: false, touch: e.pointerType !== 'mouse' };
+      this.velocity = null;
+      this.camTarget = this.followId ? this.camTarget : null;
+      if (pointers.size === 1) drag = { x: e.clientX, y: e.clientY, cx: this.cam.x, cy: this.cam.y, moved: false, touch: e.pointerType !== 'mouse', samples: [{ x: e.clientX, y: e.clientY, t: performance.now() }] };
       if (pointers.size === 2) {
         const [p, q] = [...pointers.values()];
         pinch = { dist: Math.hypot(p.x - q.x, p.y - q.y) || 1, zoom: this.cam.zoom };
@@ -519,18 +920,32 @@ export class Game {
         const dy = e.clientY - drag.y;
         if (Math.hypot(dx, dy) > (drag.touch ? 10 : 4)) drag.moved = true;
         if (drag.moved) {
+          this.followId = null;
           this.cam.x = drag.cx + dx;
           this.cam.y = drag.cy + dy;
           this.userMovedCamera = true;
           c.style.cursor = 'grabbing';
+          drag.samples.push({ x: e.clientX, y: e.clientY, t: performance.now() });
+          if (drag.samples.length > 5) drag.samples.shift();
         }
       }
     });
     const end = (e) => {
       pointers.delete(e.pointerId);
+      if (drag && drag.moved && e.type === 'pointerup') {
+        // a flick keeps the map gliding for a moment
+        const s = drag.samples;
+        const a = s[0];
+        const b = s[s.length - 1];
+        const dt = (b.t - a.t) / 1000;
+        if (dt > 0 && performance.now() - b.t < 80) this.velocity = { x: ((b.x - a.x) / dt) * 0.9, y: ((b.y - a.y) / dt) * 0.9 };
+      }
       if (drag && !drag.moved && e.type === 'pointerup') {
         const id = this.hitTest(e.clientX, e.clientY, drag.touch);
+        const now = performance.now();
         if (id) this.onSelect(id);
+        else if (now - lastTap < 320) this.zoomAt(e.clientX, e.clientY, this.cam.zoom * 1.6, true);
+        lastTap = now;
       }
       if (pointers.size < 2) pinch = null;
       if (!pointers.size) drag = null;
@@ -548,19 +963,35 @@ export class Game {
     );
   }
 
-  zoomAt(clientX, clientY, zoom) {
+  zoomAt(clientX, clientY, zoom, smooth = false) {
     const rect = this.canvas.getBoundingClientRect();
     const mx = clientX - rect.left;
     const my = clientY - rect.top;
-    const z = Math.max(0.15, Math.min(3, zoom));
-    this.cam.x = mx - ((mx - this.cam.x) * z) / this.cam.zoom;
-    this.cam.y = my - ((my - this.cam.y) * z) / this.cam.zoom;
-    this.cam.zoom = z;
+    const z = Math.max(0.2, Math.min(3, zoom));
+    const base = smooth && this.camTarget ? this.camTarget : this.cam;
+    const target = { x: mx - ((mx - base.x) * z) / base.zoom, y: my - ((my - base.y) * z) / base.zoom, zoom: z };
+    if (smooth) this.camTarget = target;
+    else Object.assign(this.cam, target);
+    this.userMovedCamera = true;
+  }
+
+  // keyboard and buttons
+  zoomBy(factor) {
+    const { x, y } = this.viewCenter();
+    const rect = this.canvas.getBoundingClientRect();
+    this.zoomAt(rect.left + x, rect.top + y, (this.camTarget?.zoom || this.cam.zoom) * factor, true);
+  }
+
+  panBy(dx, dy) {
+    const base = this.camTarget || this.cam;
+    this.followId = null;
+    this.camTarget = { x: base.x + dx, y: base.y + dy, zoom: base.zoom };
     this.userMovedCamera = true;
   }
 
   resetCamera() {
     this.userMovedCamera = false;
+    this.followId = null;
     this.fit();
   }
 }
@@ -570,12 +1001,8 @@ function pixelRatio() {
   return Math.min(2, window.devicePixelRatio || 1);
 }
 
-function roundRect(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
+function hexA(hex, a) {
+  const [r, g, b] = parse(hex);
+  return `rgba(${r},${g},${b},${a})`;
 }
+

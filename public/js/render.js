@@ -1,245 +1,307 @@
-import { W, H, rooms, roomOf, furniture, walls } from './world.js';
+// Draws the guild hall. The static art (floors, walls, furniture) is painted
+// once into cached canvases; every frame only stitches those together with
+// the moving parts (agents, flames, glows) in the right depth order, then
+// darkens the scene and lets the torches, fires and crystals light it.
+import { W, H, rooms, items, walls, wallDecor, lights } from './world.js';
+import { iso, glow } from './iso.js';
+import { drawFloor, drawRug, drawBackWall, drawInnerWall, drawWallDecorLive, drawRoomLabel, drawRunesGlow, BACK_H, wallHeight } from './art-room.js';
+import { STATIC, LIVE } from './art-items.js';
 
-export const TW = 64; // tile width in world pixels
-export const TH = 32;
 
-export function iso(x, y, z = 0) {
-  return [(x - y) * (TW / 2), (x + y) * (TH / 2) - z];
+const SPRITE_SCALE = 2; // cached art resolution (crisp on retina at zoom 1)
+const LIGHT_RES = 2; // the light map is half the screen size
+const MARGIN = 26;
+
+export function worldBounds() {
+  return { minX: iso(0, H)[0] - 20, maxX: iso(W, 0)[0] + 20, minY: -BACK_H - 30, maxY: iso(W, H)[1] + 30 };
 }
 
-export function screenToGrid(wx, wy) {
-  return [(wx / (TW / 2) + wy / (TH / 2)) / 2, (wy / (TH / 2) - wx / (TW / 2)) / 2];
+function canvas(w, h) {
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.ceil(w));
+  c.height = Math.max(1, Math.ceil(h));
+  return c;
 }
 
-// ---------- color helpers ----------
-
-function parse(hex) {
-  const n = parseInt(hex.slice(1), 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-export function shade(hex, amount) {
-  const [r, g, b] = parse(hex);
-  const f = (c) => Math.round(amount >= 0 ? c + (255 - c) * amount : c * (1 + amount));
-  return `rgb(${f(r)},${f(g)},${f(b)})`;
-}
-export function mix(a, b, t) {
-  const [r1, g1, b1] = parse(a);
-  const [r2, g2, b2] = parse(b);
-  const h = (v) => Math.round(v).toString(16).padStart(2, '0');
-  return `#${h(r1 + (r2 - r1) * t)}${h(g1 + (g2 - g1) * t)}${h(b1 + (b2 - b1) * t)}`;
+// Screen-space bounding box of a box on the grid, in world pixels.
+function boxBounds(x, y, z, w, d, h, margin = MARGIN) {
+  const pts = [iso(x, y, z), iso(x + w, y, z), iso(x, y + d, z), iso(x + w, y + d, z), iso(x, y, z + h), iso(x + w, y, z + h), iso(x, y + d, z + h), iso(x + w, y + d, z + h)];
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
+  return { x0: Math.min(...xs) - margin, y0: Math.min(...ys) - margin, x1: Math.max(...xs) + margin, y1: Math.max(...ys) + margin };
 }
 
-function poly(ctx, pts, fill, stroke) {
-  ctx.beginPath();
-  ctx.moveTo(pts[0][0], pts[0][1]);
-  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-  ctx.closePath();
-  ctx.fillStyle = fill;
-  ctx.fill();
-  if (stroke) {
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = 0.6;
-    ctx.stroke();
+const overlaps = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+
+// Which of two drawables is further back (drawn first): -1 a first, 1 b first.
+function behind(a, b) {
+  const e = 0.001;
+  if (a.fx1 <= b.fx0 + e || a.fy1 <= b.fy0 + e) return -1;
+  if (b.fx1 <= a.fx0 + e || b.fy1 <= a.fy0 + e) return 1;
+  return a.key - b.key;
+}
+
+export class Renderer {
+  constructor() {
+    this.look = null;
+    this.lookKey = '';
+    this.drawables = [];
+    this.background = null;
+    this.lightCanvas = null;
+    this.glowCanvas = null;
   }
-}
 
-// Draws an axis-aligned box; returns the corners of its two visible side
-// faces so callers can paint details (screens, windows) on them.
-export function drawBox(ctx, b, color) {
-  const { x, y, z, w, d, h } = b;
-  const top = [iso(x, y, z + h), iso(x + w, y, z + h), iso(x + w, y + d, z + h), iso(x, y + d, z + h)];
-  const left = [iso(x, y + d, z), iso(x + w, y + d, z), iso(x + w, y + d, z + h), iso(x, y + d, z + h)];
-  const right = [iso(x + w, y, z), iso(x + w, y + d, z), iso(x + w, y + d, z + h), iso(x + w, y, z + h)];
-  poly(ctx, left, shade(color, -0.12));
-  poly(ctx, right, shade(color, -0.28));
-  poly(ctx, top, shade(color, 0.12));
-  return { top, left, right };
-}
+  // look.office(i) -> { color, emoji } for the art that shows agents' colours
+  setLook(look, key) {
+    if (key === this.lookKey) return;
+    this.look = look;
+    this.lookKey = key;
+    this.build();
+  }
 
-// Point on a face: u along its width (0..1), v up its height (0..1).
-function facePoint(face, u, v) {
-  const [a, b, , d] = face;
-  return [a[0] + (b[0] - a[0]) * u + (d[0] - a[0]) * v, a[1] + (b[1] - a[1]) * u + (d[1] - a[1]) * v];
-}
-function faceQuad(face, u0, u1, v0, v1) {
-  return [facePoint(face, u0, v0), facePoint(face, u1, v0), facePoint(face, u1, v1), facePoint(face, u0, v1)];
-}
+  build() {
+    const b = worldBounds();
+    this.bounds = b;
+    // ---- the background: floors, rugs and the tall back walls
+    const bg = canvas((b.maxX - b.minX) * SPRITE_SCALE, (b.maxY - b.minY) * SPRITE_SCALE);
+    const g = bg.getContext('2d');
+    g.setTransform(SPRITE_SCALE, 0, 0, SPRITE_SCALE, -b.minX * SPRITE_SCALE, -b.minY * SPRITE_SCALE);
+    g.fillStyle = '#0a0810';
+    g.fillRect(b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY);
+    for (const room of rooms) drawFloor(g, room);
+    for (const it of items) if (it.flat) drawRug(g, it, this.look);
+    const backs = walls.filter((w) => w.kind === 'back').sort((p, q) => p.tx + p.ty - (q.tx + q.ty));
+    for (const wall of backs) drawBackWall(g, wall, this.decorFor(wall), this.look);
+    this.background = bg;
 
-// ---------- scene ----------
-
-export function floorColor(room, officeColors) {
-  if (room.kind === 'office') return mix('#f3ece0', officeColors[room.office] || '#cccccc', 0.18);
-  return room.floor;
-}
-
-function drawFloor(ctx, officeColors) {
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const room = roomOf(x, y);
-      const base = floorColor(room, officeColors);
-      const checker = (x + y) % 2 === 0 ? 0.04 : -0.02;
-      const color = room.kind === 'kitchen' ? ((x + y) % 2 ? '#e8e4dc' : '#cfc8bb') : shade(base, checker);
-      poly(ctx, [iso(x, y), iso(x + 1, y), iso(x + 1, y + 1), iso(x, y + 1)], color, 'rgba(0,0,0,0.05)');
+    // ---- everything else becomes a depth-sorted sprite
+    const list = [];
+    for (const it of items) {
+      if (it.flat) continue;
+      list.push({
+        type: 'item', ref: it, live: LIVE[it.kind] || null,
+        fx0: it.x, fy0: it.y, fx1: it.x + it.w, fy1: it.y + it.d,
+        key: it.x + it.w / 2 + it.y + it.d / 2,
+        bounds: boxBounds(it.x, it.y, it.z, it.w, it.d, it.h + 8),
+      });
     }
-  }
-}
-
-function drawRug(ctx, b, officeColors) {
-  const color = b.office !== undefined ? mix(officeColors[b.office] || '#999999', '#ffffff', 0.45) : b.color;
-  poly(ctx, [iso(b.x, b.y, 1), iso(b.x + b.w, b.y, 1), iso(b.x + b.w, b.y + b.d, 1), iso(b.x, b.y + b.d, 1)], color);
-  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-  ctx.lineWidth = 1.5;
-  const m = 0.15;
-  ctx.beginPath();
-  for (const [i, p] of [iso(b.x + m, b.y + m, 1), iso(b.x + b.w - m, b.y + m, 1), iso(b.x + b.w - m, b.y + b.d - m, 1), iso(b.x + m, b.y + b.d - m, 1)].entries()) {
-    if (i) ctx.lineTo(...p);
-    else ctx.moveTo(...p);
-  }
-  ctx.closePath();
-  ctx.stroke();
-}
-
-function skyColor(hour) {
-  if (hour >= 7 && hour < 18) return '#9fd3f5';
-  if (hour >= 18 && hour < 20) return '#f6a96b';
-  if (hour >= 5 && hour < 7) return '#f3c8a8';
-  return '#1e2a4a';
-}
-
-function drawWall(ctx, wall, t) {
-  const h = wall.outer ? 70 : wall.front ? 8 : 18;
-  const color = wall.outer ? '#e7dccb' : '#d3c9b8';
-  const faces = drawBox(ctx, { x: wall.x, y: wall.y, z: 0, w: wall.w, d: wall.d, h }, color);
-  if (wall.outer) {
-    // windows on every third tile of the back walls
-    const pos = wall.dir === 'h' ? wall.x : wall.y;
-    if (pos % 3 === 1) {
-      const face = wall.dir === 'h' ? faces.left : faces.right;
-      poly(ctx, faceQuad(face, 0.15, 0.85, 0.35, 0.85), '#f8f5ef');
-      poly(ctx, faceQuad(face, 0.2, 0.8, 0.4, 0.8), skyColor(t.hour));
-      ctx.strokeStyle = '#f8f5ef';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(...facePoint(face, 0.5, 0.4));
-      ctx.lineTo(...facePoint(face, 0.5, 0.8));
-      ctx.stroke();
+    for (const wall of walls) {
+      if (wall.kind === 'back') continue;
+      list.push({
+        type: 'wall', ref: wall, live: null,
+        fx0: wall.x, fy0: wall.y, fx1: wall.x + wall.w, fy1: wall.y + wall.d,
+        key: wall.x + wall.w / 2 + wall.y + wall.d / 2,
+        bounds: boxBounds(wall.x - 0.15, wall.y - 0.15, 0, wall.w + 0.3, wall.d + 0.3, wallHeight(wall), 6),
+      });
     }
-    // skirting board
-    const face = wall.dir === 'h' ? faces.left : faces.right;
-    poly(ctx, faceQuad(face, 0, 1, 0, 0.06), '#b8a88f');
+    this.drawables = this.order(list);
+    for (const [i, d] of this.drawables.entries()) d.index = i;
+    // the live parts of the back walls and the floor
+    this.wallLive = wallDecor.filter((d) => d.kind === 'torch' || d.kind === 'window').map((d) => ({ decor: d, wall: backs.find((w) => (d.wall === 'north' ? w.dir === 'h' && w.ty === 0 && w.tx === d.at : w.dir === 'v' && w.tx === 0 && w.ty === d.at)) })).filter((x) => x.wall);
+    this.runes = items.filter((it) => it.flat && it.data.runes);
   }
-}
 
-function drawPiece(ctx, item, scene) {
-  for (const b of item.boxes) {
-    if (b.rug) continue;
-    let color = b.color;
-    if (b.blanket !== undefined) color = scene.officeColors[b.blanket] || '#94a3b8';
-    if (b.round) {
-      // a bushy plant crown
-      const [cx, cy] = iso(b.x + b.w / 2, b.y + b.d / 2, b.z + b.h * 0.45);
-      ctx.fillStyle = shade(color, -0.1);
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, 14, b.h * 0.55, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = shade(color, 0.12);
-      ctx.beginPath();
-      ctx.ellipse(cx - 4, cy - 5, 8, b.h * 0.32, 0, 0, Math.PI * 2);
-      ctx.fill();
-      continue;
-    }
-    const faces = drawBox(ctx, b, color);
-    if (b.screen) {
-      const on = b.tv || b.office === -1 || scene.workingOffices.has(b.office);
-      let glow = '#1e293b';
-      if (on) {
-        if (b.tv) glow = `hsl(${(scene.time * 30) % 360},70%,60%)`;
-        else if (b.office === -1) glow = '#22c55e';
-        else glow = mix(scene.officeColors[b.office], '#ffffff', 0.35);
-      }
-      poly(ctx, faceQuad(faces.left, 0.08, 0.92, 0.12, 0.9), glow);
-      if (on && !b.tv) {
-        ctx.strokeStyle = 'rgba(255,255,255,0.7)';
-        ctx.lineWidth = 1;
-        const scroll = (scene.time * 0.8) % 1;
-        for (let i = 0; i < 4; i++) {
-          const v = 0.2 + ((i * 0.18 + scroll) % 0.65);
-          const len = 0.3 + ((i * 37) % 5) / 10;
-          ctx.beginPath();
-          ctx.moveTo(...facePoint(faces.left, 0.15, v));
-          ctx.lineTo(...facePoint(faces.left, Math.min(0.85, 0.15 + len), v));
-          ctx.stroke();
+  decorFor(wall) {
+    if (wall.dir === 'h' && wall.ty === 0) return wallDecor.filter((d) => d.wall === 'north' && d.at === wall.tx);
+    if (wall.dir === 'v' && wall.tx === 0) return wallDecor.filter((d) => d.wall === 'west' && d.at === wall.ty);
+    return [];
+  }
+
+  // Topological order of the static drawables (back to front).
+  order(list) {
+    const n = list.length;
+    const after = list.map(() => []);
+    const indeg = new Array(n).fill(0);
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        if (!overlaps(list[i].bounds, list[j].bounds)) continue;
+        const c = behind(list[i], list[j]);
+        if (c < 0) {
+          after[i].push(j);
+          indeg[j]++;
+        } else {
+          after[j].push(i);
+          indeg[i]++;
         }
       }
     }
-    if (b.shelf) {
-      const face = b.w > b.d ? faces.left : faces.right;
-      const bookColors = ['#ef4444', '#3b82f6', '#eab308', '#22c55e', '#a855f7', '#f97316'];
-      for (let row = 0; row < 3; row++) {
-        const v0 = 0.1 + row * 0.3;
-        poly(ctx, faceQuad(face, 0.05, 0.95, v0 - 0.02, v0), '#4a3121');
-        for (let i = 0; i < 6; i++) {
-          const u = 0.08 + i * 0.14;
-          poly(ctx, faceQuad(face, u, u + 0.1, v0, v0 + 0.2 + ((i + row) % 3) * 0.02), bookColors[(i + row * 2) % 6]);
-        }
+    const ready = [];
+    for (let i = 0; i < n; i++) if (!indeg[i]) ready.push(i);
+    const out = [];
+    while (ready.length) {
+      ready.sort((a, b) => list[b].key - list[a].key);
+      const i = ready.pop();
+      out.push(list[i]);
+      for (const j of after[i]) if (--indeg[j] === 0) ready.push(j);
+    }
+    if (out.length < n) {
+      const seen = new Set(out);
+      out.push(...list.filter((d) => !seen.has(d)).sort((a, b) => a.key - b.key));
+    }
+    return out;
+  }
+
+  sprite(d) {
+    if (d.sprite) return d.sprite;
+    const bb = d.bounds;
+    const c = canvas((bb.x1 - bb.x0) * SPRITE_SCALE, (bb.y1 - bb.y0) * SPRITE_SCALE);
+    const ctx = c.getContext('2d');
+    ctx.setTransform(SPRITE_SCALE, 0, 0, SPRITE_SCALE, -bb.x0 * SPRITE_SCALE, -bb.y0 * SPRITE_SCALE);
+    try {
+      if (d.type === 'wall') drawInnerWall(ctx, d.ref);
+      else STATIC[d.ref.kind]?.(ctx, d.ref, this.look);
+    } catch (err) {
+      console.warn('Agent HQ: could not draw', d.ref.kind, err);
+    }
+    d.sprite = c;
+    return c;
+  }
+
+  // Where each agent goes in the drawing order: right after the last thing
+  // that is behind it.
+  placeAgents(agents) {
+    const slots = new Map();
+    for (const a of agents) {
+      let last = -1;
+      for (const d of this.drawables) {
+        if (!overlaps(d.bounds, a.bounds)) continue;
+        const [ax, ay] = a.foot;
+        let isBehind;
+        const inside = ax > d.fx0 && ax < d.fx1 && ay > d.fy0 && ay < d.fy1;
+        if (inside && a.onTop) isBehind = true;
+        else if (d.fx1 <= ax || d.fy1 <= ay) isBehind = true;
+        else if (ax <= d.fx0 || ay <= d.fy0) isBehind = false;
+        else isBehind = d.key <= ax + ay;
+        if (isBehind && d.index > last) last = d.index;
+      }
+      const slot = last + 1;
+      if (!slots.has(slot)) slots.set(slot, []);
+      slots.get(slot).push(a);
+    }
+    for (const list of slots.values()) list.sort((p, q) => p.foot[0] + p.foot[1] - (q.foot[0] + q.foot[1]));
+    return slots;
+  }
+
+  // view: { cam, dpr, width, height (device px), time, hour, minute, labels, scene, agents, lights, particles }
+  draw(ctx, view) {
+    if (!this.background) return;
+    const { cam, dpr, width, height, scene } = view;
+    const z = cam.zoom * dpr;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#07060b';
+    ctx.fillRect(0, 0, width, height);
+    ctx.setTransform(z, 0, 0, z, cam.x * dpr, cam.y * dpr);
+    ctx.imageSmoothingEnabled = true;
+    const b = this.bounds;
+    ctx.drawImage(this.background, b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY);
+    const vis = { x0: -cam.x / cam.zoom, y0: -cam.y / cam.zoom, x1: (width / dpr - cam.x) / cam.zoom, y1: (height / dpr - cam.y) / cam.zoom };
+
+    // live parts of the back walls (sky in the windows, torch flames)
+    for (const { decor, wall } of this.wallLive) drawWallDecorLive(ctx, wall, decor, scene);
+    for (const it of this.runes) drawRunesGlow(ctx, it, scene);
+    for (const room of rooms) if (view.labels[room.id]) drawRoomLabel(ctx, room, view.labels[room.id]);
+    view.underAgents?.(ctx);
+
+    // sprites and agents, back to front
+    const slots = this.placeAgents(view.agents);
+    const drawSlot = (i) => {
+      for (const a of slots.get(i) || []) a.draw(ctx);
+    };
+    for (const d of this.drawables) {
+      drawSlot(d.index);
+      if (!overlaps(d.bounds, vis)) continue;
+      const s = this.sprite(d);
+      ctx.drawImage(s, d.bounds.x0, d.bounds.y0, d.bounds.x1 - d.bounds.x0, d.bounds.y1 - d.bounds.y0);
+      if (d.live) d.live(ctx, d.ref, scene);
+    }
+    drawSlot(this.drawables.length);
+
+    this.lighting(ctx, view, vis);
+  }
+
+  // Darkness everywhere except where lights shine; then their warm glow.
+  lighting(ctx, view, vis) {
+    const { cam, dpr, width, height, scene } = view;
+    const lw = Math.ceil(width / LIGHT_RES);
+    const lh = Math.ceil(height / LIGHT_RES);
+    if (!this.lightCanvas || this.lightCanvas.width !== lw || this.lightCanvas.height !== lh) {
+      this.lightCanvas = canvas(lw, lh);
+      this.glowCanvas = canvas(lw, lh);
+    }
+    const l = this.lightCanvas.getContext('2d');
+    const gl = this.glowCanvas.getContext('2d');
+    const k = (cam.zoom * dpr) / LIGHT_RES;
+    const ox = (cam.x * dpr) / LIGHT_RES;
+    const oy = (cam.y * dpr) / LIGHT_RES;
+    const darkness = scene.darkness;
+    l.setTransform(1, 0, 0, 1, 0, 0);
+    l.globalCompositeOperation = 'source-over';
+    l.clearRect(0, 0, lw, lh);
+    l.fillStyle = `rgba(8,6,22,${darkness})`;
+    l.fillRect(0, 0, lw, lh);
+    l.globalCompositeOperation = 'destination-out';
+    gl.setTransform(1, 0, 0, 1, 0, 0);
+    gl.clearRect(0, 0, lw, lh);
+    gl.globalCompositeOperation = 'lighter';
+    const all = [...lights, ...view.lights];
+    for (const L of all) {
+      if (L.when && !L.when(scene)) continue;
+      const [wx, wy] = iso(L.x, L.y, L.z ? L.z * 0.35 : 0);
+      const rx = L.r * 45;
+      if (wx + rx < vis.x0 || wx - rx > vis.x1 || wy + rx < vis.y0 || wy - rx > vis.y1) continue;
+      const flick = L.flicker ? 1 - L.flicker * (0.06 + 0.05 * Math.sin(scene.time * 11 + L.x * 3) + 0.04 * Math.sin(scene.time * 23 + L.y * 5)) : 1;
+      const strength = (L.strength || 1) * flick;
+      const sx = wx * k + ox;
+      const sy = wy * k + oy;
+      const r = rx * k * flick;
+      for (const [c2d, alpha, color] of [[l, Math.min(1, 0.95 * strength), null], [gl, 0.22 * strength, L.color]]) {
+        c2d.save();
+        c2d.translate(sx, sy);
+        c2d.scale(1, 0.62);
+        const grad = c2d.createRadialGradient(0, 0, 0, 0, 0, r);
+        const [cr, cg, cb] = color || [0, 0, 0];
+        grad.addColorStop(0, `rgba(${cr},${cg},${cb},${alpha})`);
+        grad.addColorStop(0.55, `rgba(${cr},${cg},${cb},${alpha * 0.45})`);
+        grad.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
+        c2d.fillStyle = grad;
+        c2d.beginPath();
+        c2d.arc(0, 0, r, 0, Math.PI * 2);
+        c2d.fill();
+        c2d.restore();
       }
     }
-    if (b.rack) {
-      for (let i = 0; i < 7; i++) {
-        const v = 0.12 + i * 0.12;
-        poly(ctx, faceQuad(faces.left, 0.1, 0.9, v, v + 0.07), '#111827');
-        const blink = Math.sin(scene.time * (3 + i) + b.x * 7) > 0.2;
-        ctx.fillStyle = blink ? (i % 3 ? '#22c55e' : '#38bdf8') : '#14532d';
-        const [px, py] = facePoint(faces.left, 0.8, v + 0.035);
-        ctx.fillRect(px - 1.2, py - 1.2, 2.4, 2.4);
-      }
-    }
-    if (b.whiteboard) {
-      ctx.lineWidth = 1.2;
-      const lines = [['#2563eb', 0.15, 0.7, 0.75], ['#dc2626', 0.2, 0.55, 0.55], ['#16a34a', 0.15, 0.8, 0.35]];
-      for (const [col, u0, u1, v] of lines) {
-        ctx.strokeStyle = col;
-        ctx.beginPath();
-        ctx.moveTo(...facePoint(faces.right, u0, v));
-        ctx.lineTo(...facePoint(faces.right, u1, v + 0.05));
-        ctx.stroke();
-      }
-    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(this.lightCanvas, 0, 0, width, height);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.drawImage(this.glowCanvas, 0, 0, width, height);
+    ctx.globalCompositeOperation = 'source-over';
   }
 }
 
-function drawLabel(ctx, room, text) {
-  // text painted flat onto the floor, along the room's front edge
-  // a little inside the room's front edge, so the low front wall doesn't cover it
-  const [ox, oy] = iso(room.x + 0.35, room.y + room.h - 0.55);
+// Soft beams of daylight from the windows.
+export function drawLightShafts(ctx, scene) {
+  if (scene.daylight <= 0) return;
   ctx.save();
-  // local x runs along the grid's x axis, local y along its y axis
-  ctx.transform(1, 0.5, -1, 0.5, ox, oy);
-  ctx.font = '700 12px system-ui, sans-serif';
-  ctx.fillStyle = room.kind === 'server' ? 'rgba(255,255,255,0.35)' : 'rgba(40,30,20,0.38)';
-  ctx.textBaseline = 'bottom';
-  ctx.fillText(text, 0, 0);
+  ctx.globalCompositeOperation = 'lighter';
+  for (const d of wallDecor) {
+    if (d.kind !== 'window') continue;
+    const north = d.wall === 'north';
+    const [x0, y0] = north ? iso(d.at + 0.3, 0.08, 80) : iso(0.08, d.at + 0.3, 80);
+    const [x1, y1] = north ? iso(d.at + 0.7, 0.08, 80) : iso(0.08, d.at + 0.7, 80);
+    const [x2, y2] = north ? iso(d.at + 1.6, 2.6, 0) : iso(2.6, d.at + 1.6, 0);
+    const [x3, y3] = north ? iso(d.at + 0.6, 2.6, 0) : iso(2.6, d.at + 0.6, 0);
+    const g = ctx.createLinearGradient(x0, y0, (x2 + x3) / 2, (y2 + y3) / 2);
+    g.addColorStop(0, `rgba(255,240,200,${0.16 * scene.daylight})`);
+    g.addColorStop(1, 'rgba(255,240,200,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.lineTo(x3, y3);
+    ctx.closePath();
+    ctx.fill();
+  }
   ctx.restore();
 }
 
-// scene: { time, hour, officeColors[], workingOffices:Set, agents:[], labels:{roomId:text}, drawAgent }
-export function drawScene(ctx, scene) {
-  drawFloor(ctx, scene.officeColors);
-  for (const item of furniture) if (item.kind === 'rug') for (const b of item.boxes) drawRug(ctx, b, scene.officeColors);
-  for (const room of rooms) if (scene.labels[room.id]) drawLabel(ctx, room, scene.labels[room.id]);
-
-  const drawables = [];
-  for (const wall of walls) drawables.push({ key: wall.x + wall.w / 2 + wall.y + wall.d / 2, draw: () => drawWall(ctx, wall, scene) });
-  for (const item of furniture) {
-    if (item.kind === 'rug') continue;
-    const b = item.boxes[0];
-    drawables.push({ key: b.x + b.w / 2 + b.y + b.d / 2, draw: () => drawPiece(ctx, item, scene) });
-  }
-  for (const a of scene.agents) drawables.push({ key: a.x + a.y + (a.depthBias || 0), draw: () => scene.drawAgent(ctx, a) });
-  drawables.sort((p, q) => p.key - q.key);
-  for (const d of drawables) d.draw();
-}
-
-export function worldBounds() {
-  return { minX: iso(0, H)[0], maxX: iso(W, 0)[0], minY: iso(0, 0, 80)[1], maxY: iso(W, H)[1] };
-}
