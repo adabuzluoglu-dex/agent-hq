@@ -33,6 +33,7 @@ export const features = {
   backup: true, // download and restore everything as a zip
   clear: true, // clear finished tasks
   search: true, // search every task and answer on the server
+  engine: true, // the Money engine: every agent works an income sector on a schedule
   hintKey: 'team.hint',
 };
 

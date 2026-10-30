@@ -112,6 +112,34 @@ You pay the AI provider for what the agents use. The top bar shows what the team
 
 If the AI provider is busy or the internet drops, the task waits and tries again by itself after 1, 5 and 15 minutes. Problems the agent can't fix by waiting (a wrong key, no credit, a model you don't have access to) stop the task with a message saying what to do.
 
+## 💰 The Money engine: earn online with one click
+
+Press **💰** in the toolbar (or **Start** on the Money engine card above the team list) and every agent starts working its own online-income sector, on its own schedule:
+
+| Agent | Sector | What it hands you | When |
+|---|---|---|---|
+| 📰 Scout | Opportunity radar | The 5 best ways to earn online right now | Every morning |
+| 🧭 Sage | Leading the engine | The week's plan, and a short to-do list of what to publish, post or send today | Mondays, and every morning |
+| 🔭 Nova | Digital products | A complete e-book, guide or template pack, with price and listing, ready for Gumroad, Etsy or Payhip | Weekly |
+| 📈 Atlas | E-commerce | 5 products to sell with real prices and margins, and a finished listing | Weekly |
+| ✍️ Quill | Content and blogging | A finished SEO article for your blog, Medium or Substack | Weekdays |
+| 📣 Echo | Social media and affiliates | Posts and a short-video script promoting what the team made (posted through your app, if you gave Echo one) | Daily |
+| 🎨 Pixel | Designs to sell | 5 print-on-demand or template designs with AI image prompts and listings | Weekly |
+| 💻 Byte | Small tools and tech services | A small tool, template or automation to sell, with the code | Weekly |
+| 🗂️ Hermes | Freelance clients | 3 paid jobs you could get, with proposals ready to send, and a gig to publish | Weekdays |
+| 💰 Ledger | Money and pricing | Your income tracker, profit by sector, prices, tax and fee notes | Sundays |
+
+The first round starts right away. After that each job runs at its time (about 5 runs a day in all), builds on its earlier results and on what teammates saved in the library, and ends with **✅ Your next steps**: exactly what to do with the work today. Results are in each agent's tasks and **Files** tab; with phone notifications on, you get them on your phone.
+
+Before starting, open **Tell the agents about you** and fill in what you can do, your country and currency, your budget, your time, your platforms, your goal and what to avoid. Every agent reads it before every task. Untick any sectors you don't want. **Run all now** starts every waiting job at once, and **Stop** ends them all. Tell Ledger what you earn ("I sold 2 planners for $9 each today") so the money report is right.
+
+What to expect:
+
+- **The agents prepare; you publish and get paid.** They write the products, listings, posts and proposals, but they don't spend your money, open accounts, or send anything in your name, except through apps you added for that. Nobody can promise income: what you earn depends on you publishing, selling and following up.
+- **It costs AI credits.** The Money engine screen shows the runs per day and, once tasks have run, roughly what that costs at your average. The team's daily spending limit stops work for the day when it's reached.
+- **Honest work only.** The agents are told to stay legal and within platform rules: no spam, fake reviews, copied content or misleading claims, and affiliate links are marked.
+- In the **web version**, one click runs one round of every sector while the page is open (it can't run on a timer). Tap **Start** again the next day.
+
 ## Giving tasks
 
 Click an agent on the map or in the side panel and type the task. While the agent works, its answer appears in the task view as it's being written. Open **More options** to choose:
@@ -340,6 +368,7 @@ public/
   js/sound.js   Sound effects and ambience (Web Audio, no files)
   fonts/        Cinzel, the title font (SIL Open Font License)
   js/models.js  Models, prices, file kinds, levels
+  js/sectors.js The Money engine: each agent's sector, jobs, schedules and rules
   js/transport.js  Connection to the server (swapped out in the web version)
   js/extract.js Reads any file: zips, Office documents, text detection
   locales/      Translations

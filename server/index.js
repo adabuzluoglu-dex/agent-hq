@@ -391,6 +391,20 @@ async function api(req, res, url) {
     }
   }
 
+  // The Money engine: start every sector with one click, stop it, or run it now.
+  if (a === 'engine' && method === 'POST') {
+    const body = await readJson(req);
+    if (b === 'start') {
+      const agents = Array.isArray(body.agents) ? body.agents.filter((id) => AGENT_IDS.has(id)) : null;
+      if (body.business) config.update({ business: body.business });
+      const created = runtime.startEngine(agents);
+      if (body.business) broadcast('snapshot', snapshot());
+      return send(res, 200, { created: created.length });
+    }
+    if (b === 'stop') return send(res, 200, { stopped: runtime.stopEngine() });
+    if (b === 'now') return send(res, 200, { started: runtime.runEngineNow() });
+  }
+
   if (a === 'pause' && method === 'POST') {
     const body = await readJson(req);
     runtime.setPaused(Boolean(body.paused));

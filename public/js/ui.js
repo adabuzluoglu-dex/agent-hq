@@ -5,6 +5,7 @@ import { CLAUDE_MODELS, levelOf, modelName } from './models.js';
 import { markdown, esc } from './markdown.js';
 import { portrait, skinOf } from './sprites.js';
 import { play, setSound, soundOn, resumeIfOn } from './sound.js';
+import { SECTORS, ENGINE_JOBS, BUSINESS_FIELDS, runsPerDay } from './sectors.js';
 
 const REPEATS = [0, 15, 60, 360, 1440, 10080];
 const CLOCK_SCHEDULES = ['daily', 'weekdays', 'weekly'];
@@ -157,6 +158,9 @@ function avatar(a, big = false) {
 function tasksFor(agentId) {
   return [...state.tasks.values()].filter((x) => x.agentId === agentId).sort((a, b) => b.createdAt - a.createdAt);
 }
+// Queued and due now (a recurring or scheduled task waiting for its time isn't).
+const waiting = (x) => x.status === 'queued' && !(x.nextRunAt > Date.now());
+
 function questions() {
   return [...state.tasks.values()].filter((x) => x.question && !x.question.answer);
 }
@@ -185,7 +189,7 @@ function armed(key, button) {
 function renderTop() {
   const tasks = [...state.tasks.values()];
   const working = state.agents.filter((a) => WORKING.has(a.live?.status)).length;
-  const queued = tasks.filter((x) => x.status === 'queued').length;
+  const queued = tasks.filter(waiting).length;
   const chipW = $('#chip-working');
   chipW.textContent = `⚔️ ${t('top.working', { n: working })}`;
   chipW.classList.toggle('on', working > 0);
@@ -410,6 +414,7 @@ function renderTeam() {
   panel.innerHTML = `
     <h2>${esc(t('team.title'))}</h2>
     <p class="hint">${esc(t(features.hintKey))}</p>
+    <div id="engine-card">${engineCard()}</div>
     <div class="roster" id="roster"></div>
     <h3>${esc(t('team.broadcast'))}</h3>
     ${composer('quick', { team: true })}`;
@@ -423,7 +428,7 @@ function renderRoster() {
   list.innerHTML = state.agents
     .map((a) => {
       const live = a.live || {};
-      const queued = tasksFor(a.id).filter((x) => x.status === 'queued').length;
+      const queued = tasksFor(a.id).filter(waiting).length;
       const asking = live.status === 'asking';
       const resting = a.brain?.paused;
       const { level, pct } = xp(a.stats?.done);
@@ -437,6 +442,150 @@ function renderRoster() {
       </button>`;
     })
     .join('');
+}
+
+// ---------- the Money engine ----------
+
+// Engine tasks still going (recurring ones wait, queued, between runs).
+function engineTasks() {
+  return [...state.tasks.values()].filter((x) => x.engine && (x.status === 'queued' || x.status === 'running'));
+}
+
+function engineNext() {
+  const tasks = engineTasks();
+  const busy = tasks.filter((x) => x.status === 'running').map((x) => agentById(x.agentId)?.name || x.agentId);
+  if (busy.length) return t('engine.nowWorking', { names: [...new Set(busy)].join(', ') });
+  const next = tasks.filter((x) => x.status === 'queued').sort((a, b) => a.nextRunAt - b.nextRunAt)[0];
+  if (!next) return '';
+  const name = agentById(next.agentId)?.name || next.agentId;
+  return next.nextRunAt > Date.now() ? t('engine.next', { name, time: relTime(next.nextRunAt) }) : t('engine.nextDue', { name });
+}
+
+// The card at the top of the team view: one click starts everything.
+function engineCard() {
+  if (!features.engine) return '';
+  const going = engineTasks();
+  return `<div class="engine-card">
+    <span class="coin" aria-hidden="true">💰</span>
+    <div style="min-width:0"><b>${esc(t('engine.title'))}</b>
+      <small>${esc(going.length ? t('engine.cardRunning', { n: going.length, next: engineNext() }) : t('engine.cardIdle'))}</small></div>
+    ${going.length
+      ? `<button data-action="engine-open">${esc(t('engine.open'))}</button>`
+      : `<button class="primary" data-action="engine-start-all">▶ ${esc(t('engine.startShort'))}</button>`}
+  </div>`;
+}
+
+function openEngine() {
+  state.view = { name: 'engine' };
+  game.select(null);
+  if (document.body.dataset.sheet === 'collapsed') setSheet('normal');
+  renderPanel();
+}
+
+function jobSchedule(job) {
+  return features.schedule ? scheduleLabel({ schedule: job.schedule }) : t('engine.oncePerClick');
+}
+
+function renderEngine() {
+  const business = state.settings.business || {};
+  const filled = BUSINESS_FIELDS.some(([key]) => business[key]);
+  const fields = BUSINESS_FIELDS.map(([key]) => `
+        <label for="biz-${key}">${esc(t(`biz.${key}`))}</label>
+        <input id="biz-${key}" name="${key}" maxlength="600" value="${esc(business[key] || '')}" placeholder="${esc(t(`biz.${key}.ph`))}" />`).join('');
+  panel.innerHTML = `
+    <div class="topnav"><button class="ghost" data-action="team">${esc(t('agent.back'))}</button></div>
+    <h2 style="margin-top:8px">💰 ${esc(t('engine.title'))}</h2>
+    <p class="hint">${esc(t(features.schedule ? 'engine.hint' : 'engine.hintWeb'))}</p>
+    <div id="engine-live"></div>
+    <details class="more" id="engine-profile"${filled ? '' : ' open'}><summary>${esc(t('engine.profile'))}</summary>
+      <form id="engine-form" class="box composer" style="margin-top:8px">
+        <p class="note" style="margin:0">${esc(t('engine.profileHint'))}</p>
+        ${fields}
+        <div class="row" style="margin-top:10px"><span></span><button class="primary" type="submit">${esc(t('engine.saveProfile'))}</button></div>
+      </form>
+    </details>
+    <h3>${esc(t('engine.sectors'))}</h3>
+    <div id="engine-sectors"></div>
+    <p class="note">${esc(t(features.files ? 'engine.howto' : 'engine.howtoWeb'))}</p>`;
+  $('#engine-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/settings', { method: 'PUT', body: { business: businessForm() } });
+      toast(t('engine.profileSaved'));
+    } catch (err) {
+      toast(t(err.message));
+    }
+  });
+  renderEngineLive();
+}
+
+// The parts of the engine view that change as the agents work.
+function renderEngineLive() {
+  const live = $('#engine-live');
+  const list = $('#engine-sectors');
+  if (!live || !list) return;
+  const going = engineTasks();
+  const running = going.length > 0;
+  const runs = ENGINE_JOBS.reduce((n, job) => n + runsPerDay(job.schedule), 0);
+  const priced = [...state.tasks.values()].filter((x) => x.status === 'done' && x.costUSD > 0);
+  const avg = priced.length ? priced.reduce((n, x) => n + x.costUSD, 0) / priced.length : 0;
+  const limit = Number(state.settings.dailyBudget) || 0;
+  const costNotes = features.schedule && features.tokens ? [
+    t('engine.runs', { n: runs.toFixed(1) }),
+    avg ? t('engine.cost', { avg: money(avg), cost: money(avg * runs) }) : '',
+    limit ? t('engine.limit', { limit: money(limit) }) : t('engine.noLimit'),
+  ].filter(Boolean).join(' ') : '';
+  live.innerHTML = `
+    <div class="box engine-status">
+      <p style="margin:0 0 10px"><b>${esc(running ? t('engine.running', { n: going.length, next: engineNext() }) : t('engine.idle'))}</b></p>
+      <div class="row" style="flex-wrap:wrap">
+        ${running
+          ? `<button data-action="engine-now">⏩ ${esc(t('engine.now'))}</button><button class="danger" data-action="engine-stop">⏹ ${esc(t('engine.stop'))}</button>`
+          : `<button class="primary big" data-action="engine-start">▶ ${esc(t('engine.start'))}</button>`}
+      </div>
+      ${features.setup && !state.aiReady ? `<p class="note">🔌 ${esc(t('engine.noAi'))}</p>` : ''}
+      ${costNotes ? `<p class="note">${esc(costNotes)}</p>` : ''}
+      <p class="note">${esc(t('engine.honest'))}</p>
+    </div>`;
+  // the sectors the user unticked stay unticked
+  const off = new Set([...list.querySelectorAll('[data-sector]:not(:checked)')].map((el) => el.dataset.sector));
+  const sectors = state.agents.filter((a) => SECTORS[a.id]).map((a) => {
+    const jobs = SECTORS[a.id].jobs.map((job) => {
+      const task = going.find((x) => x.engine === job.id);
+      const status = task ? (task.status === 'running' ? `<span class="badge busy">${esc(t('engine.working'))}</span>` : `<span class="badge">${esc(task.nextRunAt > Date.now() ? t('engine.nextRun', { time: relTime(task.nextRunAt) }) : t('engine.upNext'))}</span>`) : '';
+      return `<span class="job">🗓️ ${esc(jobSchedule(job))} ${status}${task ? ` <button type="button" class="link" data-task="${esc(task.id)}">${esc(t('engine.open'))}</button>` : ''}</span>`;
+    }).join('');
+    const on = going.some((x) => x.agentId === a.id);
+    return `<div class="sector" style="--hue:${esc(a.color)}">
+      ${running ? `<span class="sector-dot${on ? ' on' : ''}" aria-hidden="true"></span>` : `<input type="checkbox" data-sector="${a.id}" ${off.has(a.id) ? '' : 'checked'} aria-label="${esc(t(`sector.${a.id}`))}" />`}
+      ${avatar(a)}
+      <div style="min-width:0"><div class="name"><b>${esc(a.name)}</b> · ${esc(t(`sector.${a.id}`))}</div>
+        <small>${esc(t(`sector.${a.id}.desc`))}</small>
+        <div class="jobs">${jobs}</div></div>
+    </div>`;
+  }).join('');
+  list.innerHTML = (running ? '' : `<p class="note" style="margin:0 0 8px">${esc(t('engine.pick'))}</p>`) + `<div class="sector-list">${sectors}</div>`;
+}
+
+function businessForm() {
+  const form = $('#engine-form');
+  return form ? Object.fromEntries(BUSINESS_FIELDS.map(([key]) => [key, form[key].value])) : null;
+}
+
+async function startEngine(agents = null) {
+  try {
+    const business = businessForm();
+    const res = await api('/api/engine/start', { method: 'POST', body: { ...(agents ? { agents } : {}), ...(business ? { business } : {}) } });
+    if (res.created) {
+      toast(t('engine.started', { n: res.created }), { gold: true });
+      play('level');
+      askNotificationPermission();
+    } else toast(t('engine.startedNone'));
+    if (state.view.name === 'engine') renderEngineLive();
+    else refresh();
+  } catch (err) {
+    toast(t(err.message));
+  }
 }
 
 // ---------- agent view ----------
@@ -467,6 +616,7 @@ function renderAgent() {
       <div class="meta">
         <h2>${esc(a.name)} <span class="lvl" title="${esc(t('level.title'))}">${esc(t('level.short', { n: levelOf(a.stats?.done) }))}</span></h2>
         <div class="sub" style="font-size:12px;color:var(--ink-soft)">${esc(classTitle(a))}</div>
+        ${features.engine && SECTORS[a.id] ? `<button class="link sector-link" data-action="engine-open">💰 ${esc(t(`sector.${a.id}`))}</button>` : ''}
         <div class="xp"><span style="width:${xp(a.stats?.done).pct}%"></span></div>
         <div id="agent-live"></div>
       </div>
@@ -1344,7 +1494,7 @@ function openHelp() {
   const keys = [
     ['/', 'help.k.task'], ['1 … 0', 'help.k.agent'], ['Esc', 'help.k.back'], ['L', 'help.k.questlog'], ['B', 'help.k.library'],
     ['R', 'help.k.records'], ['T', 'help.k.trophies'], ['F', 'help.k.follow'], ['+ / −', 'help.k.zoom'], ['C', 'help.k.recenter'],
-    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['?', 'help.k.help'],
+    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ['?', 'help.k.help'],
   ];
   dlg.innerHTML = `
     <div class="dialog-body">
@@ -1451,6 +1601,18 @@ panel.addEventListener('click', async (e) => {
   const action = target.dataset.action;
   try {
     if (action === 'team') backToTeam();
+    if (action === 'engine-open') openEngine();
+    if (action === 'engine-start-all') await startEngine();
+    if (action === 'engine-start') await startEngine([...panel.querySelectorAll('[data-sector]:checked')].map((el) => el.dataset.sector));
+    if (action === 'engine-now') {
+      const res = await api('/api/engine/now', { method: 'POST', body: {} });
+      toast(t('engine.nowStarted', { n: res.started }));
+    }
+    if (action === 'engine-stop') {
+      if (!armed('engine-stop', target)) return;
+      const res = await api('/api/engine/stop', { method: 'POST', body: {} });
+      toast(t('engine.stopped', { n: res.stopped }));
+    }
     if (action === 'locate') game.focus(state.view.id);
     if (action === 'follow') {
       game.follow(game.followId === state.view.id ? null : state.view.id);
@@ -1597,6 +1759,7 @@ function toggleFollow() {
 }
 
 const TOOLS = {
+  engine: () => (features.engine ? openEngine() : null),
   questlog: () => (features.questlog ? openQuestLog() : null),
   library: () => (features.library ? openLibrary() : toast(t('feature.serverOnly'))),
   records: () => (features.records ? openRecords() : toast(t('feature.serverOnly'))),
@@ -1615,7 +1778,7 @@ $('#toolbar').addEventListener('click', (e) => {
   if (tool) TOOLS[tool]?.();
 });
 $('#btn-ipad').hidden = !features.ipad;
-for (const [tool, flag] of [['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog']]) {
+for (const [tool, flag] of [['engine', 'engine'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog']]) {
   $(`#toolbar [data-tool="${tool}"]`).hidden = !features[flag];
 }
 
@@ -1672,7 +1835,7 @@ document.addEventListener('keydown', (e) => {
     if (a) openAgent(a.id);
     return;
   }
-  const map = { l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
+  const map = { e: 'engine', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
   if (map[key] || map[e.key]) {
     e.preventDefault();
     TOOLS[map[key] || map[e.key]]();
@@ -2131,7 +2294,7 @@ function restoreInputs(saved, { focus = true } = {}) {
   const changed = (el) => el.dispatchEvent(new Event('change', { bubbles: true }));
   for (const [id, value] of saved.text) {
     const el = here(id);
-    if (el && !el.value) el.value = value;
+    if (el && el.value !== value) el.value = value;
   }
   for (const [id, value] of saved.picks) {
     const el = here(id);
@@ -2165,6 +2328,7 @@ function renderPanel() {
     else if (state.view.name === 'task') renderTask();
     else if (state.view.name === 'questlog') renderQuestLog();
     else if (state.view.name === 'library') renderLibrary();
+    else if (state.view.name === 'engine') renderEngine();
   };
   const key = `${state.view.name}:${state.view.id || ''}`;
   if (key === shownView) {
@@ -2185,7 +2349,12 @@ function renderPanel() {
 // Update the parts that change with live events without wiping form inputs.
 function refresh() {
   renderTop();
-  if (state.view.name === 'team') renderRoster();
+  if (state.view.name === 'team') {
+    renderRoster();
+    const card = $('#engine-card');
+    if (card) card.innerHTML = engineCard();
+  }
+  if (state.view.name === 'engine') renderEngineLive();
   if (state.view.name === 'agent') {
     renderAgentLive();
     renderAgentTasks();

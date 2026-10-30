@@ -8,6 +8,7 @@ import { costOf } from '../public/js/models.js';
 import { isRecurring, nextOccurrence, nextRun } from './schedule.js';
 import { onTaskDone } from './achievements.js';
 import { sendNotification, taskMessage } from './notify.js';
+import { ENGINE_JOBS, businessText, engineJob, engineRules } from '../public/js/sectors.js';
 
 const LANGUAGE_NAMES = { en: 'English', tr: 'Turkish (Türkçe)', es: 'Spanish (Español)', de: 'German (Deutsch)' };
 // When the AI is busy or unreachable, try again after 1, 5 and 15 minutes.
@@ -141,6 +142,49 @@ export class Runtime extends EventEmitter {
     return task;
   }
 
+  // ---------- the Money engine ----------
+
+  // Engine tasks that are still going (recurring ones stay queued between runs).
+  engineTasks() {
+    return [...this.store.tasks.values()].filter((t) => t.engine && (t.status === 'queued' || t.status === 'running'));
+  }
+
+  // One click: every chosen agent starts its sector's jobs on their schedules.
+  // Jobs that are already going aren't added twice.
+  startEngine(agentIds = null) {
+    const going = new Set(this.engineTasks().map((t) => t.engine));
+    const lang = this.config.data.language;
+    const created = [];
+    for (const job of ENGINE_JOBS) {
+      if ((agentIds && !agentIds.includes(job.agentId)) || going.has(job.id)) continue;
+      created.push(this.addTask({
+        agentId: job.agentId,
+        prompt: job.prompt[lang] || job.prompt.en,
+        schedule: job.schedule,
+        startAt: job.startNow ? Date.now() : 0,
+        engine: job.id,
+      }));
+    }
+    return created;
+  }
+
+  stopEngine() {
+    const tasks = this.engineTasks();
+    for (const t of tasks) this.cancelTask(t.id);
+    return tasks.length;
+  }
+
+  // Every waiting engine job runs now instead of at its next time.
+  runEngineNow() {
+    const tasks = this.engineTasks().filter((t) => t.status === 'queued');
+    for (const t of tasks) {
+      t.nextRunAt = Date.now();
+      this.emit('task', this.store.summary(t));
+    }
+    this.store.save();
+    return tasks.length;
+  }
+
   deleteTask(id) {
     const task = this.store.tasks.get(id);
     if (!task) return false;
@@ -239,6 +283,7 @@ export class Runtime extends EventEmitter {
       docs.length ? `\nDocuments in the team library: ${docs.slice(0, 40).map((d) => d.name).join(', ')}${docs.length > 40 ? ` and ${docs.length - 40} more` : ''}` : '',
       abilities.apps && this.apps(agent.id).length ? `\nThe user gave you their own apps to use with run_app: ${this.apps(agent.id).map((a) => a.name).join(', ')}. Use them whenever a task calls for what they do.` : '',
       brain.instructions ? `\nExtra instructions from the user:\n${brain.instructions}` : '',
+      businessText(this.config.data.business) ? `\n${businessText(this.config.data.business)}` : '',
     ].filter((line) => line !== '').join('\n');
   }
 
@@ -265,6 +310,8 @@ export class Runtime extends EventEmitter {
     if (previous) {
       prompt = `This is step ${task.chainStep} of ${task.chainLength} in a hand-off chain the user set up. Your teammate ${this.nameOf(previous.agentId)} finished the step before yours.\n\nTheir step:\n${previous.prompt}\n\nTheir result:\n${previous.result.slice(0, 15000)}\n\nYour step (${now}):\n${task.prompt}`;
     }
+    const job = task.engine && engineJob(task.engine);
+    if (job) prompt += `\n\n${engineRules(job, { tools: true })}`;
     if (task.team) {
       prompt += '\n\nThis is a TEAM PROJECT and you lead it. Plan the work, hand the right parts to the right teammates with delegate_task (they work in parallel), call wait_for_teammates to collect their results, then combine everything into one polished final deliverable and save it with save_note.';
     }

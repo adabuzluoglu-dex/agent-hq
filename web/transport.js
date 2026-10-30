@@ -11,6 +11,7 @@
 import { AGENTS } from './agents.js';
 import { CLAUDE_MODELS, fileKind, modelName } from './models.js';
 import { binaryNote, decodeText, kindOf, officeText, readZip, sizeLabel } from './extract.js';
+import { ENGINE_JOBS, businessText, cleanBusiness, engineJob, engineRules } from './sectors.js';
 
 export const features = {
   providers: false,
@@ -43,6 +44,7 @@ export const features = {
   backup: false,
   clear: true,
   search: false, // the quest log searches the tasks in the page instead
+  engine: true, // the Money engine: here one round of every sector per click
   hintKey: 'web.hint',
 };
 
@@ -68,7 +70,7 @@ const state = {
   tasks: new Map(),
   files: new Map(), // files the user attached to agents (id -> file)
   // model: '' means automatic (Claude's balanced model); effort: '' means Claude decides
-  settings: { language: 'en', model: '', effort: '', paused: false, agents: {}, templates: [] },
+  settings: { language: 'en', model: '', effort: '', paused: false, agents: {}, templates: [], business: {} },
   live: Object.fromEntries(AGENTS.map((a) => [a.id, { status: 'idle', activity: '', taskId: null }])),
   // Queued work starts only after a tap in this visit (Claude is never
   // called on page load), then keeps going through the queue.
@@ -158,7 +160,7 @@ function snapshot() {
   return {
     agents: AGENTS.map(agentView),
     tasks: [...state.tasks.values()].sort((a, b) => b.createdAt - a.createdAt).map(summary),
-    settings: { language: state.settings.language, model: state.settings.model, effort: state.settings.effort, templates: state.settings.templates || [] },
+    settings: { language: state.settings.language, model: state.settings.model, effort: state.settings.effort, templates: state.settings.templates || [], business: state.settings.business || {} },
     paused: state.settings.paused,
   };
 }
@@ -371,11 +373,13 @@ function buildPrompt(agent, task, files = [], imagesSent = []) {
     `- Write your answer in ${lang}.`,
     extra ? `\nExtra instructions from the user:\n${extra}` : '',
     memory ? `\nYour memory (notes from earlier work, kept by you and the user):\n${memory}` : '',
+    businessText(state.settings.business) ? `\n${businessText(state.settings.business)}` : '',
     '',
     'Your teammates, for context:',
     team,
     '',
     ...taskPart,
+    task.engine && engineJob(task.engine) ? `\n${engineRules(engineJob(task.engine), { tools: false })}` : '',
   ].join('\n') + filesForPrompt(files, imagesSent);
 }
 
@@ -729,7 +733,7 @@ function chainSteps(then) {
     .map((s) => ({ agentId: s.agentId, prompt: String(s.prompt).trim().slice(0, 20000) }));
 }
 
-function newTask(agentId, prompt, { followUpOf = null, priority = 'normal', then = [], from = 'you', handoffFrom = null, chainStep = 0, chainLength = 0 } = {}) {
+function newTask(agentId, prompt, { followUpOf = null, priority = 'normal', then = [], from = 'you', handoffFrom = null, chainStep = 0, chainLength = 0, engine = '' } = {}) {
   const steps = chainSteps(then);
   if (steps.length && !chainLength) [chainStep, chainLength] = [1, 1 + steps.length];
   const task = {
@@ -743,6 +747,7 @@ function newTask(agentId, prompt, { followUpOf = null, priority = 'normal', then
     handoffFrom,
     chainStep,
     chainLength,
+    engine,
     status: 'queued',
     createdAt: Date.now(),
     startedAt: null,
@@ -802,6 +807,7 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
 
   if (a === 'settings' && method === 'PUT') {
     if (LANGUAGE_NAMES[body.language]) state.settings.language = body.language;
+    if (body.business) state.settings.business = cleanBusiness(body.business);
     if (typeof body.model === 'string') state.settings.model = CLAUDE_MODELS.some((m) => m.id === body.model) ? body.model : '';
     if (typeof body.effort === 'string') state.settings.effort = EFFORTS.includes(body.effort) ? body.effort : '';
     saveSettings();
@@ -826,6 +832,40 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
   if (a === 'resume' && method === 'POST') {
     arm();
     return {};
+  }
+
+  // The Money engine. A web page can't run on a timer, so one click is one
+  // round: every chosen sector's jobs, which run while the page is open.
+  if (a === 'engine' && method === 'POST') {
+    const going = () => [...state.tasks.values()].filter((t) => t.engine && (t.status === 'queued' || t.status === 'running'));
+    if (b === 'start') {
+      if (body.business) {
+        state.settings.business = cleanBusiness(body.business);
+        saveSettings();
+      }
+      const busy = new Set(going().map((t) => t.engine));
+      const agents = Array.isArray(body.agents) ? body.agents : null;
+      const lang = state.settings.language;
+      let created = 0;
+      for (const job of ENGINE_JOBS) {
+        if ((agents && !agents.includes(job.agentId)) || busy.has(job.id)) continue;
+        const task = newTask(job.agentId, job.prompt[lang] || job.prompt.en, { engine: job.id });
+        emit('task', summary(task));
+        created++;
+      }
+      if (body.business) emit('snapshot', snapshot());
+      arm();
+      return { created };
+    }
+    if (b === 'stop') {
+      const tasks = going();
+      for (const task of tasks) cancel(task);
+      return { stopped: tasks.length };
+    }
+    if (b === 'now') {
+      arm();
+      return { started: going().length };
+    }
   }
 
   if (a === 'templates') {

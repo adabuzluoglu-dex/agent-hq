@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { cleanBusiness } from '../public/js/sectors.js';
 
 // Settings that can be changed from the in-game Settings window. API keys may
 // also come from the environment (ANTHROPIC_API_KEY / OPENAI_API_KEY).
@@ -21,6 +22,8 @@ const DEFAULTS = {
   notifyUrl: '',
   notifyOn: { done: true, failed: true, question: true },
   templates: [], // saved tasks: [{ id, name, prompt, agentId, priority }]
+  // what the user told the Money engine about themselves (sectors.js BUSINESS_FIELDS)
+  business: {},
   // per-agent overrides: { provider, model, effort, apiKey, baseUrl, instructions,
   // name, apps, abilities, paused, dailyBudget }
   agents: {},
@@ -120,6 +123,8 @@ export class Config {
         this.data.askTimeoutHours = clampNumber(value, 0.25, 168, DEFAULTS.askTimeoutHours);
       } else if (key === 'notifyOn') {
         if (value && typeof value === 'object') for (const k of Object.keys(DEFAULTS.notifyOn)) if (k in value) this.data.notifyOn[k] = Boolean(value[k]);
+      } else if (key === 'business') {
+        this.data.business = cleanBusiness(value);
       } else if (key === 'defaultProvider') {
         if (PROVIDERS.includes(value)) this.data.defaultProvider = value;
       } else if (key === 'effort') {

@@ -76,7 +76,7 @@ export class Store {
 
   createTask({
     agentId, prompt, repeatMinutes = 0, schedule = null, startAt = 0, from = 'you', parentId = null, team = false,
-    followUpOf = null, priority = 'normal', then = [], handoffFrom = null, chainStep = 0, chainLength = 0,
+    followUpOf = null, priority = 'normal', then = [], handoffFrom = null, chainStep = 0, chainLength = 0, engine = '',
   }) {
     const now = Date.now();
     const task = {
@@ -96,6 +96,7 @@ export class Store {
       handoffFrom,
       chainStep,
       chainLength,
+      engine, // the Money engine job this task runs (sectors.js), or ''
       nextRunAt: Math.max(now, Number(startAt) || 0),
       createdAt: now,
       startedAt: null,

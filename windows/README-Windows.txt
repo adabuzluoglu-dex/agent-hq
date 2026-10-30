@@ -21,6 +21,17 @@ You pay the AI provider for what the agents use. Set a daily spending limit in
 the setup window or in Settings: work pauses when it's reached and continues
 the next day. The top bar shows what was spent today.
 
+Money engine (earn online with one click)
+-----------------------------------------
+Click the coin button in the toolbar, fill in "Tell the agents about you" (your
+skills, country, budget, time, platforms and goal) and click "Start the money
+engine". Each agent then works its own sector on a schedule (opportunities,
+digital products, e-commerce, articles, social posts, designs, small tools,
+freelance clients, money tracking) and prepares finished work, and every
+morning Sage gives you a short to-do list. You publish and sell; the agents
+don't spend money or sign up for anything. It uses AI credits: the daily
+spending limit in Settings caps the cost. "Stop" ends it.
+
 Giving tasks
 ------------
 Click an agent and write the task. Under "More options" you can set a priority,
