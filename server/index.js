@@ -19,6 +19,7 @@ import { normalizeSchedule } from './schedule.js';
 import { sendNotification } from './notify.js';
 import { createBackup, readBackup, restoreBackup } from './backup.js';
 import { ACHIEVEMENTS } from './achievements.js';
+import { installOllama, localBase, localStatus, ollamaBinary, pullModel, startOllama } from './local.js';
 import { levelOf } from '../public/js/models.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
@@ -254,6 +255,8 @@ function stats() {
 
 // ---------- API ----------
 
+const localJobs = new Set(); // model downloads and the Ollama install in progress
+
 async function api(req, res, url) {
   const parts = url.pathname.split('/').filter(Boolean).slice(1).map((p) => decodeURIComponent(p)); // drop "api"
   const [a, b, c, d] = parts;
@@ -279,17 +282,20 @@ async function api(req, res, url) {
   // First-run setup: checks the key with a free request, then saves it.
   if (a === 'setup' && method === 'POST') {
     const body = await readJson(req);
-    const provider = ['anthropic', 'openai', 'compatible'].includes(body.provider) ? body.provider : 'anthropic';
-    const apiKey = String(body.apiKey || '').trim() || (provider === 'anthropic' ? config.anthropicKey() : provider === 'openai' ? config.openaiKey() : config.data.compatibleApiKey);
-    const baseUrl = provider === 'openai' ? config.data.openaiBaseUrl : provider === 'compatible' ? String(body.baseUrl || '').trim() : '';
-    const model = String(body.model || '').trim() || { anthropic: 'claude-opus-5-5', openai: 'gpt-4.1', compatible: '' }[provider];
-    if (!apiKey && provider !== 'compatible') return send(res, 400, { error: 'err.apiKey' });
+    const provider = ['local', 'anthropic', 'openai', 'compatible'].includes(body.provider) ? body.provider : 'anthropic';
+    const apiKey = provider === 'local' ? '' : String(body.apiKey || '').trim() || (provider === 'anthropic' ? config.anthropicKey() : provider === 'openai' ? config.openaiKey() : config.data.compatibleApiKey);
+    const baseUrl = provider === 'openai' ? config.data.openaiBaseUrl
+      : provider === 'compatible' ? String(body.baseUrl || '').trim()
+        : provider === 'local' ? localBase(body.baseUrl || config.data.localUrl) : '';
+    const model = String(body.model || '').trim() || { anthropic: 'claude-opus-5-5', openai: 'gpt-4.1', compatible: '', local: '' }[provider];
+    if (!apiKey && (provider === 'anthropic' || provider === 'openai')) return send(res, 400, { error: 'err.apiKey' });
     const result = await testConnection({ provider, apiKey, baseUrl, model });
     if (!result.ok) return send(res, 400, { error: result.error, detail: result.detail });
     const patch = { defaultProvider: provider, defaultModel: model };
     if (provider === 'anthropic') patch.anthropicApiKey = apiKey;
     if (provider === 'openai') patch.openaiApiKey = apiKey;
     if (provider === 'compatible') Object.assign(patch, { compatibleBaseUrl: baseUrl, compatibleApiKey: apiKey });
+    if (provider === 'local') patch.localUrl = baseUrl;
     if (body.dailyBudget !== undefined) patch.dailyBudget = body.dailyBudget;
     config.update(patch);
     broadcast('snapshot', snapshot());
@@ -388,6 +394,49 @@ async function api(req, res, url) {
       store.save();
       broadcast('snapshot', snapshot());
       return send(res, 200, { ok: true, tasks: store.tasks.size });
+    }
+  }
+
+  // AI on this PC: what's running and installed, start Ollama, download a
+  // model, or install Ollama (Windows). Downloads and installs report their
+  // progress as "local" events.
+  if (a === 'local') {
+    if (b === 'status' && method === 'GET') return send(res, 200, await localStatus(url.searchParams.get('url') || config.data.localUrl));
+    if (b === 'start' && method === 'POST') {
+      const base = localBase((await readJson(req)).url || config.data.localUrl);
+      const started = await startOllama(base);
+      return send(res, 200, { started, ...(await localStatus(base)) });
+    }
+    if (b === 'pull' && method === 'POST') {
+      const body = await readJson(req);
+      const model = String(body.model || '').trim();
+      if (!/^[\w.:/-]{1,120}$/.test(model)) return send(res, 400, { error: 'local.badModel' });
+      const base = localBase(body.url || config.data.localUrl);
+      if (localJobs.has(`pull ${model}`)) return send(res, 200, { started: false });
+      localJobs.add(`pull ${model}`);
+      let last = 0;
+      pullModel(base, model, (p) => {
+        if (Date.now() - last < 300) return;
+        last = Date.now();
+        broadcast('local', { phase: 'pull', model, ...p });
+      })
+        .then(() => broadcast('local', { phase: 'pull', model, done: true }))
+        .catch((err) => broadcast('local', { phase: 'pull', model, error: err.message.slice(0, 300) }))
+        .finally(() => localJobs.delete(`pull ${model}`));
+      return send(res, 202, { started: true });
+    }
+    if (b === 'install' && method === 'POST') {
+      if (localJobs.has('install')) return send(res, 200, { started: false });
+      localJobs.add('install');
+      installOllama((line) => broadcast('local', { phase: 'install', line }))
+        .catch((err) => {
+          if (!ollamaBinary()) throw err; // "already installed" counts as done
+        })
+        .then(() => startOllama(config.data.localUrl))
+        .then(() => broadcast('local', { phase: 'install', done: true }))
+        .catch((err) => broadcast('local', { phase: 'install', error: err.message.startsWith('local.') ? err.message : 'local.installFailed' }))
+        .finally(() => localJobs.delete('install'));
+      return send(res, 202, { started: true });
     }
   }
 
@@ -600,7 +649,9 @@ server.listen(PORT, HOST, async () => {
     }
   }
   const brain = config.resolveBrain(AGENTS[0].id);
-  if (brain.ready) console.log(`   AI: ${brain.provider} (${brain.model})`);
+  // AI on this PC: start Ollama if it's installed but not running yet
+  if (AGENTS.some((a) => config.resolveBrain(a.id).provider === 'local')) startOllama(config.data.localUrl).catch(() => {});
+  if (brain.ready) console.log(`   AI: ${brain.provider === 'local' ? 'on this PC' : brain.provider} (${brain.model})`);
   else console.log('   The AI isn\'t connected yet: follow the setup in the office to add your API key.');
 });
 

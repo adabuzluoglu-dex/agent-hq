@@ -1,0 +1,239 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+// AI that runs on this PC: Ollama (recommended), or any local server that
+// speaks the OpenAI protocol (LM Studio, llama.cpp, Jan). Nothing leaves the
+// computer and nothing is paid per task. This module finds the local AI,
+// lists and downloads models, starts Ollama when it's installed but not
+// running, and installs it on Windows.
+
+export const DEFAULT_LOCAL_URL = 'http://127.0.0.1:11434';
+
+// Where local AI apps listen out of the box.
+const KNOWN = [
+  { url: 'http://127.0.0.1:11434', app: 'Ollama' },
+  { url: 'http://127.0.0.1:1234', app: 'LM Studio' },
+  { url: 'http://127.0.0.1:8080', app: 'llama.cpp' },
+  { url: 'http://127.0.0.1:1337', app: 'Jan' },
+];
+
+// Models that work well as agents (they need tool use), smallest first.
+// size: download in GB; ram: memory the PC should have for it.
+export const RECOMMENDED = [
+  { id: 'qwen3:4b', size: 2.5, ram: 8 },
+  { id: 'bonsai-2:9b', size: 3.2, ram: 8, vision: true },
+  { id: 'qwen3:8b', size: 5.2, ram: 16 },
+  { id: 'ornith-1.5:9b', size: 6.6, ram: 16, vision: true },
+  { id: 'qwen3.8:27b', size: 18, ram: 32, vision: true },
+];
+
+export function suggestedModel(ramGB = os.totalmem() / 1024 ** 3) {
+  if (ramGB < 12) return 'qwen3:4b';
+  if (ramGB < 28) return 'qwen3:8b';
+  return 'qwen3.8:27b';
+}
+
+export const localBase = (url) => String(url || DEFAULT_LOCAL_URL).trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+
+async function getJson(url, { method = 'GET', body, timeout = 4000, signal } = {}) {
+  const res = await fetch(url, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+    signal: signal || AbortSignal.timeout(timeout),
+  });
+  const text = await res.text();
+  if (!res.ok) throw Object.assign(new Error(text.slice(0, 500) || `HTTP ${res.status}`), { status: res.status });
+  return JSON.parse(text);
+}
+
+// What's listening at `url`: { kind: 'ollama' | 'openai', url, version } or null.
+export async function detect(url) {
+  const base = localBase(url);
+  try {
+    const v = await getJson(`${base}/api/version`, { timeout: 2500 });
+    if (v?.version) return { kind: 'ollama', url: base, version: v.version };
+  } catch {
+    // not Ollama
+  }
+  try {
+    const m = await getJson(`${base}/v1/models`, { timeout: 2500 });
+    if (Array.isArray(m?.data)) return { kind: 'openai', url: base, version: '' };
+  } catch {
+    // nothing there
+  }
+  return null;
+}
+
+const kinds = new Map(); // base -> { kind, at }
+export async function kindOf(url, { fresh = false } = {}) {
+  const base = localBase(url);
+  const known = kinds.get(base);
+  if (!fresh && known && Date.now() - known.at < 60_000) return known.kind;
+  const found = await detect(base);
+  if (found) kinds.set(base, { kind: found.kind, at: Date.now() });
+  else kinds.delete(base);
+  return found?.kind || null;
+}
+
+// The models installed in the local AI: [{ id, size (bytes), params }].
+export async function listModels(url, kind) {
+  const base = localBase(url);
+  if (kind === 'ollama') {
+    const { models = [] } = await getJson(`${base}/api/tags`);
+    return models.map((m) => ({ id: m.name, size: m.size || 0, params: m.details?.parameter_size || '' }));
+  }
+  const { data = [] } = await getJson(`${base}/v1/models`);
+  return data.map((m) => ({ id: m.id, size: 0, params: '' }));
+}
+
+// Installed under this name? Ollama stores "qwen3" as "qwen3:latest".
+export function hasModel(models, id) {
+  return models.some((m) => m.id === id || m.id === `${id}:latest`);
+}
+
+// What an Ollama model can do: ['completion', 'tools', 'vision', 'thinking', …],
+// or null when unknown (other servers, older Ollama).
+const caps = new Map();
+export async function capabilities(url, model) {
+  const key = `${localBase(url)} ${model}`;
+  if (caps.has(key)) return caps.get(key);
+  let list = null;
+  try {
+    const info = await getJson(`${localBase(url)}/api/show`, { method: 'POST', body: { model }, timeout: 10_000 });
+    list = Array.isArray(info.capabilities) ? info.capabilities : null;
+  } catch {
+    // unknown
+  }
+  caps.set(key, list);
+  return list;
+}
+
+export function ollamaBinary() {
+  const win = process.platform === 'win32';
+  const names = win ? ['ollama.exe'] : ['ollama'];
+  const dirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  if (win) dirs.push(path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Ollama'));
+  else if (process.platform === 'darwin') dirs.push('/Applications/Ollama.app/Contents/Resources', '/opt/homebrew/bin', '/usr/local/bin');
+  else dirs.push('/usr/local/bin', '/usr/bin');
+  for (const dir of dirs) {
+    for (const name of names) {
+      const file = path.join(dir, name);
+      try {
+        if (fs.statSync(file).isFile()) return file;
+      } catch {
+        // not here
+      }
+    }
+  }
+  return null;
+}
+
+const isLocalHost = (base) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(base);
+
+// Starts Ollama when it's installed but not running (at most once a minute).
+let lastStart = 0;
+export async function startOllama(url) {
+  const base = localBase(url);
+  if (await detect(base)) return true;
+  const bin = ollamaBinary();
+  if (!bin || !isLocalHost(base) || Date.now() - lastStart < 60_000) return false;
+  lastStart = Date.now();
+  const host = new URL(base).host;
+  try {
+    const child = spawn(bin, ['serve'], { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, OLLAMA_HOST: host } });
+    child.on('error', () => {});
+    child.unref();
+  } catch {
+    return false;
+  }
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    if (await detect(base)) return true;
+  }
+  return false;
+}
+
+// Everything the setup window shows about the local AI.
+export async function localStatus(url) {
+  const base = localBase(url);
+  const found = await detect(base);
+  const others = [];
+  if (!found) {
+    for (const k of KNOWN) {
+      if (k.url === base) continue;
+      const d = await detect(k.url);
+      if (d) others.push({ ...d, app: k.app });
+    }
+  }
+  const models = found ? await listModels(base, found.kind).catch(() => []) : [];
+  const ramGB = os.totalmem() / 1024 ** 3;
+  return {
+    url: base,
+    running: Boolean(found),
+    kind: found?.kind || null,
+    version: found?.version || '',
+    models,
+    others,
+    ollamaInstalled: Boolean(ollamaBinary()),
+    canInstall: process.platform === 'win32',
+    ramGB: Math.round(ramGB * 10) / 10,
+    suggested: suggestedModel(ramGB),
+    recommended: RECOMMENDED,
+  };
+}
+
+// Downloads an Ollama model; onProgress({ status, completed, total }).
+export async function pullModel(url, model, onProgress, signal) {
+  const res = await fetch(`${localBase(url)}/api/pull`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, stream: true }),
+    signal,
+  });
+  if (!res.ok) throw new Error((await res.text()).slice(0, 300) || `HTTP ${res.status}`);
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let ok = false;
+  for await (const chunk of res.body) {
+    buffer += decoder.decode(chunk, { stream: true });
+    let i;
+    while ((i = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, i).trim();
+      buffer = buffer.slice(i + 1);
+      if (!line) continue;
+      const data = JSON.parse(line);
+      if (data.error) throw new Error(data.error);
+      if (data.status === 'success') ok = true;
+      onProgress({ status: data.status || '', completed: data.completed || 0, total: data.total || 0 });
+    }
+  }
+  if (!ok) throw new Error('The download stopped before it finished.');
+  caps.clear();
+}
+
+// Installs Ollama with winget (Windows), then starts it. onLine(text) gets
+// winget's output as it runs.
+export function installOllama(onLine) {
+  return new Promise((resolve, reject) => {
+    if (process.platform !== 'win32') return reject(new Error('local.installManual'));
+    let child;
+    try {
+      child = spawn('winget', ['install', '--id', 'Ollama.Ollama', '-e', '--silent', '--accept-package-agreements', '--accept-source-agreements'], { windowsHide: true });
+    } catch {
+      return reject(new Error('local.noWinget'));
+    }
+    const lines = (buf) => {
+      for (const line of buf.toString().split(/\r?\n|\r/)) {
+        const text = line.replace(/[^\x20-\x7e -￿]/g, '').trim();
+        if (text.length > 2) onLine(text.slice(0, 200));
+      }
+    };
+    child.stdout.on('data', lines);
+    child.stderr.on('data', lines);
+    child.on('error', (err) => reject(new Error(err.code === 'ENOENT' ? 'local.noWinget' : err.message)));
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error('local.installFailed'))));
+  });
+}

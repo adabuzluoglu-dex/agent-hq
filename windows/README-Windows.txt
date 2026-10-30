@@ -12,10 +12,18 @@ from the Microsoft Store. Click "More info", then "Run anyway".
 
 Give the agents a brain
 -----------------------
-The first time, a setup window opens in the office. Paste an Anthropic API key
-(from https://console.anthropic.com) or an OpenAI API key and click "Test and
-connect". The key is checked for free before it's saved. Until a key is
-connected, the tasks you give wait in the queue.
+The first time, a setup window opens in the office. Choose where the AI runs:
+
+- On this PC (free and private): click "Install Ollama" if it isn't installed
+  yet (a free app, about 1 GB), then pick a model (the one marked with a star
+  fits your PC) and click "Download and connect". Nothing is paid per task.
+  16 GB of RAM or a graphics card makes it faster; 8 GB works with a small
+  model. Settings > "Offline mode" keeps everything on this PC.
+- Online: paste an Anthropic API key (from https://console.anthropic.com) or an
+  OpenAI API key and click "Test and connect". The key is checked for free
+  before it's saved.
+
+Until the AI is connected, the tasks you give wait in the queue.
 
 You pay the AI provider for what the agents use. Set a daily spending limit in
 the setup window or in Settings: work pauses when it's reached and continues

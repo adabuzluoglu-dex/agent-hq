@@ -142,6 +142,10 @@ export class Runtime extends EventEmitter {
     return task;
   }
 
+  localSettings() {
+    return { context: this.config.data.localContext, parallel: this.config.data.localParallel };
+  }
+
   // ---------- the Money engine ----------
 
   // Engine tasks that are still going (recurring ones stay queued between runs).
@@ -311,7 +315,7 @@ export class Runtime extends EventEmitter {
       prompt = `This is step ${task.chainStep} of ${task.chainLength} in a hand-off chain the user set up. Your teammate ${this.nameOf(previous.agentId)} finished the step before yours.\n\nTheir step:\n${previous.prompt}\n\nTheir result:\n${previous.result.slice(0, 15000)}\n\nYour step (${now}):\n${task.prompt}`;
     }
     const job = task.engine && engineJob(task.engine);
-    if (job) prompt += `\n\n${engineRules(job, { tools: true })}`;
+    if (job) prompt += `\n\n${engineRules(job, { tools: true, web: this.config.abilities(task.agentId).web })}`;
     if (task.team) {
       prompt += '\n\nThis is a TEAM PROJECT and you lead it. Plan the work, hand the right parts to the right teammates with delegate_task (they work in parallel), call wait_for_teammates to collect their results, then combine everything into one polished final deliverable and save it with save_note.';
     }
@@ -371,10 +375,12 @@ export class Runtime extends EventEmitter {
     ].filter((line) => line !== '').join('\n');
     let spent = 0;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5 * 60_000);
+    // a model on this PC can be much slower than an online one
+    const timer = setTimeout(() => controller.abort(), (brain.provider === 'local' ? 20 : 5) * 60_000);
     const ctx = {
       brain,
       effort: brain.effort,
+      local: this.localSettings(),
       signal: controller.signal,
       maxSteps: 4,
       tools: [],
@@ -488,6 +494,7 @@ export class Runtime extends EventEmitter {
       signal: controller.signal,
       maxSteps: this.config.data.maxSteps,
       effort: brain.effort,
+      local: this.localSettings(),
       attachments,
       webTools: abilities.web,
       askTimeoutHours: Number(this.config.data.askTimeoutHours) || 24,

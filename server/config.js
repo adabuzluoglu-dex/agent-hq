@@ -2,11 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { cleanBusiness } from '../public/js/sectors.js';
+import { DEFAULT_LOCAL_URL, localBase } from './local.js';
 
 // Settings that can be changed from the in-game Settings window. API keys may
 // also come from the environment (ANTHROPIC_API_KEY / OPENAI_API_KEY).
 const DEFAULTS = {
-  defaultProvider: 'auto', // auto | anthropic | openai | compatible
+  defaultProvider: 'auto', // auto | local | anthropic | openai | compatible
   defaultModel: '',
   anthropicApiKey: '',
   openaiApiKey: '',
@@ -16,6 +17,12 @@ const DEFAULTS = {
   effort: 'medium',
   maxSteps: 25,
   dailyBudget: 5, // US dollars per day; 0 = no limit
+  // AI on this PC (local.js): where it listens, how much text a model reads
+  // at once (tokens), and how many agents use it at the same time
+  localUrl: DEFAULT_LOCAL_URL,
+  localContext: 16384,
+  localParallel: 2,
+  offline: false, // no internet for the agents: no web search or page reading
   language: 'en',
   askTimeoutHours: 24, // how long an agent waits for your answer before it carries on
   // Messages to your phone or chat app when something happens (see notify.js).
@@ -33,10 +40,11 @@ export const PROVIDER_DEFAULT_MODELS = {
   anthropic: 'claude-opus-5-5',
   openai: 'gpt-4.1',
   compatible: '',
+  local: '',
 };
 
-const PROVIDERS = ['auto', 'anthropic', 'openai', 'compatible'];
-const AGENT_PROVIDERS = ['default', 'anthropic', 'openai', 'compatible'];
+const PROVIDERS = ['auto', 'local', 'anthropic', 'openai', 'compatible'];
+const AGENT_PROVIDERS = ['default', 'local', 'anthropic', 'openai', 'compatible'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const SECRET_KEYS = ['anthropicApiKey', 'openaiApiKey', 'compatibleApiKey', 'notifyUrl'];
 const MAX_TEMPLATES = 60;
@@ -66,7 +74,7 @@ export class Config {
     if (!this.data.agents || typeof this.data.agents !== 'object') this.data.agents = {};
     if (!Array.isArray(this.data.templates)) this.data.templates = [];
     this.data.notifyOn = { ...DEFAULTS.notifyOn, ...(this.data.notifyOn || {}) };
-    this.dropLocalModels();
+    this.migrateOllama();
     this.dropDemoMode();
   }
 
@@ -76,18 +84,15 @@ export class Config {
     for (const own of Object.values(this.data.agents)) if (own.provider === 'mock') own.provider = 'default';
   }
 
-  // Local models (Ollama) are no longer supported: anything saved with them
-  // falls back to the team default.
-  dropLocalModels() {
+  // Settings from the first version, which had an "ollama" provider, become
+  // the local AI.
+  migrateOllama() {
+    if (this.data.ollamaBaseUrl) this.data.localUrl = localBase(this.data.ollamaBaseUrl);
     delete this.data.ollamaBaseUrl;
-    if (this.data.defaultProvider === 'ollama') {
-      this.data.defaultProvider = 'auto';
-      this.data.defaultModel = '';
-    }
+    if (this.data.defaultProvider === 'ollama') this.data.defaultProvider = 'local';
     for (const own of Object.values(this.data.agents)) {
       if (own.provider !== 'ollama') continue;
-      own.provider = 'default';
-      delete own.model;
+      own.provider = 'local';
       delete own.baseUrl;
     }
   }
@@ -123,6 +128,14 @@ export class Config {
         this.data.askTimeoutHours = clampNumber(value, 0.25, 168, DEFAULTS.askTimeoutHours);
       } else if (key === 'notifyOn') {
         if (value && typeof value === 'object') for (const k of Object.keys(DEFAULTS.notifyOn)) if (k in value) this.data.notifyOn[k] = Boolean(value[k]);
+      } else if (key === 'localUrl') {
+        if (typeof value === 'string') this.data.localUrl = value.trim() ? localBase(value) : DEFAULT_LOCAL_URL;
+      } else if (key === 'localContext') {
+        this.data.localContext = Math.round(clampNumber(parseInt(value, 10), 2048, 262144, DEFAULTS.localContext));
+      } else if (key === 'localParallel') {
+        this.data.localParallel = Math.round(clampNumber(parseInt(value, 10), 1, 10, DEFAULTS.localParallel));
+      } else if (key === 'offline') {
+        this.data.offline = value === true || value === 'true' || value === 'on';
       } else if (key === 'business') {
         this.data.business = cleanBusiness(value);
       } else if (key === 'defaultProvider') {
@@ -169,6 +182,7 @@ export class Config {
   abilities(id) {
     const off = this.agent(id).abilities || {};
     const on = Object.fromEntries(ABILITIES.map((a) => [a, off[a] !== false]));
+    if (this.data.offline) on.web = false; // offline: nobody uses the internet
     if (!on.web) on.watch = false; // watching pages needs the internet too
     return on;
   }
@@ -230,6 +244,7 @@ export class Config {
       apiKey ||= this.data.compatibleApiKey;
       baseUrl ||= this.data.compatibleBaseUrl;
     }
+    if (provider === 'local') baseUrl ||= this.data.localUrl || DEFAULT_LOCAL_URL;
     const effort = own.effort || this.data.effort || 'medium';
     // Without these an agent can't work; its tasks wait until the AI is connected.
     const problem =

@@ -371,6 +371,15 @@ button.big { font-size: 15px; padding: 10px 18px; }
 .sector-dot.on { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent); }
 .jobs { display: grid; gap: 3px; margin-top: 5px; font-size: 11.5px; color: var(--ink-soft); }
 .job { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+/* local AI in the setup window */
+.local-status { margin-top: 10px; font-size: 13px; }
+.local-status .app-output { max-height: 140px; }
+.pull { display: grid; gap: 4px; margin-top: 8px; }
+.pull .meter { height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--ink) 14%, transparent); overflow: hidden; }
+.pull .meter span { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--frame), var(--frame-hi)); transition: width 0.3s; }
+.pull small { color: var(--ink-soft); font-size: 12px; font-variant-numeric: tabular-nums; }
+.row > .button-link { flex: 0 0 auto; }
+.button-link { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 12px; border-radius: 9px; border: 1px solid var(--frame); color: var(--ink); text-decoration: none; font-weight: 600; background: var(--inset); }
 button.link { background: none; border: 0; box-shadow: none; padding: 0; min-height: 0; color: var(--arcane); text-decoration: underline; font-size: inherit; font-weight: 600; cursor: pointer; }
 .sector-link { display: block; margin-top: 2px; font-size: 12px; text-align: left; }
 .portrait {

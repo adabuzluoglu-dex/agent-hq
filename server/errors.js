@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { DEFAULT_LOCAL_URL, detect, hasModel, listModels, localBase, startOllama } from './local.js';
 
 // Turns an AI provider error into something the user can act on.
 // `key` is a translation key the interface shows (err.*); `transient` errors
@@ -58,6 +59,17 @@ export function httpError(status, body) {
 // Checks a key/model with a request that costs nothing (listing models).
 export async function testConnection({ provider, apiKey, baseUrl, model }) {
   try {
+    // AI on this PC: is it running, and is the model installed?
+    if (provider === 'local') {
+      const base = localBase(baseUrl || DEFAULT_LOCAL_URL);
+      let found = await detect(base);
+      if (!found && (await startOllama(base))) found = await detect(base);
+      if (!found) return { ok: false, error: 'err.localDown' };
+      if (!model) return { ok: false, error: 'err.noModel' };
+      const models = await listModels(base, found.kind);
+      if (!hasModel(models, model)) return { ok: false, error: 'err.localModel', detail: models.length ? `Installed: ${models.map((m) => m.id).join(', ')}` : 'No models installed yet' };
+      return { ok: true, model, name: `${model} (${found.kind === 'ollama' ? 'Ollama' : 'local AI'})` };
+    }
     if (provider === 'anthropic') {
       const client = new Anthropic({ apiKey, ...(baseUrl ? { baseURL: baseUrl } : {}), maxRetries: 1, timeout: 20_000 });
       const info = await client.models.retrieve(model);

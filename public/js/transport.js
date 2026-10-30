@@ -34,6 +34,7 @@ export const features = {
   clear: true, // clear finished tasks
   search: true, // search every task and answer on the server
   engine: true, // the Money engine: every agent works an income sector on a schedule
+  local: true, // AI that runs on this PC (Ollama, LM Studio…)
   hintKey: 'team.hint',
 };
 
@@ -56,7 +57,7 @@ export async function api(path, { method = 'GET', body } = {}) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { vars: data.vars });
+  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { vars: data.vars, detail: data.detail });
   return data;
 }
 
@@ -101,7 +102,7 @@ export async function sendFile(path, file) {
   return data;
 }
 
-const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'budget', 'draft', 'achievement', 'library'];
+const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'budget', 'draft', 'achievement', 'library', 'local'];
 
 // Calls on(name, data) for every live event, plus 'connected'/'disconnected'.
 export function subscribe(on) {

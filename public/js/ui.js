@@ -11,7 +11,7 @@ const REPEATS = [0, 15, 60, 360, 1440, 10080];
 const CLOCK_SCHEDULES = ['daily', 'weekdays', 'weekly'];
 const PRIORITIES = ['normal', 'high', 'urgent'];
 const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running', 'studying', 'asking']);
-const PROVIDERS = ['anthropic', 'openai', 'compatible'];
+const PROVIDERS = ['local', 'anthropic', 'openai', 'compatible'];
 // Effort levels each version offers (claude.ai pages take up to "high").
 const EFFORTS = features.providers ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high'];
 const ABILITIES = [
@@ -530,7 +530,8 @@ function renderEngineLive() {
   const priced = [...state.tasks.values()].filter((x) => x.status === 'done' && x.costUSD > 0);
   const avg = priced.length ? priced.reduce((n, x) => n + x.costUSD, 0) / priced.length : 0;
   const limit = Number(state.settings.dailyBudget) || 0;
-  const costNotes = features.schedule && features.tokens ? [
+  const allLocal = state.agents.length && state.agents.every((a) => a.brain?.effective?.provider === 'local');
+  const costNotes = allLocal ? `${t('engine.runs', { n: runs.toFixed(1) })} ${t('engine.localCost')}` : features.schedule && features.tokens ? [
     t('engine.runs', { n: runs.toFixed(1) }),
     avg ? t('engine.cost', { avg: money(avg), cost: money(avg * runs) }) : '',
     limit ? t('engine.limit', { limit: money(limit) }) : t('engine.noLimit'),
@@ -1922,14 +1923,19 @@ function backupSettings() {
 // ---------- first-run setup (server version) ----------
 
 const SETUP_PROVIDERS = [
+  ...(features.local ? [{ id: 'local', icon: '🖥️', keyUrl: '' }] : []),
   { id: 'anthropic', icon: '🟠', keyUrl: 'https://console.anthropic.com/settings/keys' },
   { id: 'openai', icon: '🟢', keyUrl: 'https://platform.openai.com/api-keys' },
   { id: 'compatible', icon: '🔗', keyUrl: '' },
 ];
 
-function openSetup() {
+const gb = (bytes) => `${(bytes / 1e9).toFixed(1)} GB`;
+let localListener = null; // the setup window's handler for "local" events
+
+function openSetup(preferred = null) {
   const dlg = $('#setup');
   const s = state.settings;
+  const first = preferred || (s.defaultProvider && s.defaultProvider !== 'auto' ? s.defaultProvider : SETUP_PROVIDERS[0].id);
   dlg.innerHTML = `
     <form id="setup-form">
       <div class="dialog-body">
@@ -1937,22 +1943,37 @@ function openSetup() {
         <p class="hint" style="margin-top:6px">${esc(t('setup.intro'))}</p>
         <fieldset class="choices">
           <legend>${esc(t('setup.provider'))}</legend>
-          ${SETUP_PROVIDERS.map((p, i) => `
-            <label class="choice"><input type="radio" name="provider" value="${p.id}" ${i === 0 ? 'checked' : ''} />
+          ${SETUP_PROVIDERS.map((p) => `
+            <label class="choice"><input type="radio" name="provider" value="${p.id}" ${p.id === first ? 'checked' : ''} />
               <span><strong>${p.icon} ${esc(t(`setup.p.${p.id}`))}</strong><small>${esc(t(`setup.p.${p.id}.note`))}</small></span></label>`).join('')}
         </fieldset>
-        <label for="setup-key">${esc(t('setup.key'))}</label>
-        <input id="setup-key" name="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(s.anthropicApiKeyFromEnv ? t('settings.keyEnv') : 'sk-ant-…')}" />
-        <p class="note" id="setup-key-help"></p>
-        <div id="setup-compatible" hidden>
-          <label for="setup-base">${esc(t('brain.baseUrl'))}</label>
-          <input id="setup-base" name="baseUrl" placeholder="https://openrouter.ai/api/v1" />
-          <label for="setup-model">${esc(t('model.label'))}</label>
-          <input id="setup-model" name="model" placeholder="anthropic/claude-sonnet-5.5" />
+        <div id="setup-local" hidden>
+          <div class="box local-status" id="local-status" aria-live="polite">${esc(t('local.checking'))}</div>
+          <label for="setup-local-model">${esc(t('local.model'))}</label>
+          <select id="setup-local-model" name="localModel"></select>
+          <input id="setup-local-custom" name="localCustom" placeholder="qwen3:8b" aria-label="${esc(t('model.custom'))}" style="margin-top:6px" hidden />
+          <div id="local-pull" class="pull" hidden><div class="meter"><span></span></div><small></small></div>
+          <details class="more" style="margin-top:8px"><summary>${esc(t('local.advanced'))}</summary>
+            <label for="setup-local-url">${esc(t('local.url'))}</label>
+            <input id="setup-local-url" name="localUrl" value="${esc(s.localUrl || 'http://127.0.0.1:11434')}" spellcheck="false" />
+            <p class="note" style="margin-top:4px">${esc(t('local.urlHint'))}</p>
+          </details>
+          <p class="note">${esc(t('local.note'))}</p>
         </div>
-        <label for="setup-budget">${esc(t('budget.label'))}</label>
-        <input id="setup-budget" name="dailyBudget" type="number" min="0" step="any" value="${esc(s.dailyBudget ?? 5)}" />
-        <p class="note">${esc(t('setup.costNote'))}</p>
+        <div id="setup-online">
+          <label for="setup-key">${esc(t('setup.key'))}</label>
+          <input id="setup-key" name="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(s.anthropicApiKeyFromEnv ? t('settings.keyEnv') : 'sk-ant-…')}" />
+          <p class="note" id="setup-key-help"></p>
+          <div id="setup-compatible" hidden>
+            <label for="setup-base">${esc(t('brain.baseUrl'))}</label>
+            <input id="setup-base" name="baseUrl" placeholder="https://openrouter.ai/api/v1" />
+            <label for="setup-model">${esc(t('model.label'))}</label>
+            <input id="setup-model" name="model" placeholder="anthropic/claude-sonnet-5.5" />
+          </div>
+          <label for="setup-budget">${esc(t('budget.label'))}</label>
+          <input id="setup-budget" name="dailyBudget" type="number" min="0" step="any" value="${esc(s.dailyBudget ?? 5)}" />
+          <p class="note">${esc(t('setup.costNote'))}</p>
+        </div>
         <p class="setup-error" id="setup-error" role="alert" hidden></p>
       </div>
       <div class="dialog-foot">
@@ -1961,40 +1982,184 @@ function openSetup() {
       </div>
     </form>`;
   const form = $('#setup-form');
+  const submit = form.querySelector('[type=submit]');
+  const error = $('#setup-error');
+  const showError = (key, detail = '') => {
+    error.textContent = key ? `${t(key)}${detail ? ` (${detail})` : ''}` : '';
+    error.hidden = !key;
+  };
+  let local = null; // the last local AI status from the server
+  let busy = false;
+
+  const localUrl = () => form.localUrl.value.trim() || 'http://127.0.0.1:11434';
+  const pickedLocal = () => (form.localModel.value === '__custom' ? form.localCustom.value.trim() : form.localModel.value);
+  const installedModel = (id) => local?.models.some((m) => m.id === id || m.id === `${id}:latest`);
+  const updateSubmit = () => {
+    if (busy) return; // it says what's happening while it works
+    const isLocal = form.provider.value === 'local';
+    submit.textContent = t(isLocal && local?.kind === 'ollama' && pickedLocal() && !installedModel(pickedLocal()) ? 'local.downloadConnect' : 'setup.connect');
+  };
+
+  function renderLocal() {
+    const box = $('#local-status');
+    if (!local) return;
+    const app = local.kind === 'ollama' ? `Ollama ${local.version}` : t('local.otherApp');
+    let html;
+    if (local.running) {
+      html = `✅ ${esc(t('local.running', { app }))}${local.models.length ? '' : ` ${esc(t('local.noModels'))}`}`;
+    } else if (local.others.length) {
+      const o = local.others[0];
+      html = `🔎 ${esc(t('local.foundOther', { app: o.app, url: o.url }))} <button type="button" data-local="use" data-url="${esc(o.url)}">${esc(t('local.useIt'))}</button>`;
+    } else if (local.ollamaInstalled) {
+      html = `⏸️ ${esc(t('local.notRunning'))} <div class="row" style="margin-top:8px"><button type="button" class="primary" data-local="start">▶ ${esc(t('local.start'))}</button><button type="button" data-local="check">↻ ${esc(t('local.check'))}</button></div>`;
+    } else {
+      html = `${esc(t('local.none'))}<div class="row" style="margin-top:8px;flex-wrap:wrap">
+        ${local.canInstall ? `<button type="button" class="primary" data-local="install">⬇️ ${esc(t('local.install'))}</button>` : ''}
+        <a class="button-link" href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">${esc(t('local.download'))}</a>
+        <button type="button" data-local="check">↻ ${esc(t('local.check'))}</button></div>
+        <p class="note" style="margin:6px 0 0">${esc(t(local.canInstall ? 'local.installHint' : 'local.downloadHint'))}</p>`;
+    }
+    box.innerHTML = html;
+    // the model list: installed first, then recommended ones to download
+    const select = form.localModel;
+    const keep = select.value;
+    const options = [];
+    for (const m of local.models) options.push(`<option value="${esc(m.id)}">✅ ${esc(m.id)}${m.size ? ` · ${gb(m.size)}` : ''}</option>`);
+    if (local.kind !== 'openai') {
+      for (const r of local.recommended.filter((x) => !installedModel(x.id))) {
+        const star = r.id === local.suggested ? ` · ★ ${t('local.suggested')}` : '';
+        options.push(`<option value="${esc(r.id)}">⬇️ ${esc(r.id)} · ${r.size} GB · ${esc(t('local.forRam', { ram: r.ram }))}${star}</option>`);
+      }
+    }
+    options.push(`<option value="__custom">${esc(t('model.custom'))}</option>`);
+    select.innerHTML = options.join('');
+    const want = [keep, s.defaultProvider === 'local' ? s.defaultModel : '', local.suggested].find((v) => v && [...select.options].some((o) => o.value === v || o.value === `${v}:latest`));
+    if (want) select.value = [...select.options].some((o) => o.value === want) ? want : `${want}:latest`;
+    else if (local.models.length) select.value = local.models[0].id;
+    form.localCustom.hidden = select.value !== '__custom';
+    updateSubmit();
+  }
+
+  async function checkLocal(path = `/api/local/status?url=${encodeURIComponent(localUrl())}`, body = null) {
+    $('#local-status').textContent = t('local.checking');
+    try {
+      local = body ? await api(path, { method: 'POST', body }) : await api(path);
+      renderLocal();
+    } catch (err) {
+      $('#local-status').textContent = t(err.message);
+    }
+  }
+
+  // Waits for a model download to finish (progress comes as "local" events).
+  function pull(model) {
+    return new Promise((resolve, reject) => {
+      const box = $('#local-pull');
+      box.hidden = false;
+      box.querySelector('small').textContent = t('local.pulling', { model });
+      box.querySelector('.meter span').style.width = '0%';
+      localListener = (e) => {
+        if (e.phase !== 'pull' || e.model !== model) return;
+        if (e.error) return reject(Object.assign(new Error('local.pullFailed'), { detail: e.error }));
+        if (e.done) return resolve();
+        const pct = e.total ? Math.round((e.completed / e.total) * 100) : 0;
+        box.querySelector('.meter span').style.width = `${pct}%`;
+        box.querySelector('small').textContent = e.total ? t('local.pullingPct', { model, pct, done: gb(e.completed), total: gb(e.total) }) : t('local.pulling', { model });
+      };
+      api('/api/local/pull', { method: 'POST', body: { model, url: localUrl() } }).catch(reject);
+    });
+  }
+
+  form.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-local]');
+    if (!b) return;
+    const what = b.dataset.local;
+    if (what === 'check') checkLocal();
+    if (what === 'use') {
+      form.localUrl.value = b.dataset.url;
+      checkLocal();
+    }
+    if (what === 'start') checkLocal('/api/local/start', { url: localUrl() });
+    if (what === 'install') {
+      b.disabled = true;
+      const box = $('#local-status');
+      box.innerHTML = `⏳ ${esc(t('local.installing'))}<pre class="app-output" id="install-log"></pre>`;
+      localListener = (ev) => {
+        if (ev.phase !== 'install') return;
+        if (ev.line) $('#install-log').textContent = `${$('#install-log').textContent}${ev.line}\n`.split('\n').slice(-8).join('\n');
+        if (ev.done) checkLocal();
+        if (ev.error) box.innerHTML = `⚠️ ${esc(t(ev.error))} <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">ollama.com/download</a>`;
+      };
+      try {
+        await api('/api/local/install', { method: 'POST', body: {} });
+      } catch (err) {
+        box.textContent = t(err.message);
+      }
+    }
+  });
+
   const update = () => {
     const p = SETUP_PROVIDERS.find((x) => x.id === form.provider.value);
+    const isLocal = p.id === 'local';
+    $('#setup-local').hidden = !isLocal;
+    $('#setup-online').hidden = isLocal;
     $('#setup-compatible').hidden = p.id !== 'compatible';
-    form.apiKey.placeholder = { anthropic: 'sk-ant-…', openai: 'sk-…', compatible: t('setup.keyOptional') }[p.id];
-    $('#setup-key-help').innerHTML = p.keyUrl
-      ? `${esc(t('setup.keyHelp'))} <a href="${p.keyUrl}" target="_blank" rel="noopener noreferrer">${esc(p.keyUrl.replace('https://', ''))}</a>`
-      : esc(t('setup.keyHelpCompatible'));
+    if (!isLocal) {
+      form.apiKey.placeholder = { anthropic: 'sk-ant-…', openai: 'sk-…', compatible: t('setup.keyOptional') }[p.id];
+      $('#setup-key-help').innerHTML = p.keyUrl
+        ? `${esc(t('setup.keyHelp'))} <a href="${p.keyUrl}" target="_blank" rel="noopener noreferrer">${esc(p.keyUrl.replace('https://', ''))}</a>`
+        : esc(t('setup.keyHelpCompatible'));
+    } else if (!local) checkLocal();
+    form.localCustom.hidden = form.localModel.value !== '__custom';
+    updateSubmit();
   };
-  form.addEventListener('change', update);
+  form.addEventListener('change', (e) => {
+    if (e.target.name === 'localUrl') checkLocal();
+    update();
+  });
+  form.addEventListener('input', (e) => {
+    if (e.target.name === 'localCustom') updateSubmit();
+  });
   update();
   form.querySelector('[value=later]').addEventListener('click', () => dlg.close());
+  dlg.addEventListener('close', () => {
+    localListener = null;
+  }, { once: true });
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const button = form.querySelector('[type=submit]');
-    const error = $('#setup-error');
-    button.disabled = true;
-    button.textContent = t('setup.checking');
-    error.hidden = true;
+    if (busy) return;
+    busy = true;
+    submit.disabled = true;
+    showError(null);
+    const isLocal = form.provider.value === 'local';
     try {
-      const body = { provider: form.provider.value, apiKey: form.apiKey.value, baseUrl: form.baseUrl.value, model: form.model.value, dailyBudget: form.dailyBudget.value };
+      let body;
+      if (isLocal) {
+        const model = pickedLocal();
+        if (!model) throw new Error('err.noModel');
+        if (local?.kind === 'ollama' && !installedModel(model)) {
+          submit.textContent = t('local.downloading');
+          await pull(model);
+          await checkLocal();
+        }
+        body = { provider: 'local', baseUrl: localUrl(), model };
+      } else {
+        body = { provider: form.provider.value, apiKey: form.apiKey.value, baseUrl: form.baseUrl.value, model: form.model.value, dailyBudget: form.dailyBudget.value };
+      }
+      submit.textContent = t('setup.checking');
       const res = await api('/api/setup', { method: 'POST', body });
       dlg.close();
       toast(t('setup.done', { name: res.name }), { gold: true });
       play('level');
     } catch (err) {
-      error.textContent = t(err.message);
-      error.hidden = false;
+      showError(err.message, err.detail || '');
     } finally {
-      button.disabled = false;
-      button.textContent = t('setup.connect');
+      busy = false;
+      submit.disabled = false;
+      updateSubmit();
     }
   });
-  dlg.showModal();
-  form.apiKey.focus();
+  if (!dlg.open) dlg.showModal();
+  if (form.provider.value !== 'local') form.apiKey.focus();
 }
 
 // ---------- PC requirements ----------
@@ -2008,6 +2173,7 @@ const REQUIREMENTS = features.system
       ['req.disk', 'req.disk.min', 'req.disk.rec', 'disk'],
       ['req.screen', 'req.screen.min', 'req.screen.rec', 'screen'],
       ['req.gpu', 'req.gpu.min', 'req.gpu.rec', 'gpu'],
+      ['req.localai', 'req.localai.min', 'req.localai.rec', 'localai'],
       ['req.browser', 'req.browser.min', 'req.browser.rec', 'browser'],
       ['req.internet', 'req.internet.min', 'req.internet.rec', 'internet'],
     ]
@@ -2075,8 +2241,11 @@ async function fillDeviceCheck() {
     // A "4 GB" PC reports a little less than 4, so the thresholds sit just below.
     set('ram', grade(sys.totalMemGB, 3.5, 7.5), t('req.gb', { n: sys.totalMemGB.toFixed(1) }));
     set('disk', grade(sys.freeDiskGB, 0.5, 2), sys.freeDiskGB == null ? t('req.unknown') : t('req.free', { n: sys.freeDiskGB.toFixed(1) }));
+    // which local model fits this much memory (as in server/local.js)
+    const fits = sys.totalMemGB < 12 ? 'qwen3:4b' : sys.totalMemGB < 28 ? 'qwen3:8b' : 'qwen3.8:27b';
+    set('localai', grade(sys.totalMemGB, 7.5, 15.5), sys.totalMemGB < 7.5 ? t('req.localai.small') : t('req.localai.this', { model: fits }));
   } catch {
-    for (const id of ['os', 'cpu', 'ram', 'disk']) set(id, 'unknown', t('req.unknown'));
+    for (const id of ['os', 'cpu', 'ram', 'disk', 'localai']) set(id, 'unknown', t('req.unknown'));
   }
 }
 
@@ -2099,6 +2268,18 @@ function providerSettings(s) {
           ${PROVIDERS.map((p) => `<option value="${p}" ${s.defaultProvider === p ? 'selected' : ''}>${esc(t(`brain.${p}`))}</option>`).join('')}
         </select>
         ${modelPicker('defaultModel', s.defaultModel, t('brain.modelHint'), true)}
+        ${features.local ? `<h3>${esc(t('local.title'))}</h3>
+        <p class="note" style="margin-top:4px">${esc(t('local.settingsHint'))}</p>
+        <div class="row" style="margin-top:6px"><span></span><button type="button" data-settings-action="local-setup">🖥️ ${esc(t('local.setup'))}</button></div>
+        <label for="set-local-url">${esc(t('local.url'))}</label>
+        <input id="set-local-url" name="localUrl" value="${esc(s.localUrl || '')}" placeholder="http://127.0.0.1:11434" spellcheck="false" />
+        <div class="row">
+          <div><label for="set-local-ctx">${esc(t('local.context'))}</label>
+            <select id="set-local-ctx" name="localContext">${[8192, 16384, 32768, 65536].map((n) => `<option value="${n}" ${Number(s.localContext) === n ? 'selected' : ''}>${esc(t(`local.ctx.${n}`))}</option>`).join('')}</select></div>
+          <div><label for="set-local-par">${esc(t('local.parallel'))}</label>
+            <select id="set-local-par" name="localParallel">${[1, 2, 3, 4].map((n) => `<option value="${n}" ${Number(s.localParallel) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+        </div>
+        <label class="ability" style="margin-top:10px"><input type="checkbox" name="offline" ${s.offline ? 'checked' : ''} /><span>📴 ${esc(t('local.offline'))}<small>${esc(t('local.offlineHint'))}</small></span></label>` : ''}
         <h3>${esc(t('settings.keys'))}</h3>
         ${keyField('anthropicApiKey', t('settings.anthropicKey'), s.anthropicApiKeySet, s.anthropicApiKeyFromEnv)}
         ${keyField('openaiApiKey', t('settings.openaiKey'), s.openaiApiKeySet, s.openaiApiKeyFromEnv)}
@@ -2143,6 +2324,10 @@ function bindSettingsForm(dlg) {
       } catch (err) {
         out.textContent = `⚠️ ${t(err.message, err.vars || {})}`;
       }
+    }
+    if (action === 'local-setup') {
+      dlg.close();
+      openSetup('local');
     }
     if (action === 'template-delete') {
       try {
@@ -2194,6 +2379,7 @@ function bindSettingsForm(dlg) {
       delete body[`${name}Choice`];
     }
     if (features.notify) body.notifyOn = Object.fromEntries(['done', 'failed', 'question'].map((k) => [k, form[`notify-${k}`].checked]));
+    if (form.offline) body.offline = form.offline.checked;
     try {
       state.settings = await api('/api/settings', { method: 'PUT', body });
       dlg.close();
@@ -2484,6 +2670,9 @@ function connect() {
         renderTop();
         break;
       }
+      case 'local':
+        localListener?.(data);
+        break;
       case 'library':
         if (state.view.name === 'library') loadLibraryList();
         break;

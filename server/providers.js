@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { attachmentText } from './uploads.js';
 import { ProviderError, explainError, httpError } from './errors.js';
+import { DEFAULT_LOCAL_URL, capabilities, kindOf, localBase, startOllama } from './local.js';
 
 // Each provider runs one task to completion as a tool-use loop and returns
 // the agent's final answer. They all talk to the runtime through `ctx`:
@@ -10,6 +11,7 @@ import { ProviderError, explainError, httpError } from './errors.js';
 //   ctx.log(kind, text), ctx.setStatus(status, activity)
 //   ctx.onDraft(text) while the answer is being written, ctx.onProgress(note)
 //   ctx.addUsage(model, usage) and ctx.checkBudget() (throws when today's limit is reached)
+//   ctx.local = { context, parallel } for AI that runs on this PC
 // Failures are thrown as ProviderError (see errors.js).
 
 // Models that support the dynamic-filtering web tools.
@@ -204,6 +206,7 @@ async function runOpenAICompatible(ctx) {
     ctx.checkBudget();
     ctx.setStatus('thinking');
     let data;
+    const release = ctx.slot ? await ctx.slot() : null;
     try {
       const res = await fetch(`${baseUrl}/chat/completions`, {
         method: 'POST',
@@ -218,7 +221,9 @@ async function runOpenAICompatible(ctx) {
       data = await res.json();
     } catch (err) {
       if (ctx.signal.aborted) throw err;
-      throw explainError(err);
+      throw ctx.slot ? localError(err) : explainError(err);
+    } finally {
+      release?.();
     }
     ctx.addUsage(model, { input_tokens: data.usage?.prompt_tokens || 0, output_tokens: data.usage?.completion_tokens || 0 });
     const msg = data.choices?.[0]?.message;
@@ -245,8 +250,199 @@ async function runOpenAICompatible(ctx) {
   throw new ProviderError('err.steps');
 }
 
+// ---------- AI on this PC ----------
+
+// A few agents at a time use the local AI; the others wait their turn, so
+// the PC stays usable and each answer comes at a sensible speed.
+let localLimit = 2;
+let localActive = 0;
+const localQueue = [];
+function nextLocal() {
+  while (localActive < localLimit && localQueue.length) {
+    localActive++;
+    localQueue.shift()();
+  }
+}
+function localSlot(signal) {
+  return new Promise((resolve, reject) => {
+    let released = false;
+    const go = () => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(() => {
+        if (released) return;
+        released = true;
+        localActive--;
+        nextLocal();
+      });
+    };
+    const onAbort = () => {
+      const i = localQueue.indexOf(go);
+      if (i >= 0) localQueue.splice(i, 1);
+      reject(signal.reason || new Error('aborted'));
+    };
+    localQueue.push(go);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    nextLocal();
+  });
+}
+
+const STEP_MS = 20 * 60_000; // one reply from a slow PC
+const NO_TOOLS = new Set(); // local models that turned out not to support tools
+
+// The local AI isn't running: wait and retry (and try to start Ollama).
+function localError(err) {
+  if (err instanceof ProviderError) return err;
+  const code = err?.cause?.code || err?.code || '';
+  if (/ECONNREFUSED|ECONNRESET|ENOTFOUND|EHOSTUNREACH/.test(code) || /fetch failed/i.test(err?.message || '')) {
+    return new ProviderError('err.localDown', { transient: true, detail: code || err.message });
+  }
+  if (err?.name === 'TimeoutError') return new ProviderError('err.localSlow', { transient: true });
+  return explainError(err);
+}
+
+// Thinking models may put their reasoning in <think> tags.
+const visible = (text) => text.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
+
+// One streamed reply from Ollama's own API (it takes the context size, which
+// its OpenAI-style API ignores).
+async function ollamaChat(base, body, ctx) {
+  let res;
+  try {
+    res = await fetch(`${base}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, stream: true, keep_alive: '30m' }),
+      signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(STEP_MS)]),
+    });
+  } catch (err) {
+    if (ctx.signal.aborted) throw err;
+    throw localError(err);
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    if (/does not support tools/i.test(text)) throw Object.assign(new Error(text), { noTools: true });
+    if (res.status === 404 || /model .*not found|try pulling/i.test(text)) throw new ProviderError('err.localModel', { detail: text.slice(0, 300) });
+    throw httpError(res.status, text);
+  }
+  let content = '';
+  let thinking = '';
+  const calls = [];
+  const usage = { input_tokens: 0, output_tokens: 0 };
+  let lastDraft = 0;
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    for await (const chunk of res.body) {
+      buffer += decoder.decode(chunk, { stream: true });
+      let i;
+      while ((i = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, i).trim();
+        buffer = buffer.slice(i + 1);
+        if (!line) continue;
+        const data = JSON.parse(line);
+        if (data.error) throw new ProviderError('err.request', { detail: String(data.error) });
+        const m = data.message || {};
+        if (m.content) content += m.content;
+        if (m.thinking) thinking += m.thinking;
+        if (m.tool_calls?.length) calls.push(...m.tool_calls);
+        if (data.done) {
+          usage.input_tokens = data.prompt_eval_count || 0;
+          usage.output_tokens = data.eval_count || 0;
+        }
+        // the answer as it's written (once it's clearly an answer, not a note before a tool call)
+        if (!calls.length && content.length > 200 && Date.now() - lastDraft > 400) {
+          lastDraft = Date.now();
+          ctx.onDraft?.(visible(content));
+        }
+      }
+    }
+  } catch (err) {
+    if (ctx.signal.aborted) throw err;
+    throw localError(err);
+  }
+  return { content, thinking, calls, usage };
+}
+
+async function runOllama(ctx, base) {
+  const { model } = ctx.brain;
+  if (!model) throw new ProviderError('err.noModel');
+  const can = await capabilities(base, model); // null: unknown, try everything
+  let useTools = ctx.tools.length > 0 && (!can || can.includes('tools')) && !NO_TOOLS.has(model);
+  const vision = !can || can.includes('vision');
+  const think = can?.includes('thinking') ? ctx.effort !== 'low' : undefined;
+  const noToolsNote = () => ctx.log('info', `${model} can't use tools, so it works without web search, files or teammates. Pick a model with tool support (for example qwen3) for the full agent.`);
+  if (ctx.tools.length && !useTools) noToolsNote();
+  const tools = ctx.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } }));
+  const files = ctx.attachments || [];
+  const images = vision ? files.filter((f) => f.kind === 'image') : [];
+  const unread = files.filter((f) => f.kind === 'pdf' || (f.kind === 'image' && !vision)).map((f) => f.name);
+  const text = ctx.prompt + attachmentText(files.filter((f) => f.kind !== 'pdf' && f.kind !== 'image')) +
+    (unread.length ? `\n\n(The user also attached files this local model can't open: ${unread.join(', ')}.)` : '');
+  const messages = [
+    { role: 'system', content: ctx.system },
+    { role: 'user', content: text, ...(images.length ? { images: images.map((f) => f.base64) } : {}) },
+  ];
+  const options = { num_ctx: ctx.local?.context || 16384 };
+  for (let step = 0; step < ctx.maxSteps; step++) {
+    ctx.checkBudget();
+    ctx.setStatus('thinking');
+    const release = await localSlot(ctx.signal);
+    let reply;
+    try {
+      reply = await ollamaChat(base, { model, messages, options, ...(useTools ? { tools } : {}), ...(think === undefined ? {} : { think }) }, ctx);
+    } catch (err) {
+      if (!err.noTools) throw err;
+      // the model can't use tools after all: carry on without them
+      NO_TOOLS.add(model);
+      useTools = false;
+      noToolsNote();
+      step--;
+      continue;
+    } finally {
+      release();
+    }
+    ctx.addUsage(model, reply.usage);
+    if (reply.thinking.trim()) ctx.log('thought', reply.thinking.trim().slice(0, 1500));
+    messages.push({ role: 'assistant', content: reply.content, ...(reply.calls.length ? { tool_calls: reply.calls } : {}) });
+    if (!reply.calls.length) {
+      const answer = visible(reply.content);
+      if (!answer) throw new ProviderError('err.empty');
+      ctx.onDraft?.(answer);
+      return answer;
+    }
+    if (visible(reply.content)) ctx.log('thought', visible(reply.content).slice(0, 1500));
+    for (const call of reply.calls) {
+      const name = call.function?.name || '';
+      let input = call.function?.arguments;
+      if (typeof input === 'string') {
+        try {
+          input = JSON.parse(input || '{}');
+        } catch {
+          input = null;
+        }
+      }
+      const out = input && typeof input === 'object' ? await ctx.callTool(name, input) : { content: 'Arguments were not valid JSON', is_error: true };
+      messages.push({ role: 'tool', tool_name: name, content: out.content });
+    }
+  }
+  throw new ProviderError('err.steps');
+}
+
+// Ollama by its own API; LM Studio, llama.cpp, Jan… by the OpenAI protocol.
+async function runLocal(ctx) {
+  const base = localBase(ctx.brain.baseUrl || DEFAULT_LOCAL_URL);
+  localLimit = Math.max(1, Math.min(10, Number(ctx.local?.parallel) || 2));
+  let kind = await kindOf(base);
+  if (!kind && (await startOllama(base))) kind = await kindOf(base, { fresh: true });
+  if (!kind) throw new ProviderError('err.localDown', { transient: true });
+  if (kind === 'ollama') return runOllama(ctx, base);
+  return runOpenAICompatible({ ...ctx, slot: () => localSlot(ctx.signal), brain: { ...ctx.brain, baseUrl: `${base}/v1`, apiKey: '' } });
+}
+
 export function runWithProvider(ctx) {
   switch (ctx.brain.provider) {
+    case 'local':
+      return runLocal(ctx);
     case 'anthropic':
       return runAnthropic(ctx);
     case 'openai':

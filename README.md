@@ -39,10 +39,11 @@ To build the package yourself, run `npm run build:windows` (on any OS). It write
 | Free disk space | 500 MB | 2 GB (more for many agent files) |
 | Screen | 1280 × 720 | 1920 × 1080 |
 | Graphics | Any (built-in is fine) | Any |
+| Local AI (optional) | 8 GB RAM, for a small model like `qwen3:4b` | 16 GB RAM or more, or a graphics card with 8 GB+ memory |
 | Browser | Edge, Chrome or Firefox from 2023 or newer | Microsoft Edge |
 | Internet | Broadband | Always-on, for 24/7 work |
 
-The AI runs online, so no graphics card or powerful PC is needed. **Settings › Minimum PC requirements** checks your PC against this table.
+With an online AI, no graphics card or powerful PC is needed. Running the AI on your own PC (see [Fully local](#-fully-local-the-ai-on-your-own-pc)) needs more memory, and a graphics card makes it much faster. **Settings › Minimum PC requirements** checks your PC against this table and says which local model fits.
 
 ### Any OS, from source
 
@@ -53,7 +54,7 @@ npm install
 npm start
 ```
 
-Open **http://localhost:3000**. The first time, a setup window asks for an AI provider and API key (see below). Until one is connected, the tasks you give wait in the queue.
+Open **http://localhost:3000**. The first time, a setup window asks where the AI should run: on this PC (free, see [Fully local](#-fully-local-the-ai-on-your-own-pc)) or online with an API key. Until one is connected, the tasks you give wait in the queue.
 
 ## Play on your iPad
 
@@ -94,10 +95,11 @@ The iPad link includes a private access code, created automatically and saved in
 
 ## Give the agents a brain
 
-The first time you open the office, a **setup window** asks you to pick a provider, paste an API key and set a daily spending limit. **Test and connect** checks the key and model with a free request before saving them, and tells you clearly what's wrong if they don't work. You can open it again from the banner, and change everything later in **⚙️ Settings**. You can give the whole team one brain, or give each agent its own (open an agent → **AI brain** tab).
+The first time you open the office, a **setup window** asks you to pick a provider: **On this PC** (local AI, free and private, see below) or an online AI with an API key and a daily spending limit. **Test and connect** checks the key and model with a free request before saving them, and tells you clearly what's wrong if they don't work. You can open it again from the banner, and change everything later in **⚙️ Settings**. You can give the whole team one brain, or give each agent its own (open an agent → **AI brain** tab).
 
 | Provider | What you need | Notes |
 |---|---|---|
+| **On this PC (local AI)** | [Ollama](https://ollama.com) (free), or LM Studio, llama.cpp or Jan | Nothing to pay per task, and nothing leaves your PC. Agent HQ finds it, starts it, can install Ollama on Windows, and downloads a model for you. |
 | **Anthropic Claude** | An API key from [console.anthropic.com](https://console.anthropic.com) | Default model `claude-opus-5-5`. Uses Anthropic's built-in web search and web fetch tools. |
 | **OpenAI** | An OpenAI API key | Set the model you want (default `gpt-4.1`). |
 | **OpenAI-compatible** | Base URL + key | OpenRouter, Groq, and other online APIs. |
@@ -106,9 +108,35 @@ You can also set keys as environment variables: `ANTHROPIC_API_KEY=… npm start
 
 Keys are saved only on your computer in `data/config.json`.
 
+## 🖥️ Fully local: the AI on your own PC
+
+The agents can think with an AI model that runs on your computer instead of an online service. There's no API key, nothing to pay per task, and what the agents read and write never leaves your PC.
+
+1. In the setup window (or **⚙️ Settings › Local AI on this PC › Set up local AI**), choose **On this PC**.
+2. If Ollama isn't installed: on Windows, press **Install Ollama** (it installs with winget, about 1 GB). Elsewhere, download it from [ollama.com](https://ollama.com/download), install it and press **Check again**. If Ollama is installed but not running, Agent HQ starts it for you, now and every time Agent HQ starts.
+3. Pick a model. The list shows the models you have (✅) and good ones to download (⬇️), with the one that fits your PC's memory marked ★. Press **Download and connect**: it downloads with a progress bar, checks the model and connects every agent to it.
+
+| Model | Download | Your PC should have | |
+|---|---|---|---|
+| `qwen3:4b` | 2.5 GB | 8 GB RAM | Light; fine for most tasks |
+| `bonsai-2:9b` | 3.2 GB | 8 GB RAM | Small and also reads images |
+| `qwen3:8b` | 5.2 GB | 16 GB RAM | Good balance |
+| `ornith-1.5:9b` | 6.6 GB | 16 GB RAM | Newer, also reads images |
+| `qwen3.8:27b` | 18 GB | 32 GB RAM, or a graphics card with 24 GB | Strongest; writes the best work |
+
+Any other Ollama model works too (choose **Other model** and type its name), but agents need a model with **tool** support to search the web, save files and work with teammates. A model without it still answers, from what it knows. LM Studio, llama.cpp and Jan also work: Agent HQ finds them at their usual addresses, or set the address under **Advanced**.
+
+Good to know:
+
+- **Speed** depends on your PC. A graphics card makes models many times faster. **Settings › Local AI** sets how many agents use the model at the same time (2 by default; the others wait their turn) and how much text it reads at once (16K tokens; more needs more memory).
+- **Research still uses the internet** (web search and page reading) so the Money engine has current prices and trends. Turn on **Offline mode** in Settings and nothing leaves your PC: the agents then work from what the model knows.
+- **Files:** local models read text, Office documents and zips; photos only with a model that reads images; PDFs only by name.
+- You can mix: keep the team on the local model and give one agent an online AI (or the other way round) in its **AI brain** tab.
+- The web version on claude.ai always uses Claude online; local AI is for the full version.
+
 ### What it costs
 
-You pay the AI provider for what the agents use. The top bar shows what the team has spent today, each task shows its own cost, and each agent's card shows its total. Set a **daily spending limit** (default $5; 0 means no limit) in the setup window or in Settings: when it's reached, work in progress stops and goes back into the queue, and the team continues when the limit allows (the next day, or after you raise it). Costs are estimated from the provider's token counts and list prices.
+With local AI there's nothing to pay per task. With an online AI, you pay the provider for what the agents use. The top bar shows what the team has spent today, each task shows its own cost, and each agent's card shows its total. Set a **daily spending limit** (default $5; 0 means no limit) in the setup window or in Settings: when it's reached, work in progress stops and goes back into the queue, and the team continues when the limit allows (the next day, or after you raise it). Costs are estimated from the provider's token counts and list prices.
 
 If the AI provider is busy or the internet drops, the task waits and tries again by itself after 1, 5 and 15 minutes. Problems the agent can't fix by waiting (a wrong key, no credit, a model you don't have access to) stop the task with a message saying what to do.
 
@@ -136,7 +164,7 @@ Before starting, open **Tell the agents about you** and fill in what you can do,
 What to expect:
 
 - **The agents prepare; you publish and get paid.** They write the products, listings, posts and proposals, but they don't spend your money, open accounts, or send anything in your name, except through apps you added for that. Nobody can promise income: what you earn depends on you publishing, selling and following up.
-- **It costs AI credits.** The Money engine screen shows the runs per day and, once tasks have run, roughly what that costs at your average. The team's daily spending limit stops work for the day when it's reached.
+- **With local AI it's free per task** (your PC does the work, see [Fully local](#-fully-local-the-ai-on-your-own-pc)). **With an online AI it costs credits.** The Money engine screen shows the runs per day and, once tasks have run, roughly what that costs at your average. The team's daily spending limit stops work for the day when it's reached.
 - **Honest work only.** The agents are told to stay legal and within platform rules: no spam, fake reviews, copied content or misleading claims, and affiliate links are marked.
 - In the **web version**, one click runs one round of every sector while the page is open (it can't run on a timer). Tap **Start** again the next day.
 
@@ -335,7 +363,8 @@ The interface ships in **English** and **Türkçe**. Agents answer in the select
 server/
   index.js      HTTP server, REST API, live updates (Server-Sent Events)
   runtime.js    24/7 scheduler: runs each agent's queue, recurring tasks, retries, daily budget
-  providers.js  AI brains: Claude (Anthropic SDK), OpenAI and compatible APIs
+  providers.js  AI brains: Claude (Anthropic SDK), OpenAI and compatible APIs, and local AI
+  local.js      Local AI on this PC: finds Ollama/LM Studio, downloads models, starts and installs Ollama
   errors.js     Clear messages for AI provider errors, and the free key test
                 (the AI debugger lives in runtime.js: debugTask)
   tools.js      What agents can do: web search, page reader, files, delegation, memory,

@@ -173,8 +173,8 @@ export function businessText(profile) {
 }
 
 // How the agents do a Money engine job. `tools`: the server version, where
-// agents can browse, save files and use the team library.
-export function engineRules(job, { tools = true } = {}) {
+// agents can save files and use the team library; `web`: they can browse.
+export function engineRules(job, { tools = true, web = tools } = {}) {
   const sector = SECTORS[job.agentId]?.name || '';
   return [
     `This is a job of the user's Money engine; your sector is: ${sector}. The goal is real, honest income for the user.`,
@@ -185,7 +185,7 @@ export function engineRules(job, { tools = true } = {}) {
     tools
       ? "- Build on your earlier runs, your memory and teammates' work in the library; never repeat earlier ideas."
       : '- Build on your earlier runs and your memory; never repeat earlier ideas.',
-    tools
+    web
       ? '- Check current facts on the web (prices, trends, competition) and say where numbers come from.'
       : "- You can't browse the web here: use what you know and mark the numbers the user should check.",
     '- Only legal, honest and platform-compliant work: no spam, fake reviews, copied content, impersonation or misleading claims; mark affiliate links and respect trademarks. Never promise or imply guaranteed income.',
