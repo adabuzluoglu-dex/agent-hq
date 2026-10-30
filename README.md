@@ -95,7 +95,7 @@ The iPad link includes a private access code, created automatically and saved in
 
 ## Give the agents a brain
 
-The first time you open the office, a **setup window** asks you to pick a provider: **On this PC** (local AI, free and private, see below) or an online AI with an API key and a daily spending limit. **Test and connect** checks the key and model with a free request before saving them, and tells you clearly what's wrong if they don't work. You can open it again from the banner, and change everything later in **⚙️ Settings**. You can give the whole team one brain, or give each agent its own (open an agent → **AI brain** tab).
+The first time you open the office, a **setup window** walks you through four steps: **🧠 AI**, **💼 About you**, **🔌 Connections** and **✅ Ready**. In the first you pick a provider: **On this PC** (local AI, free and private, see below) or an online AI with an API key and a daily spending limit. **Test and connect** checks the key and model with a free request before saving them, and tells you clearly what's wrong if they don't work. Then you tell the agents about yourself, connect what else they can use (see [Connections](#-connections-everything-the-agents-can-use)), and start the Money engine. You can open it again from the banner, and change everything later in **⚙️ Settings**. You can give the whole team one brain, or give each agent its own (open an agent → **AI brain** tab).
 
 | Provider | What you need | Notes |
 |---|---|---|
@@ -151,7 +151,7 @@ Press **💰** in the toolbar (or **Start** on the Money engine card above the t
 | 🔭 Nova | Digital products | A complete e-book, guide or template pack, with price and listing, ready for Gumroad, Etsy or Payhip | Weekly |
 | 📈 Atlas | E-commerce | 5 products to sell with real prices and margins, and a finished listing | Weekly |
 | ✍️ Quill | Content and blogging | A finished SEO article for your blog, Medium or Substack | Weekdays |
-| 📣 Echo | Social media and affiliates | Posts and a short-video script promoting what the team made (posted through your app, if you gave Echo one) | Daily |
+| 📣 Echo | Social media and affiliates | Posts and a short-video script promoting what the team made (posted through your publishing automation, if you connected one) | Daily |
 | 🎨 Pixel | Designs to sell | 5 print-on-demand or template designs with AI image prompts and listings | Weekly |
 | 💻 Byte | Small tools and tech services | A small tool, template or automation to sell, with the code | Weekly |
 | 🗂️ Hermes | Freelance clients | 3 paid jobs you could get, with proposals ready to send, and a gig to publish | Weekdays |
@@ -163,10 +163,35 @@ Before starting, open **Tell the agents about you** and fill in what you can do,
 
 What to expect:
 
-- **The agents prepare; you publish and get paid.** They write the products, listings, posts and proposals, but they don't spend your money, open accounts, or send anything in your name, except through apps you added for that. Nobody can promise income: what you earn depends on you publishing, selling and following up.
+- **The agents prepare; you publish and get paid.** They write the products, listings, posts and proposals, but they don't spend your money, open accounts, or send anything in your name, except through the publishing automation or apps you connected for that. Nobody can promise income: what you earn depends on you publishing, selling and following up.
 - **With local AI it's free per task** (your PC does the work, see [Fully local](#-fully-local-the-ai-on-your-own-pc)). **With an online AI it costs credits.** The Money engine screen shows the runs per day and, once tasks have run, roughly what that costs at your average. The team's daily spending limit stops work for the day when it's reached.
 - **Honest work only.** The agents are told to stay legal and within platform rules: no spam, fake reviews, copied content or misleading claims, and affiliate links are marked.
 - In the **web version**, one click runs one round of every sector while the page is open (it can't run on a timer). Tap **Start** again the next day.
+
+## 🔌 Connections: everything the agents can use
+
+Press **🔌** in the toolbar (or `K`, or **⚙️ Settings › Connections**) to see everything the agents are connected to, on one screen. It's also the third step of the setup. Only the AI is required; each of the others gives the agents a new way to work for you. Every card shows whether it's connected, and most have a **Test** button that tries it for real.
+
+| Connection | What it does | How to connect |
+|---|---|---|
+| 🧠 **AI brain** | What the agents think with | Local AI or an online provider, see [Give the agents a brain](#give-the-agents-a-brain) |
+| 🔎 **Web research** | How agents search the internet | **Built-in** (free, no key), or more reliable results with a free [Brave Search API](https://brave.com/search/api/) or [Tavily](https://tavily.com) key. If a key stops working, the built-in search takes over. **Offline mode** turns research off. |
+| 🔔 **Phone notifications** | A message when work is done, fails or they need you | An ntfy.sh, Discord, Slack or Telegram link, see [Phone notifications](#phone-notifications) |
+| 📤 **Publishing automation** | Lets agents post to your accounts | A webhook from [Zapier](https://zapier.com), [Make](https://www.make.com) or [n8n](https://n8n.io), see below |
+| 📁 **Work folder** | A copy of every file the agents make, one folder per agent | The full path of a folder, for example in OneDrive, Google Drive or Dropbox, so the files reach all your devices |
+| ⚒️ **Your apps** | Programs and scripts the agents may run | Opens an agent's Apps tab, see [Giving an agent your own apps](#giving-an-agent-your-own-apps) |
+| 📱 **Phone and iPad** | Run the HQ from your other devices | Shows the QR code, see [Play on your iPad](#play-on-your-ipad) |
+| 🚀 **Start with Windows** | Agents keep working after a restart | One switch (Windows package): Agent HQ starts minimized when you sign in |
+| 💸 **Spending limit** | The most the AI may cost in a day | A dollar amount (free with local AI) |
+
+**The publishing automation** is how the agents can publish without ever seeing your passwords. Make an automation that starts with a webhook ("Webhooks by Zapier › Catch Hook", Make's "Custom webhook" or n8n's "Webhook" node), paste its link in the card and press **Test**: your automation receives a test post. Then add the steps that post to your accounts (Instagram, X, LinkedIn, Pinterest, WordPress, Etsy, a Google Sheet…). Agents with the **📤 Publishing** ability then get a `publish` tool, and each post arrives as JSON:
+
+```json
+{ "app": "agent-hq", "agent": "Echo", "agentId": "echo", "channel": "instagram", "title": "…", "text": "…",
+  "link": "…", "hashtags": "#… #…", "image_prompt": "…", "schedule_at": "2026-11-02T09:00", "task": { "id": "…", "prompt": "…" } }
+```
+
+Choose **Ask me first** (the default) and every post waits for your OK as a question in the banner, or **Publish automatically** once you trust them. Switch it off for an agent in its **Abilities**.
 
 ## Giving tasks
 
@@ -266,6 +291,7 @@ In ⚙️ **Settings › Phone notifications**, paste a link and your phone gets
 | `L` | Quest log | | `M` | Sound on/off |
 | `B` | Library | | `N` | Minimap on/off |
 | `R` / `T` | Records / Trophies | | Arrow keys | Move the map |
+| `E` | Money engine | | `K` | Connections |
 
 ### AI debugger
 
@@ -324,7 +350,7 @@ Agents can't run code (other than the apps you give them), spend money, send ema
 
 The agents work for as long as the server runs, including when the browser is closed. Tasks and results are saved to `data/`, so after a restart everything picks up where it left off.
 
-On Windows, run **Start with Windows** in the package folder, and set sleep to *Never* (Settings › System › Power › Screen and sleep). On other systems, or for a server, keep it running in the background like this:
+On Windows, turn on **🔌 Connections › Start with Windows** (or run **Start with Windows** in the package folder), and set sleep to *Never* (Settings › System › Power › Screen and sleep). On other systems, or for a server, keep it running in the background like this:
 
 ```bash
 # pm2
@@ -365,10 +391,11 @@ server/
   runtime.js    24/7 scheduler: runs each agent's queue, recurring tasks, retries, daily budget
   providers.js  AI brains: Claude (Anthropic SDK), OpenAI and compatible APIs, and local AI
   local.js      Local AI on this PC: finds Ollama/LM Studio, downloads models, starts and installs Ollama
+  connections.js  The Connections screen: what's connected, a real test of each, starting with Windows
   errors.js     Clear messages for AI provider errors, and the free key test
                 (the AI debugger lives in runtime.js: debugTask)
   tools.js      What agents can do: web search, page reader, files, delegation, memory,
-                the library, the calculator, page watching, questions for you
+                the library, the calculator, page watching, questions for you, publishing
   memory.js     Each agent's notebook (data/memory/<agent>.md)
   library.js    The team library (data/library/)
   calc.js       The agents' safe calculator

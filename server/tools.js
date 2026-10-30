@@ -158,16 +158,90 @@ async function searchBing(query, signal) {
   return results;
 }
 
-// DuckDuckGo first; Bing when DuckDuckGo throttles us or finds nothing.
-async function webSearch({ query }, { signal }) {
+// Sends content to the user's publishing automation, after their OK unless
+// they chose to let agents publish by themselves.
+export async function postToAutomation(url, payload) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const body = (await res.text().catch(() => '')).slice(0, 300);
+  if (!res.ok) throw new Error(`The automation answered HTTP ${res.status}${body ? `: ${body}` : ''}`);
+  return body;
+}
+
+async function publishContent(input, ctx) {
+  const target = ctx.publishing;
+  if (!target?.url) return "Publishing isn't connected, so nothing was sent. Give the user the finished content instead.";
+  const post = {
+    channel: String(input.channel).trim().toLowerCase().slice(0, 40),
+    title: String(input.title || '').slice(0, 300),
+    text: String(input.text).slice(0, 20000),
+    link: String(input.link || '').slice(0, 2000),
+    hashtags: String(input.hashtags || '').slice(0, 1000),
+    image_prompt: String(input.image_prompt || '').slice(0, 2000),
+    schedule_at: String(input.schedule_at || ''),
+  };
+  if (target.mode !== 'auto') {
+    const preview = `${post.title ? `${post.title}\n` : ''}${post.text.slice(0, 600)}${post.text.length > 600 ? '…' : ''}`;
+    const answer = await ctx.askUser(`Publish this on ${post.channel}?\n\n${preview}`, ['Publish', "Don't publish"]);
+    if (answer === null) return "The user didn't approve it in time, so it was NOT published. Say so in your answer and include the content so they can post it themselves.";
+    if (!/^\s*(publish|yes|ok|evet|yayımla|yayınla)\b/i.test(answer)) return `The user answered "${answer}", so it was NOT published.`;
+  }
+  const reply = await postToAutomation(target.url, { app: 'agent-hq', agent: ctx.agentName, agentId: ctx.agent.id, ...post, task: { id: ctx.task?.id, prompt: String(ctx.task?.prompt || '').slice(0, 500) } });
+  ctx.onPublished?.(post.channel);
+  return `Sent to the user's publishing automation for ${post.channel}.${reply ? ` It answered: ${reply}` : ''}`;
+}
+
+// Search APIs with a key (better, steadier results than the built-in search).
+async function searchApi(provider, key, query, signal) {
+  const timeout = AbortSignal.any([signal || new AbortController().signal, AbortSignal.timeout(20_000)]);
+  if (provider === 'brave') {
+    const res = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=8`, {
+      headers: { Accept: 'application/json', 'X-Subscription-Token': key },
+      signal: timeout,
+    });
+    if (!res.ok) throw new Error(`Brave Search: HTTP ${res.status}`);
+    const data = await res.json();
+    return (data.web?.results || []).slice(0, 8).map((r) => ({ title: htmlToText(r.title || '').text, url: r.url, snippet: htmlToText(r.description || '').text }));
+  }
+  if (provider === 'tavily') {
+    const res = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ api_key: key, query, max_results: 8 }),
+      signal: timeout,
+    });
+    if (!res.ok) throw new Error(`Tavily: HTTP ${res.status}`);
+    const data = await res.json();
+    return (data.results || []).slice(0, 8).map((r) => ({ title: r.title || '', url: r.url, snippet: String(r.content || '').slice(0, 400) }));
+  }
+  return [];
+}
+
+// The search engine the user connected, else DuckDuckGo, and Bing when
+// DuckDuckGo throttles us or finds nothing.
+export async function webSearch({ query }, { signal, search }) {
   let results = [];
+  let note = '';
+  if (search?.provider && search.provider !== 'builtin' && search.key) {
+    try {
+      results = await searchApi(search.provider, search.key, query, signal);
+      if (results.length) return formatResults(query, results);
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      note = `(${err.message}; used the built-in search instead)\n\n`;
+    }
+  }
   try {
     results = await searchDuckDuckGo(query, signal);
   } catch (err) {
     if (signal?.aborted) throw err;
   }
   if (!results.length) results = await searchBing(query, signal);
-  return formatResults(query, results);
+  return note + formatResults(query, results);
 }
 
 async function fetchUrl({ url }, { signal }) {
@@ -305,6 +379,25 @@ const DEFINITIONS = {
     },
     run: ({ expression }) => calculate(expression),
   },
+  publish: {
+    ability: 'publish',
+    status: 'writing',
+    description: "Publish or schedule finished content through the user's own automation (their Zapier, Make or n8n workflow), which posts it to their channels: social media, blog, shop or newsletter. Send only finished content that follows the platform's rules, one post per call. The user may be asked to approve it first; if they don't, it isn't published.",
+    schema: {
+      type: 'object',
+      properties: {
+        channel: { type: 'string', description: 'Where it goes, e.g. instagram, tiktok, x, facebook, linkedin, pinterest, youtube, blog, newsletter, shop' },
+        title: { type: 'string', description: 'Title or headline (optional for social posts)' },
+        text: { type: 'string', description: 'The full text to publish (caption, post, article or listing)' },
+        link: { type: 'string', description: 'A link to include (optional)' },
+        hashtags: { type: 'string', description: 'Hashtags, space separated (optional)' },
+        image_prompt: { type: 'string', description: 'A description or AI image prompt for the picture (optional)' },
+        schedule_at: { type: 'string', description: 'When to post, ISO date and time (optional; now if empty)' },
+      },
+      required: ['channel', 'text'],
+    },
+    run: (input, ctx) => publishContent(input, ctx),
+  },
   save_note: {
     ability: 'files',
     status: 'writing',
@@ -325,7 +418,20 @@ const DEFINITIONS = {
       const name = noteName(filename);
       await fs.writeFile(path.join(dir, name), body);
       ctx.onNotesChanged?.();
-      return `Saved ${name} (${body.length} characters).`;
+      // a copy in the user's work folder (e.g. OneDrive), when they connected one
+      let copied = '';
+      if (ctx.workFolder) {
+        try {
+          const folder = String(ctx.agentName || '').replace(/[^\p{L}\p{N} _-]+/gu, '_').trim() || ctx.agent.id;
+          const target = path.join(ctx.workFolder, folder);
+          await fs.mkdir(target, { recursive: true });
+          await fs.writeFile(path.join(target, name), body);
+          copied = ' A copy is in the user\'s work folder.';
+        } catch (err) {
+          copied = ` (Couldn't copy it to the user's work folder: ${err.code || err.message})`;
+        }
+      }
+      return `Saved ${name} (${body.length} characters).${copied}`;
     },
   },
   read_note: {
@@ -551,9 +657,10 @@ const ALL_ON = new Proxy({}, { get: () => true });
 // - delegated tasks can't hand work on, so they don't get the team tools;
 // - run_app only for agents the user gave apps to;
 // - abilities the user switched off are left out.
-export function toolsFor(provider, { delegated = false, apps = [], abilities = ALL_ON } = {}) {
+export function toolsFor(provider, { delegated = false, apps = [], abilities = ALL_ON, publishing = false } = {}) {
   const tools = Object.entries(DEFINITIONS)
     .filter(([, d]) => abilities[d.ability] !== false)
+    .filter(([name]) => name !== 'publish' || publishing)
     .filter(([name]) => provider !== 'anthropic' || !['web_search', 'fetch_url'].includes(name))
     .filter(([name]) => !delegated || !['delegate_task', 'wait_for_teammates'].includes(name))
     .filter(([name]) => name !== 'run_app')

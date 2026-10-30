@@ -35,6 +35,7 @@ export const features = {
   search: true, // search every task and answer on the server
   engine: true, // the Money engine: every agent works an income sector on a schedule
   local: true, // AI that runs on this PC (Ollama, LM Studio…)
+  connections: true, // one screen to connect search, publishing, a work folder, startup…
   hintKey: 'team.hint',
 };
 

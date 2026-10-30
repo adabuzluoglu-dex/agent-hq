@@ -45,6 +45,7 @@ export const features = {
   clear: true,
   search: false, // the quest log searches the tasks in the page instead
   engine: true, // the Money engine: here one round of every sector per click
+  connections: false, // nothing to connect: the page runs on the viewer's Claude account
   hintKey: 'web.hint',
 };
 

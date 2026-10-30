@@ -20,6 +20,7 @@ import { sendNotification } from './notify.js';
 import { createBackup, readBackup, restoreBackup } from './backup.js';
 import { ACHIEVEMENTS } from './achievements.js';
 import { installOllama, localBase, localStatus, ollamaBinary, pullModel, startOllama } from './local.js';
+import { connectionStatus, setAutostart, testConnection as testOne } from './connections.js';
 import { levelOf } from '../public/js/models.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
@@ -394,6 +395,21 @@ async function api(req, res, url) {
       store.save();
       broadcast('snapshot', snapshot());
       return send(res, 200, { ok: true, tasks: store.tasks.size });
+    }
+  }
+
+  // The setup's Connections step: everything the agents are connected to,
+  // a real test of each, and starting Agent HQ with Windows.
+  if (a === 'connections') {
+    if (!b && method === 'GET') return send(res, 200, connectionStatus({ config, root: ROOT, lan: !LOOPBACK }));
+    if (b === 'test' && method === 'POST') return send(res, 200, await testOne(String((await readJson(req)).kind || ''), { config }));
+    if (b === 'autostart' && method === 'POST') {
+      try {
+        await setAutostart(ROOT, Boolean((await readJson(req)).enabled));
+      } catch (err) {
+        return send(res, 400, { error: err.message });
+      }
+      return send(res, 200, connectionStatus({ config, root: ROOT, lan: !LOOPBACK }));
     }
   }
 

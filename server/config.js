@@ -23,6 +23,13 @@ const DEFAULTS = {
   localContext: 16384,
   localParallel: 2,
   offline: false, // no internet for the agents: no web search or page reading
+  // Connections (the setup's Connections step):
+  searchProvider: 'builtin', // builtin (DuckDuckGo/Bing) | brave | tavily, for non-Claude AIs
+  braveApiKey: '',
+  tavilyApiKey: '',
+  publishUrl: '', // the user's Zapier / Make / n8n webhook that posts content to their channels
+  publishMode: 'ask', // ask: the user approves each post | auto
+  workFolder: '', // agents' files are also copied here (e.g. a OneDrive folder)
   language: 'en',
   askTimeoutHours: 24, // how long an agent waits for your answer before it carries on
   // Messages to your phone or chat app when something happens (see notify.js).
@@ -46,12 +53,12 @@ export const PROVIDER_DEFAULT_MODELS = {
 const PROVIDERS = ['auto', 'local', 'anthropic', 'openai', 'compatible'];
 const AGENT_PROVIDERS = ['default', 'local', 'anthropic', 'openai', 'compatible'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-const SECRET_KEYS = ['anthropicApiKey', 'openaiApiKey', 'compatibleApiKey', 'notifyUrl'];
+const SECRET_KEYS = ['anthropicApiKey', 'openaiApiKey', 'compatibleApiKey', 'notifyUrl', 'braveApiKey', 'tavilyApiKey', 'publishUrl'];
 const MAX_TEMPLATES = 60;
 
 // What an agent is allowed to do. Each ability switches a group of tools on
 // or off (see tools.js); all are on unless the user turns one off.
-export const ABILITIES = ['web', 'watch', 'files', 'library', 'team', 'memory', 'calc', 'ask', 'apps'];
+export const ABILITIES = ['web', 'watch', 'files', 'library', 'team', 'memory', 'calc', 'ask', 'apps', 'publish'];
 
 const clampNumber = (value, min, max, fallback) => {
   const n = Number(value);
@@ -134,6 +141,12 @@ export class Config {
         this.data.localContext = Math.round(clampNumber(parseInt(value, 10), 2048, 262144, DEFAULTS.localContext));
       } else if (key === 'localParallel') {
         this.data.localParallel = Math.round(clampNumber(parseInt(value, 10), 1, 10, DEFAULTS.localParallel));
+      } else if (key === 'searchProvider') {
+        if (['builtin', 'brave', 'tavily'].includes(value)) this.data.searchProvider = value;
+      } else if (key === 'publishMode') {
+        if (['ask', 'auto'].includes(value)) this.data.publishMode = value;
+      } else if (key === 'workFolder') {
+        if (typeof value === 'string') this.data.workFolder = value.trim().replace(/^"(.*)"$/, '$1');
       } else if (key === 'offline') {
         this.data.offline = value === true || value === 'true' || value === 'on';
       } else if (key === 'business') {
@@ -265,11 +278,13 @@ export class Config {
     }
     out.anthropicApiKeyFromEnv = !this.data.anthropicApiKey && Boolean(process.env.ANTHROPIC_API_KEY);
     out.openaiApiKeyFromEnv = !this.data.openaiApiKey && Boolean(process.env.OPENAI_API_KEY);
-    // Enough to recognise the notification target without revealing its token.
-    try {
-      out.notifyHost = this.data.notifyUrl ? new URL(this.data.notifyUrl).host : '';
-    } catch {
-      out.notifyHost = '';
+    // Enough to recognise the notification and publishing targets without revealing their tokens.
+    for (const [key, host] of [['notifyUrl', 'notifyHost'], ['publishUrl', 'publishHost']]) {
+      try {
+        out[host] = this.data[key] ? new URL(this.data[key]).host : '';
+      } catch {
+        out[host] = '';
+      }
     }
     return out;
   }

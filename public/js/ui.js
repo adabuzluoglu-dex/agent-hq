@@ -15,7 +15,7 @@ const PROVIDERS = ['local', 'anthropic', 'openai', 'compatible'];
 // Effort levels each version offers (claude.ai pages take up to "high").
 const EFFORTS = features.providers ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high'];
 const ABILITIES = [
-  ['web', '🌐'], ['watch', '🔔'], ['files', '📎'], ['library', '📚'], ['team', '🤝'], ['memory', '🧠'], ['calc', '🧮'], ['ask', '❓'], ['apps', '⚒️'],
+  ['web', '🌐'], ['watch', '🔔'], ['files', '📎'], ['library', '📚'], ['team', '🤝'], ['memory', '🧠'], ['calc', '🧮'], ['ask', '❓'], ['apps', '⚒️'], ['publish', '📤'],
 ];
 const MAX_CHAIN_STEPS = 3;
 
@@ -1495,7 +1495,7 @@ function openHelp() {
   const keys = [
     ['/', 'help.k.task'], ['1 … 0', 'help.k.agent'], ['Esc', 'help.k.back'], ['L', 'help.k.questlog'], ['B', 'help.k.library'],
     ['R', 'help.k.records'], ['T', 'help.k.trophies'], ['F', 'help.k.follow'], ['+ / −', 'help.k.zoom'], ['C', 'help.k.recenter'],
-    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ['?', 'help.k.help'],
+    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ['?', 'help.k.help'],
   ];
   dlg.innerHTML = `
     <div class="dialog-body">
@@ -1761,6 +1761,7 @@ function toggleFollow() {
 
 const TOOLS = {
   engine: () => (features.engine ? openEngine() : null),
+  connections: () => (features.connections ? openSetup({ step: 'connect' }) : null),
   questlog: () => (features.questlog ? openQuestLog() : null),
   library: () => (features.library ? openLibrary() : toast(t('feature.serverOnly'))),
   records: () => (features.records ? openRecords() : toast(t('feature.serverOnly'))),
@@ -1779,7 +1780,7 @@ $('#toolbar').addEventListener('click', (e) => {
   if (tool) TOOLS[tool]?.();
 });
 $('#btn-ipad').hidden = !features.ipad;
-for (const [tool, flag] of [['engine', 'engine'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog']]) {
+for (const [tool, flag] of [['engine', 'engine'], ['connections', 'connections'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog']]) {
   $(`#toolbar [data-tool="${tool}"]`).hidden = !features[flag];
 }
 
@@ -1836,7 +1837,7 @@ document.addEventListener('keydown', (e) => {
     if (a) openAgent(a.id);
     return;
   }
-  const map = { e: 'engine', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
+  const map = { e: 'engine', k: 'connections', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
   if (map[key] || map[e.key]) {
     e.preventDefault();
     TOOLS[map[key] || map[e.key]]();
@@ -1866,6 +1867,7 @@ function openSettings() {
     <form method="dialog" id="settings-form">
       <div class="dialog-body">
         <h2>⚙️ ${esc(t('settings.title'))}</h2>
+        ${features.connections ? `<div class="box row" style="margin-top:12px"><span class="note" style="margin:0">${esc(t('settings.connectionsHint'))}</span><button type="button" data-settings-action="connections">🔌 ${esc(t('conn.title'))}</button></div>` : ''}
         ${features.providers ? providerSettings(s) : accountSettings(s)}
         ${features.notify ? notifySettings(s) : ''}
         ${features.templates ? templateSettings(s) : ''}
@@ -1932,14 +1934,374 @@ const SETUP_PROVIDERS = [
 const gb = (bytes) => `${(bytes / 1e9).toFixed(1)} GB`;
 let localListener = null; // the setup window's handler for "local" events
 
-function openSetup(preferred = null) {
+// ---------- the setup: AI, about you, connections, ready ----------
+
+const SETUP_STEPS = [['ai', '🧠'], ['about', '💼'], ['connect', '🔌'], ['ready', '✅']];
+
+function stepper(current) {
+  return `<ol class="stepper">${SETUP_STEPS.map(([id, icon], i) => `<li class="${id === current ? 'on' : ''}"><button type="button" data-step="${id}" ${id === current ? 'aria-current="step"' : ''}><span class="n">${i + 1}</span> ${icon} <span class="label">${esc(t(`setup.step.${id}`))}</span></button></li>`).join('')}</ol>`;
+}
+
+// opts: { step: 'ai' | 'about' | 'connect' | 'ready', provider }
+function openSetup(opts = {}) {
   const dlg = $('#setup');
+  if (typeof opts === 'string') opts = { step: 'ai', provider: opts };
+  dlg.onclick = (e) => {
+    const step = e.target.closest('[data-step]')?.dataset.step;
+    if (step) setupStep(step);
+  };
+  dlg.onclose = () => {
+    localListener = null;
+  };
+  setupStep(opts.step || 'ai', opts);
+  if (!dlg.open) dlg.showModal();
+}
+
+function setupStep(step, opts = {}) {
+  const dlg = $('#setup');
+  localListener = null;
+  if (step === 'ai') return setupStepAI(dlg, opts.provider || null);
+  if (step === 'about') return setupStepAbout(dlg);
+  if (step === 'connect') return setupStepConnect(dlg);
+  return setupStepReady(dlg);
+}
+
+function setupStepAbout(dlg) {
+  const business = state.settings.business || {};
+  dlg.innerHTML = `
+    <form id="about-form">
+      <div class="dialog-body">
+        ${stepper('about')}
+        <h2>💼 ${esc(t('setup.about.title'))}</h2>
+        <p class="hint" style="margin-top:6px">${esc(t('setup.about.intro'))}</p>
+        ${BUSINESS_FIELDS.map(([key]) => `
+        <label for="about-${key}">${esc(t(`biz.${key}`))}</label>
+        <input id="about-${key}" name="${key}" maxlength="600" value="${esc(business[key] || '')}" placeholder="${esc(t(`biz.${key}.ph`))}" />`).join('')}
+      </div>
+      <div class="dialog-foot">
+        <button type="button" data-step="ai">‹ ${esc(t('setup.back'))}</button>
+        <button type="button" data-step="connect">${esc(t('setup.skip'))}</button>
+        <button class="primary" type="submit">${esc(t('setup.saveNext'))} ›</button>
+      </div>
+    </form>`;
+  $('#about-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    try {
+      state.settings = await api('/api/settings', { method: 'PUT', body: { business: Object.fromEntries(BUSINESS_FIELDS.map(([key]) => [key, form[key].value])) } });
+      setupStep('connect');
+    } catch (err) {
+      toast(t(err.message));
+    }
+  });
+}
+
+// ---------- the Connections step ----------
+
+function setupStepConnect(dlg) {
+  dlg.innerHTML = `
+    <div class="dialog-body">
+      ${stepper('connect')}
+      <h2>🔌 ${esc(t('conn.title'))}</h2>
+      <p class="hint" style="margin-top:6px">${esc(t('conn.intro'))}</p>
+      <div id="conn-list" class="conn-list"><p class="empty">${esc(t('local.checking'))}</p></div>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" data-step="about">‹ ${esc(t('setup.back'))}</button>
+      <button class="primary" type="button" data-step="ready">${esc(t('setup.next'))} ›</button>
+    </div>`;
+  loadConnections();
+}
+
+let connStatus = null;
+
+async function loadConnections(open = null) {
+  const box = $('#conn-list');
+  if (!box) return;
+  try {
+    connStatus = await api('/api/connections');
+  } catch (err) {
+    box.innerHTML = `<p class="empty">${esc(t(err.message))}</p>`;
+    return;
+  }
+  // keep open the cards the user had open
+  const opened = new Set([...box.querySelectorAll('details.conn[open]')].map((d) => d.id));
+  if (open) opened.add(`conn-${open}`);
+  const c = connStatus;
+  const s = state.settings;
+  const cards = [connAI(c), connSearch(c, s), connNotify(c, s), connPublish(c, s), connFolder(c, s), features.apps ? connApps(c) : '', connDevices(c), connAutostart(c), connBudget(c, s)];
+  box.innerHTML = cards.join('');
+  for (const id of opened) document.getElementById(id)?.setAttribute('open', '');
+}
+
+function connCard(id, icon, ok, status, body) {
+  return `<details class="conn" id="conn-${id}">
+    <summary><span class="conn-icon" aria-hidden="true">${icon}</span>
+      <span class="conn-title"><b>${esc(t(`conn.${id}`))}</b><small>${esc(t(`conn.${id}.what`))}</small></span>
+      <span class="badge ${ok ? 'ok' : ''}">${ok ? '✅ ' : ''}${esc(status)}</span></summary>
+    <div class="conn-body">${body}</div>
+  </details>`;
+}
+
+const connResult = '<p class="note conn-result" aria-live="polite"></p>';
+const secretInput = (name, isSet, placeholder = '') => `<input name="${name}" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(isSet ? t('settings.keySaved') : placeholder)}" />`;
+
+function connAI(c) {
+  const name = c.ai.provider === 'local' ? t('brain.local') : t(`brain.${c.ai.provider}`);
+  const status = c.ai.ready ? `${name} · ${c.ai.model}` : t('conn.notConnected');
+  return connCard('ai', '🧠', c.ai.ready, status, `
+    <p class="note" style="margin-top:0">${esc(t(c.ai.ready ? 'conn.ai.ready' : 'conn.ai.missing'))}</p>
+    <div class="row"><span></span><button type="button" class="${c.ai.ready ? '' : 'primary'}" data-step="ai">${esc(t(c.ai.ready ? 'conn.change' : 'conn.connect'))}</button></div>`);
+}
+
+function connSearch(c, s) {
+  const p = c.search.provider;
+  const status = c.search.offline ? t('conn.search.offlineOn') : p === 'builtin' ? t('conn.search.builtin') : `${t(`conn.search.${p}`)}${(p === 'brave' ? c.search.braveSet : c.search.tavilySet) ? '' : ` · ${t('conn.noKey')}`}`;
+  const choice = (id, note) => `<label class="choice"><input type="radio" name="searchProvider" value="${id}" ${p === id ? 'checked' : ''} /><span><strong>${esc(t(`conn.search.${id}`))}</strong><small>${esc(t(note))}</small></span></label>`;
+  return connCard('search', '🔎', !c.search.offline, status, `
+    <form data-conn="search">
+      <fieldset class="choices" style="margin-top:0">
+        ${choice('builtin', 'conn.search.builtin.note')}
+        ${choice('brave', 'conn.search.brave.note')}
+        ${choice('tavily', 'conn.search.tavily.note')}
+      </fieldset>
+      <div data-show="brave" ${p === 'brave' ? '' : 'hidden'}><label>${esc(t('conn.search.braveKey'))}</label>${secretInput('braveApiKey', c.search.braveSet)}
+        <p class="note" style="margin-top:4px">${esc(t('conn.getKey'))} <a href="https://brave.com/search/api/" target="_blank" rel="noopener noreferrer">brave.com/search/api</a></p></div>
+      <div data-show="tavily" ${p === 'tavily' ? '' : 'hidden'}><label>${esc(t('conn.search.tavilyKey'))}</label>${secretInput('tavilyApiKey', c.search.tavilySet)}
+        <p class="note" style="margin-top:4px">${esc(t('conn.getKey'))} <a href="https://tavily.com" target="_blank" rel="noopener noreferrer">tavily.com</a></p></div>
+      <label class="ability" style="margin-top:10px"><input type="checkbox" name="offline" ${s.offline ? 'checked' : ''} /><span>📴 ${esc(t('local.offline'))}<small>${esc(t('local.offlineHint'))}</small></span></label>
+      <p class="note">${esc(t('conn.search.claude'))}</p>
+      <div class="row"><span></span><button type="button" data-conn-test="search">${esc(t('conn.test'))}</button><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
+      ${connResult}
+    </form>`);
+}
+
+function connNotify(c, s) {
+  const on = s.notifyOn || {};
+  return connCard('notify', '🔔', c.notify.set, c.notify.set ? s.notifyHost || t('conn.on') : t('conn.notSet'), `
+    <form data-conn="notify">
+      <p class="note" style="margin-top:0">${esc(t('notify.hint'))}</p>
+      <label>${esc(t('notify.url'))}</label>${secretInput('notifyUrl', c.notify.set, 'https://ntfy.sh/my-agents')}
+      <div class="row" style="flex-wrap:wrap;margin-top:8px">
+        ${['done', 'failed', 'question'].map((k) => `<label class="ability" style="flex:1 1 140px"><input type="checkbox" name="notify-${k}" ${on[k] !== false ? 'checked' : ''} /><span>${esc(t(`notify.on.${k}`))}</span></label>`).join('')}
+      </div>
+      <div class="row" style="margin-top:8px"><span></span><button type="button" data-conn-test="notify">🔔 ${esc(t('notify.test'))}</button><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
+      ${connResult}
+    </form>`);
+}
+
+function connPublish(c, s) {
+  const mode = c.publish.mode;
+  return connCard('publish', '📤', c.publish.set, c.publish.set ? `${s.publishHost} · ${t(`conn.publish.${mode}`)}` : t('conn.notSet'), `
+    <form data-conn="publish">
+      <p class="note" style="margin-top:0">${esc(t('conn.publish.how'))}</p>
+      <ol class="steps" style="margin:6px 0 0">
+        <li>${esc(t('conn.publish.s1'))} <a href="https://zapier.com" target="_blank" rel="noopener noreferrer">Zapier</a> · <a href="https://www.make.com" target="_blank" rel="noopener noreferrer">Make</a> · <a href="https://n8n.io" target="_blank" rel="noopener noreferrer">n8n</a></li>
+        <li>${esc(t('conn.publish.s2'))}</li>
+        <li>${esc(t('conn.publish.s3'))}</li>
+      </ol>
+      <label>${esc(t('conn.publish.url'))}</label>${secretInput('publishUrl', c.publish.set, 'https://hooks.zapier.com/hooks/catch/…')}
+      <fieldset class="choices">
+        ${['ask', 'auto'].map((m) => `<label class="choice"><input type="radio" name="publishMode" value="${m}" ${mode === m ? 'checked' : ''} /><span><strong>${esc(t(`conn.publish.${m}`))}</strong><small>${esc(t(`conn.publish.${m}.note`))}</small></span></label>`).join('')}
+      </fieldset>
+      <p class="note">${esc(t('conn.publish.fields'))}</p>
+      <div class="row"><span></span><button type="button" data-conn-test="publish">${esc(t('conn.test'))}</button><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
+      ${connResult}
+    </form>`);
+}
+
+function connFolder(c, s) {
+  const status = !c.folder.set ? t('conn.notSet') : c.folder.ok ? c.folder.path : t(c.folder.error);
+  return connCard('folder', '📁', c.folder.set && c.folder.ok, status, `
+    <form data-conn="folder">
+      <p class="note" style="margin-top:0">${esc(t('conn.folder.hint'))}</p>
+      <label>${esc(t('conn.folder.path'))}</label>
+      <input name="workFolder" value="${esc(s.workFolder || '')}" spellcheck="false" placeholder="C:\\Users\\…\\OneDrive\\Agent HQ" />
+      <div class="row" style="margin-top:8px"><span></span><button type="button" data-conn-test="folder">${esc(t('conn.test'))}</button><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
+      ${connResult}
+    </form>`);
+}
+
+function connApps(c) {
+  return connCard('apps', '⚒️', c.apps.count > 0, c.apps.count ? t('conn.apps.count', { n: c.apps.count, agents: c.apps.agents }) : t('conn.notSet'), `
+    <p class="note" style="margin-top:0">${esc(t('conn.apps.hint'))}</p>
+    <div class="row"><select data-conn-agent aria-label="${esc(t('quest.agent'))}">${state.agents.map((a) => `<option value="${a.id}" ${a.id === 'echo' ? 'selected' : ''}>${esc(a.emoji)} ${esc(a.name)}${a.brain?.apps?.length ? ` (${a.brain.apps.length})` : ''}</option>`).join('')}</select>
+      <button type="button" data-conn-action="apps">⚒️ ${esc(t('conn.apps.open'))}</button></div>`);
+}
+
+function connDevices(c) {
+  return connCard('devices', '📱', c.devices.lan, t(c.devices.lan ? 'conn.devices.on' : 'conn.devices.off'), `
+    <p class="note" style="margin-top:0">${esc(t('conn.devices.hint'))}</p>
+    ${features.ipad ? `<div class="row"><span></span><button type="button" data-conn-action="devices">📱 ${esc(t('conn.devices.show'))}</button></div>` : ''}`);
+}
+
+function connAutostart(c) {
+  const a = c.autostart;
+  if (!a.supported) {
+    return connCard('autostart', '🚀', false, t('conn.autostart.na'), `<p class="note" style="margin-top:0">${esc(t(`conn.autostart.${a.reason || 'notWindows'}`))}</p>`);
+  }
+  return connCard('autostart', '🚀', a.enabled, t(a.enabled ? 'conn.on' : 'conn.off'), `
+    <label class="ability"><input type="checkbox" data-conn-action="autostart" ${a.enabled ? 'checked' : ''} /><span>${esc(t('conn.autostart.toggle'))}<small>${esc(t('conn.autostart.hint'))}</small></span></label>
+    ${connResult}`);
+}
+
+function connBudget(c, s) {
+  const local = c.ai.provider === 'local';
+  if (local) return connCard('budget', '💸', true, t('conn.budget.free'), `<p class="note" style="margin-top:0">${esc(t('engine.localCost'))}</p>`);
+  const limit = Number(c.budget.limit) || 0;
+  return connCard('budget', '💸', limit > 0, limit ? money(limit) : t('conn.budget.none'), `
+    <form data-conn="budget">
+      <label>${esc(t('budget.label'))}</label>
+      <input name="dailyBudget" type="number" min="0" step="any" value="${esc(s.dailyBudget ?? 5)}" />
+      <p class="note" style="margin-top:4px">${esc(t('budget.note'))}</p>
+      <div class="row"><span></span><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
+    </form>`);
+}
+
+// What each connection form saves.
+function connBody(kind, form) {
+  const secret = (name) => (form[name]?.value ? { [name]: form[name].value } : {});
+  if (kind === 'search') return { searchProvider: form.searchProvider.value, offline: form.offline.checked, ...secret('braveApiKey'), ...secret('tavilyApiKey') };
+  if (kind === 'notify') return { ...secret('notifyUrl'), notifyOn: Object.fromEntries(['done', 'failed', 'question'].map((k) => [k, form[`notify-${k}`].checked])) };
+  if (kind === 'publish') return { ...secret('publishUrl'), publishMode: form.publishMode.value };
+  if (kind === 'folder') return { workFolder: form.workFolder.value };
+  if (kind === 'budget') return { dailyBudget: form.dailyBudget.value };
+  return {};
+}
+
+// Bound once: the cards are redrawn inside the same dialog.
+function bindConnections(dlg) {
+  const result = (form, text, bad = false) => {
+    const el = form?.querySelector('.conn-result');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle('bad', bad);
+  };
+  const save = async (form) => {
+    state.settings = await api('/api/settings', { method: 'PUT', body: connBody(form.dataset.conn, form) });
+  };
+  dlg.addEventListener('change', (e) => {
+    if (e.target.name === 'searchProvider') {
+      const form = e.target.form;
+      for (const el of form.querySelectorAll('[data-show]')) el.hidden = el.dataset.show !== e.target.value;
+    }
+  });
+  dlg.addEventListener('submit', async (e) => {
+    const form = e.target.closest('[data-conn]');
+    if (!form) return;
+    e.preventDefault();
+    try {
+      await save(form);
+      toast(t('settings.saved'));
+      await loadConnections(form.dataset.conn);
+    } catch (err) {
+      result(form, `⚠️ ${t(err.message)}`, true);
+    }
+  });
+  dlg.addEventListener('click', async (e) => {
+    const test = e.target.closest('[data-conn-test]');
+    const action = e.target.closest('[data-conn-action]');
+    if (test) {
+      const form = test.closest('form');
+      const kind = test.dataset.connTest;
+      result(form, t('conn.testing'));
+      try {
+        await save(form);
+        if (kind === 'notify') {
+          await api('/api/notify/test', { method: 'POST', body: {} });
+          result(form, `✅ ${t('notify.sent')}`);
+        } else {
+          const r = await api('/api/connections/test', { method: 'POST', body: { kind } });
+          if (r.ok) result(form, `✅ ${t(`conn.ok.${kind}`, { n: r.found || 0 })}`);
+          else result(form, `⚠️ ${t(r.error)}${r.detail ? ` (${r.detail})` : ''}`, true);
+        }
+        await loadConnections(kind);
+        // the fresh card has a fresh result line; show it there too
+        const again = $(`#conn-${kind} .conn-result`);
+        if (again && form.querySelector('.conn-result')) again.textContent = form.querySelector('.conn-result').textContent;
+      } catch (err) {
+        result(form, `⚠️ ${t(err.message, err.vars || {})}`, true);
+      }
+    }
+    if (action?.dataset.connAction === 'apps') {
+      const id = dlg.querySelector('[data-conn-agent]').value;
+      dlg.close();
+      openAgent(id, 'apps');
+    }
+    if (action?.dataset.connAction === 'devices') openIpadDialog();
+  });
+  dlg.addEventListener('change', async (e) => {
+    if (e.target.dataset?.connAction !== 'autostart') return;
+    const box = e.target.closest('.conn-body');
+    try {
+      await api('/api/connections/autostart', { method: 'POST', body: { enabled: e.target.checked } });
+      await loadConnections('autostart');
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      const el = box?.querySelector('.conn-result');
+      if (el) el.textContent = `⚠️ ${t(err.message)}`;
+    }
+  });
+}
+
+if (features.connections) bindConnections($('#setup'));
+
+// ---------- the last step: what's connected, and go ----------
+
+async function setupStepReady(dlg) {
+  dlg.innerHTML = `
+    <div class="dialog-body">
+      ${stepper('ready')}
+      <h2>✅ ${esc(t('setup.ready.title'))}</h2>
+      <p class="hint" style="margin-top:6px">${esc(t('setup.ready.intro'))}</p>
+      <ul class="ready-list" id="ready-list"><li>${esc(t('local.checking'))}</li></ul>
+      ${features.engine ? `<div class="box engine-status" style="margin-top:12px" id="ready-engine"></div>` : ''}
+    </div>
+    <div class="dialog-foot">
+      <button type="button" data-step="connect">‹ ${esc(t('setup.back'))}</button>
+      <button class="primary" type="button" value="done">${esc(t('setup.done.button'))}</button>
+    </div>`;
+  dlg.querySelector('[value=done]').addEventListener('click', () => dlg.close());
+  let c;
+  try {
+    c = await api('/api/connections');
+  } catch (err) {
+    $('#ready-list').innerHTML = `<li>${esc(t(err.message))}</li>`;
+    return;
+  }
+  if (!$('#ready-list')) return;
+  const row = (ok, key, step, optional = true) => `<li class="${ok ? 'ok' : ''}"><span aria-hidden="true">${ok ? '✅' : optional ? '⚪' : '⚠️'}</span> ${esc(t(key))}${ok ? '' : ` <button type="button" class="link" data-step="${step}">${esc(t('conn.connect'))}</button>`}</li>`;
+  $('#ready-list').innerHTML = [
+    row(c.ai.ready, 'conn.ai', 'ai', false),
+    row(c.business.filled > 0, 'setup.step.about', 'about'),
+    row(!c.search.offline, 'conn.search', 'connect'),
+    row(c.notify.set, 'conn.notify', 'connect'),
+    row(c.publish.set, 'conn.publish', 'connect'),
+    row(c.folder.set && c.folder.ok, 'conn.folder', 'connect'),
+    ...(c.autostart.supported ? [row(c.autostart.enabled, 'conn.autostart', 'connect')] : []),
+  ].join('');
+  const box = $('#ready-engine');
+  if (box) {
+    const going = engineTasks().length > 0;
+    box.innerHTML = going
+      ? `<p style="margin:0">💰 ${esc(t('setup.ready.engineOn'))}</p>`
+      : `<p style="margin:0 0 10px">💰 ${esc(t('setup.ready.engine'))}</p><button class="primary big" type="button" data-ready="engine" ${c.ai.ready ? '' : 'disabled'}>▶ ${esc(t('engine.start'))}</button>`;
+    box.querySelector('[data-ready=engine]')?.addEventListener('click', async () => {
+      await startEngine();
+      dlg.close();
+    });
+  }
+}
+
+// The first step of the setup: where the agents' AI runs.
+function setupStepAI(dlg, preferred = null) {
   const s = state.settings;
   const first = preferred || (s.defaultProvider && s.defaultProvider !== 'auto' ? s.defaultProvider : SETUP_PROVIDERS[0].id);
   dlg.innerHTML = `
     <form id="setup-form">
       <div class="dialog-body">
-        <h2>🔌 ${esc(t('setup.title'))}</h2>
+        ${stepper('ai')}
+        <h2>🧠 ${esc(t('setup.title'))}</h2>
         <p class="hint" style="margin-top:6px">${esc(t('setup.intro'))}</p>
         <fieldset class="choices">
           <legend>${esc(t('setup.provider'))}</legend>
@@ -1978,6 +2340,7 @@ function openSetup(preferred = null) {
       </div>
       <div class="dialog-foot">
         <button type="button" value="later">${esc(t('setup.later'))}</button>
+        ${state.aiReady ? `<button type="button" data-step="about">${esc(t('setup.keep'))} ›</button>` : ''}
         <button class="primary" type="submit">${esc(t('setup.connect'))}</button>
       </div>
     </form>`;
@@ -2121,9 +2484,6 @@ function openSetup(preferred = null) {
   });
   update();
   form.querySelector('[value=later]').addEventListener('click', () => dlg.close());
-  dlg.addEventListener('close', () => {
-    localListener = null;
-  }, { once: true });
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (busy) return;
@@ -2147,9 +2507,10 @@ function openSetup(preferred = null) {
       }
       submit.textContent = t('setup.checking');
       const res = await api('/api/setup', { method: 'POST', body });
-      dlg.close();
+      state.aiReady = true;
       toast(t('setup.done', { name: res.name }), { gold: true });
       play('level');
+      setupStep('about'); // on to the rest of the setup
     } catch (err) {
       showError(err.message, err.detail || '');
     } finally {
@@ -2158,7 +2519,6 @@ function openSetup(preferred = null) {
       updateSubmit();
     }
   });
-  if (!dlg.open) dlg.showModal();
   if (form.provider.value !== 'local') form.apiKey.focus();
 }
 
@@ -2328,6 +2688,10 @@ function bindSettingsForm(dlg) {
     if (action === 'local-setup') {
       dlg.close();
       openSetup('local');
+    }
+    if (action === 'connections') {
+      dlg.close();
+      openSetup({ step: 'connect' });
     }
     if (action === 'template-delete') {
       try {

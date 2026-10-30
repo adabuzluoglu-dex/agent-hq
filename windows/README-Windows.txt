@@ -25,6 +25,9 @@ The first time, a setup window opens in the office. Choose where the AI runs:
 
 Until the AI is connected, the tasks you give wait in the queue.
 
+The setup then asks about you (your skills, country, budget, time and goal),
+shows the Connections, and lets you start the money engine.
+
 You pay the AI provider for what the agents use. Set a daily spending limit in
 the setup window or in Settings: work pauses when it's reached and continues
 the next day. The top bar shows what was spent today.
@@ -39,6 +42,21 @@ freelance clients, money tracking) and prepares finished work, and every
 morning Sage gives you a short to-do list. You publish and sell; the agents
 don't spend money or sign up for anything. It uses AI credits: the daily
 spending limit in Settings caps the cost. "Stop" ends it.
+
+Connections
+-----------
+The plug button in the toolbar (or the K key, or Settings > Connections) shows
+everything the agents can use, each with a Test button:
+- Web research: built-in, or a free Brave Search or Tavily key for better results.
+- Phone notifications: see below.
+- Publishing automation: make a Zapier, Make or n8n automation that starts with
+  a webhook, paste its link and click Test. The agents then send it their posts
+  (you approve each one, or let them publish automatically) and the automation
+  posts them to your accounts. Agent HQ never sees your passwords.
+- Work folder: a folder (for example in OneDrive) that gets a copy of every
+  file the agents make, one folder per agent.
+- Your apps, Phone and iPad, the daily spending limit, and
+- Start with Windows: one switch, the same as the "Start with Windows" launcher.
 
 Giving tasks
 ------------
@@ -74,6 +92,7 @@ Start Agent HQ (iPad mode)    Also lets an iPad or phone on your Wi-Fi open the 
                               If Windows asks about network access, allow "Private networks".
 Start with Windows            Starts Agent HQ by itself whenever you sign in, so the
                               agents keep working 24/7. Undo with "Stop starting with Windows".
+                              (Connections > Start with Windows does the same.)
 
 Working 24/7
 ------------

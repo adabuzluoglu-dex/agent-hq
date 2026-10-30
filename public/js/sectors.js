@@ -63,8 +63,8 @@ export const SECTORS = {
       schedule: { kind: 'daily', time: '10:00' },
       startNow: true,
       prompt: {
-        en: "Today's social media: write ready-to-post content that promotes what the team made (products, articles, offers): 3 posts with captions and hashtags, 1 short-video script (hook, scenes, caption) for TikTok, Reels or Shorts, and the best times to post. If one of my apps can publish or schedule posts, use it.",
-        tr: 'Bugünün sosyal medyası: ekibin hazırladıklarını (ürünler, yazılar, teklifler) tanıtan, paylaşılmaya hazır içerik yaz: açıklama ve etiketleriyle 3 gönderi, TikTok, Reels ya da Shorts için 1 kısa video senaryosu (kanca, sahneler, açıklama) ve en iyi paylaşım saatleri. Uygulamalarımdan biri gönderi paylaşabiliyor veya planlayabiliyorsa onu kullan.',
+        en: "Today's social media: write ready-to-post content that promotes what the team made (products, articles, offers): 3 posts with captions and hashtags, 1 short-video script (hook, scenes, caption) for TikTok, Reels or Shorts, and the best times to post. If my publishing automation or one of my apps can publish or schedule posts, use it.",
+        tr: 'Bugünün sosyal medyası: ekibin hazırladıklarını (ürünler, yazılar, teklifler) tanıtan, paylaşılmaya hazır içerik yaz: açıklama ve etiketleriyle 3 gönderi, TikTok, Reels ya da Shorts için 1 kısa video senaryosu (kanca, sahneler, açıklama) ve en iyi paylaşım saatleri. Yayın otomasyonum ya da uygulamalarımdan biri gönderi paylaşabiliyor veya planlayabiliyorsa onu kullan.',
       },
     }],
   },
@@ -189,7 +189,7 @@ export function engineRules(job, { tools = true, web = tools } = {}) {
       ? '- Check current facts on the web (prices, trends, competition) and say where numbers come from.'
       : "- You can't browse the web here: use what you know and mark the numbers the user should check.",
     '- Only legal, honest and platform-compliant work: no spam, fake reviews, copied content, impersonation or misleading claims; mark affiliate links and respect trademarks. Never promise or imply guaranteed income.',
-    "- Don't spend the user's money, sign up for anything or contact anyone on their behalf, except through an app of yours that the user added for that.",
+    "- Don't spend the user's money, sign up for anything or contact anyone on their behalf, except through the publishing automation or an app of yours that the user connected for that.",
     "- Don't ask the user questions in this job and don't wait for answers: make sensible assumptions and list them. Put questions for the user at the end, under \"Questions for you\".",
     '- End with "✅ Your next steps": a short checklist of what the user should do with this work today (where to publish or send it, step by step, and how long it takes).',
   ].join('\n');
