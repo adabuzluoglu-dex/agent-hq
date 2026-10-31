@@ -9,6 +9,7 @@ import { isRecurring, nextOccurrence, nextRun } from './schedule.js';
 import { onTaskDone } from './achievements.js';
 import { sendNotification, taskMessage } from './notify.js';
 import { ENGINE_JOBS, businessText, engineJob, engineRules } from '../public/js/sectors.js';
+import { digest } from '../public/js/digest.js';
 
 const LANGUAGE_NAMES = { en: 'English', tr: 'Turkish (Türkçe)', es: 'Spanish (Español)', de: 'German (Deutsch)' };
 // When the AI is busy or unreachable, try again after 1, 5 and 15 minutes.
@@ -16,6 +17,8 @@ const RETRY_MINUTES = [1, 5, 15];
 const DRAFT_EVERY_MS = 400;
 const PROGRESS_EVERY_MS = 700;
 const FINISHED = ['done', 'failed', 'cancelled'];
+const HISTORY = 30; // earlier results kept per task (recurring runs, retries)
+const HISTORY_CHARS = 40_000;
 
 class BudgetReached extends Error {}
 
@@ -51,7 +54,11 @@ export class Runtime extends EventEmitter {
 
   stop() {
     clearInterval(this.timer);
-    for (const { controller } of this.running.values()) controller.abort();
+    // work in progress goes back in the queue for the next start
+    for (const { task, controller } of this.running.values()) {
+      task.requeue = true;
+      controller.abort();
+    }
   }
 
   budget() {
@@ -228,6 +235,55 @@ export class Runtime extends EventEmitter {
     return true;
   }
 
+  // ---------- finished work: new results, checklists, feedback ----------
+
+  // The user opened a result (or marked everything as seen).
+  markSeen(ids) {
+    const changed = [];
+    for (const id of ids) {
+      const task = this.store.tasks.get(id);
+      if (!task?.unread) continue;
+      task.unread = false;
+      changed.push(task);
+    }
+    if (!changed.length) return 0;
+    this.store.save();
+    for (const task of changed) this.emit('task', this.store.summary(task));
+    return changed.length;
+  }
+
+  // The ticks on a result's "next steps" checklist.
+  setChecks(id, checked) {
+    const task = this.store.tasks.get(id);
+    if (!task) return null;
+    const count = task.digest?.steps?.length || 0;
+    task.checked = [...new Set((Array.isArray(checked) ? checked : []).map(Number).filter((i) => Number.isInteger(i) && i >= 0 && i < count))].sort((a, b) => a - b);
+    if (count && task.checked.length === count) this.unlock('go_getter');
+    this.store.save();
+    this.emit('task', this.store.summary(task));
+    return task;
+  }
+
+  // 👍 / 👎 on a result, with an optional note. The agent remembers it, so
+  // its next tasks follow what the user liked and avoid what they didn't.
+  rate(id, rating, note = '') {
+    const task = this.store.tasks.get(id);
+    if (!task) return null;
+    const value = rating > 0 ? 1 : rating < 0 ? -1 : 0;
+    const text = String(note || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+    const changed = value !== (task.rating || 0) || text !== (task.feedback || '');
+    task.rating = value;
+    task.feedback = text;
+    if (changed && value && this.config.abilities(task.agentId).memory) {
+      const title = task.digest?.title || task.prompt.slice(0, 80);
+      this.memory.add(task.agentId, `The user ${value > 0 ? 'liked' : "wasn't happy with"} your result "${title}"${text ? `: ${text}` : ''}`);
+    }
+    if (changed && value > 0) this.unlock('crowd_pleaser');
+    this.store.save();
+    this.emit('task', this.store.summary(task));
+    return task;
+  }
+
   log(task, kind, text) {
     const entry = this.store.addLog(task, kind, text);
     this.emit('log', { taskId: task.id, agentId: task.agentId, entry });
@@ -268,7 +324,7 @@ export class Runtime extends EventEmitter {
       agent.persona,
       '',
       'How you work:',
-      '- Work autonomously until the task is fully done.',
+      '- Work autonomously until the task is fully done. For a task with several parts, start with a short plan and work through it step by step.',
       abilities.ask
         ? "- If you truly can't do the task well without the user (a decision only they can make, information only they have), ask with ask_user. Otherwise don't ask: make sensible assumptions and state them."
         : "- Do not ask the user questions; make sensible assumptions and state them.",
@@ -277,9 +333,16 @@ export class Runtime extends EventEmitter {
       abilities.calc ? '- Use calculate for any arithmetic whose result matters.' : '',
       abilities.library ? '- The team library holds knowledge shared by the whole team. Check it when a task may build on it, and save lasting knowledge there with library_write.' : '',
       abilities.team ? '- If part of a big task clearly fits a teammate better, hand it over with delegate_task, then use wait_for_teammates to get their results.' : '',
-      abilities.memory ? '- When you learn something about the user that will matter later (preferences, goals, facts), save it with remember.' : '',
-      '- End with a clear, well-structured final answer in Markdown: what you did, the results, and sources.',
-      `- Write your answer in ${lang}.`,
+      abilities.memory ? '- When you learn something about the user that will matter later (preferences, goals, facts), save it with remember. Follow what your memory says the user liked or disliked before.' : '',
+      '- Before your final answer, check your work against the task: is every part done, are the facts and numbers right, and is it ready to use as it is (no placeholders like [Your name] left for the user to fill in unless they must)? Fix what is missing first.',
+      '',
+      'Your final answer (Markdown) — the user sees it as a result card, so use this shape:',
+      '1. A first line "# <title>": a specific title of what you delivered (not "Result" or "Done").',
+      '2. Then one short paragraph (1–3 sentences) with the outcome: the most important finding, number or decision.',
+      '3. Then the deliverable itself, complete, with headings, lists or tables where they help.',
+      '4. When the user has something to do with it, a section "## ✅ Next steps" with a short numbered list of concrete actions (where, how, roughly how long).',
+      abilities.web ? '5. A short "## Sources" list with the URLs you used, when you used any.' : '',
+      `- Write your answer in ${lang} (headings included).`,
       '',
       'Your teammates:',
       team,
@@ -309,7 +372,8 @@ export class Runtime extends EventEmitter {
     let prompt = `Task from ${from} (assigned ${now}):\n\n${task.prompt}`;
     const earlier = task.followUpOf && this.store.tasks.get(task.followUpOf);
     if (earlier) {
-      prompt = `This is a follow-up to an earlier task of yours.\n\nEarlier task:\n${earlier.prompt}\n\nYour earlier answer:\n${earlier.result.slice(0, 12000)}\n\nThe user now asks (${now}):\n${task.prompt}`;
+      const files = earlier.files?.length ? `\n\nFiles you saved for it (read them with read_note when you need them): ${earlier.files.join(', ')}` : '';
+      prompt = `This is a follow-up to an earlier task of yours.\n\nEarlier task:\n${earlier.prompt}\n\nYour earlier answer:\n${earlier.result.slice(0, 12000)}${files}\n\nThe user now asks (${now}):\n${task.prompt}`;
     }
     const previous = task.handoffFrom && this.store.tasks.get(task.handoffFrom);
     if (previous) {
@@ -328,7 +392,14 @@ export class Runtime extends EventEmitter {
       prompt += `\n\nEarlier in this task you asked the user, and they answered:\n${task.qa.map((x) => `Q: ${x.q}\nA: ${x.a}`).join('\n\n')}`;
     }
     if (isRecurring(task) && task.result) {
-      prompt += `\n\nThis is a recurring task. Your previous result was:\n${task.result.slice(0, 3000)}\n\nFocus on what is new or changed since then.`;
+      const earlierTitles = (task.history || []).slice(0, 8).map((h) => h.digest?.title).filter(Boolean);
+      prompt += `\n\nThis is a recurring task (run ${task.runs}). Your previous result was:\n${task.result.slice(0, 3000)}`;
+      if (task.files?.length) prompt += `\n\nFiles you saved last time: ${task.files.join(', ')}`;
+      if (earlierTitles.length) prompt += `\n\nTitles of your results before that:\n${earlierTitles.map((x) => `- ${x}`).join('\n')}`;
+      prompt += '\n\nFocus on what is new or changed since then, and don\'t repeat the same ideas, products or topics: bring something fresh each time.';
+    }
+    if (task.rating < 0 && task.feedback) {
+      prompt += `\n\nThe user's feedback on your last result: ${task.feedback}`;
     }
     return prompt;
   }
@@ -469,6 +540,8 @@ export class Runtime extends EventEmitter {
     task.startedAt = Date.now();
     task.error = '';
     task.runs += 1;
+    const costBefore = task.costUSD || 0;
+    const saved = new Set(); // files the agent saves in this run
     this.live[agent.id].taskId = task.id;
     this.log(task, 'info', `Run #${task.runs} started with ${brain.provider} / ${brain.model}${task.team ? ' (team project)' : ''}${task.chainLength ? ` (step ${task.chainStep} of ${task.chainLength})` : ''}`);
     this.emit('task', this.store.summary(task));
@@ -542,6 +615,7 @@ export class Runtime extends EventEmitter {
       remember: (note) => this.memory.add(agent.id, note),
       askUser: (question, options) => this.askUser(agent, task, controller, question, options),
       onNotesChanged: () => this.emit('notes', { agentId: agent.id }),
+      onFileSaved: (name) => saved.add(name),
       onLibraryChanged: () => {
         this.emit('library', {});
         if (this.library.list().length >= 5) this.unlock('librarian');
@@ -561,7 +635,17 @@ export class Runtime extends EventEmitter {
     let retryIn = 0;
     try {
       const result = await runWithProvider(ctx);
+      this.archiveResult(task);
       task.result = result || '(no answer)';
+      task.digest = digest(task.result, task.prompt);
+      task.files = [...saved];
+      task.checked = [];
+      task.rating = 0;
+      task.feedback = '';
+      task.runCost = (task.costUSD || 0) - costBefore;
+      // a new result to look at, unless it's a part for a teammate or the
+      // middle step of a hand-off chain (their final result is what counts)
+      task.unread = !task.parentId && !task.then?.length;
       task.status = 'done';
       task.lastOutcome = 'done';
       task.lastDoneAt = Date.now();
@@ -601,6 +685,7 @@ export class Runtime extends EventEmitter {
           task.status = 'failed';
           task.lastOutcome = 'failed';
           task.attempts = 0;
+          task.unread = !task.parentId;
           this.store.bumpStat(agent.id, 'failed');
           this.store.countOutcome('failed');
           this.setLive(agent.id, 'error', e.key);
@@ -629,6 +714,21 @@ export class Runtime extends EventEmitter {
         if (!this.running.has(agent.id)) this.setLive(agent.id, 'idle', '');
       }, 6000);
     }
+  }
+
+  // A new run replaces the result: the one before goes into the task's
+  // history, so yesterday's article or last week's plan isn't lost.
+  archiveResult(task) {
+    if (!task.result || !task.lastDoneAt) return;
+    (task.history ||= []).unshift({
+      at: task.lastDoneAt,
+      result: task.result.slice(0, HISTORY_CHARS),
+      digest: task.digest || digest(task.result, task.prompt),
+      files: task.files || [],
+      costUSD: task.runCost || 0,
+      rating: task.rating || 0,
+    });
+    task.history.length = Math.min(task.history.length, HISTORY);
   }
 
   // Hand-off chains: the next step goes to the next agent with this result.

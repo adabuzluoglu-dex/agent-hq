@@ -259,7 +259,7 @@ When an agent needs something only you know ("Which color should the logo be?"),
 
 - **📜 Quest log** lists every task of the whole team. Filter it (active, needs you, done, failed, recurring), pick one agent, or search all tasks and answers. Clear finished tasks there or in an agent's task list.
 - **📊 Records** shows the last 30 days: tasks done per day, AI cost per day, the success rate and each agent's totals, also as a table.
-- **🏆 Trophies**: the guild wins 17 trophies along the way, like *First Quest*, *Chain Reaction*, *Night Owl* and *Living Legend*.
+- **🏆 Trophies**: the guild wins 19 trophies along the way, like *First Quest*, *Chain Reaction*, *Night Owl*, *Go-Getter* and *Living Legend*.
 
 ### Phone notifications
 
@@ -292,6 +292,7 @@ In ⚙️ **Settings › Phone notifications**, paste a link and your phone gets
 | `B` | Library | | `N` | Minimap on/off |
 | `R` / `T` | Records / Trophies | | Arrow keys | Move the map |
 | `E` | Money engine | | `K` | Connections |
+| `D` | Finished work | | `?` | Help |
 
 ### AI debugger
 
@@ -336,7 +337,8 @@ Only add programs you trust: the agent runs them without asking each time, with 
 These ideas come from earlier multi-agent projects: Stanford's *Generative Agents* (memory), *AI Town* (agents chatting in a shared space), and *ChatDev*, *MetaGPT* and *CrewAI* (a team that splits a project into roles).
 
 - 👥 **Team projects** (full version). In **Quick task**, choose **Whole team**. Sage plans the project, hands parts to the right teammates (they work in parallel), waits for their results and combines everything into one deliverable.
-- 🧠 **Memory.** Each agent keeps a notebook: a line for every finished task, plus anything it decides to `remember` about you (preferences, goals, facts). The notebook goes into every task, so agents get better at working for you. Read or edit it in the agent's **AI brain** tab.
+- 🧠 **Memory.** Each agent keeps a notebook: a line for every finished task, your 👍 / 👎 feedback, plus anything it decides to `remember` about you (preferences, goals, facts). The notebook goes into every task, so agents get better at working for you. When it gets full, old task lines go first and what you taught the agent stays. Read or edit it in the agent's **AI brain** tab.
+- ✍️ **Better answers.** Agents plan bigger tasks, check their work against the task before answering, and deliver it in the same shape every time: a title, a short summary, the deliverable, then the next steps and sources. If an agent uses up its steps (Settings › max steps), it writes the best answer it can with what it has instead of failing; a very long answer that hits the length limit carries on where it stopped.
 - 💬 **Replies.** Under every finished result, write a reply ("make it shorter", "turn it into a table") and the same agent continues from its earlier answer.
 - ⭐ **Levels.** Agents level up as they finish tasks; the level shows on their name tag and card.
 - 💡 **Ideas.** Each agent suggests example tasks that fit their role. Tap one to fill in the task box.
@@ -345,6 +347,24 @@ These ideas come from earlier multi-agent projects: Stanford's *Generative Agent
 - 🍺 Agents who meet in the tavern or the great hall chat for a moment.
 
 Agents can't run code (other than the apps you give them), spend money, send emails (only the notifications you set up, to you), or touch files outside their workspace and the team library. The page reader also refuses to open local or private-network addresses, so a malicious web page can't make an agent reach into your computer or home network. If you want more abilities, add tools in `server/tools.js`.
+
+## 📬 Finished work: see what your agents delivered
+
+When an agent finishes, you see it right away:
+
+- a message at the bottom with what it delivered and an **Open** button (and a desktop or phone notification, if you turned those on);
+- a glowing 📜 scroll over the agent's head on the map, a 📬 badge on its card, and a counter on **📬** in the toolbar, until you open the result;
+- **New results** at the top of the team list.
+
+**📬 Finished work** (toolbar, the `D` key, or the *done* counter in the top bar) lists everything the team delivered, newest first and grouped by day. Each result is a card with its title, a short summary, the next steps and the files the agent made. Filter by *New*, *All*, *Money engine* or *Problems* (tasks that couldn't finish), or by agent, and **Mark all as seen**. The Money engine screen also shows each sector's latest result.
+
+Open a result and you get:
+
+- the title and summary on top, then **✅ Your next steps** as a checklist you can tick off (it's saved, and ticking them all wins a trophy);
+- the files the agent made in this task, one tap to open;
+- **📖 Read** for the whole result in a large reader, **Copy** and **Download**;
+- **👍 / 👎**: tell the agent what you liked or what should be better. It remembers this in its notebook and follows it in the next tasks. After a 👎, **Ask … to redo it** sends your feedback straight back as a follow-up;
+- **Earlier results**: recurring tasks (and the Money engine's daily jobs) keep their last 30 results, so yesterday's article or last week's plan is never overwritten. Search finds them too.
 
 ## Running 24/7
 

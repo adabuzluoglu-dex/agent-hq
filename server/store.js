@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { isRecurring } from './schedule.js';
+import { digest } from '../public/js/digest.js';
 
 const MAX_TASKS = 600;
 const MAX_LOG = 200;
@@ -34,6 +35,8 @@ export class Store {
         if (t.question && !t.question.answer) delete t.question;
         t.priority ||= 'normal';
         t.log ||= [];
+        // results from before the result cards existed get a title and summary
+        if (t.result && !t.digest) t.digest = digest(t.result, t.prompt);
         this.tasks.set(t.id, t);
       }
       this.paused = Boolean(raw.paused);
@@ -201,10 +204,10 @@ export class Store {
     if (!words.length) return [];
     const out = [];
     for (const t of [...this.tasks.values()].sort((a, b) => b.createdAt - a.createdAt)) {
-      const hay = `${t.prompt}\n${t.result}\n${t.error}`.toLocaleLowerCase();
+      const text = `${t.prompt}\n${t.result}\n${t.error}\n${(t.history || []).map((h) => h.result).join('\n')}`;
+      const hay = text.toLocaleLowerCase();
       if (!words.every((w) => hay.includes(w))) continue;
       const at = hay.indexOf(words[0]);
-      const text = `${t.prompt}\n${t.result}`;
       out.push({ ...this.summary(t), snippet: text.slice(Math.max(0, at - 60), at + 180).replace(/\s+/g, ' ').trim() });
       if (out.length >= limit) break;
     }
@@ -212,11 +215,13 @@ export class Store {
   }
 
   summary(task) {
-    const { log, debug, draft, qa, ...rest } = task;
+    const { log, debug, draft, qa, history, ...rest } = task;
     return {
       ...rest,
       result: rest.result.slice(0, 600),
       resultTruncated: rest.result.length > 600,
+      // earlier results as cards: no text or checklist (the full task has them)
+      history: (history || []).map(({ result, digest: d, ...h }) => ({ ...h, digest: d && { title: d.title, summary: d.summary, steps: [] } })),
       logCount: log.length,
       debugged: Boolean(debug),
       qaCount: qa?.length || 0,

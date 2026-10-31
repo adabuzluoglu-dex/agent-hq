@@ -65,6 +65,16 @@ repeat it (every hour, every day at 09:00, on weekdays...), start it later,
 hand the result on to another agent ("then give it to Quill to write a blog
 post") and save it as a template. Press ? in the app for all keyboard shortcuts.
 
+Finished work
+-------------
+When an agent finishes, a message with an Open button appears, a glowing scroll
+floats over its head and the mailbox button in the toolbar counts the new
+results. The mailbox (or the D key) lists everything the team delivered,
+newest first: a title, a summary, the next steps and the files made. Open one
+to tick off its next steps, read it full screen, and give it a thumbs up or
+down: the agent remembers your feedback, and "Ask ... to redo it" sends it
+back with your notes. Recurring tasks keep their earlier results.
+
 Agents can ask you a question when they need your decision: a ! appears above
 them and a banner shows the question. They also share a team Library of
 documents (add your own facts there), and the toolbar has the Quest log of all

@@ -36,6 +36,7 @@ const state = {
   drafts: new Map(), // task id -> the answer being written
   portraits: new Map(),
   quest: { filter: 'all', agent: '', query: '', results: null },
+  results: { filter: 'new', agent: '' }, // the results board
   armed: new Map(), // two-tap confirmations: key -> timer
   minimap: true,
 };
@@ -56,13 +57,30 @@ try {
 
 // ---------- helpers ----------
 
-function toast(text, { gold = false, html = false } = {}) {
+const MAX_TOASTS = 3;
+// action: { label, run } adds a button (e.g. "Open" on a finished task).
+function toast(text, { gold = false, html = false, action = null } = {}) {
   const el = document.createElement('div');
-  el.className = `toast${gold ? ' gold' : ''}`;
-  if (html) el.innerHTML = text;
-  else el.textContent = text;
-  $('#toasts').append(el);
-  setTimeout(() => el.remove(), gold ? 5200 : 3800);
+  el.className = `toast${gold ? ' gold' : ''}${action ? ' has-action' : ''}`;
+  const body = document.createElement('span');
+  if (html) body.innerHTML = text;
+  else body.textContent = text;
+  el.append(body);
+  if (action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = action.label;
+    button.addEventListener('click', () => {
+      el.remove();
+      action.run();
+    });
+    el.append(button);
+  }
+  const box = $('#toasts');
+  box.append(el);
+  // when the whole team finishes at once, only the newest few stay up
+  while (box.children.length > MAX_TOASTS) box.firstElementChild.remove();
+  setTimeout(() => el.remove(), action ? 9000 : gold ? 5200 : 3800);
 }
 
 function agentById(id) {
@@ -194,7 +212,9 @@ function renderTop() {
   chipW.textContent = `⚔️ ${t('top.working', { n: working })}`;
   chipW.classList.toggle('on', working > 0);
   $('#chip-queued').textContent = `📜 ${t('top.queued', { n: queued })}`;
-  $('#chip-done').textContent = `🏆 ${t('top.done', { n: state.agents.reduce((s, a) => s + (a.stats?.done || 0), 0) })}`;
+  const chipDone = $('#chip-done');
+  chipDone.textContent = `🏆 ${t('top.done', { n: state.agents.reduce((s, a) => s + (a.stats?.done || 0), 0) })}`;
+  chipDone.title = t('results.title');
   const cost = $('#chip-cost');
   cost.hidden = !state.budget;
   if (state.budget) {
@@ -212,6 +232,11 @@ function renderTop() {
   const countActive = $('#count-active');
   countActive.hidden = !features.questlog || !active;
   countActive.textContent = String(active);
+  const fresh = unreadCount();
+  const countNew = $('#count-new');
+  countNew.hidden = !fresh;
+  countNew.textContent = String(fresh);
+  $('#toolbar [data-tool="results"]').classList.toggle('glow', fresh > 0);
   const unlocked = Object.keys(state.achievements || {}).length;
   const countTrophies = $('#count-trophies');
   countTrophies.hidden = !unlocked;
@@ -261,6 +286,8 @@ function updateWorld() {
     aiState: state.aiReady ? 'ok' : 'none',
     budgetLeft: b?.limit ? Math.max(0, 1 - b.spentToday / b.limit) : 1,
   });
+  // a scroll over the head of each agent with results you haven't seen
+  game.setUnread(Object.fromEntries(state.agents.map((a) => [a.id, unreadCount(a.id)])));
 }
 
 // ---------- the task composer ----------
@@ -414,6 +441,7 @@ function renderTeam() {
   panel.innerHTML = `
     <h2>${esc(t('team.title'))}</h2>
     <p class="hint">${esc(t(features.hintKey))}</p>
+    <div id="new-results">${newResultsStrip()}</div>
     <div id="engine-card">${engineCard()}</div>
     <div class="roster" id="roster"></div>
     <h3>${esc(t('team.broadcast'))}</h3>
@@ -432,13 +460,14 @@ function renderRoster() {
       const asking = live.status === 'asking';
       const resting = a.brain?.paused;
       const { level, pct } = xp(a.stats?.done);
+      const fresh = unreadCount(a.id);
       const sub = live.activity && live.status !== 'idle' ? t(live.activity) : classTitle(a);
       return `<button class="hero${asking ? ' asking' : ''}${resting ? ' resting' : ''}" data-agent="${a.id}" style="--hue:${esc(a.color)}">
         ${avatar(a)}
         <div style="min-width:0"><div class="name"><span>${esc(a.name)}</span><span class="lvl" title="${esc(t('level.title'))}">${esc(t('level.short', { n: level }))}</span>${resting ? ' 💤' : ''}</div>
           <div class="sub">${esc(sub)}</div>
           <div class="xp" title="${esc(t('level.progress', { pct }))}"><span style="width:${pct}%"></span></div></div>
-        <div class="state">${statusBadge(live.status || 'idle')}${queued ? `<small>${esc(t('top.queued', { n: queued }))}</small>` : ''}</div>
+        <div class="state">${statusBadge(live.status || 'idle')}${fresh ? `<span class="badge new" title="${esc(t('results.newFor', { n: fresh, name: a.name }))}">📬 ${fresh}</span>` : ''}${queued ? `<small>${esc(t('top.queued', { n: queued }))}</small>` : ''}</div>
       </button>`;
     })
     .join('');
@@ -554,7 +583,12 @@ function renderEngineLive() {
     const jobs = SECTORS[a.id].jobs.map((job) => {
       const task = going.find((x) => x.engine === job.id);
       const status = task ? (task.status === 'running' ? `<span class="badge busy">${esc(t('engine.working'))}</span>` : `<span class="badge">${esc(task.nextRunAt > Date.now() ? t('engine.nextRun', { time: relTime(task.nextRunAt) }) : t('engine.upNext'))}</span>`) : '';
-      return `<span class="job">🗓️ ${esc(jobSchedule(job))} ${status}${task ? ` <button type="button" class="link" data-task="${esc(task.id)}">${esc(t('engine.open'))}</button>` : ''}</span>`;
+      // what this job delivered last time
+      const latest = [...state.tasks.values()]
+        .filter((x) => x.engine === job.id && x.digest && x.result && (x.lastDoneAt || x.status === 'done'))
+        .sort((x, y) => (y.lastDoneAt || y.finishedAt) - (x.lastDoneAt || x.finishedAt))[0];
+      const last = latest ? `<button type="button" class="last-result${latest.unread ? ' new' : ''}" data-task="${esc(latest.id)}">📜 <b>${esc(latest.digest.title)}</b> <small>${esc(relTime(latest.lastDoneAt || latest.finishedAt))}${latest.unread ? ` · ✨ ${esc(t('results.new'))}` : ''}</small></button>` : '';
+      return `<span class="job">🗓️ ${esc(jobSchedule(job))} ${status}${task ? ` <button type="button" class="link" data-task="${esc(task.id)}">${esc(t('engine.open'))}</button>` : ''}</span>${last}`;
     }).join('');
     const on = going.some((x) => x.agentId === a.id);
     return `<div class="sector" style="--hue:${esc(a.color)}">
@@ -660,16 +694,18 @@ function renderAgentTasks() {
 
 function taskRow(task, { who = false } = {}) {
   const a = agentById(task.agentId);
+  // a finished task shows what it delivered; the task text is in its tooltip
+  const delivered = task.digest && task.result && (task.status === 'done' || (task.status === 'queued' && task.lastDoneAt));
   const from = task.from === 'you' ? '' : `<span>${esc(t('task.from', { who: agentById(task.from)?.name || task.from }))}</span>`;
   const sched = scheduleLabel(task);
   const kind = task.team ? `<span>👥 ${esc(t('team.badge'))}</span>` : task.chainLength ? `<span>⛓️ ${esc(t('chain.step', { n: task.chainStep, of: task.chainLength }))}</span>` : task.followUpOf ? `<span>↩️ ${esc(t('followup.badge'))}</span>` : '';
   const when = task.status === 'queued' && task.nextRunAt > Date.now() ? relTime(task.nextRunAt) : relTime(task.createdAt);
   const asking = task.question && !task.question.answer;
-  return `<button class="task-item${asking ? ' asking' : ''}" data-task="${task.id}">
+  return `<button class="task-item${asking ? ' asking' : ''}${task.unread ? ' new' : ''}${delivered ? ' delivered' : ''}" data-task="${task.id}" ${delivered ? `title="${esc(task.prompt.slice(0, 300))}"` : ''}>
     ${who && a ? `<div class="who"><img src="${portraitOf(a)}" alt="" />${esc(a.name)}</div>` : ''}
-    <div class="prompt">${esc(task.prompt)}</div>
-    ${task.snippet ? `<div class="snippet">…${esc(task.snippet.replace(/[#*`>|_~]+/g, ' ').replace(/\s+/g, ' ').trim())}…</div>` : ''}
-    <div class="meta">${taskBadge(task)}${priorityBadge(task)}${kind}${sched ? `<span>🔁 ${esc(sched)}</span>` : ''}${from}<span>${esc(when)}</span></div>
+    <div class="prompt">${delivered ? `<b>${esc(task.digest.title)}</b>` : esc(task.prompt)}</div>
+    ${task.snippet ? `<div class="snippet">…${esc(task.snippet.replace(/[#*`>|_~]+/g, ' ').replace(/\s+/g, ' ').trim())}…</div>` : delivered && task.digest.summary ? `<div class="snippet">${esc(task.digest.summary)}</div>` : ''}
+    <div class="meta">${task.unread ? `<span class="badge new">✨ ${esc(t('results.new'))}</span>` : ''}${taskBadge(task)}${priorityBadge(task)}${kind}${sched ? `<span>🔁 ${esc(sched)}</span>` : ''}${from}<span>${esc(when)}</span></div>
   </button>`;
 }
 
@@ -1042,6 +1078,7 @@ async function openTask(id) {
     state.openTask = await api(`/api/tasks/${id}`);
     if (state.openTask.draft) state.drafts.set(id, state.openTask.draft);
     if (state.view.name === 'task' && state.view.id === id) renderTaskDetails();
+    markSeen(id);
   } catch (err) {
     toast(t(err.message));
   }
@@ -1105,12 +1142,23 @@ async function sendAnswer(taskId, answer) {
   }
 }
 
-function renderTaskDetails() {
+// ifChanged: skip the redraw when nothing about this task changed (live
+// updates from the other agents arrive every second or so).
+let taskDetailsShown = '';
+function renderTaskDetails({ ifChanged = false } = {}) {
   const el = $('#task-details');
   const summary = state.tasks.get(state.view.id);
   if (!el || !summary) return;
-  // keep what the user is typing in the answer box
+  const open = state.openTask?.id === summary.id ? state.openTask : null;
+  const signature = JSON.stringify([summary, open ? [open.log.length, Boolean(open.debug), open.qa?.length, open.result?.length] : null, state.debugPending, state.drafts.has(summary.id), document.documentElement.lang]);
+  if (ifChanged && signature === taskDetailsShown && el.childElementCount) return;
+  taskDetailsShown = signature;
+  // whatever the user is typing in keeps its place
+  const active = el.contains(document.activeElement) && document.activeElement.id ? document.activeElement : null;
+  const caret = active && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null;
+  // keep what the user is typing in the answer and feedback boxes
   const typed = $('#answer-text')?.value || '';
+  const typedFeedback = $('#feedback-text')?.value;
   // Live summaries cut long results short; the full text comes with the opened task.
   const full = state.openTask?.id === summary.id && summary.resultTruncated ? { ...summary, result: state.openTask.result } : summary;
   const retrying = summary.status === 'queued' && summary.lastOutcome === 'retrying';
@@ -1131,14 +1179,15 @@ function renderTaskDetails() {
     !running ? `<button data-action="retry-task">↻ ${esc(t('task.retry'))}</button>` : '',
     features.priority && summary.status === 'queued' ? `<select data-action-priority aria-label="${esc(t('compose.priority'))}" style="width:auto">${PRIORITIES.map((p) => `<option value="${p}" ${summary.priority === p ? 'selected' : ''}>${esc(t(`priority.${p}`))}</option>`).join('')}</select>` : '',
     !running && features.debugger ? `<button data-action="debug-task" class="${summary.status === 'failed' ? 'primary' : ''}" ${state.debugPending === summary.id ? 'disabled' : ''}>🐞 ${esc(t('debug.button'))}</button>` : '',
-    full.result && !running ? `<button data-action="copy-result">📋 ${esc(t('task.copy'))}</button>` : '',
-    full.result && !running && features.download ? `<button data-action="download-result">⬇️ ${esc(t('task.download'))}</button>` : '',
+    full.result && !running && !summary.digest ? `<button data-action="copy-result">📋 ${esc(t('task.copy'))}</button>` : '',
+    full.result && !running && !summary.digest && features.download ? `<button data-action="download-result">⬇️ ${esc(t('task.download'))}</button>` : '',
     `<button class="danger" data-action="delete-task">🗑 ${esc(t('task.delete'))}</button>`,
   ].join('');
   let result = questionCard(summary);
   const draft = state.drafts.get(summary.id);
   if (running && draft) result += `<h3>${esc(t('task.writing'))}</h3><div class="box md draft" id="task-draft">${markdown(draft)}</div>`;
-  else if (full.result) result += `<h3>${esc(t('task.result'))}</h3><div class="box md">${markdown(full.result)}</div>`;
+  else if (full.result && summary.digest) result += `${resultHero(summary)}<h3>${esc(t('results.full'))}</h3><div class="box md result-body">${cachedMarkdown(summary.id, full.result)}</div>`;
+  else if (full.result) result += `<h3>${esc(t('task.result'))}</h3><div class="box md">${cachedMarkdown(summary.id, full.result)}</div>`;
   else if (running) result += `<p class="hint" style="margin-top:12px">⏳ ${esc(t('task.waiting'))}</p>`;
   else if (summary.status === 'queued') result += `<p class="hint" style="margin-top:12px">${esc(t(summary.nextRunAt > Date.now() ? 'task.scheduledMsg' : 'task.queuedMsg', { time: relTime(summary.nextRunAt) }))}</p>`;
   if (summary.error) {
@@ -1151,6 +1200,9 @@ function renderTaskDetails() {
   if (handed) result += `<h3>${esc(t('chain.next'))}</h3><div class="task-list">${taskRow(handed, { who: true })}</div>`;
   else if (summary.then?.length) {
     result += `<h3>${esc(t('chain.next'))}</h3><div class="box stack">${summary.then.map((s, i) => `<div>⛓️ ${i + 1}. <b>${esc(agentById(s.agentId)?.name || s.agentId)}</b>: ${esc(s.prompt)}</div>`).join('')}</div>`;
+  }
+  if (summary.history?.length) {
+    result += `<h3>🕘 ${esc(t('results.earlierTitle', { n: summary.history.length }))}</h3><div class="result-list">${summary.history.slice(0, 30).map((h, i) => resultCard({ task: summary, at: h.at, digest: h.digest || { title: summary.prompt.slice(0, 90), summary: '', steps: [] }, files: h.files || [], cost: h.costUSD, rating: h.rating, run: i + 1 }, { compact: true })).join('')}</div>`;
   }
   result += debugSection(summary);
   const qa = state.openTask?.id === summary.id ? state.openTask.qa || [] : [];
@@ -1168,10 +1220,142 @@ function renderTaskDetails() {
   if (draftEl) draftEl.scrollTop = draftEl.scrollHeight;
   const answerBox = $('#answer-text');
   if (answerBox && typed) answerBox.value = typed;
+  const feedbackBox = $('#feedback-text');
+  if (feedbackBox && typedFeedback !== undefined) feedbackBox.value = typedFeedback;
+  if (active) {
+    const again = document.getElementById(active.id);
+    again?.focus({ preventScroll: true });
+    if (again && caret) {
+      try {
+        again.setSelectionRange(...caret);
+      } catch {
+        // not a text box
+      }
+    }
+  }
   $('#answer-form')?.addEventListener('submit', (e) => {
     e.preventDefault();
     sendAnswer(summary.id, e.target.answer.value);
   });
+}
+
+// Rendering a long result is slow; the task view redraws often while the
+// team works, so the last few are kept.
+const markdownCache = new Map();
+function cachedMarkdown(id, text) {
+  const key = `${id}:${text.length}:${text.slice(-40)}`;
+  if (!markdownCache.has(key)) {
+    if (markdownCache.size > 12) markdownCache.delete(markdownCache.keys().next().value);
+    markdownCache.set(key, markdown(text));
+  }
+  return markdownCache.get(key);
+}
+
+// The top of a finished task: what was delivered, the next steps to tick
+// off, the files made, and the user's verdict.
+function resultHero(task) {
+  const d = task.digest;
+  const a = agentById(task.agentId);
+  const steps = d.steps || [];
+  const checked = new Set(task.checked || []);
+  const files = task.files || [];
+  const pct = steps.length ? Math.round((checked.size / steps.length) * 100) : 0;
+  const at = task.lastDoneAt || task.finishedAt;
+  const kicker = [
+    `✅ ${t('results.finishedAt', { time: relTime(at) })}`,
+    task.status !== 'done' ? t('results.latest') : '',
+    features.tokens && task.runCost ? `🪙 ${money(task.runCost)}` : '',
+  ].filter(Boolean).join(' · ');
+  const feedback = task.rating ? `
+    <div class="rh-feedback">
+      <label for="feedback-text">${esc(t(task.rating > 0 ? 'results.likedWhat' : 'results.betterHow', { name: a?.name || '' }))}</label>
+      <textarea id="feedback-text" rows="2" maxlength="600" placeholder="${esc(t(task.rating > 0 ? 'results.likedPh' : 'results.betterPh'))}">${esc(task.feedback || '')}</textarea>
+      <div class="row"><span class="note" style="margin:0">${esc(t('results.remembers', { name: a?.name || '' }))}</span>
+        <button type="button" data-action="feedback-save">${esc(t('results.saveFeedback'))}</button>
+        ${task.rating < 0 ? `<button type="button" class="primary" data-action="feedback-redo">↻ ${esc(t('results.redo', { name: a?.name || '' }))}</button>` : ''}</div>
+    </div>` : '';
+  return `<div class="result-hero${task.unread ? ' new' : ''}" style="--hue:${esc(a?.color || '#888')}">
+    <div class="rh-kicker">${esc(kicker)}</div>
+    <h3 class="rh-title">${esc(d.title)}</h3>
+    ${d.summary ? `<p class="rh-summary">${esc(d.summary)}</p>` : ''}
+    ${steps.length ? `<div class="rh-steps">
+      <div class="rh-steps-head"><b>✅ ${esc(t('results.nextSteps'))}</b><span>${esc(t('results.stepsDone', { done: checked.size, n: steps.length }))}</span></div>
+      <div class="progress" aria-hidden="true"><span style="width:${pct}%"></span></div>
+      <ul>${steps.map((step, i) => `<li><label class="step${checked.has(i) ? ' done' : ''}"><input type="checkbox" data-step-check="${i}" ${checked.has(i) ? 'checked' : ''} /><span>${esc(step)}</span></label></li>`).join('')}</ul>
+    </div>` : ''}
+    ${files.length ? `<div class="rh-files"><span class="note" style="margin:0">${esc(t('results.made', { name: a?.name || '' }))}</span>${files.map((f) => `<button type="button" class="file-chip" ${features.files ? `data-result-file="${esc(f)}" data-agent-id="${esc(task.agentId)}"` : 'disabled'}>📄 ${esc(f)}</button>`).join('')}</div>` : ''}
+    <div class="rh-actions">
+      <button type="button" data-action="read-result">📖 ${esc(t('results.read'))}</button>
+      <button type="button" data-action="copy-result">📋 ${esc(t('task.copy'))}</button>
+      ${features.download ? `<button type="button" data-action="download-result">⬇️ ${esc(t('task.download'))}</button>` : ''}
+      <span class="spacer"></span>
+      <span class="rate" role="group" aria-label="${esc(t('results.rate'))}">
+        <button type="button" class="icon${task.rating > 0 ? ' on' : ''}" data-rate="1" title="${esc(t('results.good'))}" aria-pressed="${task.rating > 0}">👍</button>
+        <button type="button" class="icon${task.rating < 0 ? ' on' : ''}" data-rate="-1" title="${esc(t('results.bad'))}" aria-pressed="${task.rating < 0}">👎</button>
+      </span>
+    </div>
+    ${feedback}
+  </div>`;
+}
+
+async function toggleStep(i, input) {
+  const task = state.tasks.get(state.view.id);
+  if (!task || !(input instanceof HTMLInputElement)) return;
+  const set = new Set(task.checked || []);
+  if (input.checked) set.add(i);
+  else set.delete(i);
+  task.checked = [...set].sort((x, y) => x - y);
+  input.closest('.step')?.classList.toggle('done', input.checked);
+  const all = task.digest?.steps?.length && set.size === task.digest.steps.length;
+  if (input.checked) play(all ? 'level' : 'assign');
+  if (all) toast(`<b>${esc(t('results.allDone'))}</b>`, { gold: true, html: true });
+  try {
+    state.tasks.set(task.id, await api(`/api/tasks/${task.id}/checks`, { method: 'POST', body: { checked: task.checked } }));
+  } catch (err) {
+    toast(t(err.message));
+  }
+  refresh();
+}
+
+async function rateResult(value) {
+  const task = state.tasks.get(state.view.id);
+  if (!task) return;
+  const next = task.rating === value ? 0 : value;
+  try {
+    state.tasks.set(task.id, await api(`/api/tasks/${task.id}/rate`, { method: 'POST', body: { rating: next, note: next === task.rating ? task.feedback : '' } }));
+    if (next) toast(t(next > 0 ? 'results.thanks' : 'results.sorry', { name: agentById(task.agentId)?.name }));
+    renderTaskDetails();
+    if (next < 0) $('#feedback-text')?.focus();
+  } catch (err) {
+    toast(t(err.message));
+  }
+}
+
+async function sendFeedback(redo) {
+  const task = state.tasks.get(state.view.id);
+  if (!task) return;
+  const note = $('#feedback-text')?.value.trim() || '';
+  const name = agentById(task.agentId)?.name;
+  state.tasks.set(task.id, await api(`/api/tasks/${task.id}/rate`, { method: 'POST', body: { rating: task.rating || -1, note } }));
+  if (!redo) {
+    toast(t('results.feedbackSaved', { name }));
+    return renderTaskDetails();
+  }
+  const next = await api(`/api/tasks/${task.id}/followup`, { method: 'POST', body: { prompt: t('results.redoPrompt', { note: note || t('results.redoDefault') }) } });
+  state.tasks.set(next.id, next);
+  toast(t('toast.assigned', { name }));
+  play('assign');
+  openTask(next.id);
+}
+
+// The whole result in the large reader.
+async function openReader() {
+  const id = state.view.id;
+  const full = state.openTask?.id === id ? state.openTask : await api(`/api/tasks/${id}`);
+  const files = full.files?.length && features.files
+    ? `<div class="rh-files" style="margin-top:14px">${full.files.map((f) => `<button type="button" class="file-chip" data-reader-file="${esc(f)}" data-agent-id="${esc(full.agentId)}">📄 ${esc(f)}</button>`).join('')}</div>`
+    : '';
+  showViewer(full.digest?.title || full.prompt.slice(0, 80), cachedMarkdown(full.id, full.result) + files);
 }
 
 // The AI debugger's report on a task.
@@ -1269,6 +1453,174 @@ function renderQuestList() {
   const finished = [...state.tasks.values()].filter((x) => ['done', 'failed', 'cancelled'].includes(x.status) && !x.repeatMinutes && !x.schedule).length;
   box.innerHTML = (list.length ? `<div class="task-list">${list.slice(0, 200).map((x) => taskRow(x, { who: true })).join('')}</div>` : `<p class="empty">${esc(t(q.results ? 'quest.noResults' : 'quest.empty'))}</p>`) +
     (finished && features.clear ? `<div class="row" style="margin-top:12px"><span class="note" style="margin:0">${esc(t('quest.count', { n: state.tasks.size }))}</span><button class="danger" data-action="clear-all">🧹 ${esc(t('quest.clear', { n: finished }))}</button></div>` : '');
+}
+
+// ---------- finished work: the results board ----------
+
+// Every result to look at, newest first: each task's latest result, tasks
+// that failed, and the earlier results of recurring tasks (`run` > 0).
+// Parts done for a teammate are left out: their lead's result has them.
+function resultEntries() {
+  const out = [];
+  for (const task of state.tasks.values()) {
+    if (task.parentId) continue;
+    if (task.status === 'failed') out.push({ task, at: task.finishedAt || task.createdAt, failed: true, unread: Boolean(task.unread), run: 0 });
+    const at = task.lastDoneAt || (task.status === 'done' ? task.finishedAt : 0);
+    if (at && task.result) {
+      out.push({ task, at, digest: task.digest || { title: task.prompt.slice(0, 90), summary: '', steps: [] }, files: task.files || [], cost: task.runCost, unread: Boolean(task.unread) && task.status !== 'failed', run: 0 });
+    }
+    (task.history || []).forEach((h, i) => out.push({ task, at: h.at, digest: h.digest || { title: task.prompt.slice(0, 90), summary: '', steps: [] }, files: h.files || [], cost: h.costUSD, rating: h.rating, run: i + 1 }));
+  }
+  return out.sort((a, b) => b.at - a.at);
+}
+
+const unreadCount = (agentId = null) => [...state.tasks.values()].filter((x) => x.unread && !x.parentId && (!agentId || x.agentId === agentId)).length;
+
+function dayLabel(ts) {
+  const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((startOf(new Date()) - startOf(new Date(ts))) / 86400_000);
+  if (days === 0) return t('results.today');
+  if (days === 1) return t('results.yesterday');
+  return new Date(ts).toLocaleDateString(document.documentElement.lang || undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+// One result as a card. Current results open the task; earlier runs open in
+// the reader.
+function resultCard(e, { compact = false } = {}) {
+  const { task } = e;
+  const a = agentById(task.agentId);
+  const open = e.run ? `data-result-run="${e.run}" data-result-task="${esc(task.id)}"` : `data-task="${esc(task.id)}"`;
+  const who = a ? `<span class="who"><img src="${portraitOf(a)}" alt="" />${esc(a.name)}</span>` : '';
+  const when = `<time title="${esc(new Date(e.at).toLocaleString())}">${esc(relTime(e.at))}</time>`;
+  const isNew = e.unread ? `<span class="badge new">✨ ${esc(t('results.new'))}</span>` : '';
+  const sector = task.engine ? `<span class="badge">💰 ${esc(t(`sector.${task.agentId}`))}</span>` : '';
+  if (e.failed) {
+    return `<button class="result-card failed${e.unread ? ' new' : ''}" ${open} style="--hue:${esc(a?.color || '#888')}">
+      <div class="rc-head">${who}${isNew}<span class="spacer"></span>${when}</div>
+      <h4>⚠️ ${esc(t('results.failed'))}</h4>
+      <p class="rc-summary">${esc(task.prompt.slice(0, 200))}</p>
+      ${task.error ? `<p class="rc-error">${esc(t(task.error))}</p>` : ''}
+    </button>`;
+  }
+  const d = e.digest;
+  const steps = d.steps || [];
+  const checked = new Set(e.run ? [] : task.checked || []);
+  const stepsHtml = !compact && steps.length ? `<ul class="rc-steps">${steps.slice(0, 3).map((s, i) => `<li class="${checked.has(i) ? 'done' : ''}">${checked.has(i) ? '☑' : '☐'} ${esc(s)}</li>`).join('')}${steps.length > 3 ? `<li class="more">${esc(t('results.moreSteps', { n: steps.length - 3 }))}</li>` : ''}</ul>` : '';
+  const rating = e.run ? e.rating : task.rating;
+  const foot = [
+    steps.length && !e.run ? `<span>✅ ${esc(t('results.stepsDone', { done: checked.size, n: steps.length }))}</span>` : '',
+    e.files?.length ? `<span>📄 ${esc(e.files.length === 1 ? e.files[0] : t('results.files', { n: e.files.length }))}</span>` : '',
+    e.run ? `<span>🕘 ${esc(t('results.earlier'))}</span>` : '',
+    features.tokens && e.cost ? `<span>🪙 ${esc(money(e.cost))}</span>` : '',
+    rating > 0 ? '<span>👍</span>' : rating < 0 ? '<span>👎</span>' : '',
+  ].filter(Boolean).join('');
+  return `<button class="result-card${e.unread ? ' new' : ''}${compact ? ' compact' : ''}${e.run ? ' old' : ''}" ${open} style="--hue:${esc(a?.color || '#888')}">
+    <div class="rc-head">${who}${isNew}${compact ? '' : sector}<span class="spacer"></span>${when}</div>
+    <h4>${esc(d.title)}</h4>
+    ${d.summary && !compact ? `<p class="rc-summary">${esc(d.summary)}</p>` : ''}
+    ${stepsHtml}
+    ${foot && !compact ? `<div class="rc-foot">${foot}</div>` : ''}
+  </button>`;
+}
+
+function openResults() {
+  if (state.results.filter === 'new' && !unreadCount()) state.results.filter = 'all';
+  state.view = { name: 'results' };
+  game.select(null);
+  if (document.body.dataset.sheet === 'collapsed') setSheet('normal');
+  renderPanel();
+}
+
+function renderResults() {
+  const r = state.results;
+  const unread = unreadCount();
+  panel.innerHTML = `
+    <div class="topnav"><button class="ghost" data-action="team">${esc(t('agent.back'))}</button></div>
+    <h2 style="margin-top:8px">📬 ${esc(t('results.title'))}</h2>
+    <p class="hint">${esc(t('results.hint'))}</p>
+    <div class="row">
+      <select id="results-agent" aria-label="${esc(t('quest.agent'))}"><option value="">${esc(t('quest.everyone'))}</option>${state.agents.map((a) => `<option value="${a.id}" ${r.agent === a.id ? 'selected' : ''}>${esc(a.emoji)} ${esc(a.name)}</option>`).join('')}</select>
+      <button data-action="results-seen" ${unread ? '' : 'hidden'}>✓ ${esc(t('results.markSeen'))}</button>
+    </div>
+    <div class="filters" role="group" id="results-filters"></div>
+    <div id="results-list"></div>`;
+  $('#results-agent').addEventListener('change', (e) => {
+    r.agent = e.target.value;
+    renderResultList();
+  });
+  renderResultList();
+}
+
+function renderResultList() {
+  const box = $('#results-list');
+  if (!box) return;
+  const r = state.results;
+  const unread = unreadCount(r.agent || null);
+  const filters = ['new', 'all', ...(features.engine ? ['engine'] : []), 'failed'];
+  $('#results-filters').innerHTML = filters.map((f) => `<button class="${r.filter === f ? 'on' : ''}" data-results-filter="${f}">${esc(t(`results.f.${f}`))}${f === 'new' && unread ? ` (${unread})` : ''}</button>`).join('');
+  panel.querySelector('[data-action="results-seen"]')?.toggleAttribute('hidden', !unread);
+  const list = resultEntries().filter((e) => {
+    if (r.agent && e.task.agentId !== r.agent) return false;
+    if (r.filter === 'new') return e.unread;
+    if (r.filter === 'engine') return Boolean(e.task.engine) && !e.failed;
+    if (r.filter === 'failed') return e.failed;
+    return true;
+  });
+  if (!list.length) {
+    const any = resultEntries().length > 0;
+    box.innerHTML = `<div class="empty-state"><p class="empty">${esc(t(r.filter === 'new' && any ? 'results.noneNew' : 'results.empty'))}</p>
+      ${r.filter === 'new' && any ? `<button data-results-filter="all">${esc(t('results.showAll'))}</button>` : features.engine ? `<button class="primary" data-action="engine-open">💰 ${esc(t('engine.title'))}</button>` : ''}</div>`;
+    return;
+  }
+  let day = '';
+  const html = [];
+  for (const e of list.slice(0, 150)) {
+    const label = dayLabel(e.at);
+    if (label !== day) {
+      day = label;
+      html.push(`<h3 class="day">${esc(label)}</h3>`);
+    }
+    html.push(resultCard(e));
+  }
+  box.innerHTML = `<div class="result-list">${html.join('')}</div>`;
+}
+
+// New results at the top of the team view.
+function newResultsStrip() {
+  const fresh = resultEntries().filter((e) => e.unread);
+  if (!fresh.length) return '';
+  return `<section class="new-results">
+    <div class="nr-head"><b>📬 ${esc(t('results.newTitle', { n: fresh.length }))}</b><button class="link" data-action="results">${esc(t('results.seeAll'))}</button></div>
+    <div class="result-list">${fresh.slice(0, 3).map((e) => resultCard(e, { compact: true })).join('')}</div>
+  </section>`;
+}
+
+// An earlier result of a recurring task, in the reader.
+async function openOldResult(taskId, run) {
+  try {
+    const full = await api(`/api/tasks/${taskId}`);
+    const h = full.history?.[run - 1];
+    if (!h) return toast(t('results.gone'));
+    const a = agentById(full.agentId);
+    const head = `<p class="note" style="margin-top:0">${esc(t('results.oldMeta', { name: a?.name || full.agentId, time: new Date(h.at).toLocaleString() }))}</p>`;
+    const files = h.files?.length ? `<p class="note">📄 ${h.files.map((f) => esc(f)).join(', ')}</p>` : '';
+    showViewer(h.digest?.title || full.prompt.slice(0, 80), head + markdown(h.result) + files);
+  } catch (err) {
+    toast(t(err.message));
+  }
+}
+
+async function markSeen(taskId) {
+  const task = state.tasks.get(taskId);
+  if (!task?.unread) return;
+  task.unread = false; // right away on this screen; the server confirms
+  try {
+    await api(`/api/tasks/${taskId}/seen`, { method: 'POST', body: {} });
+  } catch {
+    // the next update shows it as it is
+  }
+  updateWorld();
+  renderTop();
 }
 
 // ---------- library ----------
@@ -1493,7 +1845,7 @@ async function openTrophies() {
 function openHelp() {
   const dlg = $('#modal');
   const keys = [
-    ['/', 'help.k.task'], ['1 … 0', 'help.k.agent'], ['Esc', 'help.k.back'], ['L', 'help.k.questlog'], ['B', 'help.k.library'],
+    ['/', 'help.k.task'], ['1 … 0', 'help.k.agent'], ['Esc', 'help.k.back'], ['D', 'help.k.results'], ['L', 'help.k.questlog'], ['B', 'help.k.library'],
     ['R', 'help.k.records'], ['T', 'help.k.trophies'], ['F', 'help.k.follow'], ['+ / −', 'help.k.zoom'], ['C', 'help.k.recenter'],
     ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ['?', 'help.k.help'],
   ];
@@ -1521,10 +1873,17 @@ function askNotificationPermission() {
   }
 }
 
-function notify(title, body) {
+function notify(title, body, taskId = null) {
   try {
     if (!features.notifications || !document.hidden || Notification.permission !== 'granted') return;
-    new Notification(title, { body: String(body).slice(0, 140), icon: '/icons/icon-192.png', tag: 'agent-hq' });
+    const n = new Notification(title, { body: String(body).slice(0, 180), icon: '/icons/icon-192.png', tag: taskId ? `agent-hq-${taskId}` : 'agent-hq' });
+    if (taskId) {
+      n.onclick = () => {
+        window.focus();
+        openTask(taskId);
+        n.close();
+      };
+    }
   } catch {
     // not available here
   }
@@ -1574,6 +1933,19 @@ panel.addEventListener('click', async (e) => {
     state.quest.filter = filter;
     return renderQuestLog();
   }
+  const resultsFilter = e.target.closest('[data-results-filter]')?.dataset.resultsFilter;
+  if (resultsFilter) {
+    state.results.filter = resultsFilter;
+    return renderResultList();
+  }
+  const oldRun = e.target.closest('[data-result-run]');
+  if (oldRun) return openOldResult(oldRun.dataset.resultTask, Number(oldRun.dataset.resultRun));
+  const resultFile = e.target.closest('[data-result-file]');
+  if (resultFile) return openFile(resultFile.dataset.agentId, resultFile.dataset.resultFile);
+  const step = e.target.closest('[data-step-check]');
+  if (step) return toggleStep(Number(step.dataset.stepCheck), step);
+  const rating = e.target.closest('[data-rate]');
+  if (rating) return rateResult(Number(rating.dataset.rate));
   const doc = e.target.closest('[data-doc]')?.dataset.doc;
   if (doc) return openDoc(doc);
   const dl = e.target.closest('[data-download-note]')?.dataset.downloadNote;
@@ -1603,6 +1975,13 @@ panel.addEventListener('click', async (e) => {
   try {
     if (action === 'team') backToTeam();
     if (action === 'engine-open') openEngine();
+    if (action === 'results') openResults();
+    if (action === 'results-seen') {
+      const res = await api('/api/tasks/seen', { method: 'POST', body: state.results.agent ? { agentId: state.results.agent } : {} });
+      toast(t('results.marked', { n: res.changed }));
+    }
+    if (action === 'read-result') openReader();
+    if (action === 'feedback-save' || action === 'feedback-redo') await sendFeedback(action === 'feedback-redo');
     if (action === 'engine-start-all') await startEngine();
     if (action === 'engine-start') await startEngine([...panel.querySelectorAll('[data-sector]:checked')].map((el) => el.dataset.sector));
     if (action === 'engine-now') {
@@ -1692,6 +2071,8 @@ panel.addEventListener('click', async (e) => {
 // ---------- the viewer's buttons (library docs, files) ----------
 
 $('#viewer').addEventListener('click', async (e) => {
+  const file = e.target.closest('[data-reader-file]');
+  if (file) return openFile(file.dataset.agentId, file.dataset.readerFile);
   const b = e.target.closest('[data-doc-action],[data-viewer-download]');
   if (!b) return;
   if (b.dataset.viewerDownload) {
@@ -1762,6 +2143,7 @@ function toggleFollow() {
 const TOOLS = {
   engine: () => (features.engine ? openEngine() : null),
   connections: () => (features.connections ? openSetup({ step: 'connect' }) : null),
+  results: openResults,
   questlog: () => (features.questlog ? openQuestLog() : null),
   library: () => (features.library ? openLibrary() : toast(t('feature.serverOnly'))),
   records: () => (features.records ? openRecords() : toast(t('feature.serverOnly'))),
@@ -1780,6 +2162,7 @@ $('#toolbar').addEventListener('click', (e) => {
   if (tool) TOOLS[tool]?.();
 });
 $('#btn-ipad').hidden = !features.ipad;
+$('#chip-done').addEventListener('click', openResults);
 for (const [tool, flag] of [['engine', 'engine'], ['connections', 'connections'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog']]) {
   $(`#toolbar [data-tool="${tool}"]`).hidden = !features[flag];
 }
@@ -1837,7 +2220,7 @@ document.addEventListener('keydown', (e) => {
     if (a) openAgent(a.id);
     return;
   }
-  const map = { e: 'engine', k: 'connections', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
+  const map = { d: 'results', e: 'engine', k: 'connections', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
   if (map[key] || map[e.key]) {
     e.preventDefault();
     TOOLS[map[key] || map[e.key]]();
@@ -2879,6 +3262,7 @@ function renderPanel() {
     else if (state.view.name === 'questlog') renderQuestLog();
     else if (state.view.name === 'library') renderLibrary();
     else if (state.view.name === 'engine') renderEngine();
+    else if (state.view.name === 'results') renderResults();
   };
   const key = `${state.view.name}:${state.view.id || ''}`;
   if (key === shownView) {
@@ -2903,13 +3287,16 @@ function refresh() {
     renderRoster();
     const card = $('#engine-card');
     if (card) card.innerHTML = engineCard();
+    const strip = $('#new-results');
+    if (strip) strip.innerHTML = newResultsStrip();
   }
+  if (state.view.name === 'results') renderResultList();
   if (state.view.name === 'engine') renderEngineLive();
   if (state.view.name === 'agent') {
     renderAgentLive();
     renderAgentTasks();
   }
-  if (state.view.name === 'task') renderTaskDetails();
+  if (state.view.name === 'task') renderTaskDetails({ ifChanged: true });
   if (state.view.name === 'questlog' && !state.quest.results) renderQuestList();
 }
 
@@ -2973,8 +3360,10 @@ function connect() {
       case 'task': {
         const task = data;
         if (task.deleted) {
+          const wasNew = state.tasks.get(task.id)?.unread;
           state.tasks.delete(task.id);
           state.drafts.delete(task.id);
+          if (wasNew) updateWorld();
           // the task on screen was deleted (here or elsewhere)
           if (state.view.name === 'task' && state.view.id === task.id) return openAgent(task.agentId);
         } else {
@@ -2983,16 +3372,23 @@ function connect() {
           const agentName = agentById(task.agentId)?.name;
           const finished = prev?.status === 'running' && task.status !== 'running';
           if (finished) state.drafts.delete(task.id);
+          const watching = state.view.name === 'task' && state.view.id === task.id;
           if (finished && task.lastOutcome === 'done') {
-            toast(t('toast.done', { name: agentName }));
-            notify(t('toast.done', { name: agentName }), task.prompt);
+            const title = task.digest?.title || task.prompt;
+            if (!task.parentId) {
+              toast(`<b>${esc(t('toast.done', { name: agentName }))}:</b> ${esc(title.slice(0, 90))}`, { html: true, action: watching ? null : { label: t('results.open'), run: () => openTask(task.id) } });
+              notify(t('toast.done', { name: agentName }), title, task.id);
+            }
             play('done');
           }
           if (finished && task.lastOutcome === 'failed') {
-            toast(t('toast.failed', { name: agentName }));
-            notify(t('toast.failed', { name: agentName }), t(task.error));
+            toast(t('toast.failed', { name: agentName }), { action: watching ? null : { label: t('results.open'), run: () => openTask(task.id) } });
+            notify(t('toast.failed', { name: agentName }), t(task.error), task.id);
             play('fail');
           }
+          // a result that arrives while it's on screen is already seen
+          if (watching && task.unread && !document.hidden) markSeen(task.id);
+          if (prev?.unread !== task.unread) updateWorld();
           if (finished && task.lastOutcome === 'retrying') toast(t('toast.retrying', { name: agentName }));
           if (state.openTask?.id === task.id && (finished || prev?.question?.text !== task.question?.text || prev?.qaCount !== task.qaCount)) {
             api(`/api/tasks/${task.id}`).then((full) => {

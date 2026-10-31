@@ -564,6 +564,13 @@ async function api(req, res, url) {
     }
   }
 
+  // "Mark all as seen" on the results board (of one agent, or everyone's).
+  if (a === 'tasks' && b === 'seen' && method === 'POST') {
+    const body = await readJson(req);
+    const ids = [...store.tasks.values()].filter((t) => t.unread && (!AGENT_IDS.has(body.agentId) || t.agentId === body.agentId)).map((t) => t.id);
+    return send(res, 200, { changed: runtime.markSeen(ids) });
+  }
+
   if (a === 'tasks' && b === 'clear' && method === 'POST') {
     const body = await readJson(req);
     return send(res, 200, { removed: runtime.clearFinished(AGENT_IDS.has(body.agentId) ? body.agentId : null) });
@@ -583,6 +590,12 @@ async function api(req, res, url) {
       const prompt = clip((await readJson(req)).prompt, 20000);
       if (!prompt) return send(res, 400, { error: 'Task text is required' });
       return send(res, 201, store.summary(runtime.followUp(task, prompt)));
+    }
+    if (c === 'seen' && method === 'POST') return send(res, 200, { changed: runtime.markSeen([task.id]) });
+    if (c === 'checks' && method === 'POST') return send(res, 200, store.summary(runtime.setChecks(task.id, (await readJson(req)).checked)));
+    if (c === 'rate' && method === 'POST') {
+      const body = await readJson(req);
+      return send(res, 200, store.summary(runtime.rate(task.id, Number(body.rating) || 0, body.note)));
     }
     if (c === 'priority' && method === 'POST') {
       const { priority } = await readJson(req);
@@ -606,6 +619,8 @@ async function api(req, res, url) {
       task.status = 'queued';
       task.nextRunAt = Date.now();
       task.attempts = 0;
+      task.error = '';
+      task.lastOutcome = '';
       store.save();
       runtime.emit('task', store.summary(task));
       return send(res, 200, store.summary(task));

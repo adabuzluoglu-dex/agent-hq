@@ -191,7 +191,8 @@ export function engineRules(job, { tools = true, web = tools } = {}) {
     '- Only legal, honest and platform-compliant work: no spam, fake reviews, copied content, impersonation or misleading claims; mark affiliate links and respect trademarks. Never promise or imply guaranteed income.',
     "- Don't spend the user's money, sign up for anything or contact anyone on their behalf, except through the publishing automation or an app of yours that the user connected for that.",
     "- Don't ask the user questions in this job and don't wait for answers: make sensible assumptions and list them. Put questions for the user at the end, under \"Questions for you\".",
-    '- End with "✅ Your next steps": a short checklist of what the user should do with this work today (where to publish or send it, step by step, and how long it takes).',
+    '- Start with "# " and a specific title of what you delivered today, then a 1–2 sentence summary of the outcome.',
+    '- End with a "## ✅ Next steps" section: a short numbered checklist of what the user should do with this work today (where to publish or send it, step by step, and how long it takes).',
   ].join('\n');
 }
 

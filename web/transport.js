@@ -12,6 +12,7 @@ import { AGENTS } from './agents.js';
 import { CLAUDE_MODELS, fileKind, modelName } from './models.js';
 import { binaryNote, decodeText, kindOf, officeText, readZip, sizeLabel } from './extract.js';
 import { ENGINE_JOBS, businessText, cleanBusiness, engineJob, engineRules } from './sectors.js';
+import { digest } from './digest.js';
 
 export const features = {
   providers: false,
@@ -65,6 +66,8 @@ const FFLATE = 'https://cdn.jsdelivr.net/npm/fflate@0.8.3/umd/index.js';
 const PRIORITY_RANK = { normal: 0, high: 1, urgent: 2 };
 const FINISHED = ['done', 'failed', 'cancelled'];
 const MAX_TEMPLATES = 40;
+const HISTORY = 5; // earlier results kept per task (after a retry)
+const HISTORY_CHARS = 20_000;
 const MAX_CHAIN_STEPS = 3;
 
 const state = {
@@ -153,8 +156,8 @@ function filesOf(agentId) {
 const fileInfo = ({ id, agentId, name, type, size, createdAt, truncated }) => ({ id, agentId, name, kind: type, size, createdAt, truncated });
 
 function summary(task) {
-  const { log, ...rest } = task;
-  return { ...rest, resultTruncated: false, logCount: log.length };
+  const { log, history, ...rest } = task;
+  return { ...rest, resultTruncated: false, logCount: log.length, history: (history || []).map(({ result, digest: d, ...h }) => ({ ...h, digest: d && { title: d.title, summary: d.summary, steps: [] } })) };
 }
 
 function snapshot() {
@@ -235,6 +238,8 @@ function adoptRemoteTask(data) {
   if (mine?.task.id === data.id) return false; // this page is running it: local copy wins
   const task = { log: [], result: '', error: '', ...data };
   delete task.kind;
+  // results saved before the result cards existed get a title and summary
+  if (task.result && !task.digest && task.status === 'done') task.digest = digest(task.result, task.prompt);
   // A run that was cut off (page closed, iPad asleep) can never finish.
   if (task.status === 'running' && (task.runner === DEVICE || Date.now() - task.startedAt > STALE_RUN_MS)) {
     task.status = 'failed';
@@ -370,8 +375,9 @@ function buildPrompt(agent, task, files = [], imagesSent = []) {
     'How you work:',
     '- Complete the task fully in this one reply. Do not ask the user questions; make sensible assumptions and state them briefly.',
     "- You can't browse the web here. Use what you already know, and say clearly when something may be out of date or should be checked.",
-    '- Format the answer in Markdown with clear headings and lists. Be concrete and practical.',
-    `- Write your answer in ${lang}.`,
+    '- Before you answer, check your work against the task: every part done, facts and numbers right, ready to use as it is.',
+    '- Format the answer in Markdown and be concrete and practical. The user sees it as a result card, so use this shape: a first line "# <specific title of what you delivered>", then one short paragraph (1–3 sentences) with the outcome, then the complete deliverable with headings, lists or tables, and, when the user has something to do with it, a section "## ✅ Next steps" with a short numbered list of concrete actions.',
+    `- Write your answer in ${lang} (headings included).`,
     extra ? `\nExtra instructions from the user:\n${extra}` : '',
     memory ? `\nYour memory (notes from earlier work, kept by you and the user):\n${memory}` : '',
     businessText(state.settings.business) ? `\n${businessText(state.settings.business)}` : '',
@@ -380,6 +386,7 @@ function buildPrompt(agent, task, files = [], imagesSent = []) {
     team,
     '',
     ...taskPart,
+    task.rating < 0 && task.feedback ? `\nThe user's feedback on your last result for this task: ${task.feedback}` : '',
     task.engine && engineJob(task.engine) ? `\n${engineRules(engineJob(task.engine), { tools: false })}` : '',
   ].join('\n') + filesForPrompt(files, imagesSent);
 }
@@ -396,10 +403,17 @@ const ERROR_KEYS = {
   prompt_too_large: 'web.tooLong',
 };
 
+// A retry replaces the result: the one before goes into the task's history.
+function archiveResult(task) {
+  if (!task.result || !task.lastDoneAt) return;
+  task.history = [{ at: task.lastDoneAt, result: task.result.slice(0, HISTORY_CHARS), digest: task.digest || digest(task.result, task.prompt), files: [], costUSD: 0, rating: task.rating || 0 }, ...(task.history || [])].slice(0, HISTORY);
+}
+
 async function run(agent, task) {
   const ctl = new AbortController();
   running.set(agent.id, { task, ctl });
-  Object.assign(task, { status: 'running', startedAt: Date.now(), runner: DEVICE, error: '', result: '', runs: (task.runs || 0) + 1 });
+  archiveResult(task);
+  Object.assign(task, { status: 'running', startedAt: Date.now(), runner: DEVICE, error: '', result: '', lastDoneAt: 0, digest: null, unread: false, runs: (task.runs || 0) + 1 });
   addLog(task, 'info', `Run #${task.runs} started`);
   saveTask(task);
   emit('task', summary(task));
@@ -437,6 +451,7 @@ async function run(agent, task) {
       },
     });
     task.result = text + (truncated ? '\n\n…' : '');
+    Object.assign(task, { digest: digest(task.result, task.prompt), checked: [], rating: 0, feedback: '', lastDoneAt: Date.now(), unread: !task.then?.length });
     task.status = 'done';
     task.lastOutcome = 'done';
     remember(agent.id, task);
@@ -457,6 +472,7 @@ async function run(agent, task) {
       const key = ERROR_KEYS[e?.code] || 'web.failed';
       task.status = 'failed';
       task.lastOutcome = 'failed';
+      task.unread = true;
       task.error = key;
       task.result = e?.text || '';
       addLog(task, 'error', `${e?.code || 'error'}: ${e?.message || ''}`);
@@ -718,11 +734,16 @@ function setMemory(agentId, text) {
   saveSettings();
 }
 
-function remember(agentId, task) {
-  const answer = task.result.replace(/[#*`>]/g, '').split('\n').map((l) => l.replace(/^\s*(?:[-•]|\d+[.)])\s+/, '').trim()).find((l) => l.length > 20) || '';
-  const line = `- ${new Date().toISOString().slice(0, 10)}: Did "${task.prompt.slice(0, 120)}" → ${answer.slice(0, 180)}`.replace(/\s+/g, ' ');
+function addMemory(agentId, text) {
+  const line = `- ${new Date().toISOString().slice(0, 10)}: ${text}`.replace(/\s+/g, ' ');
   const current = (own(agentId).memory || '').trimEnd();
   setMemory(agentId, current ? `${current}\n${line}` : line);
+}
+
+function remember(agentId, task) {
+  const d = task.digest || {};
+  const answer = [d.title, d.summary].filter(Boolean).join(': ');
+  addMemory(agentId, `Did "${task.prompt.slice(0, 120)}" → ${answer.slice(0, 220)}`);
 }
 
 // The hand-off steps a new task was given: [{ agentId, prompt }], at most three.
@@ -894,6 +915,19 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
     }
   }
 
+  // "Mark all as seen" on the results board.
+  if (a === 'tasks' && b === 'seen' && method === 'POST') {
+    let changed = 0;
+    for (const task of state.tasks.values()) {
+      if (!task.unread || (body.agentId && task.agentId !== body.agentId)) continue;
+      task.unread = false;
+      saveTask(task);
+      emit('task', summary(task));
+      changed++;
+    }
+    return { changed };
+  }
+
   // Deletes finished tasks (of one agent, or everyone's).
   if (a === 'tasks' && b === 'clear' && method === 'POST') {
     const gone = [...state.tasks.values()].filter((t) => FINISHED.includes(t.status) && (!body.agentId || t.agentId === body.agentId));
@@ -920,6 +954,31 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
       cancel(task);
       return summary(task);
     }
+    if (c === 'seen' && method === 'POST') {
+      if (!task.unread) return { changed: 0 };
+      task.unread = false;
+      saveTask(task);
+      emit('task', summary(task));
+      return { changed: 1 };
+    }
+    if (c === 'checks' && method === 'POST') {
+      const count = task.digest?.steps?.length || 0;
+      task.checked = [...new Set((Array.isArray(body.checked) ? body.checked : []).map(Number).filter((i) => Number.isInteger(i) && i >= 0 && i < count))].sort((x, y) => x - y);
+      saveTask(task);
+      emit('task', summary(task));
+      return summary(task);
+    }
+    if (c === 'rate' && method === 'POST') {
+      const value = body.rating > 0 ? 1 : body.rating < 0 ? -1 : 0;
+      const note = String(body.note || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+      if (value && (value !== (task.rating || 0) || note !== (task.feedback || ''))) {
+        addMemory(task.agentId, `The user ${value > 0 ? 'liked' : "wasn't happy with"} your result "${task.digest?.title || task.prompt.slice(0, 80)}"${note ? `: ${note}` : ''}`);
+      }
+      Object.assign(task, { rating: value, feedback: note });
+      saveTask(task);
+      emit('task', summary(task));
+      return summary(task);
+    }
     if (c === 'priority' && method === 'POST') {
       if (PRIORITY_RANK[body.priority] === undefined) throw new Error('Unknown priority');
       task.priority = body.priority;
@@ -930,7 +989,7 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
     }
     if (c === 'retry') {
       if (task.status === 'running') throw new Error('This task is already running.');
-      Object.assign(task, { status: 'queued', error: '', createdAt: task.createdAt });
+      Object.assign(task, { status: 'queued', error: '', lastOutcome: '' });
       saveTask(task);
       emit('task', summary(task));
       arm();

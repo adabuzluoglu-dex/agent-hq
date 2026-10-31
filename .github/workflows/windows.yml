@@ -137,6 +137,11 @@ jobs:
           if (-not $test.ok -or -not (Test-Path (Join-Path $folder 'About this folder (Agent HQ).txt'))) { throw "Work folder test: $($test | ConvertTo-Json)" }
           Write-Host 'Connections (Start with Windows on and off, work folder): OK'
 
+          # Finished work: "mark all as seen" answers.
+          $seen = Invoke-RestMethod -Method Post -Uri "$base/api/tasks/seen" -ContentType 'application/json' -Body '{}'
+          if ($null -eq $seen.changed) { throw "Mark all as seen: $($seen | ConvertTo-Json)" }
+          Write-Host 'Finished work: OK'
+
           Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Process cmd -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $launcher.Id } | Stop-Process -Force
 

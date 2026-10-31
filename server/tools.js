@@ -418,6 +418,7 @@ const DEFINITIONS = {
       const name = noteName(filename);
       await fs.writeFile(path.join(dir, name), body);
       ctx.onNotesChanged?.();
+      ctx.onFileSaved?.(name);
       // a copy in the user's work folder (e.g. OneDrive), when they connected one
       let copied = '';
       if (ctx.workFolder) {
@@ -547,8 +548,15 @@ const DEFINITIONS = {
       const finished = (t) => !t || ['done', 'failed', 'cancelled'].includes(t.status);
       while (Date.now() < deadline && !ids.every((id) => finished(ctx.getTask(id)))) {
         await new Promise((resolve, reject) => {
-          const timer = setTimeout(resolve, 2000);
-          ctx.signal.addEventListener('abort', () => (clearTimeout(timer), reject(new Error('aborted'))), { once: true });
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(new Error('aborted'));
+          };
+          const timer = setTimeout(() => {
+            ctx.signal.removeEventListener('abort', onAbort);
+            resolve();
+          }, 2000);
+          ctx.signal.addEventListener('abort', onAbort, { once: true });
         });
       }
       return ids

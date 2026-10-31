@@ -46,6 +46,16 @@ function anthropicTaskContent(ctx) {
 
 // A tool call cut off by the length limit has incomplete input: never run it.
 const CUT_OFF = 'Your previous message was cut off by the length limit, so this tool call was not run. Continue in smaller steps.';
+// The last step of a task: no more tools, the answer with what the agent has,
+// instead of failing with nothing after all that work.
+const WRAP_UP = 'You have reached the step limit for this task. Do not use any more tools: write your complete final answer now from what you have found and made, and say briefly what is still unfinished, if anything.';
+const lastStep = (ctx, n) => n > 0 && n === ctx.maxSteps - 1;
+// A long answer that hits the length limit is continued in the next step
+// (up to this size), so e-books and big guides arrive whole.
+const CONTINUE = 'Your answer was cut off by the length limit. Continue exactly where it stopped, without repeating anything.';
+const MAX_CARRIED = 400_000;
+const canContinue = (ctx, n, carried) => n < ctx.maxSteps - 1 && carried.length < MAX_CARRIED;
+const wrapUpNote = (ctx) => ctx.log('info', `Used ${ctx.maxSteps} steps (the limit in Settings), so it wrote its answer with what it had`);
 
 function optionalFeatures(model, official) {
   if (!official) return {};
@@ -97,12 +107,13 @@ async function runAnthropic(ctx) {
   let extras = optionalFeatures(model, official);
   const request = () => ({ ...base, ...extras });
 
+  let carried = ''; // the part of an answer written before it hit the length limit
   // One step: stream the response so long answers don't time out and the
   // writing can be watched live.
   async function step() {
     const stream = client.beta.messages.stream(request(), { signal: ctx.signal });
     let written = '';
-    stream.on('text', (_delta, snapshot) => ctx.onDraft?.(written + snapshot));
+    stream.on('text', (_delta, snapshot) => ctx.onDraft?.(carried + written + snapshot));
     stream.on('contentBlock', (block) => {
       if (block.type === 'text') written += block.text;
     });
@@ -113,6 +124,13 @@ async function runAnthropic(ctx) {
   for (let n = 0; n < ctx.maxSteps; n++) {
     ctx.checkBudget();
     ctx.setStatus('thinking');
+    if (lastStep(ctx, n)) {
+      const last = base.messages.at(-1);
+      if (last.role === 'user' && Array.isArray(last.content)) last.content.push({ type: 'text', text: WRAP_UP });
+      else base.messages.push({ role: 'user', content: [{ type: 'text', text: WRAP_UP }] });
+      base.tool_choice = { type: 'none' };
+      wrapUpNote(ctx);
+    }
     let res;
     for (let attempt = 0; ; attempt++) {
       try {
@@ -140,7 +158,8 @@ async function runAnthropic(ctx) {
     ctx.addUsage(res.model || model, res.usage || {});
 
     if (res.stop_reason === 'refusal') throw new ProviderError('err.refused', { detail: res.stop_details?.explanation || '' });
-    const text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
+    const raw = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+    const text = raw.trim();
     const toolUses = res.content.filter((b) => b.type === 'tool_use');
     for (const b of res.content) {
       if (b.type === 'server_tool_use') {
@@ -160,8 +179,14 @@ async function runAnthropic(ctx) {
       continue; // server-side tool loop paused; re-send to let it resume
     }
     if (res.stop_reason !== 'tool_use' || !toolUses.length) {
-      if ((res.stop_reason === 'max_tokens' || res.stop_reason === 'model_context_window_exceeded') && !text) throw new ProviderError('err.cutOff');
-      return text;
+      if (res.stop_reason === 'max_tokens' && text && canContinue(ctx, n, carried)) {
+        carried += raw; // untrimmed: the next part may start mid-sentence
+        base.messages.push({ role: 'user', content: [{ type: 'text', text: CONTINUE }] });
+        ctx.log('info', 'The answer hit the length limit; it carries on writing');
+        continue;
+      }
+      if ((res.stop_reason === 'max_tokens' || res.stop_reason === 'model_context_window_exceeded') && !text && !carried) throw new ProviderError('err.cutOff');
+      return carried ? (carried + raw).trim() : text;
     }
     if (text) ctx.log('thought', text);
     const cutOff = res.stop_reason === 'max_tokens';
@@ -202,9 +227,15 @@ async function runOpenAICompatible(ctx) {
         : text,
     },
   ];
+  let carried = '';
   for (let step = 0; step < ctx.maxSteps; step++) {
     ctx.checkBudget();
     ctx.setStatus('thinking');
+    const final = lastStep(ctx, step);
+    if (final) {
+      messages.push({ role: 'user', content: WRAP_UP });
+      wrapUpNote(ctx);
+    }
     let data;
     const release = ctx.slot ? await ctx.slot() : null;
     try {
@@ -215,7 +246,7 @@ async function runOpenAICompatible(ctx) {
           'Content-Type': 'application/json',
           ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
         },
-        body: JSON.stringify({ model, messages, ...(tools.length ? { tools } : {}) }),
+        body: JSON.stringify({ model, messages, ...(tools.length ? { tools, ...(final ? { tool_choice: 'none' } : {}) } : {}) }),
       });
       if (!res.ok) throw httpError(res.status, await res.text());
       data = await res.json();
@@ -232,8 +263,15 @@ async function runOpenAICompatible(ctx) {
     const calls = msg.tool_calls || [];
     if (!calls.length) {
       const answer = (msg.content || '').trim();
-      ctx.onDraft?.(answer);
-      return answer;
+      if (data.choices[0].finish_reason === 'length' && answer && canContinue(ctx, step, carried)) {
+        carried += msg.content;
+        messages.push({ role: 'user', content: CONTINUE });
+        ctx.log('info', 'The answer hit the length limit; it carries on writing');
+        continue;
+      }
+      const whole = carried ? (carried + (msg.content || '')).trim() : answer;
+      ctx.onDraft?.(whole);
+      return whole;
     }
     if (msg.content) ctx.log('thought', msg.content);
     for (const call of calls) {
@@ -386,10 +424,15 @@ async function runOllama(ctx, base) {
   for (let step = 0; step < ctx.maxSteps; step++) {
     ctx.checkBudget();
     ctx.setStatus('thinking');
+    const final = lastStep(ctx, step);
+    if (final && messages.at(-1).role !== 'user') {
+      messages.push({ role: 'user', content: WRAP_UP });
+      wrapUpNote(ctx);
+    }
     const release = await localSlot(ctx.signal);
     let reply;
     try {
-      reply = await ollamaChat(base, { model, messages, options, ...(useTools ? { tools } : {}), ...(think === undefined ? {} : { think }) }, ctx);
+      reply = await ollamaChat(base, { model, messages, options, ...(useTools && !final ? { tools } : {}), ...(think === undefined ? {} : { think }) }, ctx);
     } catch (err) {
       if (!err.noTools) throw err;
       // the model can't use tools after all: carry on without them

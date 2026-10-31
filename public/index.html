@@ -23,7 +23,7 @@
     <div class="hud" id="hud">
       <span class="stat working" id="chip-working"></span>
       <span class="stat" id="chip-queued"></span>
-      <span class="stat" id="chip-done"></span>
+      <button type="button" class="stat" id="chip-done"></button>
       <span class="stat purse" id="chip-cost" hidden><span aria-hidden="true">🪙</span><span id="cost-text"></span><span class="meter" aria-hidden="true"><span id="cost-fill"></span></span></span>
       <span class="stat clock" id="clock"></span>
     </div>
@@ -35,6 +35,7 @@
   </header>
 
   <nav id="toolbar" class="frame" aria-label="Tools">
+    <button data-tool="results" data-i18n-title="tool.results" aria-label="Finished work">📬<span class="count new" id="count-new" hidden></span></button>
     <button data-tool="engine" data-i18n-title="tool.engine" aria-label="Money engine">💰</button>
     <button data-tool="connections" data-i18n-title="tool.connections" aria-label="Connections">🔌</button>
     <button data-tool="questlog" data-i18n-title="tool.questlog" aria-label="Quest log">📜<span class="count" id="count-active" hidden></span></button>

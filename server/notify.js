@@ -63,7 +63,16 @@ export function taskMessage(event, task, name) {
   const prompt = task.prompt.replace(/\s+/g, ' ').slice(0, 120);
   const result = task.result.replace(/[#*`>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 500);
   const info = { id: task.id, agentId: task.agentId, prompt: task.prompt.slice(0, 2000), status: task.status };
-  if (event === 'done') return { event, title: `✅ ${name} finished: ${prompt}`, text: result, task: { ...info, result: task.result.slice(0, 8000) } };
+  if (event === 'done') {
+    const d = task.digest;
+    const steps = d?.steps?.length ? `\n\nNext steps:\n${d.steps.slice(0, 5).map((x, i) => `${i + 1}. ${x}`).join('\n')}` : '';
+    return {
+      event,
+      title: `✅ ${name} finished: ${(d?.title || prompt).slice(0, 120)}`,
+      text: (d?.summary || result) + steps,
+      task: { ...info, title: d?.title || '', summary: d?.summary || '', steps: d?.steps || [], files: task.files || [], result: task.result.slice(0, 8000) },
+    };
+  }
   if (event === 'failed') return { event, title: `⚠️ ${name} couldn't finish: ${prompt}`, text: errorText(task.error), task: info };
   return { event, title: `❓ ${name} needs your answer`, text: `${task.question?.text || ''}\n\n(Task: ${prompt}) Answer in Agent HQ.`, task: info };
 }

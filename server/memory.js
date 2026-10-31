@@ -37,15 +37,27 @@ export class Memory {
 
   // A one-line record of a finished task.
   addTask(agentId, task) {
-    const answer = task.result.replace(/[#*`>]/g, '').split('\n').map((l) => l.replace(/^\s*(?:[-•]|\d+[.)])\s+/, '').trim()).find((l) => l.length > 20) || '';
-    this.add(agentId, `Did "${task.prompt.slice(0, 120)}" → ${answer.slice(0, 180)}`);
+    const d = task.digest || {};
+    const answer = [d.title, d.summary].filter(Boolean).join(': ') ||
+      task.result.replace(/[#*`>]/g, '').split('\n').map((l) => l.replace(/^\s*(?:[-•]|\d+[.)])\s+/, '').trim()).find((l) => l.length > 20) || '';
+    this.add(agentId, `${TASK_LINE}"${task.prompt.replace(/\s+/g, ' ').slice(0, 120)}" → ${answer.slice(0, 220)}`);
   }
 }
 
-// Keeps the newest lines when the notebook grows too big.
+const TASK_LINE = 'Did ';
+const isTaskLine = (line) => /^- \d{4}-\d{2}-\d{2}: Did "/.test(line);
+
+// When the notebook grows too big, the oldest records of finished tasks go
+// first; what the user taught the agent (preferences, facts, feedback) stays
+// as long as possible.
 function trim(text) {
   if (Buffer.byteLength(text) <= MAX_BYTES) return text;
   const lines = text.split('\n');
-  while (lines.length > 1 && Buffer.byteLength(lines.join('\n')) > MAX_BYTES) lines.shift();
+  const size = () => Buffer.byteLength(lines.join('\n'));
+  for (let i = 0; i < lines.length && size() > MAX_BYTES; ) {
+    if (isTaskLine(lines[i])) lines.splice(i, 1);
+    else i++;
+  }
+  while (lines.length > 1 && size() > MAX_BYTES) lines.shift();
   return lines.join('\n');
 }

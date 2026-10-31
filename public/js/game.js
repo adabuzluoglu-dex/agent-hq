@@ -70,6 +70,7 @@ export class Game {
     this.labels = {};
     this.chatLines = [];
     this.world = { aiState: 'none', budgetLeft: 1 };
+    this.unread = {}; // agent id -> results the user hasn't opened yet
     this.cam = { x: 0, y: 0, zoom: 1 };
     this.camTarget = null;
     this.velocity = null;
@@ -110,6 +111,11 @@ export class Game {
   // aiState: ok | none | busy; budgetLeft: 0..1 of today's limit left
   setWorldState(state) {
     Object.assign(this.world, state);
+  }
+
+  // Agents with new results carry a glowing scroll until the user looks.
+  setUnread(counts) {
+    this.unread = counts || {};
   }
 
   setStatus(id, status) {
@@ -586,6 +592,34 @@ export class Game {
         ctx.fillStyle = '#ffd84a';
         ctx.fillText('!', sx, by);
         continue;
+      }
+      // a gold scroll on the left of the plate: results waiting for the user
+      const fresh = this.unread[r.id] || 0;
+      if (fresh) {
+        const ux = sx - pw / 2 - 13 * k;
+        const uy = top + ph / 2 - 12 * k - Math.abs(Math.sin(this.time * 2.4 + r.index)) * 3 * k;
+        glow(ctx, ux, uy, 16 * k, [255, 205, 80], 0.45 + Math.sin(this.time * 3) * 0.12);
+        ctx.fillStyle = '#ffe08a';
+        ctx.beginPath();
+        ctx.arc(ux, uy, 10.5 * k, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#9a7020';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.font = `${Math.round(12 * k)}px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#000';
+        ctx.fillText('📜', ux, uy + 1);
+        if (fresh > 1) {
+          ctx.fillStyle = '#962818';
+          ctx.beginPath();
+          ctx.arc(ux - 8 * k, uy - 8 * k, 6.5 * k, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#fff3dc';
+          ctx.font = `800 ${Math.round(8.5 * k)}px system-ui, sans-serif`;
+          ctx.fillText(String(Math.min(fresh, 9)), ux - 8 * k, uy - 7.5 * k);
+        }
       }
       // status bubble
       let icon = STATUS_ICON[r.status];
