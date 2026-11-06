@@ -2340,7 +2340,7 @@ function openSetup(opts = {}) {
     if (step) setupStep(step);
   };
   dlg.onclose = () => {
-    localListener = null;
+    if (!dlg.open) localListener = null;
   };
   setupStep(opts.step || 'ai', opts);
   if (!dlg.open) dlg.showModal();
@@ -3173,8 +3173,9 @@ async function openUpgrade() {
       <div id="upgrade-body"><p class="empty">${esc(t('local.checking'))}</p></div>
     </div>
     <div class="dialog-foot" id="upgrade-foot"><button type="button" value="close">${esc(t('settings.close'))}</button></div>`;
+  // the close event comes a moment later: reopened by then, it's still open
   dlg.onclose = () => {
-    upgradeListener = null;
+    if (!dlg.open) upgradeListener = null;
   };
   dlg.onclick = async (e) => {
     const b = e.target.closest('button');
@@ -3208,7 +3209,7 @@ async function loadUpgrade() {
     if (box) box.innerHTML = `<p class="setup-error">${esc(t(err.message))}</p>`;
     return;
   }
-  if (!box || !upgradeListener) return;
+  if (!box || !$('#modal').open) return;
   if (plan.running) return renderUpgradeRun(plan.steps, false);
   const o = plan.options || {};
   const line = (id) => {
