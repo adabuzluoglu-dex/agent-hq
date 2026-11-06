@@ -227,6 +227,18 @@ async function runOpenAICompatible(ctx) {
         : text,
     },
   ];
+  // A local server (LM Studio, llama.cpp…) whose model can't use tools: the
+  // web is searched for it before it starts, and its tools are left out.
+  const local = Boolean(ctx.slot);
+  let useTools = tools.length > 0 && !(local && NO_TOOLS.has(`${baseUrl} ${model}`));
+  const addResearch = async () => {
+    const notes = ctx.webTools && ctx.research ? await searchForTask(ctx) : '';
+    if (!notes) return;
+    const user = messages[1];
+    if (typeof user.content === 'string') user.content += notes;
+    else user.content[0].text += notes;
+  };
+  if (local && (!useTools || ctx.local?.webBoost)) await addResearch();
   let carried = '';
   for (let step = 0; step < ctx.maxSteps; step++) {
     ctx.checkBudget();
@@ -237,6 +249,7 @@ async function runOpenAICompatible(ctx) {
       wrapUpNote(ctx);
     }
     let data;
+    let toolsRefused = false;
     const release = ctx.slot ? await ctx.slot() : null;
     try {
       const res = await fetch(`${baseUrl}/chat/completions`, {
@@ -246,15 +259,27 @@ async function runOpenAICompatible(ctx) {
           'Content-Type': 'application/json',
           ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
         },
-        body: JSON.stringify({ model, messages, ...(tools.length ? { tools, ...(final ? { tool_choice: 'none' } : {}) } : {}) }),
+        body: JSON.stringify({ model, messages, ...(useTools ? { tools, ...(final ? { tool_choice: 'none' } : {}) } : {}) }),
       });
-      if (!res.ok) throw httpError(res.status, await res.text());
-      data = await res.json();
+      if (!res.ok) {
+        const body = await res.text();
+        // the local model or server can't take tools: carry on without them
+        if (local && useTools && step === 0 && res.status >= 400 && /tool|function/i.test(body)) toolsRefused = true;
+        else throw httpError(res.status, body);
+      } else data = await res.json();
     } catch (err) {
       if (ctx.signal.aborted) throw err;
       throw ctx.slot ? localError(err) : explainError(err);
     } finally {
       release?.();
+    }
+    if (toolsRefused) {
+      NO_TOOLS.add(`${baseUrl} ${model}`);
+      useTools = false;
+      ctx.log('info', `${model} can't use tools here, so it works without files or teammates (Agent HQ searches the web for it). Pick a model with tool support for the full agent.`);
+      if (!ctx.local?.webBoost) await addResearch();
+      step--;
+      continue;
     }
     ctx.addUsage(model, { input_tokens: data.usage?.prompt_tokens || 0, output_tokens: data.usage?.completion_tokens || 0 });
     const msg = data.choices?.[0]?.message;
@@ -434,6 +459,23 @@ async function researchFirst(base, model, options, thinks, ctx) {
   }
 }
 
+// Web research before the task without asking the model for a query: the
+// start of the task is the search (servers where a quick extra call is costly).
+async function searchForTask(ctx) {
+  const query = String(ctx.taskText || '').replace(/[#*`>]/g, ' ').split(/(?<=[.!?:])\s|\n/)[0].replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (!query) return '';
+  ctx.setStatus('searching', query);
+  ctx.log('tool', `web_search (before starting): ${query}`);
+  try {
+    const notes = await ctx.research(query);
+    return notes ? `\n\nWeb research done for you before you started (current information from the internet; use it where it helps and cite the URLs you rely on):\n${notes}` : '';
+  } catch (err) {
+    if (ctx.signal.aborted) throw err;
+    ctx.log('error', `Web research failed: ${err.message}`);
+    return '';
+  }
+}
+
 async function runOllama(ctx, base) {
   const { model } = ctx.brain;
   if (!model) throw new ProviderError('err.noModel');
@@ -509,11 +551,12 @@ async function runOllama(ctx, base) {
 async function runLocal(ctx) {
   const base = localBase(ctx.brain.baseUrl || DEFAULT_LOCAL_URL);
   localLimit = Math.max(1, Math.min(10, Number(ctx.local?.parallel) || 2));
-  let kind = await kindOf(base);
-  if (!kind && (await startOllama(base))) kind = await kindOf(base, { fresh: true });
+  const apiKey = ctx.brain.apiKey || '';
+  let kind = await kindOf(base, { apiKey });
+  if (!kind && (await startOllama(base))) kind = await kindOf(base, { fresh: true, apiKey });
   if (!kind) throw new ProviderError('err.localDown', { transient: true });
   if (kind === 'ollama') return runOllama(ctx, base);
-  return runOpenAICompatible({ ...ctx, slot: () => localSlot(ctx.signal), brain: { ...ctx.brain, baseUrl: `${base}/v1`, apiKey: '' } });
+  return runOpenAICompatible({ ...ctx, slot: () => localSlot(ctx.signal), brain: { ...ctx.brain, baseUrl: `${base}/v1`, apiKey } });
 }
 
 export function runWithProvider(ctx) {

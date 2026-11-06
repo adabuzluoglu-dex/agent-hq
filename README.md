@@ -131,8 +131,32 @@ Good to know:
 - **Speed** depends on your PC. A graphics card makes models many times faster. **Settings › Local AI** sets how many agents use the model at the same time (2 by default; the others wait their turn) and how much text it reads at once (16K tokens; more needs more memory).
 - **Research still uses the internet** (web search and page reading) so the Money engine has current prices and trends. Turn on **Offline mode** in Settings and nothing leaves your PC: the agents then work from what the model knows.
 - **Files:** local models read text, Office documents and zips; photos only with a model that reads images; PDFs only by name.
-- You can mix: keep the team on the local model and give one agent an online AI (or the other way round) in its **AI brain** tab.
+- You can mix: keep the team on the local model and give one agent an online AI (or the other way round) in its **AI brain** tab, or another local AI app (see below).
 - The web version on claude.ai always uses Claude online; local AI is for the full version.
+
+### 🧩 Other local AI apps
+
+Besides Ollama, Agent HQ works with any AI app that runs on your PC or your home network. Open **🧩 Local AIs** (⚙️ Settings › Local AI, the AI card in 🔌 Connections, or *Use another local AI app* in the setup):
+
+- **Scan this PC** finds the AI apps running at their usual addresses; **Add** puts one in your list.
+- Or pick a kind and add it yourself: the address is filled in and the window says how to start it. A server started with an API key (vLLM, LocalAI) takes its key here; it stays on this PC.
+
+| App | Address | |
+|---|---|---|
+| Ollama | `:11434` | Agent HQ can install it and download models |
+| LM Studio | `:1234` | Developer tab › start the server |
+| llama.cpp | `:8080` | `llama-server -m model.gguf --jinja` (`--jinja` lets the model use tools) |
+| Jan | `:1337` | Settings › Local API Server |
+| LocalAI | `:8080` | |
+| vLLM | `:8000` | `vllm serve <model>`, with `--api-key` if you like |
+| KoboldCpp | `:5001` | |
+| text-generation-webui | `:5000` | start it with `--api` |
+| GPT4All | `:4891` | Settings › Local API Server |
+| llamafile | `:8080` | |
+| Msty | `:10000` | its address is in Msty's settings |
+| Other | any | anything that speaks the OpenAI chat API or Ollama's |
+
+Each one in the list shows whether it runs, its models, and who uses it. Pick **the whole team** or one agent and a model, and press **Use it**: it's tested first. So the team can run on Ollama while Byte uses a coding model in LM Studio, for example (an agent's **AI brain** tab shows its local AI too). Removing one sends its agents back to the team's AI. When a model in one of these apps can't use tools, the agent carries on without them, and the web is searched for it before it starts.
 
 ### ⚡ One-click upgrade: the local AI improves itself
 
@@ -426,6 +450,7 @@ server/
   runtime.js    24/7 scheduler: runs each agent's queue, recurring tasks, retries, daily budget
   providers.js  AI brains: Claude (Anthropic SDK), OpenAI and compatible APIs, and local AI
   local.js      Local AI on this PC: finds Ollama/LM Studio, downloads models, starts and installs Ollama
+                (public/js/localtypes.js lists the kinds of local AI app it knows)
   connections.js  The Connections screen: what's connected, a real test of each, starting with Windows
   upgrade.js    The one-click upgrade: internet, Ollama and model updates, a stronger model, self-study
   errors.js     Clear messages for AI provider errors, and the free key test

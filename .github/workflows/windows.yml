@@ -147,6 +147,12 @@ jobs:
           if ($null -eq $up.local -or $null -eq $up.ollama) { throw "Upgrade plan: $($up | ConvertTo-Json -Depth 4)" }
           Write-Host "Upgrade plan: local=$($up.local), Ollama installed=$($up.ollama.installed)"
 
+          # Local AIs: the list and a scan answer (nothing runs in CI).
+          $ais = Invoke-RestMethod "$base/api/local/ais"
+          if (-not $ais.main.url) { throw "Local AIs: $($ais | ConvertTo-Json -Depth 4)" }
+          $scan = @(Invoke-RestMethod "$base/api/local/scan")
+          Write-Host "Local AIs: main $($ais.main.url) running=$($ais.main.running), $($scan.Count) found by the scan"
+
 
           Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Process cmd -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $launcher.Id } | Stop-Process -Force

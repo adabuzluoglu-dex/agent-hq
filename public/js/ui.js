@@ -6,6 +6,7 @@ import { markdown, esc } from './markdown.js';
 import { portrait, skinOf } from './sprites.js';
 import { play, setSound, soundOn, resumeIfOn } from './sound.js';
 import { SECTORS, ENGINE_JOBS, BUSINESS_FIELDS, runsPerDay } from './sectors.js';
+import { LOCAL_TYPES, localType, localTypeUrl } from './localtypes.js';
 
 const REPEATS = [0, 15, 60, 360, 1440, 10080];
 const CLOCK_SCHEDULES = ['daily', 'weekdays', 'weekly'];
@@ -749,6 +750,8 @@ function renderBrain(a) {
     const body = { name: f.name.value, instructions: f.instructions.value, model: pickedModel(f, 'model'), effort: f.effort.value };
     if (features.providers) {
       Object.assign(body, { provider: f.provider.value, baseUrl: f.baseUrl.value });
+      // a local AI from the Local AIs window: its address (and key) come from there
+      if (f.provider.value === 'local' && f.localAi) body.baseUrl = f.localAi.value;
       if (f.apiKey.value) body.apiKey = f.apiKey.value;
     }
     if (features.abilities) body.abilities = Object.fromEntries(ABILITIES.map(([k]) => [k, f[`ability-${k}`].checked]));
@@ -766,6 +769,7 @@ function renderBrain(a) {
   };
   form.addEventListener('change', (e) => {
     if (e.target.name === 'ability-web' && e.target.checked) form['ability-watch'].checked = true;
+    if (e.target.name === 'provider') form.querySelector('[data-local-only]')?.toggleAttribute('hidden', e.target.value !== 'local');
     syncWatch();
   });
   syncWatch();
@@ -835,6 +839,13 @@ function providerFields(a) {
         <option value="default">${esc(t('brain.default'))}</option>
         ${PROVIDERS.map((p) => `<option value="${p}" ${b.provider === p ? 'selected' : ''}>${esc(t(`brain.${p}`))}</option>`).join('')}
       </select>
+      ${features.local ? `<div data-local-only ${b.provider === 'local' ? '' : 'hidden'}>
+        <label for="brain-localai">${esc(t('localais.forAgent'))}</label>
+        <div class="row"><select id="brain-localai" name="localAi">
+          <option value="">⭐ ${esc(t('localais.teamOne'))}</option>
+          ${(state.settings.localAis || []).filter((x) => x.url !== state.settings.localUrl).map((x) => `<option value="${esc(x.url)}" ${b.baseUrl === x.url ? 'selected' : ''}>${esc(localType(x.type).icon)} ${esc(x.name)} · ${esc(x.url)}</option>`).join('')}
+        </select><button type="button" data-action="local-ais">🧩</button></div>
+      </div>` : ''}
       ${modelPicker('model', b.model, t('brain.modelHint'), true)}
       ${effortPicker('effort', b.effort, t('effort.teamDefault', { effort: t(`effort.${state.settings.effort || 'medium'}`) }))}
       <label for="brain-key">${esc(t('brain.apiKey'))}</label>
@@ -2010,6 +2021,7 @@ panel.addEventListener('click', async (e) => {
       toast(t(a.brain?.paused ? 'rest.woke' : 'rest.slept', { name: a.name }));
     }
     if (action === 'back-agent') openAgent(state.view.agentId);
+    if (action === 'local-ais') openLocalAis();
     if (action === 'clear-agent-key') await saveAgentConfig(state.view.id, { apiKey: null });
     if (action === 'cancel-task') await api(`/api/tasks/${state.view.id}/cancel`, { method: 'POST', body: {} });
     if (action === 'retry-task') await api(`/api/tasks/${state.view.id}/retry`, { method: 'POST', body: {} });
@@ -2338,6 +2350,7 @@ function openSetup(opts = {}) {
   dlg.onclick = (e) => {
     const step = e.target.closest('[data-step]')?.dataset.step;
     if (step) setupStep(step);
+    if (e.target.closest('[data-setup-action="local-ais"]')) openLocalAis();
   };
   dlg.onclose = () => {
     if (!dlg.open) localListener = null;
@@ -2440,7 +2453,7 @@ function connAI(c) {
   const status = c.ai.ready ? `${name} · ${c.ai.model}` : t('conn.notConnected');
   return connCard('ai', '🧠', c.ai.ready, status, `
     <p class="note" style="margin-top:0">${esc(t(c.ai.ready ? 'conn.ai.ready' : 'conn.ai.missing'))}</p>
-    <div class="row"><span></span>${features.upgrade && c.ai.provider === 'local' ? `<button type="button" data-conn-action="upgrade">⚡ ${esc(t('upgrade.open'))}</button>` : ''}<button type="button" class="${c.ai.ready ? '' : 'primary'}" data-step="ai">${esc(t(c.ai.ready ? 'conn.change' : 'conn.connect'))}</button></div>`);
+    <div class="row"><span></span>${features.local ? `<button type="button" data-conn-action="local-ais">🧩 ${esc(t('localais.title'))}</button>` : ''}${features.upgrade && c.ai.provider === 'local' ? `<button type="button" data-conn-action="upgrade">⚡ ${esc(t('upgrade.open'))}</button>` : ''}<button type="button" class="${c.ai.ready ? '' : 'primary'}" data-step="ai">${esc(t(c.ai.ready ? 'conn.change' : 'conn.connect'))}</button></div>`);
 }
 
 function connSearch(c, s) {
@@ -2622,6 +2635,7 @@ function bindConnections(dlg) {
       dlg.close();
       openUpgrade();
     }
+    if (action?.dataset.connAction === 'local-ais') openLocalAis();
   });
   dlg.addEventListener('change', async (e) => {
     if (e.target.dataset?.connAction !== 'autostart') return;
@@ -2714,6 +2728,7 @@ function setupStepAI(dlg, preferred = null) {
             <p class="note" style="margin-top:4px">${esc(t('local.urlHint'))}</p>
           </details>
           <p class="note">${esc(t('local.note'))}</p>
+          <button type="button" class="link" data-setup-action="local-ais">🧩 ${esc(t('localais.otherApps'))}</button>
         </div>
         <div id="setup-online">
           <label for="setup-key">${esc(t('setup.key'))}</label>
@@ -3023,7 +3038,7 @@ function providerSettings(s) {
         ${modelPicker('defaultModel', s.defaultModel, t('brain.modelHint'), true)}
         ${features.local ? `<h3>${esc(t('local.title'))}</h3>
         <p class="note" style="margin-top:4px">${esc(t('local.settingsHint'))}</p>
-        <div class="row" style="margin-top:6px"><span></span><button type="button" data-settings-action="local-setup">🖥️ ${esc(t('local.setup'))}</button></div>
+        <div class="row" style="margin-top:6px;flex-wrap:wrap"><span></span><button type="button" data-settings-action="local-ais">🧩 ${esc(t('localais.title'))}</button><button type="button" data-settings-action="local-setup">🖥️ ${esc(t('local.setup'))}</button></div>
         <label for="set-local-url">${esc(t('local.url'))}</label>
         <input id="set-local-url" name="localUrl" value="${esc(s.localUrl || '')}" placeholder="http://127.0.0.1:11434" spellcheck="false" />
         <div class="row">
@@ -3084,6 +3099,10 @@ function bindSettingsForm(dlg) {
     if (action === 'upgrade') {
       dlg.close();
       openUpgrade();
+    }
+    if (action === 'local-ais') {
+      dlg.close();
+      openLocalAis();
     }
     if (action === 'local-setup') {
       dlg.close();
@@ -3156,6 +3175,168 @@ function bindSettingsForm(dlg) {
   });
 }
 $('#btn-settings').addEventListener('click', openSettings);
+
+// ---------- Local AIs: other local AI apps, scanned, added, given out ----------
+
+let laiType = 'lmstudio'; // the kind picked in "Add a local AI"
+
+function openLocalAis() {
+  if (!features.local) return;
+  const dlg = $('#modal');
+  dlg.innerHTML = `
+    <div class="dialog-body">
+      <h2>🧩 ${esc(t('localais.title'))}</h2>
+      <p class="hint" style="margin-top:6px">${esc(t('localais.intro'))}</p>
+      <h3>${esc(t('localais.yours'))}</h3>
+      <div id="lai-list" class="lai-list"><p class="empty">${esc(t('local.checking'))}</p></div>
+      <div class="row" style="margin-top:8px"><span class="note" style="margin:0">${esc(t('localais.scanHint'))}</span><button type="button" data-lai="scan">🔍 ${esc(t('localais.scan'))}</button></div>
+      <div id="lai-scan" class="lai-list" style="margin-top:6px"></div>
+      <h3>${esc(t('localais.add'))}</h3>
+      <div class="lai-types" role="group" aria-label="${esc(t('localais.add'))}">${LOCAL_TYPES.map((x) => `<button type="button" class="lai-type" data-lai-type="${x.id}"><span aria-hidden="true">${x.icon}</span><b>${esc(x.name || t('localais.custom'))}</b><small>${x.port ? `:${x.port}` : esc(t('localais.anyAddress'))}</small></button>`).join('')}</div>
+      <form id="lai-form" class="box" style="margin-top:10px" autocomplete="off">
+        <p class="note" id="lai-how" style="margin:0"></p>
+        <div class="row" style="margin-top:6px">
+          <div><label for="lai-name">${esc(t('localais.name'))}</label><input id="lai-name" name="name" maxlength="40" /></div>
+          <div><label for="lai-url">${esc(t('localais.address'))}</label><input id="lai-url" name="url" spellcheck="false" placeholder="http://127.0.0.1:8080" /></div>
+        </div>
+        <label for="lai-key">${esc(t('localais.key'))}</label>
+        <input id="lai-key" name="apiKey" type="password" autocomplete="off" placeholder="${esc(t('localais.keyHint'))}" />
+        <div class="row" style="margin-top:10px"><span class="note" style="margin:0" id="lai-result" aria-live="polite"></span><button type="button" data-lai="test">${esc(t('conn.test'))}</button><button class="primary" type="submit">➕ ${esc(t('localais.addButton'))}</button></div>
+      </form>
+    </div>
+    <div class="dialog-foot"><button type="button" value="close">${esc(t('settings.close'))}</button></div>`;
+  dlg.onclose = null;
+  dlg.onclick = (e) => localAiClick(e, dlg);
+  $('#lai-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    addLocalAi();
+  });
+  pickLocalType(laiType);
+  if (!dlg.open) dlg.showModal();
+  loadLocalAis();
+}
+
+function pickLocalType(id) {
+  laiType = id;
+  const type = localType(id);
+  for (const el of document.querySelectorAll('.lai-type')) el.classList.toggle('on', el.dataset.laiType === id);
+  const form = $('#lai-form');
+  if (!form) return;
+  form.name.value = type.name;
+  form.url.value = localTypeUrl(type);
+  const how = $('#lai-how');
+  how.innerHTML = `${type.icon} ${esc(t(`localtype.${type.id}.how`))}${type.site ? ` <a href="${esc(type.site)}" target="_blank" rel="noopener noreferrer">${esc(new URL(type.site).host)}</a>` : ''}`;
+  $('#lai-result').textContent = '';
+}
+
+const laiStatus = (p) => (p.running ? (p.needsKey ? `🔑 ${t('localais.needsKey')}` : `✅ ${t(p.models.length === 1 ? 'localais.runningOne' : 'localais.running', { n: p.models.length })}`) : `⚠️ ${t('localais.down')}`);
+
+// One local AI: its status and models, who uses it, and the "use it" row.
+function localAiCard(ai, { main = false } = {}) {
+  const type = localType(ai.type);
+  const who = ai.users.length === state.agents.length ? t('localais.usedTeam') : ai.users.length ? ai.users.map((id) => agentById(id)?.name || id).join(', ') : t('localais.unused');
+  const models = ai.models.slice(0, 8).map((m) => `<span class="chip">${esc(m)}</span>`).join('') + (ai.models.length > 8 ? `<span class="chip">+${ai.models.length - 8}</span>` : '');
+  const ready = ai.running && !ai.needsKey && ai.models.length;
+  return `<div class="lai-card${ai.running ? '' : ' down'}" data-lai-url="${esc(ai.url)}">
+    <div class="lai-head"><span class="lai-icon" aria-hidden="true">${type.icon}</span>
+      <div style="min-width:0"><b>${esc(ai.name || type.name || ai.url)}</b>${main ? ` <span class="badge gold">⭐ ${esc(t('localais.main'))}</span>` : ''}<small>${esc([type.name !== (ai.name || type.name) ? type.name : '', ai.url, ai.kind === 'ollama' ? t('localais.ollamaApi') : ai.kind ? t('localais.openaiApi') : ''].filter(Boolean).join(' · '))}</small></div>
+      <span class="badge ${ready ? 'ok' : ai.running ? 'warn' : 'bad'}">${esc(laiStatus(ai))}</span></div>
+    ${models ? `<div class="lai-models">${models}</div>` : ''}
+    <p class="note" style="margin:6px 0 0">👥 ${esc(t('localais.usedBy', { who }))}</p>
+    <div class="row lai-use" style="margin-top:8px;flex-wrap:wrap">
+      ${ready ? `<select data-lai-who aria-label="${esc(t('localais.who'))}"><option value="">👥 ${esc(t('localais.theTeam'))}</option>${state.agents.map((a) => `<option value="${a.id}">${esc(a.emoji)} ${esc(a.name)}</option>`).join('')}</select>
+      <select data-lai-model aria-label="${esc(t('model.label'))}">${ai.models.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('')}</select>
+      <button type="button" class="primary" data-lai="use">${esc(t('localais.use'))}</button>` : `<span class="note" style="margin:0">${esc(t(ai.running ? (ai.needsKey ? 'localais.addKey' : 'localais.noModels') : 'localais.startIt', { name: type.name || ai.name }))}</span>`}
+      <button type="button" data-lai="refresh" title="${esc(t('conn.test'))}">↻</button>
+      ${main ? '' : `<button type="button" class="danger" data-lai="remove" data-lai-id="${esc(ai.id)}">🗑</button>`}
+    </div>
+  </div>`;
+}
+
+async function loadLocalAis() {
+  const box = $('#lai-list');
+  if (!box) return;
+  try {
+    const view = await api('/api/local/ais');
+    if (!$('#lai-list')) return;
+    box.innerHTML = localAiCard(view.main, { main: true }) + view.list.map((ai) => localAiCard(ai)).join('');
+  } catch (err) {
+    box.innerHTML = `<p class="setup-error">${esc(t(err.message))}</p>`;
+  }
+}
+
+async function addLocalAi() {
+  const form = $('#lai-form');
+  const out = $('#lai-result');
+  out.textContent = t('conn.testing');
+  try {
+    await api('/api/local/ais', { method: 'POST', body: { type: laiType, name: form.name.value, url: form.url.value, apiKey: form.apiKey.value } });
+    out.textContent = `✅ ${t('localais.added')}`;
+    form.apiKey.value = '';
+    play('assign');
+    await loadLocalAis();
+    $('#lai-scan').innerHTML = '';
+  } catch (err) {
+    out.textContent = `⚠️ ${t(err.message)}`;
+  }
+}
+
+async function localAiClick(e, dlg) {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.value === 'close') return dlg.close();
+  if (b.dataset.laiType) return pickLocalType(b.dataset.laiType);
+  const action = b.dataset.lai;
+  const card = b.closest('[data-lai-url]');
+  try {
+    if (action === 'test') {
+      const form = $('#lai-form');
+      $('#lai-result').textContent = t('conn.testing');
+      const p = await api('/api/local/probe', { method: 'POST', body: { url: form.url.value, apiKey: form.apiKey.value } });
+      $('#lai-result').textContent = `${laiStatus(p)}${p.models.length ? `: ${p.models.slice(0, 5).join(', ')}` : ''}`;
+    }
+    if (action === 'scan') {
+      const box = $('#lai-scan');
+      box.innerHTML = `<p class="empty">${esc(t('localais.scanning'))}</p>`;
+      const found = await api('/api/local/scan');
+      box.innerHTML = found.length
+        ? found.map((f) => `<div class="lai-found"><span>🔎 ${esc(t(f.needsKey ? 'localais.foundKey' : f.models.length === 1 ? 'localais.foundOne' : 'localais.found', { app: f.app, url: f.url, n: f.models.length }))}</span><button type="button" data-lai="${f.needsKey ? 'key-found' : 'add-found'}" data-url="${esc(f.url)}" data-type="${esc(f.types[0] || (f.kind === 'ollama' ? 'ollama' : 'custom'))}">${f.needsKey ? `🔑 ${esc(t('localais.addWithKey'))}` : `➕ ${esc(t('localais.addButton'))}`}</button></div>`).join('')
+        : `<p class="note" style="margin:0">${esc(t('localais.noneFound'))}</p>`;
+    }
+    if (action === 'add-found') {
+      await api('/api/local/ais', { method: 'POST', body: { type: b.dataset.type, url: b.dataset.url, name: b.dataset.type === 'custom' ? '' : localType(b.dataset.type).name } });
+      b.closest('.lai-found')?.remove();
+      toast(t('localais.added'));
+      await loadLocalAis();
+    }
+    if (action === 'key-found') {
+      // it wants a key: fill in the form and ask for it
+      pickLocalType(b.dataset.type);
+      $('#lai-form').url.value = b.dataset.url;
+      $('#lai-key').focus();
+      $('#lai-result').textContent = `🔑 ${t('localais.needsKey')}`;
+    }
+    if (action === 'refresh') await loadLocalAis();
+    if (action === 'remove') {
+      if (!armed(`lai-${b.dataset.laiId}`, b)) return;
+      await api(`/api/local/ais/${b.dataset.laiId}`, { method: 'DELETE' });
+      toast(t('localais.removed'));
+      await loadLocalAis();
+    }
+    if (action === 'use' && card) {
+      const who = card.querySelector('[data-lai-who]').value;
+      const model = card.querySelector('[data-lai-model]').value;
+      b.disabled = true;
+      await api('/api/local/use', { method: 'POST', body: { url: card.dataset.laiUrl, model, ...(who ? { agentId: who } : {}) } });
+      toast(t(who ? 'localais.usedOne' : 'localais.usedAll', { name: agentById(who)?.name || '', model }), { gold: !who });
+      play('level');
+      await loadLocalAis();
+    }
+  } catch (err) {
+    toast(`⚠️ ${t(err.message)}${err.detail ? ` (${err.detail})` : ''}`);
+    b.disabled = false;
+  }
+}
 
 // ---------- the one-click upgrade of the local AI ----------
 

@@ -62,11 +62,12 @@ export async function testConnection({ provider, apiKey, baseUrl, model }) {
     // AI on this PC: is it running, and is the model installed?
     if (provider === 'local') {
       const base = localBase(baseUrl || DEFAULT_LOCAL_URL);
-      let found = await detect(base);
-      if (!found && (await startOllama(base))) found = await detect(base);
+      let found = await detect(base, { apiKey });
+      if (!found && (await startOllama(base))) found = await detect(base, { apiKey });
       if (!found) return { ok: false, error: 'err.localDown' };
+      if (found.needsKey) return { ok: false, error: 'err.localKey' };
       if (!model) return { ok: false, error: 'err.noModel' };
-      const models = await listModels(base, found.kind);
+      const models = await listModels(base, found.kind, { apiKey });
       if (!hasModel(models, model)) return { ok: false, error: 'err.localModel', detail: models.length ? `Installed: ${models.map((m) => m.id).join(', ')}` : 'No models installed yet' };
       return { ok: true, model, name: `${model} (${found.kind === 'ollama' ? 'Ollama' : 'local AI'})` };
     }

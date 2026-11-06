@@ -32,6 +32,14 @@ You pay the AI provider for what the agents use. Set a daily spending limit in
 the setup window or in Settings: work pauses when it's reached and continues
 the next day. The top bar shows what was spent today.
 
+Other local AI apps
+-------------------
+Settings > Local AI > "Local AIs" works with LM Studio, llama.cpp, Jan, LocalAI,
+vLLM, KoboldCpp, text-generation-webui, GPT4All, llamafile, Msty or any server
+that speaks the OpenAI or Ollama API. "Scan this PC" finds the ones running;
+or pick one, and the window fills in its address and says how to start it.
+Then choose the whole team or one agent and a model, and click "Use it".
+
 One-click upgrade of the local AI
 ---------------------------------
 Click the lightning button in the toolbar (or press U). In one go the local AI

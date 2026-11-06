@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { LOCAL_TYPES, localTypeUrl, typesAt } from '../public/js/localtypes.js';
 
 // AI that runs on this PC: Ollama (recommended), or any local server that
 // speaks the OpenAI protocol (LM Studio, llama.cpp, Jan). Nothing leaves the
@@ -11,13 +12,9 @@ import path from 'node:path';
 
 export const DEFAULT_LOCAL_URL = 'http://127.0.0.1:11434';
 
-// Where local AI apps listen out of the box.
-const KNOWN = [
-  { url: 'http://127.0.0.1:11434', app: 'Ollama' },
-  { url: 'http://127.0.0.1:1234', app: 'LM Studio' },
-  { url: 'http://127.0.0.1:8080', app: 'llama.cpp' },
-  { url: 'http://127.0.0.1:1337', app: 'Jan' },
-];
+// Where local AI apps listen out of the box (localtypes.js), one entry per
+// address: "llama.cpp / LocalAI / llamafile" share port 8080.
+const KNOWN = [...new Set(LOCAL_TYPES.map(localTypeUrl).filter(Boolean))].map((url) => ({ url, app: typesAt(url).map((x) => x.name).join(' / ') }));
 
 // Models that work well as agents (they need tool use), smallest first.
 // size: download in GB; ram: memory the PC should have for it.
@@ -51,10 +48,10 @@ export function suggestedModel(ramGB = os.totalmem() / 1024 ** 3) {
 
 export const localBase = (url) => String(url || DEFAULT_LOCAL_URL).trim().replace(/\/+$/, '').replace(/\/v1$/, '');
 
-async function getJson(url, { method = 'GET', body, timeout = 4000, signal } = {}) {
+async function getJson(url, { method = 'GET', body, timeout = 4000, signal, apiKey = '' } = {}) {
   const res = await fetch(url, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : {},
+    headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
     body: body ? JSON.stringify(body) : undefined,
     signal: signal || AbortSignal.timeout(timeout),
   });
@@ -64,42 +61,44 @@ async function getJson(url, { method = 'GET', body, timeout = 4000, signal } = {
 }
 
 // What's listening at `url`: { kind: 'ollama' | 'openai', url, version } or null.
-export async function detect(url) {
+// apiKey: for servers started with one (vLLM, LocalAI…). A server that
+// answers but wants a (different) key comes back as { …, needsKey: true }.
+export async function detect(url, { apiKey = '' } = {}) {
   const base = localBase(url);
   try {
-    const v = await getJson(`${base}/api/version`, { timeout: 2500 });
+    const v = await getJson(`${base}/api/version`, { timeout: 2500, apiKey });
     if (v?.version) return { kind: 'ollama', url: base, version: v.version };
   } catch {
     // not Ollama
   }
   try {
-    const m = await getJson(`${base}/v1/models`, { timeout: 2500 });
+    const m = await getJson(`${base}/v1/models`, { timeout: 2500, apiKey });
     if (Array.isArray(m?.data)) return { kind: 'openai', url: base, version: '' };
-  } catch {
-    // nothing there
+  } catch (err) {
+    if (err.status === 401 || err.status === 403) return { kind: 'openai', url: base, version: '', needsKey: true };
   }
   return null;
 }
 
 const kinds = new Map(); // base -> { kind, at }
-export async function kindOf(url, { fresh = false } = {}) {
+export async function kindOf(url, { fresh = false, apiKey = '' } = {}) {
   const base = localBase(url);
   const known = kinds.get(base);
   if (!fresh && known && Date.now() - known.at < 60_000) return known.kind;
-  const found = await detect(base);
+  const found = await detect(base, { apiKey });
   if (found) kinds.set(base, { kind: found.kind, at: Date.now() });
   else kinds.delete(base);
   return found?.kind || null;
 }
 
 // The models installed in the local AI: [{ id, size (bytes), params }].
-export async function listModels(url, kind) {
+export async function listModels(url, kind, { apiKey = '' } = {}) {
   const base = localBase(url);
   if (kind === 'ollama') {
-    const { models = [] } = await getJson(`${base}/api/tags`);
+    const { models = [] } = await getJson(`${base}/api/tags`, { apiKey });
     return models.map((m) => ({ id: m.name, size: m.size || 0, params: m.details?.parameter_size || '', digest: m.digest || '' }));
   }
-  const { data = [] } = await getJson(`${base}/v1/models`);
+  const { data = [] } = await getJson(`${base}/v1/models`, { apiKey });
   return data.map((m) => ({ id: m.id, size: 0, params: '' }));
 }
 
@@ -168,6 +167,20 @@ export async function startOllama(url) {
     if (await detect(base)) return true;
   }
   return false;
+}
+
+// What's at one local AI address: running or not, its protocol and models.
+export async function probeLocal(url, { apiKey = '' } = {}) {
+  const base = localBase(url);
+  const found = await detect(base, { apiKey });
+  const models = found && !found.needsKey ? await listModels(base, found.kind, { apiKey }).catch(() => []) : [];
+  return { url: base, running: Boolean(found), kind: found?.kind || null, version: found?.version || '', needsKey: Boolean(found?.needsKey), models: models.map((m) => m.id) };
+}
+
+// Every local AI app listening at its usual address on this PC.
+export async function scanLocal() {
+  const found = await Promise.all(KNOWN.map(async (k) => ({ ...(await probeLocal(k.url)), app: k.app, types: typesAt(k.url).map((x) => x.id) })));
+  return found.filter((f) => f.running);
 }
 
 // Everything the setup window shows about the local AI.

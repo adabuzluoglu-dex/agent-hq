@@ -49,10 +49,17 @@ export class Upgrader extends EventEmitter {
     return AGENTS.filter((a) => this.config.resolveBrain(a.id).provider === 'local');
   }
 
+  // Agents on the team's main local AI (Ollama), not on another local app
+  // added in the Local AIs window: model updates are for this one.
+  mainAgents() {
+    const main = localBase(this.config.data.localUrl);
+    return this.localAgents().filter((a) => localBase(this.config.resolveBrain(a.id).baseUrl) === main);
+  }
+
   // The models the agents use, most used first: [{ id, agents }].
   usedModels() {
     const counts = new Map();
-    for (const a of this.localAgents()) {
+    for (const a of this.mainAgents()) {
       const model = this.config.resolveBrain(a.id).model;
       if (model) counts.set(model, (counts.get(model) || 0) + 1);
     }

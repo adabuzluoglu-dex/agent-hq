@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { cleanBusiness } from '../public/js/sectors.js';
 import { DEFAULT_LOCAL_URL, localBase } from './local.js';
+import { LOCAL_TYPES } from '../public/js/localtypes.js';
 
 // Settings that can be changed from the in-game Settings window. API keys may
 // also come from the environment (ANTHROPIC_API_KEY / OPENAI_API_KEY).
@@ -22,6 +23,8 @@ const DEFAULTS = {
   localUrl: DEFAULT_LOCAL_URL,
   localContext: 16384,
   localParallel: 2,
+  // other local AI apps the user added (Local AIs window): [{ id, name, type, url, apiKey }]
+  localAis: [],
   offline: false, // no internet for the agents: no web search or page reading
   // local models search the web before each task (models without tool use always do)
   localWebBoost: false,
@@ -86,6 +89,7 @@ export class Config {
     }
     if (!this.data.agents || typeof this.data.agents !== 'object') this.data.agents = {};
     if (!Array.isArray(this.data.templates)) this.data.templates = [];
+    if (!Array.isArray(this.data.localAis)) this.data.localAis = [];
     this.data.notifyOn = { ...DEFAULTS.notifyOn, ...(this.data.notifyOn || {}) };
     this.data.upgradeOptions = { ...DEFAULTS.upgradeOptions, ...(this.data.upgradeOptions || {}) };
     this.migrateOllama();
@@ -128,7 +132,7 @@ export class Config {
   // null clears it, anything else leaves it untouched.
   update(patch) {
     for (const key of Object.keys(DEFAULTS)) {
-      if (['agents', 'templates'].includes(key) || !(key in patch)) continue;
+      if (['agents', 'templates', 'localAis'].includes(key) || !(key in patch)) continue;
       const value = patch[key];
       if (SECRET_KEYS.includes(key)) {
         if (value === null) this.data[key] = '';
@@ -220,6 +224,38 @@ export class Config {
     this.save();
   }
 
+  // ---------- local AI apps the user added ----------
+
+  addLocalAi({ name, type, url, apiKey }) {
+    const base = localBase(url);
+    if (!/^https?:\/\/[^\s/]+/i.test(base)) throw new Error('localais.badUrl');
+    if (base === localBase(this.data.localUrl) || this.data.localAis.some((x) => x.url === base)) throw new Error('localais.exists');
+    const kind = LOCAL_TYPES.some((x) => x.id === type) ? type : 'custom';
+    const entry = {
+      id: crypto.randomUUID().slice(0, 8),
+      name: String(name || '').trim().slice(0, 40) || LOCAL_TYPES.find((x) => x.id === kind)?.name || base,
+      type: kind,
+      url: base,
+      apiKey: String(apiKey || '').trim().slice(0, 300),
+    };
+    this.data.localAis = [...this.data.localAis, entry].slice(-20);
+    this.save();
+    return entry;
+  }
+
+  removeLocalAi(id) {
+    const before = this.data.localAis.length;
+    this.data.localAis = this.data.localAis.filter((x) => x.id !== id);
+    this.save();
+    return this.data.localAis.length < before;
+  }
+
+  // The added local AI at this address, if any (for its API key).
+  localAiAt(url) {
+    const base = localBase(url);
+    return this.data.localAis.find((x) => x.url === base) || null;
+  }
+
   // ---------- saved tasks ----------
 
   addTemplate({ name, prompt, agentId, priority }) {
@@ -268,7 +304,10 @@ export class Config {
       apiKey ||= this.data.compatibleApiKey;
       baseUrl ||= this.data.compatibleBaseUrl;
     }
-    if (provider === 'local') baseUrl ||= this.data.localUrl || DEFAULT_LOCAL_URL;
+    if (provider === 'local') {
+      baseUrl ||= this.data.localUrl || DEFAULT_LOCAL_URL;
+      apiKey ||= this.localAiAt(baseUrl)?.apiKey || '';
+    }
     const effort = own.effort || this.data.effort || 'medium';
     // Without these an agent can't work; its tasks wait until the AI is connected.
     const problem =
@@ -284,7 +323,8 @@ export class Config {
     const out = {};
     for (const [key, value] of Object.entries(this.data)) {
       if (key === 'agents') continue;
-      if (SECRET_KEYS.includes(key)) out[key + 'Set'] = Boolean(value);
+      if (key === 'localAis') out.localAis = value.map(({ apiKey, ...x }) => ({ ...x, apiKeySet: Boolean(apiKey) }));
+      else if (SECRET_KEYS.includes(key)) out[key + 'Set'] = Boolean(value);
       else out[key] = value;
     }
     out.anthropicApiKeyFromEnv = !this.data.anthropicApiKey && Boolean(process.env.ANTHROPIC_API_KEY);
@@ -325,6 +365,7 @@ export class Config {
     if (!withSecrets) {
       for (const key of SECRET_KEYS) out[key] = '';
       for (const own of Object.values(out.agents)) delete own.apiKey;
+      for (const ai of out.localAis || []) ai.apiKey = '';
     }
     return out;
   }

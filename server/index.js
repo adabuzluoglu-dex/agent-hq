@@ -19,7 +19,12 @@ import { normalizeSchedule } from './schedule.js';
 import { sendNotification } from './notify.js';
 import { createBackup, readBackup, restoreBackup } from './backup.js';
 import { ACHIEVEMENTS } from './achievements.js';
-import { installOllama, localBase, localStatus, ollamaBinary, pullModel, startOllama } from './local.js';
+import { installOllama, localBase, localStatus, ollamaBinary, probeLocal, pullModel, scanLocal, startOllama } from './local.js';
+import { localType, typesAt } from '../public/js/localtypes.js';
+
+// What kind of local AI app is at this address: by its usual port, or by the
+// protocol it answers (an Ollama on another port is still Ollama).
+const guessType = (url, kind) => typesAt(url)[0]?.id || (kind === 'ollama' ? 'ollama' : 'custom');
 import { connectionStatus, setAutostart, testConnection as testOne } from './connections.js';
 import { STEPS, Upgrader } from './upgrade.js';
 import { levelOf } from '../public/js/models.js';
@@ -416,6 +421,76 @@ async function api(req, res, url) {
         return send(res, 400, { error: err.message });
       }
       return send(res, 200, connectionStatus({ config, root: ROOT, lan: !LOOPBACK }));
+    }
+  }
+
+  // The Local AIs window: the team's local AI and the other local AI apps
+  // the user added, each with whether it runs, its models and who uses it;
+  // scanning this PC for more; and giving one to the team or to an agent.
+  if (a === 'local' && ['ais', 'scan', 'probe', 'use'].includes(b)) {
+    const users = (url) => AGENTS.filter((ag) => {
+      const brain = config.resolveBrain(ag.id);
+      return brain.provider === 'local' && localBase(brain.baseUrl) === url;
+    }).map((ag) => ag.id);
+    const main = localBase(config.data.localUrl);
+    const view = async () => {
+      const main = localBase(config.data.localUrl); // it may have just changed
+      const [mainProbe, ...rest] = await Promise.all([probeLocal(main, { apiKey: config.localAiAt(main)?.apiKey }), ...config.data.localAis.map((x) => probeLocal(x.url, { apiKey: x.apiKey }))]);
+      return {
+        main: { ...mainProbe, type: config.localAiAt(main)?.type || guessType(main, mainProbe.kind), name: config.localAiAt(main)?.name || '', users: users(main), teamLocal: config.data.defaultProvider === 'local' },
+        list: config.data.localAis.filter((x) => x.url !== main).map(({ apiKey, ...x }) => ({ ...x, apiKeySet: Boolean(apiKey), ...rest[config.data.localAis.findIndex((y) => y.id === x.id)], users: users(x.url) })),
+      };
+    };
+    if (b === 'ais' && !c && method === 'GET') return send(res, 200, await view());
+    if (b === 'ais' && !c && method === 'POST') {
+      try {
+        config.addLocalAi(await readJson(req));
+      } catch (err) {
+        return send(res, 400, { error: err.message });
+      }
+      broadcast('snapshot', snapshot());
+      return send(res, 201, await view());
+    }
+    if (b === 'ais' && c && method === 'DELETE') {
+      const gone = config.data.localAis.find((x) => x.id === c);
+      if (gone) {
+        // agents that used it go back to the team's AI
+        for (const id of users(gone.url)) if (config.agent(id).baseUrl) config.updateAgent(id, { provider: 'default', baseUrl: '', model: '' });
+        config.removeLocalAi(c);
+        broadcast('snapshot', snapshot());
+      }
+      return send(res, 200, await view());
+    }
+    if (b === 'scan' && method === 'GET') {
+      const known = new Set([main, ...config.data.localAis.map((x) => x.url)]);
+      return send(res, 200, (await scanLocal()).filter((f) => !known.has(f.url)));
+    }
+    if (b === 'probe' && method === 'POST') {
+      const body = await readJson(req);
+      return send(res, 200, await probeLocal(body.url, { apiKey: String(body.apiKey || '') || config.localAiAt(body.url)?.apiKey }));
+    }
+    if (b === 'use' && method === 'POST') {
+      const body = await readJson(req);
+      const url = localBase(body.url);
+      const model = String(body.model || '').trim();
+      const result = await testConnection({ provider: 'local', baseUrl: url, model, apiKey: config.localAiAt(url)?.apiKey || '' });
+      if (!result.ok) return send(res, 400, { error: result.error, detail: result.detail });
+      if (AGENT_IDS.has(body.agentId)) {
+        config.updateAgent(body.agentId, { provider: 'local', baseUrl: url === main ? '' : url, model });
+      } else {
+        config.update({ defaultProvider: 'local', localUrl: url, defaultModel: model });
+        // the team's local AI so far stays in the list, to go back to
+        if (url !== main && !config.localAiAt(main)) {
+          try {
+            const type = guessType(main, (await probeLocal(main)).kind);
+            config.addLocalAi({ type, url: main, name: type === 'custom' ? '' : localType(type).name });
+          } catch {
+            // already there
+          }
+        }
+      }
+      broadcast('snapshot', snapshot());
+      return send(res, 200, await view());
     }
   }
 
