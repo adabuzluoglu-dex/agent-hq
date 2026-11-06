@@ -142,6 +142,12 @@ jobs:
           if ($null -eq $seen.changed) { throw "Mark all as seen: $($seen | ConvertTo-Json)" }
           Write-Host 'Finished work: OK'
 
+          # The one-click upgrade: its plan works without Ollama (CI has none).
+          $up = Invoke-RestMethod "$base/api/upgrade"
+          if ($null -eq $up.local -or $null -eq $up.ollama) { throw "Upgrade plan: $($up | ConvertTo-Json -Depth 4)" }
+          Write-Host "Upgrade plan: local=$($up.local), Ollama installed=$($up.ollama.installed)"
+
+
           Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Process cmd -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $launcher.Id } | Stop-Process -Force
 

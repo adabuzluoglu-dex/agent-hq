@@ -244,7 +244,7 @@ export async function webSearch({ query }, { signal, search }) {
   return note + formatResults(query, results);
 }
 
-async function fetchUrl({ url }, { signal }) {
+export async function fetchUrl({ url }, { signal }) {
   const { res, url: finalUrl } = await safeFetch(url, { signal });
   if (!res.ok) return `HTTP ${res.status} when fetching ${finalUrl}`;
   const type = res.headers.get('content-type') || '';

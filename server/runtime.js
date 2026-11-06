@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { AGENTS, getAgent } from './agents.js';
-import { runTool, toolStatus, toolsFor } from './tools.js';
+import { fetchUrl, runTool, toolStatus, toolsFor, webSearch } from './tools.js';
 import { runWithProvider } from './providers.js';
 import { loadAttachments } from './uploads.js';
 import { ProviderError, explainError } from './errors.js';
@@ -150,7 +150,61 @@ export class Runtime extends EventEmitter {
   }
 
   localSettings() {
-    return { context: this.config.data.localContext, parallel: this.config.data.localParallel };
+    return { context: this.config.data.localContext, parallel: this.config.data.localParallel, webBoost: Boolean(this.config.data.localWebBoost) };
+  }
+
+  // Web research done for an agent before it starts (local models that can't
+  // use tools, or with "search the web before each task" on): a search and
+  // the text of the top pages.
+  async research(query, { signal, search }) {
+    const found = await webSearch({ query }, { signal, search });
+    const urls = [...found.matchAll(/^ {3}(https?:\/\/\S+)$/gm)].map((m) => m[1]).slice(0, 2);
+    const pages = await Promise.all(urls.map((url) => fetchUrl({ url }, { signal }).then((text) => text.slice(0, 4000)).catch(() => '')));
+    return [found, ...pages.filter(Boolean)].join('\n\n---\n\n').slice(0, 14_000);
+  }
+
+  // ---------- the upgrade: agents study their own work ----------
+
+  // The agents with something to learn from: finished results or a memory.
+  studyCandidates(agentIds) {
+    const tasks = [...this.store.tasks.values()];
+    return agentIds.filter((id) => getAgent(id) && (tasks.some((t) => t.agentId === id && t.digest && !t.study) || this.memory.read(id).trim()));
+  }
+
+  // Each agent reads its recent results and the user's feedback and writes
+  // lessons for its next tasks (they go into its memory).
+  startStudy(agentIds) {
+    const lang = this.config.data.language === 'tr' ? 'tr' : 'en';
+    const created = [];
+    for (const id of agentIds) {
+      if (!getAgent(id)) continue;
+      const tasks = [...this.store.tasks.values()];
+      if (tasks.some((t) => t.study && t.agentId === id && (t.status === 'queued' || t.status === 'running'))) continue;
+      const recent = tasks.filter((t) => t.agentId === id && t.digest && !t.study).sort((a, b) => (b.lastDoneAt || 0) - (a.lastDoneAt || 0)).slice(0, 12);
+      if (!recent.length && !this.memory.read(id).trim()) continue; // nothing to learn from yet
+      const list = recent.map((t) => `- "${t.digest.title}"${t.rating > 0 ? ' (the user liked it)' : t.rating < 0 ? " (the user wasn't happy with it)" : ''}${t.feedback ? `: ${t.feedback}` : ''}`).join('\n');
+      created.push(this.addTask({ agentId: id, prompt: studyPrompt(lang, list), priority: 'high', study: true }));
+    }
+    return created;
+  }
+
+  // A finished study: its lessons replace the agent's earlier ones.
+  learnFrom(task) {
+    const lines = task.result.split('\n');
+    const start = lines.findIndex((l) => /^\s{0,3}#{1,6}\s.*\b(lessons?|dersler?)\b/i.test(l));
+    if (start < 0) return 0;
+    const lessons = [];
+    for (const line of lines.slice(start + 1)) {
+      if (/^\s{0,3}#{1,6}\s/.test(line)) break;
+      const item = line.match(/^\s*(?:[-*+•]|\d+[.)])\s+(.+)/)?.[1];
+      if (item) lessons.push(item.replace(/\*\*/g, '').trim());
+    }
+    if (lessons.length) {
+      this.memory.setLessons(task.agentId, lessons);
+      this.log(task, 'info', `Saved ${lessons.length} lessons to its memory`);
+      this.unlock('self_taught');
+    }
+    return lessons.length;
   }
 
   // ---------- the Money engine ----------
@@ -346,7 +400,7 @@ export class Runtime extends EventEmitter {
       '',
       'Your teammates:',
       team,
-      memory ? `\nYour memory (notes from earlier work, kept by you and the user):\n${memory}` : '',
+      memory ? `\nYour memory (notes from earlier work, kept by you and the user; lines with "Lesson:" are rules you wrote for yourself from your past work, so follow them):\n${memory}` : '',
       docs.length ? `\nDocuments in the team library: ${docs.slice(0, 40).map((d) => d.name).join(', ')}${docs.length > 40 ? ` and ${docs.length - 40} more` : ''}` : '',
       abilities.publish && this.config.data.publishUrl ? '\nThe user connected a publishing automation: use publish to post finished content to their channels when a task calls for publishing or posting.' : '',
       abilities.apps && this.apps(agent.id).length ? `\nThe user gave you their own apps to use with run_app: ${this.apps(agent.id).map((a) => a.name).join(', ')}. Use them whenever a task calls for what they do.` : '',
@@ -580,6 +634,8 @@ export class Runtime extends EventEmitter {
       search: { provider: this.config.data.searchProvider, key: this.config.data.searchProvider === 'brave' ? this.config.data.braveApiKey : this.config.data.tavilyApiKey },
       publishing: this.config.data.publishUrl ? { url: this.config.data.publishUrl, mode: this.config.data.publishMode } : null,
       workFolder: this.config.data.workFolder,
+      // web research before starting, for local models (providers.js decides when)
+      research: task.study ? null : (query) => this.research(query, { signal: controller.signal, search: ctx.search }),
       delegated: this.openChildren(task).map((c) => c.id),
       log: (kind, text) => this.log(task, kind, text),
       setStatus: (status, activity) => this.setLive(agent.id, status, activity ?? this.live[agent.id].activity),
@@ -653,7 +709,8 @@ export class Runtime extends EventEmitter {
       this.log(task, 'result', `Finished${task.costUSD ? ` (cost so far $${task.costUSD.toFixed(3)})` : ''}`);
       this.store.bumpStat(agent.id, 'done');
       this.store.countOutcome('done');
-      if (abilities.memory) this.memory.addTask(agent.id, task);
+      if (task.study) this.learnFrom(task);
+      else if (abilities.memory) this.memory.addTask(agent.id, task);
       this.setLive(agent.id, 'done', task.prompt);
       this.handOff(task);
       for (const id of onTaskDone(task, this.store)) this.unlock(id);
@@ -749,4 +806,36 @@ export class Runtime extends EventEmitter {
     task.handedTo = created.id;
     this.log(task, 'info', `Handed the result to ${this.nameOf(next.agentId)} (task ${created.id})`);
   }
+}
+
+// The task an agent gets when it upgrades itself.
+function studyPrompt(lang, recent) {
+  if (lang === 'tr') {
+    return [
+      'Kendini geliştir: kendi geçmiş işlerini ve kullanıcının geri bildirimlerini incele ve sonraki görevlerini daha iyi yapmanı sağlayacak dersler yaz.',
+      '',
+      recent ? `Son sonuçların:\n${recent}` : 'Henüz sonucun yok; hafızana bak.',
+      '',
+      'Cevabını şu şekilde yaz:',
+      '# Öğrendiklerim',
+      'Kısa bir paragraf: işlerinde neyin iyi gittiği, neyin daha iyi olabileceği.',
+      '## Dersler',
+      '3–6 madde: her biri gelecekteki işlerin için somut bir kural (örn. "Etsy ilanlarında her zaman ..."). Kullanıcının beğendiklerine ve beğenmediklerine dayan. Hafızandaki eski derslerden hâlâ geçerli olanları da koru.',
+      '## ✅ Sonraki adımlar',
+      '1–3 madde: seni daha iyi yapmak için kullanıcının verebileceği şeyler (dosyalar, bilgiler, bir bağlantı).',
+    ].join('\n');
+  }
+  return [
+    'Upgrade yourself: study your own past work and the user\'s feedback, and write lessons that will make your next tasks better.',
+    '',
+    recent ? `Your recent results:\n${recent}` : "You don't have results yet; look at your memory.",
+    '',
+    'Write your answer like this:',
+    '# What I learned',
+    'One short paragraph: what went well in your work and what could be better.',
+    '## Lessons',
+    '3–6 bullet points, each a concrete rule for your future work (e.g. "In Etsy listings, always ..."), based on what the user liked and didn\'t. Keep the lessons from your memory that still hold.',
+    '## ✅ Next steps',
+    '1–3 things the user could give you to make you better (files, facts, a connection).',
+  ].join('\n');
 }

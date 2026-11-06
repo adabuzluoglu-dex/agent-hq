@@ -250,6 +250,9 @@ button.stat:hover { border-color: var(--frame-hi); color: var(--ink); }
 }
 #toolbar button.on { background: linear-gradient(to bottom, var(--ember-hi), var(--ember)); border-color: var(--frame-hi); }
 #toolbar .sep { height: 1px; background: var(--rule); margin: 2px 4px; }
+/* a short screen: the buttons go into columns so they all stay above the minimap (ui.js layout) */
+#toolbar.cols { display: grid; grid-auto-flow: column; grid-template-rows: repeat(auto-fill, 40px); max-height: var(--tool-max, 80vh); }
+#toolbar.cols .sep { display: none; }
 #toolbar .count.new { background: linear-gradient(to bottom, #ffe08a, #d9a73a); color: #3a2502; border-color: #9a7020; }
 #toolbar button.glow { box-shadow: 0 0 0 2px color-mix(in srgb, #ffd66b 55%, transparent), 0 0 14px rgba(255, 200, 80, 0.45); animation: glow 2.2s ease-in-out infinite; }
 @keyframes glow { 50% { box-shadow: 0 0 0 2px color-mix(in srgb, #ffd66b 25%, transparent), 0 0 6px rgba(255, 200, 80, 0.2); } }
@@ -272,7 +275,7 @@ button.stat:hover { border-color: var(--frame-hi); color: var(--ink); }
 #banners {
   position: fixed;
   top: calc(var(--top-bottom, 64px) + 12px);
-  left: calc(72px + var(--sal));
+  left: calc(var(--tool-right, 60px) + 12px);
   right: calc(var(--panel-w) + 24px + var(--sar));
   display: grid;
   gap: 6px;
@@ -752,6 +755,27 @@ code.cmd { background: var(--inset); border-radius: 6px; padding: 2px 6px; font-
 .rh-feedback label { margin: 0; }
 .rh-feedback .row { flex-wrap: wrap; }
 .box.md.result-body { max-height: 70vh; overflow-y: auto; }
+
+/* ---------- the one-click upgrade ---------- */
+
+.upgrade-plan { display: grid; gap: 6px; margin-top: 12px; }
+.upgrade-step span { display: grid; gap: 2px; }
+.upgrade-step b { font-size: 13.5px; }
+.upgrade-step small { font-size: 12px; line-height: 1.4; }
+.upgrade-run { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px; }
+.upgrade-run li { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 8px; align-items: start; padding: 9px 11px; border: 1px solid var(--rule); border-radius: 10px; background: var(--inset); }
+.upgrade-run li > div { display: grid; gap: 3px; min-width: 0; }
+.upgrade-run li b { font-size: 13.5px; }
+.upgrade-run li span { font-size: 12.5px; overflow-wrap: anywhere; }
+.upgrade-run li .detail { color: var(--ink-soft); font-size: 11.5px; overflow-wrap: anywhere; }
+.upgrade-run li .st { font-size: 16px; line-height: 1.2; text-align: center; }
+.upgrade-run li.running { border-color: var(--frame-hi); box-shadow: 0 0 0 2px color-mix(in srgb, var(--frame-hi) 30%, transparent); }
+.upgrade-run li.running .st { display: inline-block; animation: spin 1.6s linear infinite; }
+.upgrade-run li.done { border-color: color-mix(in srgb, var(--ok) 45%, var(--rule)); }
+.upgrade-run li.failed { border-color: color-mix(in srgb, var(--bad) 45%, var(--rule)); }
+.upgrade-run li.failed span { color: var(--bad); }
+.upgrade-run li.skipped, .upgrade-run li.waiting { opacity: 0.75; }
+@keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---------- toasts ---------- */
 

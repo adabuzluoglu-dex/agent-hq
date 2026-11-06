@@ -23,6 +23,12 @@ const DEFAULTS = {
   localContext: 16384,
   localParallel: 2,
   offline: false, // no internet for the agents: no web search or page reading
+  // local models search the web before each task (models without tool use always do)
+  localWebBoost: false,
+  // the one-click upgrade (upgrade.js): what it does, weekly by itself or not, and its last run
+  upgradeOptions: { internet: true, ollama: true, models: true, stronger: true, study: true },
+  autoUpgrade: false,
+  lastUpgrade: null, // { at, summary: [{ id, state, text }] }
   // Connections (the setup's Connections step):
   searchProvider: 'builtin', // builtin (DuckDuckGo/Bing) | brave | tavily, for non-Claude AIs
   braveApiKey: '',
@@ -81,6 +87,7 @@ export class Config {
     if (!this.data.agents || typeof this.data.agents !== 'object') this.data.agents = {};
     if (!Array.isArray(this.data.templates)) this.data.templates = [];
     this.data.notifyOn = { ...DEFAULTS.notifyOn, ...(this.data.notifyOn || {}) };
+    this.data.upgradeOptions = { ...DEFAULTS.upgradeOptions, ...(this.data.upgradeOptions || {}) };
     this.migrateOllama();
     this.dropDemoMode();
   }
@@ -147,8 +154,12 @@ export class Config {
         if (['ask', 'auto'].includes(value)) this.data.publishMode = value;
       } else if (key === 'workFolder') {
         if (typeof value === 'string') this.data.workFolder = value.trim().replace(/^"(.*)"$/, '$1');
-      } else if (key === 'offline') {
-        this.data.offline = value === true || value === 'true' || value === 'on';
+      } else if (key === 'offline' || key === 'localWebBoost' || key === 'autoUpgrade') {
+        this.data[key] = value === true || value === 'true' || value === 'on';
+      } else if (key === 'upgradeOptions') {
+        if (value && typeof value === 'object') for (const k of Object.keys(DEFAULTS.upgradeOptions)) if (k in value) this.data.upgradeOptions[k] = Boolean(value[k]);
+      } else if (key === 'lastUpgrade') {
+        // written by the upgrade itself, not from Settings
       } else if (key === 'business') {
         this.data.business = cleanBusiness(value);
       } else if (key === 'defaultProvider') {

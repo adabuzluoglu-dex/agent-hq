@@ -134,6 +134,20 @@ Good to know:
 - You can mix: keep the team on the local model and give one agent an online AI (or the other way round) in its **AI brain** tab.
 - The web version on claude.ai always uses Claude online; local AI is for the full version.
 
+### ⚡ One-click upgrade: the local AI improves itself
+
+Press **⚡** in the toolbar (or `U`, or **⚙️ Settings › Local AI › Upgrade**, or the AI card in 🔌 Connections). The window shows what each step will do on your PC; untick any you don't want and press **Upgrade now**:
+
+1. 🌐 **Connect to the internet.** Offline mode goes off, a real web search checks that it works, and local models start **searching the web before each task**, so even small models work with current information.
+2. 🖥️ **Update Ollama** when a newer version is out (on Windows it updates by itself with winget; elsewhere it tells you where to get it). If Ollama isn't installed or running, it's installed or started.
+3. 🧠 **Update the models** the agents use to their newest version (only what changed is downloaded).
+4. ⬆️ **Stronger model.** If your PC has the memory for a stronger model (for example 16 GB for `qwen3:8b`, 32 GB for `qwen3.8:27b`), or the team's model can't use tools (no web search), it downloads the better one, checks it answers, and moves the team to it. Agents with a model of their own keep it.
+5. 🎓 **Agents study and improve.** Every agent on the local AI that has finished work reads its recent results and your 👍/👎 feedback, and writes lessons for itself ("In Etsy listings, always …"). The lessons go into its memory and it follows them in every task; its report appears in 📬 Finished work.
+
+Tick **Upgrade by itself every week** and the same steps run once a week while no agent is busy. You can close the window while it runs; a message tells you when it's done.
+
+Models that can't use tools always get the web searched for them: the model writes a search query, Agent HQ searches and reads the top pages, and the findings go into the task. Turn on **Settings › Local AI › Search the web before each task** to do this for every local model.
+
 ### What it costs
 
 With local AI there's nothing to pay per task. With an online AI, you pay the provider for what the agents use. The top bar shows what the team has spent today, each task shows its own cost, and each agent's card shows its total. Set a **daily spending limit** (default $5; 0 means no limit) in the setup window or in Settings: when it's reached, work in progress stops and goes back into the queue, and the team continues when the limit allows (the next day, or after you raise it). Costs are estimated from the provider's token counts and list prices.
@@ -259,7 +273,7 @@ When an agent needs something only you know ("Which color should the logo be?"),
 
 - **📜 Quest log** lists every task of the whole team. Filter it (active, needs you, done, failed, recurring), pick one agent, or search all tasks and answers. Clear finished tasks there or in an agent's task list.
 - **📊 Records** shows the last 30 days: tasks done per day, AI cost per day, the success rate and each agent's totals, also as a table.
-- **🏆 Trophies**: the guild wins 19 trophies along the way, like *First Quest*, *Chain Reaction*, *Night Owl*, *Go-Getter* and *Living Legend*.
+- **🏆 Trophies**: the guild wins 21 trophies along the way, like *First Quest*, *Chain Reaction*, *Night Owl*, *Self-Taught* and *Living Legend*.
 
 ### Phone notifications
 
@@ -292,7 +306,8 @@ In ⚙️ **Settings › Phone notifications**, paste a link and your phone gets
 | `B` | Library | | `N` | Minimap on/off |
 | `R` / `T` | Records / Trophies | | Arrow keys | Move the map |
 | `E` | Money engine | | `K` | Connections |
-| `D` | Finished work | | `?` | Help |
+| `D` | Finished work | | `U` | Upgrade the local AI |
+| `?` | Help | | | |
 
 ### AI debugger
 
@@ -412,6 +427,7 @@ server/
   providers.js  AI brains: Claude (Anthropic SDK), OpenAI and compatible APIs, and local AI
   local.js      Local AI on this PC: finds Ollama/LM Studio, downloads models, starts and installs Ollama
   connections.js  The Connections screen: what's connected, a real test of each, starting with Windows
+  upgrade.js    The one-click upgrade: internet, Ollama and model updates, a stronger model, self-study
   errors.js     Clear messages for AI provider errors, and the free key test
                 (the AI debugger lives in runtime.js: debugTask)
   tools.js      What agents can do: web search, page reader, files, delegation, memory,

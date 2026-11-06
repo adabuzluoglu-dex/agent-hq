@@ -237,6 +237,8 @@ function renderTop() {
   countNew.hidden = !fresh;
   countNew.textContent = String(fresh);
   $('#toolbar [data-tool="results"]').classList.toggle('glow', fresh > 0);
+  // the upgrade is for the AI on this PC: its button shows once an agent uses it
+  $('#toolbar [data-tool="upgrade"]').hidden = !features.upgrade || !state.agents.some((a) => a.brain?.effective?.provider === 'local');
   const unlocked = Object.keys(state.achievements || {}).length;
   const countTrophies = $('#count-trophies');
   countTrophies.hidden = !unlocked;
@@ -245,7 +247,10 @@ function renderTop() {
   $('#toolbar [data-tool="sound"]').classList.toggle('on', soundOn());
   $('#toolbar [data-tool="follow"]').classList.toggle('on', Boolean(game.followId));
   $('#toolbar [data-tool="minimap"]').classList.toggle('on', state.minimap);
-  $('#minimap').hidden = !state.minimap;
+  if ($('#minimap').hidden !== !state.minimap) {
+    $('#minimap').hidden = !state.minimap;
+    layout(); // the toolbar gets the room the minimap had
+  }
 
   const banners = [];
   if (!state.connected) banners.push(`<div class="banner frame bad"><span>${esc(t('conn.lost'))}</span></div>`);
@@ -1847,7 +1852,7 @@ function openHelp() {
   const keys = [
     ['/', 'help.k.task'], ['1 … 0', 'help.k.agent'], ['Esc', 'help.k.back'], ['D', 'help.k.results'], ['L', 'help.k.questlog'], ['B', 'help.k.library'],
     ['R', 'help.k.records'], ['T', 'help.k.trophies'], ['F', 'help.k.follow'], ['+ / −', 'help.k.zoom'], ['C', 'help.k.recenter'],
-    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ['?', 'help.k.help'],
+    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ...(features.upgrade ? [['U', 'help.k.upgrade']] : []), ['?', 'help.k.help'],
   ];
   dlg.innerHTML = `
     <div class="dialog-body">
@@ -2144,6 +2149,7 @@ const TOOLS = {
   engine: () => (features.engine ? openEngine() : null),
   connections: () => (features.connections ? openSetup({ step: 'connect' }) : null),
   results: openResults,
+  upgrade: () => (features.upgrade ? openUpgrade() : null),
   questlog: () => (features.questlog ? openQuestLog() : null),
   library: () => (features.library ? openLibrary() : toast(t('feature.serverOnly'))),
   records: () => (features.records ? openRecords() : toast(t('feature.serverOnly'))),
@@ -2163,7 +2169,7 @@ $('#toolbar').addEventListener('click', (e) => {
 });
 $('#btn-ipad').hidden = !features.ipad;
 $('#chip-done').addEventListener('click', openResults);
-for (const [tool, flag] of [['engine', 'engine'], ['connections', 'connections'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog']]) {
+for (const [tool, flag] of [['engine', 'engine'], ['connections', 'connections'], ['upgrade', 'upgrade'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog']]) {
   $(`#toolbar [data-tool="${tool}"]`).hidden = !features[flag];
 }
 
@@ -2220,7 +2226,7 @@ document.addEventListener('keydown', (e) => {
     if (a) openAgent(a.id);
     return;
   }
-  const map = { d: 'results', e: 'engine', k: 'connections', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
+  const map = { d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
   if (map[key] || map[e.key]) {
     e.preventDefault();
     TOOLS[map[key] || map[e.key]]();
@@ -2434,7 +2440,7 @@ function connAI(c) {
   const status = c.ai.ready ? `${name} · ${c.ai.model}` : t('conn.notConnected');
   return connCard('ai', '🧠', c.ai.ready, status, `
     <p class="note" style="margin-top:0">${esc(t(c.ai.ready ? 'conn.ai.ready' : 'conn.ai.missing'))}</p>
-    <div class="row"><span></span><button type="button" class="${c.ai.ready ? '' : 'primary'}" data-step="ai">${esc(t(c.ai.ready ? 'conn.change' : 'conn.connect'))}</button></div>`);
+    <div class="row"><span></span>${features.upgrade && c.ai.provider === 'local' ? `<button type="button" data-conn-action="upgrade">⚡ ${esc(t('upgrade.open'))}</button>` : ''}<button type="button" class="${c.ai.ready ? '' : 'primary'}" data-step="ai">${esc(t(c.ai.ready ? 'conn.change' : 'conn.connect'))}</button></div>`);
 }
 
 function connSearch(c, s) {
@@ -2612,6 +2618,10 @@ function bindConnections(dlg) {
       openAgent(id, 'apps');
     }
     if (action?.dataset.connAction === 'devices') openIpadDialog();
+    if (action?.dataset.connAction === 'upgrade') {
+      dlg.close();
+      openUpgrade();
+    }
   });
   dlg.addEventListener('change', async (e) => {
     if (e.target.dataset?.connAction !== 'autostart') return;
@@ -3022,7 +3032,10 @@ function providerSettings(s) {
           <div><label for="set-local-par">${esc(t('local.parallel'))}</label>
             <select id="set-local-par" name="localParallel">${[1, 2, 3, 4].map((n) => `<option value="${n}" ${Number(s.localParallel) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
         </div>
-        <label class="ability" style="margin-top:10px"><input type="checkbox" name="offline" ${s.offline ? 'checked' : ''} /><span>📴 ${esc(t('local.offline'))}<small>${esc(t('local.offlineHint'))}</small></span></label>` : ''}
+        <label class="ability" style="margin-top:10px"><input type="checkbox" name="offline" ${s.offline ? 'checked' : ''} /><span>📴 ${esc(t('local.offline'))}<small>${esc(t('local.offlineHint'))}</small></span></label>
+        <label class="ability" style="margin-top:6px"><input type="checkbox" name="localWebBoost" ${s.localWebBoost ? 'checked' : ''} /><span>🌐 ${esc(t('local.webBoost'))}<small>${esc(t('local.webBoostHint'))}</small></span></label>
+        ${features.upgrade ? `<label class="ability" style="margin-top:6px"><input type="checkbox" name="autoUpgrade" ${s.autoUpgrade ? 'checked' : ''} /><span>📅 ${esc(t('upgrade.auto'))}<small>${esc(t('upgrade.autoHint'))}</small></span></label>
+        <div class="row" style="margin-top:8px"><span class="note" style="margin:0">${esc(t('upgrade.settingsHint'))}</span><button type="button" data-settings-action="upgrade">⚡ ${esc(t('upgrade.open'))}</button></div>` : ''}` : ''}
         <h3>${esc(t('settings.keys'))}</h3>
         ${keyField('anthropicApiKey', t('settings.anthropicKey'), s.anthropicApiKeySet, s.anthropicApiKeyFromEnv)}
         ${keyField('openaiApiKey', t('settings.openaiKey'), s.openaiApiKeySet, s.openaiApiKeyFromEnv)}
@@ -3067,6 +3080,10 @@ function bindSettingsForm(dlg) {
       } catch (err) {
         out.textContent = `⚠️ ${t(err.message, err.vars || {})}`;
       }
+    }
+    if (action === 'upgrade') {
+      dlg.close();
+      openUpgrade();
     }
     if (action === 'local-setup') {
       dlg.close();
@@ -3127,6 +3144,8 @@ function bindSettingsForm(dlg) {
     }
     if (features.notify) body.notifyOn = Object.fromEntries(['done', 'failed', 'question'].map((k) => [k, form[`notify-${k}`].checked]));
     if (form.offline) body.offline = form.offline.checked;
+    if (form.localWebBoost) body.localWebBoost = form.localWebBoost.checked;
+    if (form.autoUpgrade) body.autoUpgrade = form.autoUpgrade.checked;
     try {
       state.settings = await api('/api/settings', { method: 'PUT', body });
       dlg.close();
@@ -3137,6 +3156,123 @@ function bindSettingsForm(dlg) {
   });
 }
 $('#btn-settings').addEventListener('click', openSettings);
+
+// ---------- the one-click upgrade of the local AI ----------
+
+const UPGRADE_STEPS = [['internet', '🌐'], ['ollama', '🖥️'], ['models', '🧠'], ['stronger', '⬆️'], ['study', '🎓']];
+const STEP_STATE = { waiting: '⏳', running: '🔄', done: '✅', skipped: '⏭️', failed: '⚠️' };
+let upgradeListener = null;
+
+async function openUpgrade() {
+  if (!features.upgrade) return;
+  const dlg = $('#modal');
+  dlg.innerHTML = `
+    <div class="dialog-body">
+      <h2>⚡ ${esc(t('upgrade.title'))}</h2>
+      <p class="hint" style="margin-top:6px">${esc(t('upgrade.intro'))}</p>
+      <div id="upgrade-body"><p class="empty">${esc(t('local.checking'))}</p></div>
+    </div>
+    <div class="dialog-foot" id="upgrade-foot"><button type="button" value="close">${esc(t('settings.close'))}</button></div>`;
+  dlg.onclose = () => {
+    upgradeListener = null;
+  };
+  dlg.onclick = async (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.value === 'close') dlg.close();
+    if (b.value === 'run') runUpgrade();
+    if (b.value === 'local-setup') {
+      dlg.close();
+      openSetup('local');
+    }
+    if (b.value === 'again') loadUpgrade();
+    if (b.value === 'results') {
+      dlg.close();
+      openResults();
+    }
+  };
+  upgradeListener = (data) => {
+    if (data.steps) renderUpgradeRun(data.steps, false);
+    if (data.done) renderUpgradeRun(data.summary, true, data.at);
+  };
+  if (!dlg.open) dlg.showModal();
+  await loadUpgrade();
+}
+
+async function loadUpgrade() {
+  const box = $('#upgrade-body');
+  let plan;
+  try {
+    plan = await api('/api/upgrade');
+  } catch (err) {
+    if (box) box.innerHTML = `<p class="setup-error">${esc(t(err.message))}</p>`;
+    return;
+  }
+  if (!box || !upgradeListener) return;
+  if (plan.running) return renderUpgradeRun(plan.steps, false);
+  const o = plan.options || {};
+  const line = (id) => {
+    const p = plan;
+    if (id === 'internet') return t(p.offline ? 'upgrade.plan.internetOffline' : 'upgrade.plan.internetOn') + (p.local && !p.webBoost ? ` ${t('upgrade.plan.boost')}` : '');
+    if (id === 'ollama') {
+      if (p.ollama.other) return t('upgrade.ollama.other');
+      if (!p.ollama.installed) return t(p.ollama.canUpdate ? 'upgrade.plan.ollamaInstall' : 'upgrade.ollama.install');
+      if (p.ollama.updatable) return t(p.ollama.canUpdate ? 'upgrade.plan.ollamaUpdate' : 'upgrade.ollama.manual', { version: p.ollama.version, latest: p.ollama.latest });
+      return t(p.ollama.version ? 'upgrade.plan.ollamaCheck' : 'upgrade.plan.ollamaStart', { version: p.ollama.version });
+    }
+    if (id === 'models') return p.models.length ? t('upgrade.plan.models', { models: p.models.map((m) => t(m.agents === 1 ? 'upgrade.plan.modelUseOne' : 'upgrade.plan.modelUse', { model: m.id, n: m.agents })).join(', ') }) : t('upgrade.noLocal');
+    if (id === 'stronger') {
+      if (!p.local) return t('upgrade.noLocal');
+      if (!p.stronger) return t('upgrade.stronger.best', { model: p.main, ram: Math.round(p.ramGB) });
+      return t(p.stronger.toolsMissing ? 'upgrade.plan.noTools' : 'upgrade.plan.stronger', { from: p.stronger.from, to: p.stronger.to, size: p.stronger.size, ram: Math.round(p.ramGB) });
+    }
+    if (!p.local) return t('upgrade.noLocal');
+    return p.study ? t(p.study === 1 ? 'upgrade.plan.studyOne' : 'upgrade.plan.study', { n: p.study }) : t('upgrade.study.nothing');
+  };
+  const last = plan.last ? `<details class="more" style="margin-top:12px"><summary>${esc(t('upgrade.last', { time: relTime(plan.last.at) }))}</summary>${upgradeList(plan.last.summary)}</details>` : '';
+  box.innerHTML = `
+    ${plan.local ? '' : `<div class="box row" style="margin:10px 0"><span class="note" style="margin:0">🖥️ ${esc(t('upgrade.noLocalBox'))}</span><button type="button" value="local-setup">${esc(t('local.setup'))}</button></div>`}
+    <div class="upgrade-plan">
+      ${UPGRADE_STEPS.map(([id, icon]) => `<label class="ability upgrade-step"><input type="checkbox" name="up-${id}" ${o[id] !== false ? 'checked' : ''} /><span><b>${icon} ${esc(t(`upgrade.step.${id}`))}</b><small>${esc(line(id))}</small></span></label>`).join('')}
+    </div>
+    <label class="ability" style="margin-top:10px"><input type="checkbox" id="up-auto" ${plan.auto ? 'checked' : ''} /><span>📅 ${esc(t('upgrade.auto'))}<small>${esc(t('upgrade.autoHint'))}</small></span></label>
+    <p class="note">${esc(t('upgrade.note'))}</p>
+    ${last}`;
+  $('#upgrade-foot').innerHTML = `<button type="button" value="close">${esc(t('settings.close'))}</button><button type="button" class="primary big" value="run">⚡ ${esc(t('upgrade.run'))}</button>`;
+}
+
+function upgradeList(steps) {
+  return `<ul class="upgrade-run">${(steps || []).map((s) => {
+    const icon = UPGRADE_STEPS.find(([id]) => id === s.id)?.[1] || '•';
+    const pct = s.progress?.total ? Math.round((s.progress.completed / s.progress.total) * 100) : null;
+    return `<li class="${esc(s.state)}"><span class="st" aria-hidden="true">${STEP_STATE[s.state] || '•'}</span>
+      <div><b>${icon} ${esc(t(`upgrade.step.${s.id}`))}</b><span>${esc(t(s.text || (s.state === 'waiting' ? 'upgrade.waiting' : `upgrade.${s.id}.running`), s.vars || {}))}</span>
+        ${pct !== null ? `<div class="pull"><div class="meter"><span style="width:${pct}%"></span></div><small>${esc(`${gb(s.progress.completed)} / ${gb(s.progress.total)} · ${pct}%`)}</small></div>` : ''}
+        ${s.detail ? `<small class="detail">${esc(t(s.detail))}</small>` : ''}</div></li>`;
+  }).join('')}</ul>`;
+}
+
+function renderUpgradeRun(steps, done, at = Date.now()) {
+  const box = $('#upgrade-body');
+  if (!box) return;
+  const studying = done && steps.some((s) => s.id === 'study' && s.state === 'done' && s.vars?.n);
+  box.innerHTML = `${upgradeList(steps)}${done ? `<p class="hint" style="margin-top:12px">✅ ${esc(t('upgrade.finished', { time: clockTime(at) }))}</p>` : `<p class="hint" style="margin-top:12px">${esc(t('upgrade.working'))}</p>`}`;
+  $('#upgrade-foot').innerHTML = done
+    ? `${studying ? `<button type="button" value="results">📬 ${esc(t('results.title'))}</button>` : ''}<button type="button" value="again">${esc(t('upgrade.back'))}</button><button type="button" class="primary" value="close">${esc(t('setup.done.button'))}</button>`
+    : `<button type="button" value="close">${esc(t('upgrade.hide'))}</button>`;
+}
+
+async function runUpgrade() {
+  const options = Object.fromEntries(UPGRADE_STEPS.map(([id]) => [id, Boolean($(`#upgrade-body [name="up-${id}"]`)?.checked)]));
+  if (!Object.values(options).some(Boolean)) return toast(t('upgrade.pickOne'));
+  try {
+    await api('/api/upgrade', { method: 'POST', body: { options, auto: Boolean($('#up-auto')?.checked), run: true } });
+    renderUpgradeRun(UPGRADE_STEPS.map(([id]) => ({ id, state: options[id] ? 'waiting' : 'skipped', text: options[id] ? '' : 'upgrade.off' })), false);
+    play('assign');
+  } catch (err) {
+    toast(t(err.message));
+  }
+}
 
 // ---------- iPad / other devices ----------
 
@@ -3433,6 +3569,13 @@ function connect() {
       case 'local':
         localListener?.(data);
         break;
+      case 'upgrade':
+        upgradeListener?.(data);
+        if (data.done) {
+          toast(`⚡ <b>${esc(t('upgrade.doneToast'))}</b>`, { gold: true, html: true, action: upgradeListener ? null : { label: t('results.open'), run: openUpgrade } });
+          play('level');
+        }
+        break;
       case 'library':
         if (state.view.name === 'library') loadLibraryList();
         break;
@@ -3471,7 +3614,20 @@ function layout() {
   const root = document.documentElement.style;
   const topBottom = Math.round($('#topbar').getBoundingClientRect().bottom);
   root.setProperty('--top-bottom', `${topBottom}px`);
-  const toolBottom = topBottom + 8 + $('#toolbar').offsetHeight;
+  // On a short screen the tools go into two columns, so none of them hides
+  // under the minimap or below the window.
+  const tools = $('#toolbar');
+  tools.classList.remove('cols');
+  if (!sheet) {
+    const minimap = $('#minimap');
+    const room = innerHeight - (topBottom + 12) - 12 - (minimap.hidden ? 0 : minimap.offsetHeight + 12);
+    if (tools.offsetHeight > room) {
+      root.setProperty('--tool-max', `${Math.max(120, room)}px`);
+      tools.classList.add('cols');
+    }
+  }
+  root.setProperty('--tool-right', `${Math.round(sheet ? 0 : tools.getBoundingClientRect().right)}px`);
+  const toolBottom = topBottom + 8 + tools.offsetHeight;
   root.setProperty('--tool-bottom', `${toolBottom}px`);
   game.setInsets(sheet ? 0 : panelWrap.offsetWidth + 24, sheet ? panelWrap.offsetHeight + 16 : 0, (sheet ? toolBottom : topBottom) + 8);
 }

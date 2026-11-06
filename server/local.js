@@ -29,6 +29,20 @@ export const RECOMMENDED = [
   { id: 'qwen3.8:27b', size: 18, ram: 32, vision: true },
 ];
 
+// How strong a model is in the recommended list (higher is stronger), or -1.
+export function strength(model) {
+  const id = String(model || '').replace(/:latest$/, '');
+  return RECOMMENDED.findIndex((m) => m.id === id);
+}
+
+// The model to use with this much memory: the suggested one, or the one of
+// the same size that also reads images, if asked.
+export function bestModelFor(ramGB = os.totalmem() / 1024 ** 3, { vision = false } = {}) {
+  const pick = suggestedModel(ramGB);
+  if (!vision || RECOMMENDED.find((m) => m.id === pick)?.vision) return pick;
+  return { 'qwen3:4b': 'bonsai-2:9b', 'qwen3:8b': 'ornith-1.5:9b' }[pick] || pick;
+}
+
 export function suggestedModel(ramGB = os.totalmem() / 1024 ** 3) {
   if (ramGB < 12) return 'qwen3:4b';
   if (ramGB < 28) return 'qwen3:8b';
@@ -83,7 +97,7 @@ export async function listModels(url, kind) {
   const base = localBase(url);
   if (kind === 'ollama') {
     const { models = [] } = await getJson(`${base}/api/tags`);
-    return models.map((m) => ({ id: m.name, size: m.size || 0, params: m.details?.parameter_size || '' }));
+    return models.map((m) => ({ id: m.name, size: m.size || 0, params: m.details?.parameter_size || '', digest: m.digest || '' }));
   }
   const { data = [] } = await getJson(`${base}/v1/models`);
   return data.map((m) => ({ id: m.id, size: 0, params: '' }));
@@ -214,14 +228,43 @@ export async function pullModel(url, model, onProgress, signal) {
   caps.clear();
 }
 
+// The newest Ollama release ("0.31.2"), or '' when it can't be found out.
+// Kept for a few hours (a failed check for a few minutes).
+let latest = { version: '', at: 0, ok: false };
+export async function latestOllamaVersion() {
+  if (Date.now() - latest.at < (latest.ok ? 6 * 3600_000 : 10 * 60_000)) return latest.version;
+  let version = '';
+  try {
+    const res = await fetch('https://api.github.com/repos/ollama/ollama/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'AgentHQ' },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res.ok) version = String((await res.json()).tag_name || '').replace(/^v/, '');
+  } catch {
+    // offline, or GitHub unreachable
+  }
+  latest = { version, at: Date.now(), ok: Boolean(version) };
+  return version;
+}
+
+// Is version a older than b? ("0.30.1" < "0.31.0")
+export function olderVersion(a, b) {
+  const pa = String(a).split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+  const pb = String(b).split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) < (pb[i] || 0);
+  }
+  return false;
+}
+
 // Installs Ollama with winget (Windows), then starts it. onLine(text) gets
-// winget's output as it runs.
-export function installOllama(onLine) {
+// winget's output as it runs. upgrade: update an installed Ollama instead.
+export function installOllama(onLine, { upgrade = false } = {}) {
   return new Promise((resolve, reject) => {
     if (process.platform !== 'win32') return reject(new Error('local.installManual'));
     let child;
     try {
-      child = spawn('winget', ['install', '--id', 'Ollama.Ollama', '-e', '--silent', '--accept-package-agreements', '--accept-source-agreements'], { windowsHide: true });
+      child = spawn('winget', [upgrade ? 'upgrade' : 'install', '--id', 'Ollama.Ollama', '-e', '--silent', '--accept-package-agreements', '--accept-source-agreements'], { windowsHide: true });
     } catch {
       return reject(new Error('local.noWinget'));
     }

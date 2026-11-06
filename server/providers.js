@@ -401,6 +401,39 @@ async function ollamaChat(base, body, ctx) {
   return { content, thinking, calls, usage };
 }
 
+// Web research before the task, for a local model that can't search by
+// itself (or with "search the web before each task" on): the model writes a
+// search query, the HQ searches and reads the top pages, and the findings go
+// into the task.
+const QUERY_PROMPT = 'Write one web search query (at most 10 words) that would find the most useful current information for the task below. Answer with the query only, nothing else.';
+async function researchFirst(base, model, options, thinks, ctx) {
+  let query = '';
+  const release = await localSlot(ctx.signal);
+  try {
+    const reply = await ollamaChat(base, { model, messages: [{ role: 'user', content: `${QUERY_PROMPT}\n\nTask:\n${String(ctx.taskText || '').slice(0, 2000)}` }], options, ...(thinks ? { think: false } : {}) }, { ...ctx, onDraft: null });
+    ctx.addUsage(model, reply.usage);
+    query = visible(reply.content).split('\n').map((l) => l.replace(/^[\s"'`*#\-\d.)]+|["'`*]+$/g, '').trim()).find((l) => l.length > 2) || '';
+  } catch (err) {
+    if (ctx.signal.aborted) throw err;
+  } finally {
+    release();
+  }
+  // a model that won't write a query: the start of the task will do
+  if (!query) query = String(ctx.taskText || '').replace(/[#*`>]/g, ' ').split(/(?<=[.!?:])\s|\n/)[0];
+  query = query.replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (!query) return '';
+  ctx.setStatus('searching', query);
+  ctx.log('tool', `web_search (before starting): ${query}`);
+  try {
+    const notes = await ctx.research(query);
+    return notes ? `\n\nWeb research done for you before you started (current information from the internet; use it where it helps and cite the URLs you rely on):\n${notes}` : '';
+  } catch (err) {
+    if (ctx.signal.aborted) throw err;
+    ctx.log('error', `Web research failed: ${err.message}`);
+    return '';
+  }
+}
+
 async function runOllama(ctx, base) {
   const { model } = ctx.brain;
   if (!model) throw new ProviderError('err.noModel');
@@ -408,7 +441,7 @@ async function runOllama(ctx, base) {
   let useTools = ctx.tools.length > 0 && (!can || can.includes('tools')) && !NO_TOOLS.has(model);
   const vision = !can || can.includes('vision');
   const think = can?.includes('thinking') ? ctx.effort !== 'low' : undefined;
-  const noToolsNote = () => ctx.log('info', `${model} can't use tools, so it works without web search, files or teammates. Pick a model with tool support (for example qwen3) for the full agent.`);
+  const noToolsNote = () => ctx.log('info', `${model} can't use tools, so it works without files or teammates${ctx.webTools ? ' (Agent HQ searches the web for it before it starts)' : ' or web search'}. Pick a model with tool support (for example qwen3), or run ⚡ Upgrade, for the full agent.`);
   if (ctx.tools.length && !useTools) noToolsNote();
   const tools = ctx.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } }));
   const files = ctx.attachments || [];
@@ -416,11 +449,12 @@ async function runOllama(ctx, base) {
   const unread = files.filter((f) => f.kind === 'pdf' || (f.kind === 'image' && !vision)).map((f) => f.name);
   const text = ctx.prompt + attachmentText(files.filter((f) => f.kind !== 'pdf' && f.kind !== 'image')) +
     (unread.length ? `\n\n(The user also attached files this local model can't open: ${unread.join(', ')}.)` : '');
+  const options = { num_ctx: ctx.local?.context || 16384 };
+  const research = ctx.webTools && ctx.research && (!useTools || ctx.local?.webBoost) ? await researchFirst(base, model, options, can?.includes('thinking'), ctx) : '';
   const messages = [
     { role: 'system', content: ctx.system },
-    { role: 'user', content: text, ...(images.length ? { images: images.map((f) => f.base64) } : {}) },
+    { role: 'user', content: text + research, ...(images.length ? { images: images.map((f) => f.base64) } : {}) },
   ];
-  const options = { num_ctx: ctx.local?.context || 16384 };
   for (let step = 0; step < ctx.maxSteps; step++) {
     ctx.checkBudget();
     ctx.setStatus('thinking');

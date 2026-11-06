@@ -32,6 +32,16 @@ You pay the AI provider for what the agents use. Set a daily spending limit in
 the setup window or in Settings: work pauses when it's reached and continues
 the next day. The top bar shows what was spent today.
 
+One-click upgrade of the local AI
+---------------------------------
+Click the lightning button in the toolbar (or press U). In one go the local AI
+connects to the internet (offline mode off, a real search test, and local
+models search the web before each task), Ollama and the models are updated,
+the team moves to a stronger model if your PC has the memory for one, and
+every agent studies its own results and your thumbs up / down to write
+lessons for itself. Untick the steps you don't want. Tick "Upgrade by itself
+every week" and it repeats weekly while no agent is busy.
+
 Money engine (earn online with one click)
 -----------------------------------------
 Click the coin button in the toolbar, fill in "Tell the agents about you" (your

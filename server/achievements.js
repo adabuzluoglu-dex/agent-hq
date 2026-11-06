@@ -24,6 +24,8 @@ export const ACHIEVEMENTS = [
   { id: 'debugger', icon: '🐞' }, // you used the AI debugger
   { id: 'crowd_pleaser', icon: '👍' }, // you gave a result a thumbs up
   { id: 'go_getter', icon: '✅' }, // you ticked off every next step of a result
+  { id: 'self_taught', icon: '🎓' }, // an agent studied its own work and wrote lessons
+  { id: 'upgraded', icon: '⚡' }, // the one-click upgrade of the local AI ran
 ];
 
 const IDS = new Set(ACHIEVEMENTS.map((a) => a.id));

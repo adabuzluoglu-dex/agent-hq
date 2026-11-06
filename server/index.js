@@ -21,6 +21,7 @@ import { createBackup, readBackup, restoreBackup } from './backup.js';
 import { ACHIEVEMENTS } from './achievements.js';
 import { installOllama, localBase, localStatus, ollamaBinary, pullModel, startOllama } from './local.js';
 import { connectionStatus, setAutostart, testConnection as testOne } from './connections.js';
+import { STEPS, Upgrader } from './upgrade.js';
 import { levelOf } from '../public/js/models.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
@@ -50,6 +51,9 @@ const runtime = new Runtime({
   store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'),
 });
 
+// The one-click upgrade of the AI on this PC (upgrade.js).
+const upgrader = new Upgrader({ config, runtime });
+
 // ---------- live updates (Server-Sent Events) ----------
 
 const clients = new Set();
@@ -58,6 +62,8 @@ function broadcast(event, data) {
   for (const res of clients) res.write(payload);
 }
 for (const event of ['agent', 'task', 'log', 'notes', 'budget', 'draft', 'achievement', 'library']) runtime.on(event, (data) => broadcast(event, data));
+upgrader.on('upgrade', (data) => broadcast('upgrade', data));
+upgrader.on('changed', () => broadcast('snapshot', snapshot()));
 setInterval(() => {
   for (const res of clients) res.write(': ping\n\n');
 }, 25000);
@@ -456,6 +462,21 @@ async function api(req, res, url) {
     }
   }
 
+  // The one-click upgrade: what it would do (GET), or start it (POST, with the
+  // steps to run; they're remembered for next time and the weekly upgrade).
+  if (a === 'upgrade') {
+    if (method === 'GET') return send(res, 200, await upgrader.plan());
+    if (method === 'POST') {
+      const body = await readJson(req);
+      if (body.options && typeof body.options === 'object') config.update({ upgradeOptions: Object.fromEntries(STEPS.map((k) => [k, Boolean(body.options[k])])) });
+      if (typeof body.auto === 'boolean') config.update({ autoUpgrade: body.auto });
+      if (!body.run) return send(res, 200, await upgrader.plan());
+      if (upgrader.running) return send(res, 409, { error: 'upgrade.busy' });
+      upgrader.run().catch((err) => console.warn(`Upgrade failed: ${err.message}`));
+      return send(res, 202, { started: true });
+    }
+  }
+
   // The Money engine: start every sector with one click, stop it, or run it now.
   if (a === 'engine' && method === 'POST') {
     const body = await readJson(req);
@@ -668,6 +689,7 @@ server.on('error', async (err) => {
 
 server.listen(PORT, HOST, async () => {
   runtime.start();
+  setInterval(() => upgrader.maybeRunWeekly(), 15 * 60_000);
   console.log(`\n🏰 AI Agent HQ is open at ${localUrl}`);
   console.log('   Keep this window open: the agents work while it runs. Close it (or press Ctrl+C) to stop them.');
   if (OPEN_BROWSER) openBrowser(localUrl);

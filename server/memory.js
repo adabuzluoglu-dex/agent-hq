@@ -42,7 +42,24 @@ export class Memory {
       task.result.replace(/[#*`>]/g, '').split('\n').map((l) => l.replace(/^\s*(?:[-•]|\d+[.)])\s+/, '').trim()).find((l) => l.length > 20) || '';
     this.add(agentId, `${TASK_LINE}"${task.prompt.replace(/\s+/g, ' ').slice(0, 120)}" → ${answer.slice(0, 220)}`);
   }
+
+  // The lessons an agent wrote for itself in its latest study replace the
+  // ones before (it read those while studying).
+  setLessons(agentId, lessons) {
+    const day = new Date().toISOString().slice(0, 10);
+    const keep = this.read(agentId).split('\n').filter((l) => l.trim() && !isLesson(l));
+    const lines = lessons.slice(0, MAX_LESSONS).map((l) => `- ${day}: ${LESSON}${String(l).replace(/\s+/g, ' ').trim().slice(0, 300)}`);
+    this.write(agentId, `${[...keep, ...lines].join('\n')}\n`);
+  }
+
+  lessons(agentId) {
+    return this.read(agentId).split('\n').filter(isLesson).map((l) => l.replace(/^- \d{4}-\d{2}-\d{2}: Lesson: /, ''));
+  }
 }
+
+const MAX_LESSONS = 8;
+const LESSON = 'Lesson: ';
+const isLesson = (line) => /^- \d{4}-\d{2}-\d{2}: Lesson: /.test(line);
 
 const TASK_LINE = 'Did ';
 const isTaskLine = (line) => /^- \d{4}-\d{2}-\d{2}: Did "/.test(line);
