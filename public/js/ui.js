@@ -7,7 +7,7 @@ import { portrait, skinOf } from './sprites.js';
 import { play, setSound, soundOn, resumeIfOn } from './sound.js';
 import { SECTORS, ENGINE_JOBS, BUSINESS_FIELDS, runsPerDay } from './sectors.js';
 import { LOCAL_TYPES, localType, localTypeUrl } from './localtypes.js';
-import { CURRENCIES, EARNING_SOURCES } from './earnings.js';
+import { CURRENCIES, EARNING_SOURCES, earningsCsv } from './earnings.js';
 
 const REPEATS = [0, 15, 60, 360, 1440, 10080];
 const CLOCK_SCHEDULES = ['daily', 'weekdays', 'weekly'];
@@ -20,10 +20,52 @@ const ABILITIES = [
   ['web', '🌐'], ['watch', '🔔'], ['files', '📎'], ['library', '📚'], ['team', '🤝'], ['memory', '🧠'], ['calc', '🧮'], ['ask', '❓'], ['apps', '⚒️'], ['publish', '📤'], ['earnings', '💵'],
 ];
 const MAX_CHAIN_STEPS = 3;
+const PAGE = { results: 60, quest: 100, agent: 60 }; // rows a long list shows before "Show more"
+
+// The task list counts its changes, so the lists made from it are built again
+// only when something changed (with hundreds of tasks, building them several
+// times a second while the team works made typing and scrolling stutter).
+// Agent names and colours, shown on the lists too, count as a change.
+let dataVersion = 0;
+const dataChanged = () => dataVersion++;
+class TaskMap extends Map {
+  set(key, value) {
+    dataVersion++;
+    return super.set(key, value);
+  }
+  delete(key) {
+    dataVersion++;
+    return super.delete(key);
+  }
+  clear() {
+    dataVersion++;
+    super.clear();
+  }
+}
+// fn's answer, worked out again only after the data changed.
+function memo(fn) {
+  let at = -1;
+  let value;
+  return () => {
+    if (at !== dataVersion) {
+      value = fn();
+      at = dataVersion;
+    }
+    return value;
+  };
+}
+// Sets an element's HTML only when it is different: same-looking updates
+// leave the page (and anything being clicked or scrolled) alone.
+function setHtml(el, html) {
+  if (!el || el._html === html) return false;
+  el.innerHTML = html;
+  el._html = html;
+  return true;
+}
 
 const state = {
   agents: [],
-  tasks: new Map(),
+  tasks: new TaskMap(),
   settings: {},
   paused: false,
   view: { name: 'team' },
@@ -37,8 +79,9 @@ const state = {
   libraryCount: 0,
   drafts: new Map(), // task id -> the answer being written
   portraits: new Map(),
-  quest: { filter: 'all', agent: '', query: '', results: null },
-  results: { filter: 'new', agent: '', query: '' }, // the results board
+  quest: { filter: 'all', agent: '', query: '', results: null, limit: PAGE.quest },
+  results: { filter: 'new', agent: '', query: '', limit: PAGE.results }, // the results board
+  agentLimit: PAGE.agent, // rows on an agent's task list
   earnings: null, // { list, summary } from the earnings tracker
   armed: new Map(), // two-tap confirmations: key -> timer
   minimap: true,
@@ -104,8 +147,18 @@ function relTime(ts) {
   if (Math.abs(diff) < 5000) return t('time.now');
   return diff > 0 ? t('time.in', { t: duration(diff) }) : t('time.ago', { t: duration(diff) });
 }
+const formats = new Map();
+// A date in the page's language (page = false: the browser's own). The
+// formatters are kept: making one for every date slowed long lists down.
+function fmtDate(ts, options, page = true) {
+  const lang = page ? document.documentElement.lang || undefined : undefined;
+  const key = `${lang}|${JSON.stringify(options)}`;
+  if (!formats.has(key)) formats.set(key, new Intl.DateTimeFormat(lang, options));
+  return formats.get(key).format(ts);
+}
+const DATE_TIME = { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' };
 function clockTime(ts) {
-  return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return fmtDate(ts, { hour: '2-digit', minute: '2-digit' }, false);
 }
 function fmtTokens(n) {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n || 0);
@@ -176,8 +229,18 @@ function avatar(a, big = false) {
   return `<img class="portrait${big ? ' big' : ''}" src="${portraitOf(a)}" alt="" style="--hue:${esc(a.color)}" />`;
 }
 
+// Every task, newest first, and each agent's (shared lists: copy before changing).
+const tasksByAge = memo(() => [...state.tasks.values()].sort((a, b) => b.createdAt - a.createdAt));
+const tasksByAgent = memo(() => {
+  const out = new Map();
+  for (const task of tasksByAge()) {
+    if (!out.has(task.agentId)) out.set(task.agentId, []);
+    out.get(task.agentId).push(task);
+  }
+  return out;
+});
 function tasksFor(agentId) {
-  return [...state.tasks.values()].filter((x) => x.agentId === agentId).sort((a, b) => b.createdAt - a.createdAt);
+  return tasksByAgent().get(agentId) || [];
 }
 // Queued and due now (a recurring or scheduled task waiting for its time isn't).
 const waiting = (x) => x.status === 'queued' && !(x.nextRunAt > Date.now());
@@ -258,6 +321,11 @@ function renderTop() {
   const banners = [];
   if (!state.connected) banners.push(`<div class="banner frame bad"><span>${esc(t('conn.lost'))}</span></div>`);
   if (state.paused) banners.push(`<div class="banner frame"><span>${esc(t('top.paused'))}</span></div>`);
+  // outside work hours the team rests (urgent tasks still start)
+  const hours = state.hours;
+  if (features.workHours && hours?.on && !hours.open && !state.paused) {
+    banners.push(`<div class="banner frame"><span>🌙 ${esc(t('hours.banner', { from: hours.from, to: hours.to }))}</span><button data-ui-action="settings">${esc(t('top.settings'))}</button></div>`);
+  }
   if (features.setup && !state.aiReady) {
     banners.push(`<div class="banner frame bad"><span>🔌 ${esc(t('setup.banner'))}</span><button class="primary" data-ui-action="setup">${esc(t('setup.open'))}</button></div>`);
   }
@@ -421,11 +489,15 @@ function bindComposer(id, { agentId = null, team = false } = {}) {
   syncSchedule();
 }
 
+// Outside work hours a task (unless urgent) waits for them: the message says so.
+const waitsForHours = (body) => features.workHours && state.hours?.on && !state.hours.open && body?.priority !== 'urgent';
+
 async function assignTask(agentId, body) {
   try {
     const task = await api(`/api/agents/${agentId}/tasks`, { method: 'POST', body });
     state.tasks.set(task.id, task);
-    toast(t(state.aiReady ? 'toast.assigned' : 'toast.assignedWaiting', { name: agentById(agentId)?.name }));
+    const name = agentById(agentId)?.name;
+    toast(waitsForHours(body) && state.aiReady ? t('hours.assigned', { name, from: state.hours.from }) : t(state.aiReady ? 'toast.assigned' : 'toast.assignedWaiting', { name }));
     play('assign');
     askNotificationPermission();
     refresh();
@@ -440,7 +512,7 @@ async function assignTeamTask(body) {
   try {
     const task = await api('/api/team/tasks', { method: 'POST', body });
     state.tasks.set(task.id, task);
-    toast(t('team.assigned', { name: agentById('sage')?.name }));
+    toast(waitsForHours(body) ? t('hours.assigned', { name: agentById('sage')?.name, from: state.hours.from }) : t('team.assigned', { name: agentById('sage')?.name }));
     play('assign');
     askNotificationPermission();
     refresh();
@@ -457,36 +529,62 @@ function renderTeam() {
   panel.innerHTML = `
     <h2>${esc(t('team.title'))}</h2>
     <p class="hint">${esc(t(features.hintKey))}</p>
-    <div id="new-results">${newResultsStrip()}</div>
-    <div id="engine-card">${engineCard()}</div>
+    <div id="new-results"></div>
+    <div id="engine-card"></div>
     <div class="roster" id="roster"></div>
     <h3>${esc(t('team.broadcast'))}</h3>
     ${composer('quick', { team: true })}`;
-  renderRoster();
+  renderTeamLive();
   bindComposer('quick', { team: true });
 }
 
-function renderRoster() {
-  const list = $('#roster');
-  if (!list) return;
-  list.innerHTML = state.agents
-    .map((a) => {
-      const live = a.live || {};
-      const queued = tasksFor(a.id).filter(waiting).length;
-      const asking = live.status === 'asking';
-      const resting = a.brain?.paused;
-      const { level, pct } = xp(a.stats?.done);
-      const fresh = unreadCount(a.id);
-      const sub = live.activity && live.status !== 'idle' ? t(live.activity) : classTitle(a);
-      return `<button class="hero${asking ? ' asking' : ''}${resting ? ' resting' : ''}" data-agent="${a.id}" style="--hue:${esc(a.color)}">
+// The parts of the team view that follow the work.
+function renderTeamLive() {
+  setHtml($('#new-results'), newResultsStrip());
+  setHtml($('#engine-card'), engineCard());
+  renderRoster();
+}
+
+function heroCard(a) {
+  const live = a.live || {};
+  const queued = tasksFor(a.id).filter(waiting).length;
+  const asking = live.status === 'asking';
+  const resting = a.brain?.paused;
+  const { level, pct } = xp(a.stats?.done);
+  const fresh = unreadCount(a.id);
+  const sub = live.activity && live.status !== 'idle' ? t(live.activity) : classTitle(a);
+  return `<button class="hero${asking ? ' asking' : ''}${resting ? ' resting' : ''}" data-agent="${a.id}" style="--hue:${esc(a.color)}">
         ${avatar(a)}
         <div style="min-width:0"><div class="name"><span>${esc(a.name)}</span><span class="lvl" title="${esc(t('level.title'))}">${esc(t('level.short', { n: level }))}</span>${resting ? ' 💤' : ''}</div>
           <div class="sub">${esc(sub)}</div>
           <div class="xp" title="${esc(t('level.progress', { pct }))}"><span style="width:${pct}%"></span></div></div>
         <div class="state">${statusBadge(live.status || 'idle')}${fresh ? `<span class="badge new" title="${esc(t('results.newFor', { n: fresh, name: a.name }))}">📬 ${fresh}</span>` : ''}${queued ? `<small>${esc(t('top.queued', { n: queued }))}</small>` : ''}</div>
       </button>`;
-    })
-    .join('');
+}
+
+// Live updates come several times a second: only the heroes that changed are
+// drawn again (and keep focus if they had it).
+function renderRoster() {
+  const list = $('#roster');
+  if (!list) return;
+  const cards = state.agents.map((a) => ({ id: a.id, html: heroCard(a) }));
+  const shown = [...list.children];
+  if (shown.length !== cards.length || cards.some((c, i) => shown[i].dataset.agent !== c.id)) {
+    list.innerHTML = cards.map((c) => c.html).join('');
+    [...list.children].forEach((el, i) => (el._html = cards[i].html));
+    return;
+  }
+  cards.forEach((c, i) => {
+    const el = shown[i];
+    if (el._html === c.html) return;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = c.html.trim();
+    const next = tpl.content.firstElementChild;
+    next._html = c.html;
+    const focused = document.activeElement === el;
+    el.replaceWith(next);
+    if (focused) next.focus({ preventScroll: true });
+  });
 }
 
 // ---------- the Money engine ----------
@@ -630,13 +728,43 @@ function renderEarnings() {
   const recent = view.list.slice(0, 12).map((e) => `<li><span class="earn-amt ${e.amount < 0 ? 'neg' : ''}">${esc(amount(e.amount, e.currency))}</span>
       <span class="earn-what">${esc(sourceName(e.source))}${e.note ? ` · ${esc(e.note)}` : ''}<small>${esc(new Date(e.at).toLocaleDateString(lang))}${e.by ? ` · ${esc(t('earn.by', { name: agentById(e.by)?.name || e.by }))}` : ''}</small></span>
       <button type="button" class="icon ghost danger" data-earn-delete="${esc(e.id)}" aria-label="${esc(t('task.delete'))}">🗑</button></li>`).join('');
+  // the monthly goal: a bar, and how much a day is still needed
+  const g = view.goal;
+  const goalSet = state.settings.incomeGoal?.amount > 0;
+  const goalCard = g ? `<div class="goal-card${g.reached ? ' reached' : ''}">
+      <div class="goal-head"><b>🎯 ${esc(t('goal.title'))}</b><span>${esc(amount(g.earned, g.currency))} / ${esc(amount(g.amount, g.currency))}</span></div>
+      <div class="goal-bar" role="progressbar" aria-label="${esc(t('goal.title'))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${g.pct}"><span style="width:${g.pct}%"></span></div>
+      <p class="note">${esc(g.reached ? t('goal.reached') : t('goal.progress', { pct: g.pct, left: amount(g.left, g.currency), days: g.daysLeft, perDay: amount(g.perDay, g.currency) }))}</p>
+    </div>` : '';
+  const goalForm = `<details class="more goal-edit"><summary>🎯 ${esc(t(goalSet ? 'goal.change' : 'goal.set'))}</summary>
+      <form id="goal-form" class="row" style="flex-wrap:wrap;align-items:flex-end;margin-top:6px" autocomplete="off">
+        <div style="flex:1 1 120px"><label for="goal-amount">${esc(t('goal.amount'))}</label><input id="goal-amount" name="amount" type="number" min="0" step="any" value="${esc(goalSet ? state.settings.incomeGoal.amount : '')}" placeholder="1000" /></div>
+        <div style="flex:0 1 90px"><label for="goal-currency">${esc(t('earn.currency'))}</label><input id="goal-currency" name="currency" list="earn-currencies" maxlength="3" value="${esc(goalSet ? state.settings.incomeGoal.currency : cur)}" style="text-transform:uppercase" /></div>
+        <button class="primary" type="submit">${esc(t('goal.save'))}</button>
+      </form>
+      <p class="note">${esc(t('goal.hint'))}</p>
+    </details>`;
   box.innerHTML = `
+    <div class="goal-zone">${goalCard}${goalForm}</div>
     ${s.order.length ? `<div class="earn-tiles">${tiles}</div>
       ${main ? barChart(s.days, { value: (d) => d.totals[main] || 0, label: (d) => `${d.date}: ${amount(d.totals[main] || 0, main)}`, format: (v) => (v ? String(Math.round(v)) : '0'), fitWidth: box.clientWidth || panel.clientWidth - 40 }) : ''}
       ${bySource ? `<p class="note" style="margin:8px 0 4px">${esc(t('earn.bySource', { cur: main }))}</p>${bySource}` : ''}` : `<p class="note" style="margin-top:0">${esc(t('earn.empty'))}</p>`}
     ${form}
-    ${recent ? `<ul class="earn-list">${recent}</ul>` : ''}`;
+    ${recent ? `<ul class="earn-list">${recent}</ul>` : ''}
+    ${view.list.length ? `<div class="row earn-tools"><span></span><button type="button" data-action="earn-csv">⬇️ ${esc(t(features.exportResults ? 'earn.csv' : 'earn.csvCopy'))}</button></div>` : ''}`;
   bindChartTips(box);
+  $('#goal-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      state.settings = await api('/api/settings', { method: 'PUT', body: { incomeGoal: { amount: f.amount.value || 0, currency: f.currency.value } } });
+      toast(`🎯 ${t(Number(f.amount.value) > 0 ? 'goal.saved' : 'goal.removed')}`);
+      await loadEarnings();
+      $('.goal-zone')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    } catch (err) {
+      toast(t(err.message));
+    }
+  });
   $('#earn-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
@@ -655,6 +783,24 @@ function renderEarnings() {
       toast(t(err.message));
     }
   });
+}
+
+// The earnings for a spreadsheet: a CSV file (PC version), or copied to the
+// clipboard where pages can't download (iPad version). The copy runs right
+// in the click, which browsers ask for.
+function exportEarnings() {
+  if (features.exportResults) {
+    downloadFile(`/api/earnings/csv?lang=${encodeURIComponent(document.documentElement.lang || 'en')}`, `agent-hq-earnings-${new Date().toLocaleDateString('sv')}.csv`).catch((err) => toast(t(err.message)));
+    return;
+  }
+  const csv = earningsCsv(state.earnings?.list || [], { source: sourceName, by: (id) => agentById(id)?.name || id, head: t('earn.csvHead') }).replace(/^﻿/, '');
+  const copied = () => toast(`📋 ${t('earn.csvCopied', { n: state.earnings?.list?.length || 0 })}`);
+  const fallback = () => showViewer(t('earn.csv'), `<p class="note">${esc(t('earn.csvSelect'))}</p><textarea class="csv-box" rows="12" readonly>${esc(csv)}</textarea>`);
+  try {
+    navigator.clipboard.writeText(csv).then(copied, fallback);
+  } catch {
+    fallback();
+  }
 }
 
 // The parts of the engine view that change as the agents work.
@@ -735,6 +881,7 @@ async function startEngine(agents = null) {
 // ---------- agent view ----------
 
 function openAgent(id, tab = 'tasks') {
+  if (state.view.id !== id) state.agentLimit = PAGE.agent;
   state.view = { name: 'agent', id, tab };
   if (document.body.dataset.sheet === 'collapsed') setSheet('normal');
   game.select(id);
@@ -794,11 +941,20 @@ function renderAgentTasks() {
   const body = $('#tab-body');
   if (!body || state.view.tab !== 'tasks') return;
   const tasks = tasksFor(state.view.id);
-  const finished = tasks.filter((x) => ['done', 'failed', 'cancelled'].includes(x.status) && !x.repeatMinutes && !x.schedule && !x.starred).length;
-  body.innerHTML = tasks.length
-    ? `<div class="task-list">${tasks.map((x) => taskRow(x)).join('')}</div>
+  const finished = tasks.filter(clearable).length;
+  setHtml(body, tasks.length
+    ? `<div class="task-list">${tasks.slice(0, state.agentLimit).map((x) => taskRow(x)).join('')}</div>
+      ${moreButton(tasks.length - state.agentLimit, 'more-agent')}
       ${finished && features.clear ? `<div class="row" style="margin-top:10px"><span></span><button class="danger" data-action="clear-agent">🧹 ${esc(t('quest.clear', { n: finished }))}</button></div>` : ''}`
-    : `<p class="empty">${esc(t('agent.noTasks'))}</p>`;
+    : `<p class="empty">${esc(t('agent.noTasks'))}</p>`);
+}
+
+// Finished tasks "Clear" removes (recurring and starred ones stay).
+const clearable = (x) => ['done', 'failed', 'cancelled'].includes(x.status) && !x.repeatMinutes && !x.schedule && !x.starred;
+
+// "Show more" under a long list.
+function moreButton(left, action) {
+  return left > 0 ? `<div class="more-row"><button data-action="${action}">${esc(t('list.more', { n: left }))}</button></div>` : '';
 }
 
 function taskRow(task, { who = false } = {}) {
@@ -1427,6 +1583,7 @@ async function toggleStep(i, input) {
   if (input.checked) set.add(i);
   else set.delete(i);
   task.checked = [...set].sort((x, y) => x - y);
+  dataChanged();
   input.closest('.step')?.classList.toggle('done', input.checked);
   const all = task.digest?.steps?.length && set.size === task.digest.steps.length;
   if (input.checked) play(all ? 'level' : 'assign');
@@ -1543,26 +1700,30 @@ function renderQuestLog() {
   });
   $('#quest-agent').addEventListener('change', (e) => {
     q.agent = e.target.value;
+    q.limit = PAGE.quest;
     renderQuestList();
   });
 }
 
 async function searchQuests() {
   const q = state.quest;
-  if (!q.query.trim()) {
-    q.results = null;
-    return renderQuestList();
-  }
-  if (features.search) {
+  const n = (q.searched = (q.searched || 0) + 1); // a slower, older search doesn't win
+  let results = null;
+  if (!q.query.trim()) results = null;
+  else if (features.search) {
     try {
-      q.results = await api(`/api/search?q=${encodeURIComponent(q.query)}`);
+      results = await api(`/api/search?q=${encodeURIComponent(q.query)}`);
     } catch {
-      q.results = [];
+      results = [];
     }
   } else {
     const words = q.query.toLocaleLowerCase().split(/\s+/).filter(Boolean);
-    q.results = [...state.tasks.values()].filter((x) => words.every((w) => `${x.prompt}\n${x.result}`.toLocaleLowerCase().includes(w)));
+    results = [...state.tasks.values()].filter((x) => words.every((w) => `${x.prompt}\n${x.result}`.toLocaleLowerCase().includes(w)));
   }
+  if (n !== q.searched) return;
+  q.results = results;
+  q.limit = PAGE.quest;
+  q.shown = n; // the list is drawn again for these results
   renderQuestList();
 }
 
@@ -1570,11 +1731,13 @@ function renderQuestList() {
   const box = $('#quest-list');
   if (!box) return;
   const q = state.quest;
-  const source = q.results ?? [...state.tasks.values()].sort((a, b) => b.createdAt - a.createdAt);
-  const list = source.filter(questMatches);
-  const finished = [...state.tasks.values()].filter((x) => ['done', 'failed', 'cancelled'].includes(x.status) && !x.repeatMinutes && !x.schedule && !x.starred).length;
-  box.innerHTML = (list.length ? `<div class="task-list">${list.slice(0, 200).map((x) => taskRow(x, { who: true })).join('')}</div>` : `<p class="empty">${esc(t(q.results ? 'quest.noResults' : 'quest.empty'))}</p>`) +
-    (finished && features.clear ? `<div class="row" style="margin-top:12px"><span class="note" style="margin:0">${esc(t('quest.count', { n: state.tasks.size }))}</span><button class="danger" data-action="clear-all">🧹 ${esc(t('quest.clear', { n: finished }))}</button></div>` : '');
+  const key = `${dataVersion}|${q.filter}|${q.agent}|${q.limit}|${q.shown || 0}|${Math.floor(Date.now() / 30000)}`;
+  if (box._key === key) return;
+  box._key = key;
+  const list = (q.results ?? tasksByAge()).filter(questMatches);
+  const finished = tasksByAge().filter(clearable).length;
+  setHtml(box, (list.length ? `<div class="task-list">${list.slice(0, q.limit).map((x) => taskRow(x, { who: true })).join('')}</div>${moreButton(list.length - q.limit, 'more-quests')}` : `<p class="empty">${esc(t(q.results ? 'quest.noResults' : 'quest.empty'))}</p>`) +
+    (finished && features.clear ? `<div class="row" style="margin-top:12px"><span class="note" style="margin:0">${esc(t('quest.count', { n: state.tasks.size }))}</span><button class="danger" data-action="clear-all">🧹 ${esc(t('quest.clear', { n: finished }))}</button></div>` : ''));
 }
 
 // ---------- finished work: the results board ----------
@@ -1582,7 +1745,7 @@ function renderQuestList() {
 // Every result to look at, newest first: each task's latest result, tasks
 // that failed, and the earlier results of recurring tasks (`run` > 0).
 // Parts done for a teammate are left out: their lead's result has them.
-function resultEntries() {
+const resultEntries = memo(() => {
   const out = [];
   for (const task of state.tasks.values()) {
     if (task.parentId) continue;
@@ -1594,16 +1757,33 @@ function resultEntries() {
     (task.history || []).forEach((h, i) => out.push({ task, at: h.at, digest: h.digest || { title: task.prompt.slice(0, 90), summary: '', steps: [] }, files: h.files || [], cost: h.costUSD, rating: h.rating, run: i + 1 }));
   }
   return out.sort((a, b) => b.at - a.at);
-}
+});
 
-const unreadCount = (agentId = null) => [...state.tasks.values()].filter((x) => x.unread && !x.parentId && (!agentId || x.agentId === agentId)).length;
+// Results not opened yet, for everyone ('') and for each agent.
+const unreadCounts = memo(() => {
+  const counts = new Map([['', 0]]);
+  for (const x of state.tasks.values()) {
+    if (!x.unread || x.parentId) continue;
+    counts.set('', counts.get('') + 1);
+    counts.set(x.agentId, (counts.get(x.agentId) || 0) + 1);
+  }
+  return counts;
+});
+const unreadCount = (agentId = null) => unreadCounts().get(agentId || '') || 0;
+const unreadEntries = memo(() => resultEntries().filter((e) => e.unread));
+
+// What a result search looks through (kept with the entry while nothing changes).
+function haystack(e) {
+  if (e.hay === undefined) e.hay = `${e.digest?.title || ''} ${e.digest?.summary || ''} ${e.task.prompt} ${agentById(e.task.agentId)?.name || ''}`.toLocaleLowerCase();
+  return e.hay;
+}
 
 function dayLabel(ts) {
   const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((startOf(new Date()) - startOf(new Date(ts))) / 86400_000);
   if (days === 0) return t('results.today');
   if (days === 1) return t('results.yesterday');
-  return new Date(ts).toLocaleDateString(document.documentElement.lang || undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+  return fmtDate(ts, { weekday: 'long', day: 'numeric', month: 'long' });
 }
 
 // One result as a card. Current results open the task; earlier runs open in
@@ -1613,7 +1793,7 @@ function resultCard(e, { compact = false } = {}) {
   const a = agentById(task.agentId);
   const open = e.run ? `data-result-run="${e.run}" data-result-task="${esc(task.id)}"` : `data-task="${esc(task.id)}"`;
   const who = a ? `<span class="who"><img src="${portraitOf(a)}" alt="" />${esc(a.name)}</span>` : '';
-  const when = `<time title="${esc(new Date(e.at).toLocaleString())}">${esc(relTime(e.at))}</time>`;
+  const when = `<time title="${esc(fmtDate(e.at, DATE_TIME))}">${esc(relTime(e.at))}</time>`;
   const isNew = (e.unread ? `<span class="badge new">✨ ${esc(t('results.new'))}</span>` : '') + (task.starred && !e.run ? `<span class="star" title="${esc(t('results.starred'))}">⭐</span>` : '');
   const sector = task.engine ? `<span class="badge">💰 ${esc(t(`sector.${task.agentId}`))}</span>` : '';
   if (e.failed) {
@@ -1672,11 +1852,18 @@ function renderResults() {
     <div id="results-list"></div>`;
   $('#results-agent').addEventListener('change', (e) => {
     r.agent = e.target.value;
+    r.limit = PAGE.results;
     renderResultList();
   });
+  // the list follows the search a moment after typing stops
+  let timer = null;
   $('#results-search').addEventListener('input', (e) => {
-    r.query = e.target.value;
-    renderResultList();
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      r.query = e.target.value;
+      r.limit = PAGE.results;
+      renderResultList();
+    }, 150);
   });
   renderResultList();
 }
@@ -1685,32 +1872,40 @@ function renderResultList() {
   const box = $('#results-list');
   if (!box) return;
   const r = state.results;
+  // nothing changed since the last time (live updates come several times a second)
+  const key = `${dataVersion}|${r.filter}|${r.agent}|${r.query}|${r.limit}|${Math.floor(Date.now() / 30000)}`;
+  if (box._key === key) return;
+  box._key = key;
   const unread = unreadCount(r.agent || null);
+  const failed = resultEntries().filter((e) => e.failed && (!r.agent || e.task.agentId === r.agent)).length;
   const filters = ['new', 'all', 'starred', ...(features.engine ? ['engine'] : []), 'failed'];
-  $('#results-filters').innerHTML = filters.map((f) => `<button class="${r.filter === f ? 'on' : ''}" data-results-filter="${f}">${esc(t(`results.f.${f}`))}${f === 'new' && unread ? ` (${unread})` : ''}</button>`).join('');
+  const count = { new: unread, failed };
+  setHtml($('#results-filters'), filters.map((f) => `<button class="${r.filter === f ? 'on' : ''}" data-results-filter="${f}">${esc(t(`results.f.${f}`))}${count[f] ? ` (${count[f]})` : ''}</button>`).join(''));
   panel.querySelector('[data-action="results-seen"]')?.toggleAttribute('hidden', !unread);
   const words = r.query.toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const list = resultEntries().filter((e) => {
     if (r.agent && e.task.agentId !== r.agent) return false;
-    if (words.length) {
-      const hay = `${e.digest?.title || ''} ${e.digest?.summary || ''} ${e.task.prompt} ${agentById(e.task.agentId)?.name || ''}`.toLocaleLowerCase();
-      if (!words.every((w) => hay.includes(w))) return false;
-    }
-    if (r.filter === 'new') return e.unread;
-    if (r.filter === 'starred') return Boolean(e.task.starred) && !e.run;
-    if (r.filter === 'engine') return Boolean(e.task.engine) && !e.failed;
-    if (r.filter === 'failed') return e.failed;
-    return true;
+    if (r.filter === 'new' && !e.unread) return false;
+    if (r.filter === 'starred' && !(e.task.starred && !e.run)) return false;
+    if (r.filter === 'engine' && !(e.task.engine && !e.failed)) return false;
+    if (r.filter === 'failed' && !e.failed) return false;
+    return !words.length || words.every((w) => haystack(e).includes(w));
   });
   if (!list.length) {
+    // say why the list is empty: nothing yet, nothing matches, or this filter is empty
     const any = resultEntries().length > 0;
-    box.innerHTML = `<div class="empty-state"><p class="empty">${esc(t(r.filter === 'new' && any ? 'results.noneNew' : 'results.empty'))}</p>
-      ${r.filter === 'new' && any ? `<button data-results-filter="all">${esc(t('results.showAll'))}</button>` : features.engine ? `<button class="primary" data-action="engine-open">💰 ${esc(t('engine.title'))}</button>` : ''}</div>`;
+    const why = !any ? t('results.empty')
+      : words.length ? t('results.noMatch', { q: r.query.trim() })
+        : { new: t('results.noneNew'), failed: t('results.noProblems'), starred: t('results.noStarred'), engine: t('results.noEngine') }[r.filter]
+          || t('results.noneForAgent', { name: agentById(r.agent)?.name || '' });
+    const button = any && r.filter !== 'all' ? `<button data-results-filter="all">${esc(t('results.showAll'))}</button>`
+      : !any && features.engine ? `<button class="primary" data-action="engine-open">💰 ${esc(t('engine.title'))}</button>` : '';
+    setHtml(box, `<div class="empty-state"><p class="empty">${esc(why)}</p>${button}</div>`);
     return;
   }
   let day = '';
   const html = [];
-  for (const e of list.slice(0, 150)) {
+  for (const e of list.slice(0, r.limit)) {
     const label = dayLabel(e.at);
     if (label !== day) {
       day = label;
@@ -1718,12 +1913,14 @@ function renderResultList() {
     }
     html.push(resultCard(e));
   }
-  box.innerHTML = `<div class="result-list">${html.join('')}</div>`;
+  // problems: one button tries every failed task again
+  const retryAll = r.filter === 'failed' && failed ? `<div class="row retry-all"><span class="note" style="margin:0">${esc(t('results.retryHint'))}</span><button class="primary" data-action="retry-failed">↻ ${esc(t('results.retryAll', { n: failed }))}</button></div>` : '';
+  setHtml(box, `${retryAll}<div class="result-list">${html.join('')}</div>${moreButton(list.length - r.limit, 'more-results')}`);
 }
 
 // New results at the top of the team view.
 function newResultsStrip() {
-  const fresh = resultEntries().filter((e) => e.unread);
+  const fresh = unreadEntries();
   if (!fresh.length) return '';
   return `<section class="new-results">
     <div class="nr-head"><b>📬 ${esc(t('results.newTitle', { n: fresh.length }))}</b><button class="link" data-action="results">${esc(t('results.seeAll'))}</button></div>
@@ -1750,6 +1947,7 @@ async function markSeen(taskId) {
   const task = state.tasks.get(taskId);
   if (!task?.unread) return;
   task.unread = false; // right away on this screen; the server confirms
+  dataChanged();
   try {
     await api(`/api/tasks/${taskId}/seen`, { method: 'POST', body: {} });
   } catch {
@@ -2051,6 +2249,7 @@ function backToTeam() {
 function replaceAgent(view) {
   const i = state.agents.findIndex((a) => a.id === view.id);
   if (i >= 0) state.agents[i] = view;
+  dataChanged(); // names and colours show on the lists
   game.setAgents(state.agents);
   updateGameLabels();
 }
@@ -2084,6 +2283,7 @@ panel.addEventListener('click', async (e) => {
   const filter = e.target.closest('[data-quest-filter]')?.dataset.questFilter;
   if (filter) {
     state.quest.filter = filter;
+    state.quest.limit = PAGE.quest;
     return renderQuestLog();
   }
   const earnDelete = e.target.closest('[data-earn-delete]');
@@ -2100,6 +2300,7 @@ panel.addEventListener('click', async (e) => {
   const resultsFilter = e.target.closest('[data-results-filter]')?.dataset.resultsFilter;
   if (resultsFilter) {
     state.results.filter = resultsFilter;
+    state.results.limit = PAGE.results;
     return renderResultList();
   }
   const oldRun = e.target.closest('[data-result-run]');
@@ -2140,6 +2341,24 @@ panel.addEventListener('click', async (e) => {
     if (action === 'team') backToTeam();
     if (action === 'engine-open') openEngine();
     if (action === 'results') openResults();
+    if (action === 'more-results') {
+      state.results.limit += PAGE.results;
+      renderResultList();
+    }
+    if (action === 'earn-csv') exportEarnings();
+    if (action === 'retry-failed') {
+      const res = await api('/api/tasks/retry-failed', { method: 'POST', body: state.results.agent ? { agentId: state.results.agent } : {} });
+      toast(t('results.retried', { n: res.retried }));
+      play('assign');
+    }
+    if (action === 'more-quests') {
+      state.quest.limit += PAGE.quest;
+      renderQuestList();
+    }
+    if (action === 'more-agent') {
+      state.agentLimit += PAGE.agent;
+      renderAgentTasks();
+    }
     if (action === 'results-seen') {
       const res = await api('/api/tasks/seen', { method: 'POST', body: state.results.agent ? { agentId: state.results.agent } : {} });
       toast(t('results.marked', { n: res.changed }));
@@ -2161,7 +2380,7 @@ panel.addEventListener('click', async (e) => {
     if (action === 'engine-start') await startEngine([...panel.querySelectorAll('[data-sector]:checked')].map((el) => el.dataset.sector));
     if (action === 'engine-now') {
       const res = await api('/api/engine/now', { method: 'POST', body: {} });
-      toast(t('engine.nowStarted', { n: res.started }));
+      toast(waitsForHours() ? t('hours.later', { from: state.hours.from }) : t('engine.nowStarted', { n: res.started }));
     }
     if (action === 'engine-stop') {
       if (!armed('engine-stop', target)) return;
@@ -2430,6 +2649,7 @@ function openSettings() {
         <h2>⚙️ ${esc(t('settings.title'))}</h2>
         ${features.connections ? `<div class="box row" style="margin-top:12px"><span class="note" style="margin:0">${esc(t('settings.connectionsHint'))}</span><button type="button" data-settings-action="connections">🔌 ${esc(t('conn.title'))}</button></div>` : ''}
         ${features.providers ? providerSettings(s) : accountSettings(s)}
+        ${features.workHours ? workHoursSettings(s) : ''}
         ${features.notify ? notifySettings(s) : ''}
         ${features.templates ? templateSettings(s) : ''}
         ${features.backup ? backupSettings() : ''}
@@ -2445,16 +2665,44 @@ function openSettings() {
   fillDeviceCheck();
 }
 
-function notifySettings(s) {
+// The hours the team works in (urgent tasks start at any time).
+function workHoursSettings(s) {
+  const h = s.workHours || { on: false, from: '09:00', to: '18:00' };
+  return `
+        <h3>🕘 ${esc(t('hours.title'))}</h3>
+        <label class="ability" style="margin-top:6px"><input type="checkbox" name="workOn" ${h.on ? 'checked' : ''} /><span>${esc(t('hours.toggle'))}<small>${esc(t('hours.hint'))}</small></span></label>
+        <div class="row">
+          <div><label for="set-work-from">${esc(t('hours.from'))}</label><input id="set-work-from" name="workFrom" type="time" value="${esc(h.from)}" /></div>
+          <div><label for="set-work-to">${esc(t('hours.to'))}</label><input id="set-work-to" name="workTo" type="time" value="${esc(h.to)}" /></div>
+        </div>`;
+}
+
+// What to send to the phone, and the summary of the day (Settings and Connections).
+const NOTIFY_EVENTS = ['done', 'failed', 'question', 'daily'];
+function notifyChoices(s, sendNow) {
   const on = s.notifyOn || {};
+  return `
+        <div class="row" style="flex-wrap:wrap;margin-top:8px">
+          ${['done', 'failed', 'question'].map((k) => `<label class="ability" style="flex:1 1 140px"><input type="checkbox" name="notify-${k}" ${on[k] !== false ? 'checked' : ''} /><span>${esc(t(`notify.on.${k}`))}</span></label>`).join('')}
+        </div>
+        <div class="row daily-row">
+          <label class="ability" style="flex:1 1 220px"><input type="checkbox" name="notify-daily" ${on.daily ? 'checked' : ''} /><span>📊 ${esc(t('notify.on.daily'))}<small>${esc(t('notify.dailyHint'))}</small></span></label>
+          <input type="time" name="notifyDailyAt" value="${esc(s.notifyDailyAt || '20:00')}" aria-label="${esc(t('notify.dailyAt'))}" title="${esc(t('notify.dailyAt'))}" />
+          <button type="button" ${sendNow}>📊 ${esc(t('notify.dailyNow'))}</button>
+        </div>`;
+}
+const notifyBody = (form) => ({
+  notifyOn: Object.fromEntries(NOTIFY_EVENTS.map((k) => [k, Boolean(form[`notify-${k}`]?.checked)])),
+  notifyDailyAt: form.notifyDailyAt?.value || '20:00',
+});
+
+function notifySettings(s) {
   return `
         <h3>${esc(t('notify.title'))}</h3>
         <p class="note" style="margin-top:4px">${esc(t('notify.hint'))}</p>
         ${keyField('notifyUrl', t('notify.url'), s.notifyUrlSet, false, 'https://ntfy.sh/my-agents')}
         ${s.notifyHost ? `<p class="note" style="margin-top:4px">${esc(t('notify.sendsTo', { host: s.notifyHost }))}</p>` : ''}
-        <div class="row" style="flex-wrap:wrap;margin-top:8px">
-          ${['done', 'failed', 'question'].map((k) => `<label class="ability" style="flex:1 1 140px"><input type="checkbox" name="notify-${k}" ${on[k] !== false ? 'checked' : ''} /><span>${esc(t(`notify.on.${k}`))}</span></label>`).join('')}
-        </div>
+        ${notifyChoices(s, 'data-settings-action="notify-daily"')}
         <div class="row" style="margin-top:8px"><span class="note" style="margin:0" id="notify-result"></span><button type="button" data-settings-action="notify-test">🔔 ${esc(t('notify.test'))}</button></div>
         <label for="set-ask">${esc(t('ask.timeoutLabel'))}</label>
         <input id="set-ask" name="askTimeoutHours" type="number" min="0.25" max="168" step="any" value="${esc(s.askTimeoutHours ?? 24)}" />`;
@@ -2639,14 +2887,11 @@ function connSearch(c, s) {
 }
 
 function connNotify(c, s) {
-  const on = s.notifyOn || {};
   return connCard('notify', '🔔', c.notify.set, c.notify.set ? s.notifyHost || t('conn.on') : t('conn.notSet'), `
     <form data-conn="notify">
       <p class="note" style="margin-top:0">${esc(t('notify.hint'))}</p>
       <label>${esc(t('notify.url'))}</label>${secretInput('notifyUrl', c.notify.set, 'https://ntfy.sh/my-agents')}
-      <div class="row" style="flex-wrap:wrap;margin-top:8px">
-        ${['done', 'failed', 'question'].map((k) => `<label class="ability" style="flex:1 1 140px"><input type="checkbox" name="notify-${k}" ${on[k] !== false ? 'checked' : ''} /><span>${esc(t(`notify.on.${k}`))}</span></label>`).join('')}
-      </div>
+      ${notifyChoices(s, 'data-conn-test="daily"')}
       <div class="row" style="margin-top:8px"><span></span><button type="button" data-conn-test="notify">🔔 ${esc(t('notify.test'))}</button><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
       ${connResult}
     </form>`);
@@ -2724,7 +2969,7 @@ function connBudget(c, s) {
 function connBody(kind, form) {
   const secret = (name) => (form[name]?.value ? { [name]: form[name].value } : {});
   if (kind === 'search') return { searchProvider: form.searchProvider.value, offline: form.offline.checked, ...secret('braveApiKey'), ...secret('tavilyApiKey') };
-  if (kind === 'notify') return { ...secret('notifyUrl'), notifyOn: Object.fromEntries(['done', 'failed', 'question'].map((k) => [k, form[`notify-${k}`].checked])) };
+  if (kind === 'notify') return { ...secret('notifyUrl'), ...notifyBody(form) };
   if (kind === 'publish') return { ...secret('publishUrl'), publishMode: form.publishMode.value };
   if (kind === 'folder') return { workFolder: form.workFolder.value };
   if (kind === 'budget') return { dailyBudget: form.dailyBudget.value };
@@ -2765,11 +3010,14 @@ function bindConnections(dlg) {
     const action = e.target.closest('[data-conn-action]');
     if (test) {
       const form = test.closest('form');
-      const kind = test.dataset.connTest;
+      const kind = test.dataset.connTest === 'daily' ? 'notify' : test.dataset.connTest;
       result(form, t('conn.testing'));
       try {
         await save(form);
-        if (kind === 'notify') {
+        if (test.dataset.connTest === 'daily') {
+          await api('/api/notify/daily', { method: 'POST', body: {} });
+          result(form, `✅ ${t('notify.dailySent')}`);
+        } else if (kind === 'notify') {
           await api('/api/notify/test', { method: 'POST', body: {} });
           result(form, `✅ ${t('notify.sent')}`);
         } else {
@@ -3245,13 +3493,13 @@ function bindSettingsForm(dlg) {
       return;
     }
     const action = e.target.closest('[data-settings-action]')?.dataset.settingsAction;
-    if (action === 'notify-test') {
+    if (action === 'notify-test' || action === 'notify-daily') {
       const out = $('#notify-result');
       out.textContent = t('notify.sending');
       try {
         if (form.notifyUrl.value) await api('/api/settings', { method: 'PUT', body: { notifyUrl: form.notifyUrl.value } });
-        await api('/api/notify/test', { method: 'POST', body: {} });
-        out.textContent = `✅ ${t('notify.sent')}`;
+        await api(action === 'notify-daily' ? '/api/notify/daily' : '/api/notify/test', { method: 'POST', body: {} });
+        out.textContent = `✅ ${t(action === 'notify-daily' ? 'notify.dailySent' : 'notify.sent')}`;
       } catch (err) {
         out.textContent = `⚠️ ${t(err.message, err.vars || {})}`;
       }
@@ -3321,7 +3569,12 @@ function bindSettingsForm(dlg) {
       body[name] = pickedModel(form, name);
       delete body[`${name}Choice`];
     }
-    if (features.notify) body.notifyOn = Object.fromEntries(['done', 'failed', 'question'].map((k) => [k, form[`notify-${k}`].checked]));
+    if (features.notify) Object.assign(body, notifyBody(form));
+    if (features.workHours && form.workOn) {
+      body.workHours = { on: form.workOn.checked, from: form.workFrom.value, to: form.workTo.value };
+      delete body.workFrom;
+      delete body.workTo;
+    }
     if (form.offline) body.offline = form.offline.checked;
     if (form.localWebBoost) body.localWebBoost = form.localWebBoost.checked;
     if (form.autoUpgrade) body.autoUpgrade = form.autoUpgrade.checked;
@@ -3781,13 +4034,7 @@ function scheduleRefresh() {
 // Update the parts that change with live events without wiping form inputs.
 function refresh() {
   renderTop();
-  if (state.view.name === 'team') {
-    renderRoster();
-    const card = $('#engine-card');
-    if (card) card.innerHTML = engineCard();
-    const strip = $('#new-results');
-    if (strip) strip.innerHTML = newResultsStrip();
-  }
+  if (state.view.name === 'team') renderTeamLive();
   if (state.view.name === 'results') renderResultList();
   if (state.view.name === 'engine') renderEngineLive();
   if (state.view.name === 'agent') {
@@ -3800,7 +4047,8 @@ function refresh() {
 
 function applySnapshot(snap) {
   state.agents = snap.agents;
-  state.tasks = new Map(snap.tasks.map((x) => [x.id, x]));
+  state.tasks = new TaskMap(snap.tasks.map((x) => [x.id, x]));
+  dataChanged();
   state.settings = snap.settings;
   state.paused = snap.paused;
   state.budget = snap.budget || null;
@@ -3808,6 +4056,7 @@ function applySnapshot(snap) {
   state.achievements = snap.achievements || {};
   state.libraryCount = snap.libraryCount || 0;
   state.health = snap.health || null;
+  state.hours = snap.hours || null;
   game.setAgents(state.agents);
   for (const a of state.agents) game.setStatus(a.id, a.live?.status || 'idle');
   updateGameLabels();
@@ -3947,6 +4196,10 @@ function connect() {
         break;
       case 'health':
         state.health = data.health;
+        renderTop();
+        break;
+      case 'hours': // work hours began or ended
+        state.hours = data;
         renderTop();
         break;
       case 'uploads':

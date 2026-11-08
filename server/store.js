@@ -5,6 +5,7 @@ import { digest } from '../public/js/digest.js';
 import { readJsonFile, writeJsonFile } from './safefile.js';
 
 const MAX_TASKS = 600;
+const HARD_MAX_TASKS = 1200; // results never opened are dropped too past this
 const MAX_LOG = 200;
 const OLD_LOG = 40; // log lines kept for a task finished more than a few days ago
 const OLD_AFTER_MS = 3 * 86400_000;
@@ -19,6 +20,7 @@ export class Store {
   constructor(dataDir) {
     this.file = path.join(dataDir, 'state.json');
     this.saveTimer = null;
+    this.pruned = [];
     this.load();
   }
 
@@ -131,11 +133,13 @@ export class Store {
   }
 
   // The task an agent should do next: the most urgent due task, oldest first.
-  nextDue(agentId) {
+  // allowed(task): only tasks that may start now (outside work hours).
+  nextDue(agentId, allowed = null) {
     const now = Date.now();
     let best = null;
     for (const t of this.tasks.values()) {
       if (t.agentId !== agentId || t.status !== 'queued' || t.nextRunAt > now) continue;
+      if (allowed && !allowed(t)) continue;
       const rank = PRIORITIES[t.priority] || 0;
       const bestRank = best ? PRIORITIES[best.priority] || 0 : -1;
       if (!best || rank > bestRank || (rank === bestRank && t.nextRunAt < best.nextRunAt)) best = t;
@@ -191,13 +195,29 @@ export class Store {
   }
 
   // Drop the oldest finished one-off tasks once we keep too many. Starred
-  // results and results the user hasn't opened yet are kept.
+  // results are kept, and so are results the user hasn't opened yet, up to a
+  // limit: past HARD_MAX_TASKS the oldest of those go too, or a team that
+  // works day and night for someone who never looks would fill the disk.
   prune() {
     if (this.tasks.size <= MAX_TASKS) return;
-    const finished = [...this.tasks.values()]
-      .filter((t) => !isRecurring(t) && FINISHED.includes(t.status) && !t.starred && !t.unread)
+    const oldest = (keepUnread) => [...this.tasks.values()]
+      .filter((t) => !isRecurring(t) && FINISHED.includes(t.status) && !t.starred && !(keepUnread && t.unread))
       .sort((a, b) => a.createdAt - b.createdAt);
-    for (const t of finished.slice(0, this.tasks.size - MAX_TASKS)) this.tasks.delete(t.id);
+    const drop = (list, over) => {
+      for (const t of list.slice(0, over)) {
+        this.tasks.delete(t.id);
+        this.pruned.push(t);
+      }
+    };
+    drop(oldest(true), this.tasks.size - MAX_TASKS);
+    if (this.tasks.size > HARD_MAX_TASKS) drop(oldest(false), this.tasks.size - HARD_MAX_TASKS);
+  }
+
+  // The tasks prune() dropped since the last call (so the screens drop them too).
+  takePruned() {
+    const gone = this.pruned;
+    this.pruned = [];
+    return gone;
   }
 
   // Finished one-off tasks (of one agent, or everyone's) that can be cleared

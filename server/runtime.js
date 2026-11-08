@@ -7,10 +7,11 @@ import { ProviderError, explainError } from './errors.js';
 import { costOf } from '../public/js/models.js';
 import { isRecurring, nextOccurrence, nextRun } from './schedule.js';
 import { onTaskDone } from './achievements.js';
-import { sendNotification, taskMessage } from './notify.js';
+import { dailyMessage, sendNotification, taskMessage } from './notify.js';
 import { ENGINE_JOBS, businessText, engineJob, engineRules } from '../public/js/sectors.js';
 import { digest } from '../public/js/digest.js';
-import { EARNING_SOURCES, earningsText } from '../public/js/earnings.js';
+import { EARNING_SOURCES, earningsSummary, earningsText, goalProgress, goalText } from '../public/js/earnings.js';
+import { inHours, nextStart } from '../public/js/hours.js';
 
 const LANGUAGE_NAMES = { en: 'English', tr: 'Turkish (Türkçe)', es: 'Spanish (Español)', de: 'German (Deutsch)' };
 // When the AI is busy or unreachable, try again after 1, 5 and 15 minutes.
@@ -90,12 +91,96 @@ export class Runtime extends EventEmitter {
   }
 
   tick() {
+    const open = inHours(this.config.data.workHours);
+    if (open !== this.hoursOpen) {
+      // the screens say when the team rests and when it starts again
+      if (this.hoursOpen !== undefined) this.emit('hours', this.hoursState());
+      this.hoursOpen = open;
+    }
+    this.maybeSendDaily();
     if (this.store.paused || this.budget().over) return;
     for (const agent of AGENTS) {
       if (this.running.has(agent.id) || this.agentProblem(agent.id)) continue;
-      const task = this.store.nextDue(agent.id);
+      const task = this.store.nextDue(agent.id, open ? null : (t) => this.startsAnytime(t));
       if (task) this.run(agent, task).catch((err) => console.error(`${agent.id}: unexpected error while running a task:`, err));
     }
+  }
+
+  // Work hours as the screens show them.
+  hoursState(now = Date.now()) {
+    const hours = this.config.data.workHours;
+    return { ...hours, open: inHours(hours, now), next: nextStart(hours, now) };
+  }
+
+  // Outside work hours only urgent tasks start, and the parts of a task that
+  // is already running (its lead would otherwise wait for them all night).
+  startsAnytime(task) {
+    return task.priority === 'urgent' || (Boolean(task.parentId) && this.store.tasks.get(task.parentId)?.status === 'running');
+  }
+
+  // "Try again": a failed or stopped task goes back in the queue, now.
+  retry(task) {
+    if (!task || task.status === 'running') return false;
+    Object.assign(task, { status: 'queued', nextRunAt: Date.now(), attempts: 0, error: '', lastOutcome: '' });
+    this.store.save();
+    this.emit('task', this.store.summary(task));
+    return true;
+  }
+
+  // ---------- the daily summary to the phone ----------
+
+  // Once a day, at the time set in Settings (or as soon as the server runs
+  // after it, the same day).
+  maybeSendDaily(now = Date.now()) {
+    const { notifyUrl, notifyOn, notifyDailyAt, lastDaily } = this.config.data;
+    if (!notifyUrl || !notifyOn?.daily) return;
+    const today = new Date(now).toLocaleDateString('sv');
+    if (lastDaily === today) return;
+    const [h, m] = String(notifyDailyAt || '20:00').split(':').map(Number);
+    const d = new Date(now);
+    if (d.getHours() * 60 + d.getMinutes() < h * 60 + m) return;
+    this.config.data.lastDaily = today; // once, even if the phone can't be reached
+    this.config.save();
+    this.sendDaily(now).catch((err) => console.warn(`Daily summary failed: ${err.message}`));
+  }
+
+  async sendDaily(now = Date.now()) {
+    if (!this.config.data.notifyUrl) throw new Error('notify.noUrl');
+    await sendNotification(this.config.data.notifyUrl, dailyMessage(this.dailySummary(now)));
+  }
+
+  // What the team did today.
+  dailySummary(now = Date.now()) {
+    const date = new Date(now).toLocaleDateString('sv');
+    const d = new Date(now);
+    const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const tasks = [...this.store.tasks.values()].filter((t) => !t.parentId);
+    const name = (id) => this.config.agent(id).name || getAgent(id)?.name || id;
+    const results = tasks
+      .filter((t) => t.result && (t.lastDoneAt || (t.status === 'done' && t.finishedAt)) >= dayStart)
+      .sort((a, b) => (b.lastDoneAt || b.finishedAt) - (a.lastDoneAt || a.finishedAt))
+      .map((t) => ({ title: t.digest?.title || t.prompt.replace(/\s+/g, ' ').slice(0, 100), name: name(t.agentId) }));
+    const sum = earningsSummary(this.store.earnings, now);
+    const counts = this.store.daily[date] || { cost: 0, done: 0, failed: 0 };
+    return {
+      date,
+      done: counts.done || 0,
+      failed: counts.failed || 0,
+      cost: counts.cost || 0,
+      results,
+      unread: tasks.filter((t) => t.unread).length,
+      questions: [...this.store.tasks.values()].filter((t) => t.question && !t.question.answer).length,
+      earned: Object.fromEntries(sum.order.map((c) => [c, { today: sum.currencies[c].today, month: sum.currencies[c].month }])),
+      goal: goalProgress(this.config.data.incomeGoal, this.store.earnings, now),
+      paused: this.store.paused,
+    };
+  }
+
+  // "Try all again" on the results board: every failed task (one agent's, or
+  // everyone's). Parts of a team task are left to their lead.
+  retryFailed(agentId = null) {
+    const failed = [...this.store.tasks.values()].filter((t) => t.status === 'failed' && !t.parentId && (!agentId || t.agentId === agentId));
+    return failed.filter((task) => this.retry(task)).length;
   }
 
   setPaused(paused) {
@@ -138,6 +223,7 @@ export class Runtime extends EventEmitter {
     if (first.schedule && !first.startAt) first.startAt = nextRun(first.schedule);
     if (first.then?.length && !first.chainLength) Object.assign(first, { chainStep: 1, chainLength: 1 + first.then.length });
     const task = this.store.createTask(first);
+    for (const old of this.store.takePruned()) this.emit('task', { id: old.id, deleted: true, agentId: old.agentId });
     this.emit('task', this.store.summary(task));
     return task;
   }
@@ -337,7 +423,13 @@ export class Runtime extends EventEmitter {
     const saved = this.store.addEarning(entry);
     this.emit('earnings', {});
     if (this.store.earnings.length === 1) this.unlock('first_coin');
+    this.checkGoal();
     return saved;
+  }
+
+  // 🎯 the trophy for reaching the monthly income goal
+  checkGoal() {
+    if (goalProgress(this.config.data.incomeGoal, this.store.earnings)?.reached) this.unlock('goal_reached');
   }
 
   // The ticks on a result's "next steps" checklist.
@@ -473,7 +565,12 @@ export class Runtime extends EventEmitter {
       prompt += `\n\n${engineRules(job, { tools: true, web: this.config.abilities(task.agentId).web })}`;
       // what really made money so far: the whole picture for the money keeper
       // and the lead, each sector's own numbers for the others
-      const earned = ['ledger', 'sage'].includes(task.agentId) ? earningsText(this.store.earnings) : EARNING_SOURCES.includes(task.agentId) ? earningsText(this.store.earnings, { sector: task.agentId }) : '';
+      // (and everyone sees the monthly goal, if the user set one)
+      const { earnings } = this.store;
+      const goal = this.config.data.incomeGoal;
+      const earned = ['ledger', 'sage'].includes(task.agentId) ? earningsText(earnings, { goal })
+        : EARNING_SOURCES.includes(task.agentId) ? earningsText(earnings, { sector: task.agentId, goal })
+          : goalText(goal, earnings);
       if (earned) prompt += `\n\n${earned}`;
     }
     if (task.team) {

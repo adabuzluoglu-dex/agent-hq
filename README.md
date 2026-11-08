@@ -205,6 +205,10 @@ The Money engine screen has an **Earnings** tracker. Record each sale, paid gig 
 
 The agents read it too: Ledger and Sage get the whole picture for the money report and the plan, and every other sector learns how much its own work brought in, so it builds on what sells and changes what doesn't. Amounts in different currencies are never added together.
 
+**🎯 Monthly goal.** Set how much you want to earn this month (for example *10,000 TRY*). A bar shows how far you are and about how much a day is still needed; reaching it wins the *On Target* trophy. Every agent in the Money engine sees the goal and how far along you are, and favours work that brings money in soon.
+
+**⬇️ Download as CSV** (full version) saves the tracker for Excel, Google Sheets or your accountant, with the headings in your language. The web version copies the same table so you can paste it into a spreadsheet.
+
 What to expect:
 
 - **The agents prepare; you publish and get paid.** They write the products, listings, posts and proposals, but they don't spend your money, open accounts, or send anything in your name, except through the publishing automation or apps you connected for that. Nobody can promise income: what you earn depends on you publishing, selling and following up.
@@ -303,7 +307,7 @@ When an agent needs something only you know ("Which color should the logo be?"),
 
 - **📜 Quest log** lists every task of the whole team. Filter it (active, needs you, done, failed, recurring), pick one agent, or search all tasks and answers. Clear finished tasks there or in an agent's task list.
 - **📊 Records** shows the last 30 days: tasks done per day, AI cost per day, the success rate and each agent's totals, also as a table.
-- **🏆 Trophies**: the guild wins 22 trophies along the way, like *First Quest*, *Chain Reaction*, *First Coin*, *Self-Taught* and *Living Legend*.
+- **🏆 Trophies**: the guild wins 23 trophies along the way, like *First Quest*, *Chain Reaction*, *First Coin*, *On Target*, *Self-Taught* and *Living Legend*.
 
 ### Phone notifications
 
@@ -318,6 +322,8 @@ In ⚙️ **Settings › Phone notifications**, paste a link and your phone gets
 | Anything else | Gets JSON: `{event, title, text, task}` |
 
 **Send a test** checks the link right away.
+
+**📊 Summary of the day**: tick it and pick a time (20:00 unless you change it), and once a day you get one message with what the team did: tasks done and failed, what finished today, results you haven't opened, questions waiting for you, the money you recorded today and this month, your monthly goal and the AI cost of the day. **Send it now** sends today's right away. If the PC was off at that time, it comes as soon as Agent HQ runs again that day.
 
 ### Backup and restore
 
@@ -401,7 +407,7 @@ When an agent finishes, you see it right away:
 - a glowing 📜 scroll over the agent's head on the map, a 📬 badge on its card, and a counter on **📬** in the toolbar, until you open the result;
 - **New results** at the top of the team list.
 
-**📬 Finished work** (toolbar, the `D` key, or the *done* counter in the top bar) lists everything the team delivered, newest first and grouped by day. Each result is a card with its title, a short summary, the next steps and the files the agent made. Search them, filter by *New*, *All*, *⭐ Starred*, *Money engine* or *Problems* (tasks that couldn't finish), or by agent, and **Mark all as seen**. **Download all (.zip)** (full version) saves every result as a Markdown file, one folder per agent. The Money engine screen also shows each sector's latest result.
+**📬 Finished work** (toolbar, the `D` key, or the *done* counter in the top bar) lists everything the team delivered, newest first and grouped by day. Each result is a card with its title, a short summary, the next steps and the files the agent made. Search them, filter by *New*, *All*, *⭐ Starred*, *Money engine* or *Problems* (tasks that couldn't finish), or by agent, and **Mark all as seen**. Fixed what stopped them (a key, the connection, the spending limit)? **↻ Try all again** under *Problems* sends every failed task back to work at once. Long lists show the newest first, with **Show more** for the rest. **Download all (.zip)** (full version) saves every result as a Markdown file, one folder per agent. The Money engine screen also shows each sector's latest result.
 
 Open a result and you get:
 
@@ -409,7 +415,7 @@ Open a result and you get:
 - the files the agent made in this task, one tap to open;
 - **📖 Read** for the whole result in a large reader, **Copy** and **Download**;
 - **👍 / 👎**: tell the agent what you liked or what should be better. It remembers this in its notebook and follows it in the next tasks. After a 👎, **Ask … to redo it** sends your feedback straight back as a follow-up;
-- **⭐ Star** a result to keep it: starred results are never cleared or removed to make room (Agent HQ keeps the newest 600 tasks; results you haven't opened yet are kept too);
+- **⭐ Star** a result to keep it: starred results are never cleared or removed to make room (Agent HQ keeps the newest 600 tasks; results you haven't opened yet are kept too, up to 1,200 tasks in all);
 - **Earlier results**: recurring tasks (and the Money engine's daily jobs) keep their last 30 results, so yesterday's article or last week's plan is never overwritten. Search finds them too.
 
 ## Running 24/7
@@ -433,6 +439,8 @@ docker run -d --restart unless-stopped -p 127.0.0.1:3000:3000 -v agent-hq-data:/
 ```
 
 Use **⏸ Pause all** in the top bar to stop all work immediately. Work that's in progress goes back into the queue. Remember that recurring tasks use API credits every time they run.
+
+**🕘 Work hours** (⚙️ Settings › Work hours): let the team work only in the hours you choose, for example 09:00 to 18:00, or at night while you don't use the PC (22:00 to 07:00 works too). Outside them a 🌙 banner says the team is resting and when it starts again; new and scheduled tasks wait, work already running finishes, and **urgent** tasks still start right away (so do the parts of a team project that's already running).
 
 ## Configuration
 

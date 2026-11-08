@@ -718,6 +718,8 @@ code.cmd { background: var(--inset); border-radius: 6px; padding: 2px 6px; font-
 .new-results { margin: 10px 0 12px; padding: 10px; border-radius: 12px; border: 1px solid #c9962e; background: color-mix(in srgb, #ffd66b 14%, var(--panel-solid)); }
 .nr-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; font-family: var(--font-display); }
 .empty-state { display: grid; gap: 10px; justify-items: center; text-align: center; padding: 18px 8px; }
+.more-row { display: flex; justify-content: center; margin-top: 10px; }
+.more-row button { min-width: 60%; }
 .result-hero {
   margin-top: 12px;
   padding: 14px 15px;
@@ -779,6 +781,22 @@ code.cmd { background: var(--inset); border-radius: 6px; padding: 2px 6px; font-
 .earn-what small { display: block; color: var(--ink-soft); font-size: 11px; }
 .rc-head .star { font-size: 13px; }
 .rh-actions button.on { background: linear-gradient(to bottom, #fff0b8, #f2cd6a); border-color: #c9962e; color: #3a2502; }
+/* the monthly goal */
+.goal-card { display: grid; gap: 6px; margin-bottom: 8px; padding: 10px 12px; border-radius: 11px; border: 1px solid #c9962e; background: color-mix(in srgb, #ffd66b 14%, var(--inset)); }
+.goal-card .note { margin: 0; }
+.goal-head { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; align-items: baseline; }
+.goal-head span { font-variant-numeric: tabular-nums; font-weight: 700; }
+.goal-bar { height: 12px; border-radius: 6px; background: color-mix(in srgb, var(--ink) 14%, transparent); overflow: hidden; }
+.goal-bar span { display: block; height: 100%; border-radius: 6px; background: linear-gradient(90deg, #c9962e, #ffd66b); transition: width 0.4s; }
+.goal-card.reached .goal-bar span { background: linear-gradient(90deg, #6aa84f, #9fd36a); }
+.goal-zone { margin-bottom: 10px; }
+.goal-zone .goal-edit { margin: 0; }
+.earn-tools { margin-top: 10px; }
+.csv-box { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 12px; white-space: pre; }
+/* the daily summary choice (Settings, Connections) */
+.daily-row { flex-wrap: wrap; margin-top: 6px; align-items: center; }
+.daily-row input[type='time'] { flex: 0 0 auto; width: auto; min-width: 7.5em; }
+.retry-all { flex-wrap: wrap; margin-bottom: 8px; padding: 8px 10px; border-radius: 10px; border: 1px dashed var(--rule); background: var(--inset); }
 
 /* ---------- Local AIs ---------- */
 

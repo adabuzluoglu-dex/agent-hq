@@ -160,6 +160,25 @@ jobs:
           if ($earn.list.Count -ne 0) { throw 'An earning was not removed' }
           Write-Host 'Earnings tracker: OK'
 
+          # The monthly goal, the CSV (Turkish headings), work hours, "try all again" and the daily summary.
+          $set = Invoke-RestMethod -Method Put -Uri "$base/api/settings" -ContentType 'application/json' -Body '{"incomeGoal":{"amount":500,"currency":"try"},"workHours":{"on":true,"from":"03:00","to":"03:01"}}'
+          if ($set.incomeGoal.amount -ne 500 -or $set.incomeGoal.currency -ne 'TRY' -or -not $set.workHours.on) { throw "Goal and hours not saved: $($set | ConvertTo-Json -Depth 3)" }
+          $earn = Invoke-RestMethod -Method Post -Uri "$base/api/earnings" -ContentType 'application/json; charset=utf-8' -Body '{"amount":125,"currency":"TRY","source":"nova","note":"Şablon satışı"}'
+          if ($earn.goal.pct -ne 25) { throw "Goal progress: $($earn.goal | ConvertTo-Json)" }
+          $csv = Invoke-WebRequest -UseBasicParsing "$base/api/earnings/csv?lang=tr"
+          $text = if ($csv.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($csv.Content) } else { $csv.Content }
+          if ($text -notlike '*Tarih,Tutar*' -or $text -notlike '*125,TRY,Dijital*' -or $text -notlike '*Şablon satışı*') { throw "CSV: $text" }
+          $hours = (Invoke-RestMethod "$base/api/state").hours
+          if ($null -eq $hours.open) { throw "Work hours state: $($hours | ConvertTo-Json)" }
+          $retry = Invoke-RestMethod -Method Post -Uri "$base/api/tasks/retry-failed" -ContentType 'application/json' -Body '{}'
+          if ($null -eq $retry.retried) { throw "Try all again: $($retry | ConvertTo-Json)" }
+          try {
+            Invoke-RestMethod -Method Post -Uri "$base/api/notify/daily" -ContentType 'application/json' -Body '{}'
+            throw 'The daily summary was sent without a notification address'
+          } catch { if ($_.ErrorDetails.Message -notlike '*notify.noUrl*') { throw } }
+          Invoke-RestMethod -Method Put -Uri "$base/api/settings" -ContentType 'application/json' -Body '{"workHours":{"on":false},"incomeGoal":{"amount":0}}' | Out-Null
+          Write-Host "Goal, CSV, work hours (open=$($hours.open)), try all again and daily summary: OK"
+
 
           Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Process cmd -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $launcher.Id } | Stop-Process -Force

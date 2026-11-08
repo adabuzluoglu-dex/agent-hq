@@ -28,7 +28,7 @@ const guessType = (url, kind) => typesAt(url)[0]?.id || (kind === 'ollama' ? 'ol
 import { connectionStatus, setAutostart, testConnection as testOne } from './connections.js';
 import { STEPS, Upgrader } from './upgrade.js';
 import { levelOf } from '../public/js/models.js';
-import { cleanEarning, earningsSummary } from '../public/js/earnings.js';
+import { cleanEarning, earningsCsv, earningsSummary, goalProgress } from '../public/js/earnings.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -67,7 +67,7 @@ function broadcast(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of clients) res.write(payload);
 }
-for (const event of ['agent', 'task', 'log', 'notes', 'budget', 'draft', 'achievement', 'library', 'earnings']) runtime.on(event, (data) => broadcast(event, data));
+for (const event of ['agent', 'task', 'log', 'notes', 'budget', 'draft', 'achievement', 'library', 'earnings', 'hours']) runtime.on(event, (data) => broadcast(event, data));
 runtime.on('health', (data) => broadcast('health', { health: data }));
 upgrader.on('upgrade', (data) => broadcast('upgrade', data));
 upgrader.on('changed', () => broadcast('snapshot', snapshot()));
@@ -109,6 +109,7 @@ function snapshot() {
     achievements: store.achievements,
     libraryCount: library.list().length,
     health: runtime.health,
+    hours: runtime.hoursState(), // work hours: { on, from, to, open, next }
     // true once at least one agent has a working AI connection
     aiReady: AGENTS.some((a) => config.resolveBrain(a.id).ready),
   };
@@ -117,6 +118,21 @@ function snapshot() {
 function send(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(body));
+}
+
+// The interface's words in one language (for files the server writes, like
+// the earnings CSV), English when the language is unknown.
+const locales = new Map();
+function locale(lang) {
+  const code = /^[a-z]{2}$/.test(String(lang)) ? lang : 'en';
+  if (!locales.has(code)) {
+    try {
+      locales.set(code, JSON.parse(fs.readFileSync(path.join(PUBLIC_DIR, 'locales', `${code}.json`), 'utf8')));
+    } catch {
+      locales.set(code, code === 'en' ? {} : locale('en'));
+    }
+  }
+  return locales.get(code);
 }
 
 function sendFile(res, name, type, data) {
@@ -331,9 +347,24 @@ async function api(req, res, url) {
   }
 
   if (a === 'settings' && method === 'PUT') {
-    config.update(await readJson(req));
+    const body = await readJson(req);
+    config.update(body);
+    if (body.incomeGoal) {
+      runtime.checkGoal();
+      broadcast('earnings', {});
+    }
     broadcast('snapshot', snapshot());
     return send(res, 200, config.publicSettings());
+  }
+
+  // The summary of the day, sent now ("Send it now" in Settings).
+  if (a === 'notify' && b === 'daily' && method === 'POST') {
+    try {
+      await runtime.sendDaily();
+      return send(res, 200, { ok: true });
+    } catch (err) {
+      return send(res, 400, { error: err.message.startsWith('notify.') ? err.message : 'notify.failed', vars: { detail: err.message } });
+    }
   }
 
   if (a === 'notify' && b === 'test' && method === 'POST') {
@@ -670,8 +701,18 @@ async function api(req, res, url) {
 
   // The earnings tracker: money the user made, with totals.
   if (a === 'earnings') {
-    const view = () => ({ list: [...store.earnings].reverse(), summary: earningsSummary(store.earnings) });
+    const view = () => ({ list: [...store.earnings].reverse(), summary: earningsSummary(store.earnings), goal: goalProgress(config.data.incomeGoal, store.earnings) });
     if (!b && method === 'GET') return send(res, 200, view());
+    // for a spreadsheet
+    if (b === 'csv' && method === 'GET') {
+      const words = locale(url.searchParams.get('lang') || config.data.language);
+      const csv = earningsCsv(store.earnings, {
+        source: (id) => words[id === 'other' ? 'earn.other' : `sector.${id}`] || id,
+        by: (id) => (AGENT_IDS.has(id) ? agentView(getAgent(id)).name : id),
+        head: words['earn.csvHead'],
+      });
+      return sendFile(res, `agent-hq-earnings-${new Date().toLocaleDateString('sv')}.csv`, 'text/csv; charset=utf-8', Buffer.from(csv, 'utf8'));
+    }
     if (!b && method === 'POST') {
       const { entry, error } = cleanEarning(await readJson(req));
       if (error) return send(res, 400, { error });
@@ -717,6 +758,12 @@ async function api(req, res, url) {
     return send(res, 200, { removed: runtime.clearFinished(AGENT_IDS.has(body.agentId) ? body.agentId : null) });
   }
 
+  // "Try all again" for the failed tasks (of one agent, or everyone's).
+  if (a === 'tasks' && b === 'retry-failed' && method === 'POST') {
+    const body = await readJson(req);
+    return send(res, 200, { retried: runtime.retryFailed(AGENT_IDS.has(body.agentId) ? body.agentId : null) });
+  }
+
   if (a === 'tasks' && b) {
     const task = store.tasks.get(b);
     if (!task) return send(res, 404, { error: 'Unknown task' });
@@ -757,14 +804,7 @@ async function api(req, res, url) {
       }
     }
     if (c === 'retry' && method === 'POST') {
-      if (task.status === 'running') return send(res, 409, { error: 'Task is running' });
-      task.status = 'queued';
-      task.nextRunAt = Date.now();
-      task.attempts = 0;
-      task.error = '';
-      task.lastOutcome = '';
-      store.save();
-      runtime.emit('task', store.summary(task));
+      if (!runtime.retry(task)) return send(res, 409, { error: 'Task is running' });
       return send(res, 200, store.summary(task));
     }
   }

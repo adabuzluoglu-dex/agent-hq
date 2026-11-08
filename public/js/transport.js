@@ -37,7 +37,8 @@ export const features = {
   local: true, // AI that runs on this PC (Ollama, LM Studio…)
   connections: true, // one screen to connect search, publishing, a work folder, startup…
   upgrade: true, // the one-click upgrade of the AI on this PC
-  exportResults: true, // every result as Markdown files in a zip
+  exportResults: true, // every result as Markdown files in a zip (and the earnings as a CSV file)
+  workHours: true, // the team starts tasks only in the hours you choose
   hintKey: 'team.hint',
 };
 
@@ -105,7 +106,7 @@ export async function sendFile(path, file) {
   return data;
 }
 
-const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'budget', 'draft', 'achievement', 'library', 'local', 'upgrade', 'earnings', 'health'];
+const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'budget', 'draft', 'achievement', 'library', 'local', 'upgrade', 'earnings', 'health', 'hours'];
 
 // Calls on(name, data) for every live event, plus 'connected'/'disconnected'.
 export function subscribe(on) {

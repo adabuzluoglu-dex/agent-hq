@@ -27,6 +27,7 @@ export const ACHIEVEMENTS = [
   { id: 'self_taught', icon: '🎓' }, // an agent studied its own work and wrote lessons
   { id: 'upgraded', icon: '⚡' }, // the one-click upgrade of the local AI ran
   { id: 'first_coin', icon: '💵' }, // the first money recorded in the earnings tracker
+  { id: 'goal_reached', icon: '🎯' }, // this month's earnings reached the income goal
 ];
 
 const IDS = new Set(ACHIEVEMENTS.map((a) => a.id));

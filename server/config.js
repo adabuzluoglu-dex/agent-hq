@@ -4,6 +4,8 @@ import { cleanBusiness } from '../public/js/sectors.js';
 import { DEFAULT_LOCAL_URL, localBase } from './local.js';
 import { LOCAL_TYPES } from '../public/js/localtypes.js';
 import { readJsonFile, writeJsonFile } from './safefile.js';
+import { DEFAULT_HOURS, cleanHours } from '../public/js/hours.js';
+import { cleanGoal } from '../public/js/earnings.js';
 
 // Settings that can be changed from the in-game Settings window. API keys may
 // also come from the environment (ANTHROPIC_API_KEY / OPENAI_API_KEY).
@@ -41,9 +43,16 @@ const DEFAULTS = {
   workFolder: '', // agents' files are also copied here (e.g. a OneDrive folder)
   language: 'en',
   askTimeoutHours: 24, // how long an agent waits for your answer before it carries on
-  // Messages to your phone or chat app when something happens (see notify.js).
+  // Messages to your phone or chat app when something happens (see notify.js),
+  // and a summary of the day at notifyDailyAt (local time)
   notifyUrl: '',
-  notifyOn: { done: true, failed: true, question: true },
+  notifyOn: { done: true, failed: true, question: true, daily: false },
+  notifyDailyAt: '20:00',
+  lastDaily: '', // the day ('YYYY-MM-DD') the last summary was sent
+  // the team starts tasks only in these hours (urgent ones at any time); see hours.js
+  workHours: { ...DEFAULT_HOURS },
+  // the monthly income goal of the earnings tracker; amount 0 = none
+  incomeGoal: { amount: 0, currency: 'USD' },
   templates: [], // saved tasks: [{ id, name, prompt, agentId, priority }]
   // what the user told the Money engine about themselves (sectors.js BUSINESS_FIELDS)
   business: {},
@@ -89,6 +98,8 @@ export class Config {
     if (!Array.isArray(this.data.localAis)) this.data.localAis = [];
     this.data.notifyOn = { ...DEFAULTS.notifyOn, ...(this.data.notifyOn || {}) };
     this.data.upgradeOptions = { ...DEFAULTS.upgradeOptions, ...(this.data.upgradeOptions || {}) };
+    this.data.workHours = cleanHours(this.data.workHours);
+    this.data.incomeGoal = cleanGoal(this.data.incomeGoal);
     this.migrateOllama();
     this.dropDemoMode();
   }
@@ -159,8 +170,14 @@ export class Config {
         this.data[key] = value === true || value === 'true' || value === 'on';
       } else if (key === 'upgradeOptions') {
         if (value && typeof value === 'object') for (const k of Object.keys(DEFAULTS.upgradeOptions)) if (k in value) this.data.upgradeOptions[k] = Boolean(value[k]);
-      } else if (key === 'lastUpgrade') {
-        // written by the upgrade itself, not from Settings
+      } else if (key === 'lastUpgrade' || key === 'lastDaily') {
+        // written by the server itself, not from Settings
+      } else if (key === 'workHours') {
+        this.data.workHours = cleanHours(value, this.data.workHours);
+      } else if (key === 'incomeGoal') {
+        if (value && typeof value === 'object') this.data.incomeGoal = cleanGoal(value);
+      } else if (key === 'notifyDailyAt') {
+        if (typeof value === 'string' && /^([01]?\d|2[0-3]):[0-5]\d$/.test(value.trim())) this.data.notifyDailyAt = value.trim().padStart(5, '0');
       } else if (key === 'business') {
         this.data.business = cleanBusiness(value);
       } else if (key === 'defaultProvider') {

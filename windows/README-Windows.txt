@@ -84,6 +84,10 @@ In the Money engine, the Earnings tracker records the money you really make
 planners for $9 today" and it records it. The agents read it and focus on
 what sells.
 
+Set a monthly goal (for example 10,000 TRY): a bar shows how far you are and
+about how much a day is still needed, and the agents work towards it.
+"Download as CSV" saves the tracker for Excel or Google Sheets.
+
 Giving tasks
 ------------
 Click an agent and write the task. Under "More options" you can set a priority,
@@ -101,6 +105,8 @@ to tick off its next steps, read it full screen, and give it a thumbs up or
 down: the agent remembers your feedback, and "Ask ... to redo it" sends it
 back with your notes. Recurring tasks keep their earlier results. Star a
 result to keep it forever; "Download all (.zip)" saves every result as files.
+Tasks that couldn't finish are under "Problems": once you fixed the cause (a
+key, the connection, the spending limit), "Try all again" restarts them all.
 
 Agents can ask you a question when they need your decision: a ! appears above
 them and a banner shows the question. They also share a team Library of
@@ -112,6 +118,16 @@ Phone notifications
 Settings > Phone notifications: paste an ntfy.sh topic link (free ntfy app),
 a Discord or Slack webhook, or a Telegram bot link, and your phone gets a
 message when a task finishes, fails or an agent asks you something.
+Tick "Summary of the day" and pick a time to also get one message a day with
+what the team did, the results waiting for you, the money you recorded, your
+monthly goal and the day's AI cost.
+
+Work hours
+----------
+Settings > Work hours: let the team work only between two times, for example
+09:00 to 18:00, or at night (22:00 to 07:00). Outside them a moon banner says
+the team is resting; tasks wait and start again at the set time. Urgent
+tasks always start right away.
 
 Your own apps (.bat, .exe)
 --------------------------

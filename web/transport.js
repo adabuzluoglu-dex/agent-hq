@@ -13,7 +13,7 @@ import { CLAUDE_MODELS, fileKind, modelName } from './models.js';
 import { binaryNote, decodeText, kindOf, officeText, readZip, sizeLabel } from './extract.js';
 import { ENGINE_JOBS, businessText, cleanBusiness, engineJob, engineRules } from './sectors.js';
 import { digest } from './digest.js';
-import { EARNING_SOURCES, cleanEarning, earningsSummary, earningsText } from './earnings.js';
+import { EARNING_SOURCES, cleanEarning, cleanGoal, earningsSummary, earningsText, goalProgress, goalText } from './earnings.js';
 
 export const features = {
   providers: false,
@@ -49,6 +49,7 @@ export const features = {
   engine: true, // the Money engine: here one round of every sector per click
   connections: false, // nothing to connect: the page runs on the viewer's Claude account
   upgrade: false, // no AI on the viewer's computer here
+  workHours: false, // the team works while the page is open
   hintKey: 'web.hint',
 };
 
@@ -166,7 +167,7 @@ function snapshot() {
   return {
     agents: AGENTS.map(agentView),
     tasks: [...state.tasks.values()].sort((a, b) => b.createdAt - a.createdAt).map(summary),
-    settings: { language: state.settings.language, model: state.settings.model, effort: state.settings.effort, templates: state.settings.templates || [], business: state.settings.business || {} },
+    settings: { language: state.settings.language, model: state.settings.model, effort: state.settings.effort, templates: state.settings.templates || [], business: state.settings.business || {}, incomeGoal: cleanGoal(state.settings.incomeGoal) },
     paused: state.settings.paused,
   };
 }
@@ -335,6 +336,17 @@ function clip(text, bytes) {
   return { text: text.slice(0, lo), cut: true };
 }
 
+// What an engine job reads about the money made: the whole picture for the
+// money keeper and the lead, each sector's own numbers for the others, and
+// the monthly goal for everyone.
+function engineEarnings(agentId) {
+  const list = state.settings.earnings || [];
+  const goal = state.settings.incomeGoal;
+  if (['ledger', 'sage'].includes(agentId)) return earningsText(list, { goal });
+  if (EARNING_SOURCES.includes(agentId)) return earningsText(list, { sector: agentId, goal });
+  return goalText(goal, list);
+}
+
 // The text part of the agent's files, shared fairly within the prompt budget.
 function filesForPrompt(files, imagesSent) {
   if (!files.length) return '';
@@ -390,7 +402,7 @@ function buildPrompt(agent, task, files = [], imagesSent = []) {
     ...taskPart,
     task.rating < 0 && task.feedback ? `\nThe user's feedback on your last result for this task: ${task.feedback}` : '',
     task.engine && engineJob(task.engine) ? `\n${engineRules(engineJob(task.engine), { tools: false })}` : '',
-    task.engine ? `\n${['ledger', 'sage'].includes(task.agentId) ? earningsText(state.settings.earnings || []) : EARNING_SOURCES.includes(task.agentId) ? earningsText(state.settings.earnings || [], { sector: task.agentId }) : ''}` : '',
+    task.engine ? `\n${engineEarnings(task.agentId)}` : '',
   ].join('\n') + filesForPrompt(files, imagesSent);
 }
 
@@ -532,6 +544,13 @@ function pump() {
     const agent = AGENTS.find((a) => a.id === task.agentId);
     if (agent) run(agent, task);
   }
+}
+
+// A failed or stopped task goes back in the queue.
+function retryTask(task) {
+  Object.assign(task, { status: 'queued', error: '', lastOutcome: '' });
+  saveTask(task);
+  emit('task', summary(task));
 }
 
 // Called on a tap: allow the queue to run in this visit.
@@ -833,6 +852,7 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
   if (a === 'settings' && method === 'PUT') {
     if (LANGUAGE_NAMES[body.language]) state.settings.language = body.language;
     if (body.business) state.settings.business = cleanBusiness(body.business);
+    if (body.incomeGoal && typeof body.incomeGoal === 'object') state.settings.incomeGoal = cleanGoal(body.incomeGoal);
     if (typeof body.model === 'string') state.settings.model = CLAUDE_MODELS.some((m) => m.id === body.model) ? body.model : '';
     if (typeof body.effort === 'string') state.settings.effort = EFFORTS.includes(body.effort) ? body.effort : '';
     saveSettings();
@@ -921,7 +941,7 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
   // The earnings tracker, kept with the settings (so it syncs between devices).
   if (a === 'earnings') {
     const list = () => state.settings.earnings || [];
-    const view = () => ({ list: [...list()].reverse(), summary: earningsSummary(list()) });
+    const view = () => ({ list: [...list()].reverse(), summary: earningsSummary(list()), goal: goalProgress(state.settings.incomeGoal, list()) });
     if (!b && method === 'GET') return view();
     if (!b && method === 'POST') {
       const { entry, error } = cleanEarning(body);
@@ -950,6 +970,15 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
       changed++;
     }
     return { changed };
+  }
+
+  // "Try all again": every failed task (of one agent, or everyone's) goes
+  // back in the queue. Parts of a team task are left to their lead.
+  if (a === 'tasks' && b === 'retry-failed' && method === 'POST') {
+    const failed = [...state.tasks.values()].filter((t) => t.status === 'failed' && !t.parentId && (!body.agentId || t.agentId === body.agentId));
+    for (const task of failed) retryTask(task);
+    if (failed.length) arm();
+    return { retried: failed.length };
   }
 
   // Deletes finished tasks (of one agent, or everyone's).
@@ -1019,9 +1048,7 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
     }
     if (c === 'retry') {
       if (task.status === 'running') throw new Error('This task is already running.');
-      Object.assign(task, { status: 'queued', error: '', lastOutcome: '' });
-      saveTask(task);
-      emit('task', summary(task));
+      retryTask(task);
       arm();
       return summary(task);
     }

@@ -38,7 +38,7 @@ function format(url, { event, title, text, task }) {
     const topic = url.pathname.split('/').filter(Boolean).pop() || 'agent-hq';
     return {
       to: `${url.origin}/`,
-      body: JSON.stringify({ topic, title: title.slice(0, 200), message: text.slice(0, 3500) || title, tags: [event === 'failed' ? 'warning' : event === 'question' ? 'question' : 'white_check_mark'] }),
+      body: JSON.stringify({ topic, title: title.slice(0, 200), message: text.slice(0, 3500) || title, tags: [{ failed: 'warning', question: 'question', daily: 'bar_chart' }[event] || 'white_check_mark'] }),
       type: 'application/json',
     };
   }
@@ -75,4 +75,28 @@ export function taskMessage(event, task, name) {
   }
   if (event === 'failed') return { event, title: `⚠️ ${name} couldn't finish: ${prompt}`, text: errorText(task.error), task: info };
   return { event, title: `❓ ${name} needs your answer`, text: `${task.question?.text || ''}\n\n(Task: ${prompt}) Answer in Agent HQ.`, task: info };
+}
+
+const amount = (v, cur) => `${(Math.round(v * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${cur}`;
+
+// The summary of the day (Settings → notifications → daily summary).
+// day: { date, done, failed, cost, results: [{ title, name }], unread,
+// questions, earned: { CUR: { today, month } }, goal (goalProgress), paused }
+export function dailyMessage(day) {
+  const lines = [`✅ ${day.done} task${day.done === 1 ? '' : 's'} done${day.failed ? ` · ⚠️ ${day.failed} failed` : ''}`];
+  if (day.results.length) {
+    lines.push('', `Finished today:`, ...day.results.slice(0, 5).map((r) => `• ${r.title.slice(0, 100)} (${r.name})`));
+    if (day.results.length > 5) lines.push(`• …and ${day.results.length - 5} more`);
+  }
+  if (day.unread) lines.push('', `📬 ${day.unread} result${day.unread === 1 ? '' : 's'} you haven't opened yet`);
+  if (day.questions) lines.push(`❓ ${day.questions} question${day.questions === 1 ? '' : 's'} waiting for your answer`);
+  const earned = Object.entries(day.earned || {}).filter(([, v]) => v.today || v.month);
+  if (earned.length) {
+    lines.push('', `💵 Earned today: ${earned.map(([c, v]) => amount(v.today, c)).join(' + ')} · this month: ${earned.map(([c, v]) => amount(v.month, c)).join(' + ')}`);
+  }
+  const g = day.goal;
+  if (g) lines.push(g.reached ? `🎯 Monthly goal reached: ${amount(g.earned, g.currency)} of ${amount(g.amount, g.currency)}` : `🎯 Goal: ${amount(g.earned, g.currency)} of ${amount(g.amount, g.currency)} (${g.pct}%), about ${amount(g.perDay, g.currency)} a day to go`);
+  if (day.cost) lines.push(`🪙 AI cost today: $${day.cost.toFixed(2)}`);
+  if (day.paused) lines.push('', '⏸️ The team is paused.');
+  return { event: 'daily', title: `📊 Agent HQ: your day (${day.date})`, text: lines.join('\n'), task: null };
 }
