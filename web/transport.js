@@ -13,6 +13,7 @@ import { CLAUDE_MODELS, fileKind, modelName } from './models.js';
 import { binaryNote, decodeText, kindOf, officeText, readZip, sizeLabel } from './extract.js';
 import { ENGINE_JOBS, businessText, cleanBusiness, engineJob, engineRules } from './sectors.js';
 import { digest } from './digest.js';
+import { EARNING_SOURCES, cleanEarning, earningsSummary, earningsText } from './earnings.js';
 
 export const features = {
   providers: false,
@@ -389,6 +390,7 @@ function buildPrompt(agent, task, files = [], imagesSent = []) {
     ...taskPart,
     task.rating < 0 && task.feedback ? `\nThe user's feedback on your last result for this task: ${task.feedback}` : '',
     task.engine && engineJob(task.engine) ? `\n${engineRules(engineJob(task.engine), { tools: false })}` : '',
+    task.engine ? `\n${['ledger', 'sage'].includes(task.agentId) ? earningsText(state.settings.earnings || []) : EARNING_SOURCES.includes(task.agentId) ? earningsText(state.settings.earnings || [], { sector: task.agentId }) : ''}` : '',
   ].join('\n') + filesForPrompt(files, imagesSent);
 }
 
@@ -916,6 +918,27 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
     }
   }
 
+  // The earnings tracker, kept with the settings (so it syncs between devices).
+  if (a === 'earnings') {
+    const list = () => state.settings.earnings || [];
+    const view = () => ({ list: [...list()].reverse(), summary: earningsSummary(list()) });
+    if (!b && method === 'GET') return view();
+    if (!b && method === 'POST') {
+      const { entry, error } = cleanEarning(body);
+      if (error) throw new Error(error);
+      state.settings.earnings = [...list(), { id: crypto.randomUUID().slice(0, 8), ...entry }].sort((x, y) => x.at - y.at).slice(-1000);
+      saveSettings();
+      emit('earnings', {});
+      return view();
+    }
+    if (b && method === 'DELETE') {
+      state.settings.earnings = list().filter((e) => e.id !== b);
+      saveSettings();
+      emit('earnings', {});
+      return view();
+    }
+  }
+
   // "Mark all as seen" on the results board.
   if (a === 'tasks' && b === 'seen' && method === 'POST') {
     let changed = 0;
@@ -931,7 +954,7 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
 
   // Deletes finished tasks (of one agent, or everyone's).
   if (a === 'tasks' && b === 'clear' && method === 'POST') {
-    const gone = [...state.tasks.values()].filter((t) => FINISHED.includes(t.status) && (!body.agentId || t.agentId === body.agentId));
+    const gone = [...state.tasks.values()].filter((t) => FINISHED.includes(t.status) && !t.starred && (!body.agentId || t.agentId === body.agentId));
     for (const task of gone) {
       state.tasks.delete(task.id);
       persist(taskDocId(task.id), 'delete');
@@ -953,6 +976,12 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
     }
     if (c === 'cancel') {
       cancel(task);
+      return summary(task);
+    }
+    if (c === 'star' && method === 'POST') {
+      task.starred = Boolean(body.starred);
+      saveTask(task);
+      emit('task', summary(task));
       return summary(task);
     }
     if (c === 'seen' && method === 'POST') {

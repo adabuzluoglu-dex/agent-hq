@@ -10,6 +10,7 @@ import { onTaskDone } from './achievements.js';
 import { sendNotification, taskMessage } from './notify.js';
 import { ENGINE_JOBS, businessText, engineJob, engineRules } from '../public/js/sectors.js';
 import { digest } from '../public/js/digest.js';
+import { EARNING_SOURCES, earningsText } from '../public/js/earnings.js';
 
 const LANGUAGE_NAMES = { en: 'English', tr: 'Turkish (Türkçe)', es: 'Spanish (Español)', de: 'German (Deutsch)' };
 // When the AI is busy or unreachable, try again after 1, 5 and 15 minutes.
@@ -45,15 +46,22 @@ export class Runtime extends EventEmitter {
     this.debugging = new Set(); // task ids the AI debugger is looking at
     this.answers = new Map(); // task id -> resolve(answer) while an agent waits for the user
     this.drafts = new Map(); // task id -> the answer being written right now
+    this.health = null; // { error, agentId, at }: the AI isn't answering (a temporary problem)
     this.live = Object.fromEntries(AGENTS.map((a) => [a.id, { status: 'idle', activity: '', taskId: null }]));
   }
 
   start() {
     this.timer = setInterval(() => this.tick(), 1000);
+    // housekeeping: old tasks' logs are trimmed now and then
+    this.compactTimer = setInterval(() => {
+      this.store.compact();
+      this.store.save();
+    }, 3600_000);
   }
 
   stop() {
     clearInterval(this.timer);
+    clearInterval(this.compactTimer);
     // work in progress goes back in the queue for the next start
     for (const { task, controller } of this.running.values()) {
       task.requeue = true;
@@ -86,7 +94,7 @@ export class Runtime extends EventEmitter {
     for (const agent of AGENTS) {
       if (this.running.has(agent.id) || this.agentProblem(agent.id)) continue;
       const task = this.store.nextDue(agent.id);
-      if (task) this.run(agent, task);
+      if (task) this.run(agent, task).catch((err) => console.error(`${agent.id}: unexpected error while running a task:`, err));
     }
   }
 
@@ -106,6 +114,14 @@ export class Runtime extends EventEmitter {
   async settle(ms = 10_000) {
     const until = Date.now() + ms;
     while (this.running.size && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+  }
+
+  // A temporary AI problem (down, overloaded, no network) and when it was
+  // last seen; cleared by the next task that finishes.
+  setHealth(error, agentId = null) {
+    if (!error && !this.health) return;
+    this.health = error ? { error, agentId, at: Date.now() } : null;
+    this.emit('health', this.health);
   }
 
   setLive(agentId, status, activity = '') {
@@ -306,6 +322,24 @@ export class Runtime extends EventEmitter {
     return changed.length;
   }
 
+  // ⭐ A starred result is kept: never pruned or cleared away.
+  star(id, starred) {
+    const task = this.store.tasks.get(id);
+    if (!task) return null;
+    task.starred = Boolean(starred);
+    this.store.save();
+    this.emit('task', this.store.summary(task));
+    return task;
+  }
+
+  // Money the user made, from the earnings tracker or an agent's record_earning.
+  addEarning(entry) {
+    const saved = this.store.addEarning(entry);
+    this.emit('earnings', {});
+    if (this.store.earnings.length === 1) this.unlock('first_coin');
+    return saved;
+  }
+
   // The ticks on a result's "next steps" checklist.
   setChecks(id, checked) {
     const task = this.store.tasks.get(id);
@@ -387,6 +421,7 @@ export class Runtime extends EventEmitter {
       abilities.calc ? '- Use calculate for any arithmetic whose result matters.' : '',
       abilities.library ? '- The team library holds knowledge shared by the whole team. Check it when a task may build on it, and save lasting knowledge there with library_write.' : '',
       abilities.team ? '- If part of a big task clearly fits a teammate better, hand it over with delegate_task, then use wait_for_teammates to get their results.' : '',
+      abilities.earnings ? '- When the user tells you they were paid (a sale, a paid job), record it with record_earning.' : '',
       abilities.memory ? '- When you learn something about the user that will matter later (preferences, goals, facts), save it with remember. Follow what your memory says the user liked or disliked before.' : '',
       '- Before your final answer, check your work against the task: is every part done, are the facts and numbers right, and is it ready to use as it is (no placeholders like [Your name] left for the user to fill in unless they must)? Fix what is missing first.',
       '',
@@ -434,7 +469,13 @@ export class Runtime extends EventEmitter {
       prompt = `This is step ${task.chainStep} of ${task.chainLength} in a hand-off chain the user set up. Your teammate ${this.nameOf(previous.agentId)} finished the step before yours.\n\nTheir step:\n${previous.prompt}\n\nTheir result:\n${previous.result.slice(0, 15000)}\n\nYour step (${now}):\n${task.prompt}`;
     }
     const job = task.engine && engineJob(task.engine);
-    if (job) prompt += `\n\n${engineRules(job, { tools: true, web: this.config.abilities(task.agentId).web })}`;
+    if (job) {
+      prompt += `\n\n${engineRules(job, { tools: true, web: this.config.abilities(task.agentId).web })}`;
+      // what really made money so far: the whole picture for the money keeper
+      // and the lead, each sector's own numbers for the others
+      const earned = ['ledger', 'sage'].includes(task.agentId) ? earningsText(this.store.earnings) : EARNING_SOURCES.includes(task.agentId) ? earningsText(this.store.earnings, { sector: task.agentId }) : '';
+      if (earned) prompt += `\n\n${earned}`;
+    }
     if (task.team) {
       prompt += '\n\nThis is a TEAM PROJECT and you lead it. Plan the work, hand the right parts to the right teammates with delegate_task (they work in parallel), call wait_for_teammates to collect their results, then combine everything into one polished final deliverable and save it with save_note.';
     }
@@ -669,6 +710,7 @@ export class Runtime extends EventEmitter {
       teammateProblem: (id) => this.agentProblem(id),
       getTask: (id) => this.store.tasks.get(id),
       remember: (note) => this.memory.add(agent.id, note),
+      recordEarning: (entry) => this.addEarning(entry),
       askUser: (question, options) => this.askUser(agent, task, controller, question, options),
       onNotesChanged: () => this.emit('notes', { agentId: agent.id }),
       onFileSaved: (name) => saved.add(name),
@@ -706,6 +748,7 @@ export class Runtime extends EventEmitter {
       task.lastOutcome = 'done';
       task.lastDoneAt = Date.now();
       task.attempts = 0;
+      this.setHealth(null);
       this.log(task, 'result', `Finished${task.costUSD ? ` (cost so far $${task.costUSD.toFixed(3)})` : ''}`);
       this.store.bumpStat(agent.id, 'done');
       this.store.countOutcome('done');
@@ -731,6 +774,8 @@ export class Runtime extends EventEmitter {
         task.error = e.key;
         if (e.detail) this.log(task, 'error', e.detail);
         task.attempts = (task.attempts || 0) + 1;
+        // the AI service or the local AI isn't answering: the user should know why nothing happens
+        if (e.transient) this.setHealth(e.key, agent.id);
         if (e.transient && task.attempts <= RETRY_MINUTES.length) {
           retryIn = RETRY_MINUTES[task.attempts - 1];
           task.status = 'queued';

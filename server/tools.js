@@ -7,6 +7,7 @@ import { runApp, describeRun } from './apps.js';
 import { calculate } from './calc.js';
 import { comparePage, describeComparison } from './watch.js';
 import { binaryNote, decodeText, imageType, kindOf, officeText } from '../public/js/extract.js';
+import { EARNING_SOURCES, cleanEarning } from '../public/js/earnings.js';
 
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36 AgentHQ/1.0';
 const MAX_BODY = 3 * 1024 * 1024;
@@ -588,6 +589,29 @@ const DEFINITIONS = {
       const answer = await ctx.askUser(String(question).trim().slice(0, 2000), choices);
       if (answer === null) return `The user didn't answer within ${ctx.askTimeoutHours} hours. Continue on your own: make the most sensible choice and state clearly what you assumed.`;
       return `The user answered: ${answer}`;
+    },
+  },
+  record_earning: {
+    ability: 'earnings',
+    status: 'writing',
+    description: "Record money the user tells you they actually received (a sale, a paid job, an affiliate payout; a refund or fee as a negative amount) in their earnings tracker, so the team can see what really makes money. Only what the user says they were paid: never estimates, prices or plans.",
+    schema: {
+      type: 'object',
+      properties: {
+        amount: { type: 'number', description: 'The amount received, e.g. 18 (negative for a refund or fee)' },
+        currency: { type: 'string', description: 'Three-letter code, e.g. USD, EUR, TRY' },
+        source: { type: 'string', enum: EARNING_SOURCES, description: "The Money engine sector it came from (an agent id), or other" },
+        note: { type: 'string', description: 'What it was, e.g. "2 planners on Etsy"' },
+        date: { type: 'string', description: 'When it was received, YYYY-MM-DD (optional; today if empty)' },
+      },
+      required: ['currency'],
+    },
+    run: (input, ctx) => {
+      const at = input.date && !Number.isNaN(Date.parse(input.date)) ? Date.parse(`${String(input.date).slice(0, 10)}T12:00:00`) : Date.now();
+      const { entry, error } = cleanEarning({ ...input, at });
+      if (error) throw new Error(error === 'earn.badAmount' ? 'The amount must be a number other than 0' : 'The currency must be a three-letter code like USD');
+      const saved = ctx.recordEarning({ ...entry, by: ctx.agent.id });
+      return `Recorded ${saved.amount} ${saved.currency} (${saved.source}${saved.note ? `: ${saved.note}` : ''}) in the user's earnings tracker.`;
     },
   },
   remember: {

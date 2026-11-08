@@ -1,9 +1,9 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { cleanBusiness } from '../public/js/sectors.js';
 import { DEFAULT_LOCAL_URL, localBase } from './local.js';
 import { LOCAL_TYPES } from '../public/js/localtypes.js';
+import { readJsonFile, writeJsonFile } from './safefile.js';
 
 // Settings that can be changed from the in-game Settings window. API keys may
 // also come from the environment (ANTHROPIC_API_KEY / OPENAI_API_KEY).
@@ -67,7 +67,7 @@ const MAX_TEMPLATES = 60;
 
 // What an agent is allowed to do. Each ability switches a group of tools on
 // or off (see tools.js); all are on unless the user turns one off.
-export const ABILITIES = ['web', 'watch', 'files', 'library', 'team', 'memory', 'calc', 'ask', 'apps', 'publish'];
+export const ABILITIES = ['web', 'watch', 'files', 'library', 'team', 'memory', 'calc', 'ask', 'apps', 'publish', 'earnings'];
 
 const clampNumber = (value, min, max, fallback) => {
   const n = Number(value);
@@ -82,11 +82,8 @@ export class Config {
 
   load() {
     this.data = structuredClone(DEFAULTS);
-    try {
-      Object.assign(this.data, JSON.parse(fs.readFileSync(this.file, 'utf8')));
-    } catch {
-      // first run: keep defaults
-    }
+    const saved = readJsonFile(this.file); // null on the first run: keep the defaults
+    if (saved?.data && typeof saved.data === 'object') Object.assign(this.data, saved.data);
     if (!this.data.agents || typeof this.data.agents !== 'object') this.data.agents = {};
     if (!Array.isArray(this.data.templates)) this.data.templates = [];
     if (!Array.isArray(this.data.localAis)) this.data.localAis = [];
@@ -116,8 +113,8 @@ export class Config {
   }
 
   save() {
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file, JSON.stringify(this.data, null, 2), { mode: 0o600 });
+    // the keys live here: a copy of the last good version is kept (safefile.js)
+    writeJsonFile(this.file, JSON.stringify(this.data, null, 2), { mode: 0o600, keepCopyMs: 10 * 60_000 });
   }
 
   anthropicKey() {
@@ -259,10 +256,11 @@ export class Config {
   // ---------- saved tasks ----------
 
   addTemplate({ name, prompt, agentId, priority }) {
+    const text = (v) => (typeof v === 'string' ? v.trim() : '');
     const template = {
       id: crypto.randomUUID().slice(0, 8),
-      name: String(name || prompt || '').trim().slice(0, 80) || 'Task',
-      prompt: String(prompt || '').trim().slice(0, 20000),
+      name: (text(name) || text(prompt)).slice(0, 80) || 'Task',
+      prompt: text(prompt).slice(0, 20000),
       agentId: String(agentId || ''),
       priority: ['normal', 'high', 'urgent'].includes(priority) ? priority : 'normal',
     };

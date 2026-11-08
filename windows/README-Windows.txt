@@ -76,6 +76,14 @@ everything the agents can use, each with a Test button:
 - Your apps, Phone and iPad, the daily spending limit, and
 - Start with Windows: one switch, the same as the "Start with Windows" launcher.
 
+Earnings
+--------
+In the Money engine, the Earnings tracker records the money you really make
+(amount, currency, which sector, what it was) and shows this month, the last
+7 days, a 30-day chart and the best sectors. Or just tell an agent "I sold 2
+planners for $9 today" and it records it. The agents read it and focus on
+what sells.
+
 Giving tasks
 ------------
 Click an agent and write the task. Under "More options" you can set a priority,
@@ -91,7 +99,8 @@ results. The mailbox (or the D key) lists everything the team delivered,
 newest first: a title, a summary, the next steps and the files made. Open one
 to tick off its next steps, read it full screen, and give it a thumbs up or
 down: the agent remembers your feedback, and "Ask ... to redo it" sends it
-back with your notes. Recurring tasks keep their earlier results.
+back with your notes. Recurring tasks keep their earlier results. Star a
+result to keep it forever; "Download all (.zip)" saves every result as files.
 
 Agents can ask you a question when they need your decision: a ! appears above
 them and a banner shows the question. They also share a team Library of

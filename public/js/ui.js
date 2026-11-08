@@ -7,6 +7,7 @@ import { portrait, skinOf } from './sprites.js';
 import { play, setSound, soundOn, resumeIfOn } from './sound.js';
 import { SECTORS, ENGINE_JOBS, BUSINESS_FIELDS, runsPerDay } from './sectors.js';
 import { LOCAL_TYPES, localType, localTypeUrl } from './localtypes.js';
+import { CURRENCIES, EARNING_SOURCES } from './earnings.js';
 
 const REPEATS = [0, 15, 60, 360, 1440, 10080];
 const CLOCK_SCHEDULES = ['daily', 'weekdays', 'weekly'];
@@ -16,7 +17,7 @@ const PROVIDERS = ['local', 'anthropic', 'openai', 'compatible'];
 // Effort levels each version offers (claude.ai pages take up to "high").
 const EFFORTS = features.providers ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high'];
 const ABILITIES = [
-  ['web', '🌐'], ['watch', '🔔'], ['files', '📎'], ['library', '📚'], ['team', '🤝'], ['memory', '🧠'], ['calc', '🧮'], ['ask', '❓'], ['apps', '⚒️'], ['publish', '📤'],
+  ['web', '🌐'], ['watch', '🔔'], ['files', '📎'], ['library', '📚'], ['team', '🤝'], ['memory', '🧠'], ['calc', '🧮'], ['ask', '❓'], ['apps', '⚒️'], ['publish', '📤'], ['earnings', '💵'],
 ];
 const MAX_CHAIN_STEPS = 3;
 
@@ -37,7 +38,8 @@ const state = {
   drafts: new Map(), // task id -> the answer being written
   portraits: new Map(),
   quest: { filter: 'all', agent: '', query: '', results: null },
-  results: { filter: 'new', agent: '' }, // the results board
+  results: { filter: 'new', agent: '', query: '' }, // the results board
+  earnings: null, // { list, summary } from the earnings tracker
   armed: new Map(), // two-tap confirmations: key -> timer
   minimap: true,
 };
@@ -259,6 +261,13 @@ function renderTop() {
   if (features.setup && !state.aiReady) {
     banners.push(`<div class="banner frame bad"><span>🔌 ${esc(t('setup.banner'))}</span><button class="primary" data-ui-action="setup">${esc(t('setup.open'))}</button></div>`);
   }
+  // the AI isn't answering: say so, and that the work waits and tries again
+  const h = state.health;
+  if (h && Date.now() - h.at < 30 * 60_000 && state.aiReady) {
+    const fix = features.connections ? `<button data-ui-action="connections">🔌 ${esc(t('conn.title'))}</button>` : '';
+    const problem = t(h.error);
+    banners.push(`<div class="banner frame bad"><span>⚠️ ${esc(problem)}${/again|tekrar/i.test(problem) ? '' : ` ${esc(t('health.retry'))}`}</span>${fix}</div>`);
+  }
   if (state.budget?.over) {
     banners.push(`<div class="banner frame"><span>💸 ${esc(t('budget.reached', { limit: money(state.budget.limit) }))}</span><button data-ui-action="settings">${esc(t('top.settings'))}</button></div>`);
   }
@@ -399,6 +408,7 @@ function bindComposer(id, { agentId = null, team = false } = {}) {
     const target = team ? form.agent.value : agentId;
     const ok = target === 'team' ? await assignTeamTask(body) : await assignTask(target, body);
     if (ok) {
+      doneTyping();
       // the next task starts from the defaults again
       form.prompt.value = '';
       if (chain) chain.innerHTML = '';
@@ -532,6 +542,8 @@ function renderEngine() {
     <h2 style="margin-top:8px">💰 ${esc(t('engine.title'))}</h2>
     <p class="hint">${esc(t(features.schedule ? 'engine.hint' : 'engine.hintWeb'))}</p>
     <div id="engine-live"></div>
+    <h3>💵 ${esc(t('earn.title'))}</h3>
+    <div id="earnings" class="earn"><p class="empty">${esc(t('local.checking'))}</p></div>
     <details class="more" id="engine-profile"${filled ? '' : ' open'}><summary>${esc(t('engine.profile'))}</summary>
       <form id="engine-form" class="box composer" style="margin-top:8px">
         <p class="note" style="margin:0">${esc(t('engine.profileHint'))}</p>
@@ -552,6 +564,97 @@ function renderEngine() {
     }
   });
   renderEngineLive();
+  loadEarnings();
+}
+
+// ---------- the earnings tracker (in the Money engine view) ----------
+
+const sourceName = (id) => (id === 'other' ? t('earn.other') : t(`sector.${id}`));
+
+// The currency the user records in: the last one used here, or one named in
+// "Tell the agents about you", or US dollars.
+function defaultCurrency() {
+  try {
+    const last = localStorage.getItem('hq-currency');
+    if (last) return last;
+  } catch {
+    // fine
+  }
+  const named = Object.values(state.settings.business || {}).join(' ').toUpperCase().match(new RegExp(`\\b(${CURRENCIES.join('|')})\\b`));
+  return named?.[1] || 'USD';
+}
+
+async function loadEarnings() {
+  const box = $('#earnings');
+  if (!box) return;
+  try {
+    state.earnings = await api('/api/earnings');
+  } catch (err) {
+    box.innerHTML = `<p class="note">${esc(t(err.message))}</p>`;
+    return;
+  }
+  if ($('#earnings')) renderEarnings();
+}
+
+function renderEarnings() {
+  const box = $('#earnings');
+  const view = state.earnings;
+  if (!box || !view) return;
+  const s = view.summary;
+  const lang = document.documentElement.lang || undefined;
+  const amount = (v, c) => `${(Math.round(v * 100) / 100).toLocaleString(lang, { maximumFractionDigits: 2 })} ${c}`;
+  const main = s.main;
+  const tiles = s.order.slice(0, 3).map((c) => {
+    const x = s.currencies[c];
+    return `<div class="earn-tile"><small>${esc(t('earn.month'))}</small><b>${esc(amount(x.month, c))}</b>
+      <span>${esc(t('earn.week', { v: amount(x.week, c) }))} · ${esc(t('earn.all', { v: amount(x.all, c) }))}</span></div>`;
+  }).join('');
+  const sources = Object.entries(s.bySource).filter(([, v]) => v[main]).sort((a, b) => b[1][main] - a[1][main]);
+  const top = Math.max(1, ...sources.map(([, v]) => Math.abs(v[main])));
+  const bySource = sources.length ? `<div class="earn-sources">${sources.map(([id, v]) => `<div class="earn-source"><span>${esc(sourceName(id))}</span><div class="meter"><span style="width:${Math.max(2, Math.round((Math.abs(v[main]) / top) * 100))}%"></span></div><b>${esc(amount(v[main], main))}</b></div>`).join('')}</div>` : '';
+  const today = new Date().toLocaleDateString('sv');
+  const cur = defaultCurrency();
+  const form = `<form id="earn-form" class="earn-form" autocomplete="off">
+      <div class="row" style="flex-wrap:wrap">
+        <div style="flex:1 1 110px"><label for="earn-amount">${esc(t('earn.amount'))}</label><input id="earn-amount" name="amount" type="number" step="any" required placeholder="9.99" /></div>
+        <div style="flex:0 1 90px"><label for="earn-currency">${esc(t('earn.currency'))}</label><input id="earn-currency" name="currency" list="earn-currencies" maxlength="3" value="${esc(cur)}" style="text-transform:uppercase" /></div>
+        <div style="flex:1 1 150px"><label for="earn-source">${esc(t('earn.source'))}</label><select id="earn-source" name="source">${EARNING_SOURCES.map((id) => `<option value="${id}">${esc(sourceName(id))}</option>`).join('')}</select></div>
+      </div>
+      <div class="row" style="flex-wrap:wrap">
+        <div style="flex:2 1 180px"><label for="earn-note">${esc(t('earn.note'))}</label><input id="earn-note" name="note" maxlength="200" placeholder="${esc(t('earn.notePh'))}" /></div>
+        <div style="flex:1 1 130px"><label for="earn-date">${esc(t('earn.date'))}</label><input id="earn-date" name="date" type="date" value="${today}" max="${today}" /></div>
+      </div>
+      <datalist id="earn-currencies">${CURRENCIES.map((c) => `<option value="${c}"></option>`).join('')}</datalist>
+      <div class="row" style="margin-top:8px"><span class="note" style="margin:0">${esc(t('earn.hint'))}</span><button class="primary" type="submit">💵 ${esc(t('earn.add'))}</button></div>
+    </form>`;
+  const recent = view.list.slice(0, 12).map((e) => `<li><span class="earn-amt ${e.amount < 0 ? 'neg' : ''}">${esc(amount(e.amount, e.currency))}</span>
+      <span class="earn-what">${esc(sourceName(e.source))}${e.note ? ` · ${esc(e.note)}` : ''}<small>${esc(new Date(e.at).toLocaleDateString(lang))}${e.by ? ` · ${esc(t('earn.by', { name: agentById(e.by)?.name || e.by }))}` : ''}</small></span>
+      <button type="button" class="icon ghost danger" data-earn-delete="${esc(e.id)}" aria-label="${esc(t('task.delete'))}">🗑</button></li>`).join('');
+  box.innerHTML = `
+    ${s.order.length ? `<div class="earn-tiles">${tiles}</div>
+      ${main ? barChart(s.days, { value: (d) => d.totals[main] || 0, label: (d) => `${d.date}: ${amount(d.totals[main] || 0, main)}`, format: (v) => (v ? String(Math.round(v)) : '0'), fitWidth: box.clientWidth || panel.clientWidth - 40 }) : ''}
+      ${bySource ? `<p class="note" style="margin:8px 0 4px">${esc(t('earn.bySource', { cur: main }))}</p>${bySource}` : ''}` : `<p class="note" style="margin-top:0">${esc(t('earn.empty'))}</p>`}
+    ${form}
+    ${recent ? `<ul class="earn-list">${recent}</ul>` : ''}`;
+  bindChartTips(box);
+  $('#earn-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const currency = f.currency.value.trim().toUpperCase();
+    try {
+      state.earnings = await api('/api/earnings', { method: 'POST', body: { amount: f.amount.value, currency, source: f.source.value, note: f.note.value, at: f.date.value ? new Date(`${f.date.value}T12:00:00`).getTime() : Date.now() } });
+      try {
+        localStorage.setItem('hq-currency', currency);
+      } catch {
+        // fine
+      }
+      toast(`💵 ${t('earn.added', { v: amount(Number(f.amount.value), currency) })}`, { gold: true });
+      play('level');
+      renderEarnings();
+    } catch (err) {
+      toast(t(err.message));
+    }
+  });
 }
 
 // The parts of the engine view that change as the agents work.
@@ -691,7 +794,7 @@ function renderAgentTasks() {
   const body = $('#tab-body');
   if (!body || state.view.tab !== 'tasks') return;
   const tasks = tasksFor(state.view.id);
-  const finished = tasks.filter((x) => ['done', 'failed', 'cancelled'].includes(x.status) && !x.repeatMinutes && !x.schedule).length;
+  const finished = tasks.filter((x) => ['done', 'failed', 'cancelled'].includes(x.status) && !x.repeatMinutes && !x.schedule && !x.starred).length;
   body.innerHTML = tasks.length
     ? `<div class="task-list">${tasks.map((x) => taskRow(x)).join('')}</div>
       ${finished && features.clear ? `<div class="row" style="margin-top:10px"><span></span><button class="danger" data-action="clear-agent">🧹 ${esc(t('quest.clear', { n: finished }))}</button></div>` : ''}`
@@ -1124,6 +1227,7 @@ function renderTask() {
       play('assign');
       askNotificationPermission();
       e.target.prompt.value = '';
+      doneTyping();
       openTask(next.id);
     } catch (err) {
       toast(t(err.message));
@@ -1151,6 +1255,7 @@ async function sendAnswer(taskId, answer) {
   if (!String(answer).trim()) return;
   try {
     await api(`/api/tasks/${taskId}/answer`, { method: 'POST', body: { answer } });
+    doneTyping();
     toast(t('ask.sent'));
     play('assign');
   } catch (err) {
@@ -1304,6 +1409,7 @@ function resultHero(task) {
       <button type="button" data-action="read-result">📖 ${esc(t('results.read'))}</button>
       <button type="button" data-action="copy-result">📋 ${esc(t('task.copy'))}</button>
       ${features.download ? `<button type="button" data-action="download-result">⬇️ ${esc(t('task.download'))}</button>` : ''}
+      <button type="button" class="${task.starred ? 'on' : ''}" data-action="star" aria-pressed="${Boolean(task.starred)}" title="${esc(t('results.starHint'))}">${task.starred ? '⭐' : '☆'} ${esc(t(task.starred ? 'results.starred' : 'results.star'))}</button>
       <span class="spacer"></span>
       <span class="rate" role="group" aria-label="${esc(t('results.rate'))}">
         <button type="button" class="icon${task.rating > 0 ? ' on' : ''}" data-rate="1" title="${esc(t('results.good'))}" aria-pressed="${task.rating > 0}">👍</button>
@@ -1466,7 +1572,7 @@ function renderQuestList() {
   const q = state.quest;
   const source = q.results ?? [...state.tasks.values()].sort((a, b) => b.createdAt - a.createdAt);
   const list = source.filter(questMatches);
-  const finished = [...state.tasks.values()].filter((x) => ['done', 'failed', 'cancelled'].includes(x.status) && !x.repeatMinutes && !x.schedule).length;
+  const finished = [...state.tasks.values()].filter((x) => ['done', 'failed', 'cancelled'].includes(x.status) && !x.repeatMinutes && !x.schedule && !x.starred).length;
   box.innerHTML = (list.length ? `<div class="task-list">${list.slice(0, 200).map((x) => taskRow(x, { who: true })).join('')}</div>` : `<p class="empty">${esc(t(q.results ? 'quest.noResults' : 'quest.empty'))}</p>`) +
     (finished && features.clear ? `<div class="row" style="margin-top:12px"><span class="note" style="margin:0">${esc(t('quest.count', { n: state.tasks.size }))}</span><button class="danger" data-action="clear-all">🧹 ${esc(t('quest.clear', { n: finished }))}</button></div>` : '');
 }
@@ -1508,7 +1614,7 @@ function resultCard(e, { compact = false } = {}) {
   const open = e.run ? `data-result-run="${e.run}" data-result-task="${esc(task.id)}"` : `data-task="${esc(task.id)}"`;
   const who = a ? `<span class="who"><img src="${portraitOf(a)}" alt="" />${esc(a.name)}</span>` : '';
   const when = `<time title="${esc(new Date(e.at).toLocaleString())}">${esc(relTime(e.at))}</time>`;
-  const isNew = e.unread ? `<span class="badge new">✨ ${esc(t('results.new'))}</span>` : '';
+  const isNew = (e.unread ? `<span class="badge new">✨ ${esc(t('results.new'))}</span>` : '') + (task.starred && !e.run ? `<span class="star" title="${esc(t('results.starred'))}">⭐</span>` : '');
   const sector = task.engine ? `<span class="badge">💰 ${esc(t(`sector.${task.agentId}`))}</span>` : '';
   if (e.failed) {
     return `<button class="result-card failed${e.unread ? ' new' : ''}" ${open} style="--hue:${esc(a?.color || '#888')}">
@@ -1555,13 +1661,21 @@ function renderResults() {
     <h2 style="margin-top:8px">📬 ${esc(t('results.title'))}</h2>
     <p class="hint">${esc(t('results.hint'))}</p>
     <div class="row">
-      <select id="results-agent" aria-label="${esc(t('quest.agent'))}"><option value="">${esc(t('quest.everyone'))}</option>${state.agents.map((a) => `<option value="${a.id}" ${r.agent === a.id ? 'selected' : ''}>${esc(a.emoji)} ${esc(a.name)}</option>`).join('')}</select>
+      <input id="results-search" type="search" value="${esc(r.query)}" placeholder="${esc(t('results.search'))}" aria-label="${esc(t('results.search'))}" />
+      <select id="results-agent" aria-label="${esc(t('quest.agent'))}" style="max-width:150px"><option value="">${esc(t('quest.everyone'))}</option>${state.agents.map((a) => `<option value="${a.id}" ${r.agent === a.id ? 'selected' : ''}>${esc(a.emoji)} ${esc(a.name)}</option>`).join('')}</select>
+    </div>
+    <div class="row" style="margin-top:6px;justify-content:flex-end;flex-wrap:wrap">
       <button data-action="results-seen" ${unread ? '' : 'hidden'}>✓ ${esc(t('results.markSeen'))}</button>
+      ${features.exportResults ? `<button data-action="results-export">⬇️ ${esc(t('results.export'))}</button>` : ''}
     </div>
     <div class="filters" role="group" id="results-filters"></div>
     <div id="results-list"></div>`;
   $('#results-agent').addEventListener('change', (e) => {
     r.agent = e.target.value;
+    renderResultList();
+  });
+  $('#results-search').addEventListener('input', (e) => {
+    r.query = e.target.value;
     renderResultList();
   });
   renderResultList();
@@ -1572,12 +1686,18 @@ function renderResultList() {
   if (!box) return;
   const r = state.results;
   const unread = unreadCount(r.agent || null);
-  const filters = ['new', 'all', ...(features.engine ? ['engine'] : []), 'failed'];
+  const filters = ['new', 'all', 'starred', ...(features.engine ? ['engine'] : []), 'failed'];
   $('#results-filters').innerHTML = filters.map((f) => `<button class="${r.filter === f ? 'on' : ''}" data-results-filter="${f}">${esc(t(`results.f.${f}`))}${f === 'new' && unread ? ` (${unread})` : ''}</button>`).join('');
   panel.querySelector('[data-action="results-seen"]')?.toggleAttribute('hidden', !unread);
+  const words = r.query.toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const list = resultEntries().filter((e) => {
     if (r.agent && e.task.agentId !== r.agent) return false;
+    if (words.length) {
+      const hay = `${e.digest?.title || ''} ${e.digest?.summary || ''} ${e.task.prompt} ${agentById(e.task.agentId)?.name || ''}`.toLocaleLowerCase();
+      if (!words.every((w) => hay.includes(w))) return false;
+    }
     if (r.filter === 'new') return e.unread;
+    if (r.filter === 'starred') return Boolean(e.task.starred) && !e.run;
     if (r.filter === 'engine') return Boolean(e.task.engine) && !e.failed;
     if (r.filter === 'failed') return e.failed;
     return true;
@@ -1711,10 +1831,11 @@ async function openDoc(name, edit = false) {
 
 // ---------- records (stats) & trophies ----------
 
-function barChart(days, { value, label, format, stacked = null }) {
+// fitWidth: the room it's shown in (a chart in the side panel is narrower than one in a window)
+function barChart(days, { value, label, format, stacked = null, fitWidth = 0 }) {
   // drawn at about the size it's shown, so the text stays readable on phones
-  const width = Math.round(Math.max(300, Math.min(800, window.innerWidth - 90)));
-  const height = 170;
+  const width = Math.round(Math.max(260, Math.min(800, fitWidth || window.innerWidth - 90)));
+  const height = fitWidth ? 140 : 170;
   const pad = { l: 34, r: 8, t: 10, b: 22 };
   const max = Math.max(...days.map((d) => (stacked ? stacked.reduce((s, k) => s + d[k], 0) : value(d))), 0);
   const niceMax = max <= 0 ? 1 : (() => {
@@ -1755,7 +1876,7 @@ function barChart(days, { value, label, format, stacked = null }) {
   const last = days.length - 1;
   const xlabels = days.map((d, i) => {
     if (i === last) return `<text x="${width - pad.r}" y="${height - 6}" text-anchor="end">${esc(d.date.slice(5))}</text>`;
-    if (i % every || last - i < every * 0.6) return '';
+    if (i % every || last - i < every) return ''; // no label crowding the last one
     return `<text x="${pad.l + i * band + band / 2}" y="${height - 6}" text-anchor="middle">${esc(d.date.slice(5))}</text>`;
   }).join('');
   return `<div class="chart-wrap"><svg class="chart" viewBox="0 0 ${width} ${height}" role="img">${grid}${marks}${xlabels}</svg><div class="chart-tip" hidden></div></div>`;
@@ -1786,8 +1907,9 @@ function bindChartTips(root) {
 async function openRecords() {
   const dlg = $('#modal');
   let s;
+  let earned = null;
   try {
-    s = await api('/api/stats');
+    [s, earned] = await Promise.all([api('/api/stats'), api('/api/earnings').catch(() => null)]);
   } catch (err) {
     return toast(t(err.message));
   }
@@ -1807,6 +1929,7 @@ async function openRecords() {
         <div class="stat-tile"><b>${esc(money(cost30))}</b><span>${esc(t('records.cost30'))}</span></div>
         <div class="stat-tile"><b>${s.open}</b><span>${esc(t('records.open'))}</span></div>
       </div>
+      ${profitBox(earned?.summary, cost30)}
       <p class="note">${esc(t('records.tip'))}</p>
       <h3>${esc(t('records.costChart'))}</h3>
       ${barChart(days, { value: (d) => d.cost, label: (d) => `${d.date}: ${money(d.cost)}`, format: (v) => (v ? `$${v < 1 ? v.toFixed(2) : Math.round(v)}` : '$0') })}
@@ -1830,6 +1953,20 @@ async function openRecords() {
   dlg.querySelector('[value=close]').addEventListener('click', () => dlg.close());
   bindChartTips(dlg);
   dlg.showModal();
+}
+
+// Money made against what the AI cost, over the last 30 days.
+function profitBox(summary, cost30) {
+  if (!summary?.order?.length) return '';
+  const lang = document.documentElement.lang || undefined;
+  const fmt = (v, c) => `${(Math.round(v * 100) / 100).toLocaleString(lang, { maximumFractionDigits: 2 })} ${c}`;
+  const earned = summary.order.map((c) => fmt(summary.currencies[c].days30, c)).join(' · ');
+  const usd = summary.currencies.USD?.days30;
+  const left = usd === undefined ? '' : ` · ${t('records.profit30', { v: `$${(Math.round((usd - cost30) * 100) / 100).toLocaleString(lang, { maximumFractionDigits: 2 })}` })}`;
+  return `<div class="box profit-box">
+    <div>💵 <b>${esc(t('records.earned30', { v: earned }))}</b></div>
+    <div class="note" style="margin:4px 0 0">${esc(t('records.aiCost30', { v: money(cost30) }) + left)}</div>
+  </div>`;
 }
 
 async function openTrophies() {
@@ -1949,6 +2086,17 @@ panel.addEventListener('click', async (e) => {
     state.quest.filter = filter;
     return renderQuestLog();
   }
+  const earnDelete = e.target.closest('[data-earn-delete]');
+  if (earnDelete) {
+    if (!armed(`earn-${earnDelete.dataset.earnDelete}`, earnDelete)) return;
+    try {
+      state.earnings = await api(`/api/earnings/${earnDelete.dataset.earnDelete}`, { method: 'DELETE' });
+      renderEarnings();
+    } catch (err) {
+      toast(t(err.message));
+    }
+    return;
+  }
   const resultsFilter = e.target.closest('[data-results-filter]')?.dataset.resultsFilter;
   if (resultsFilter) {
     state.results.filter = resultsFilter;
@@ -1997,6 +2145,17 @@ panel.addEventListener('click', async (e) => {
       toast(t('results.marked', { n: res.changed }));
     }
     if (action === 'read-result') openReader();
+    if (action === 'star') {
+      const task = state.tasks.get(state.view.id);
+      if (task) {
+        state.tasks.set(task.id, await api(`/api/tasks/${task.id}/star`, { method: 'POST', body: { starred: !task.starred } }));
+        toast(t(task.starred ? 'results.unstarredToast' : 'results.starredToast'));
+        renderTaskDetails();
+      }
+    }
+    if (action === 'results-export') {
+      await downloadFile('/api/results/export', `agent-hq-results-${new Date().toLocaleDateString('sv')}.zip`);
+    }
     if (action === 'feedback-save' || action === 'feedback-redo') await sendFeedback(action === 'feedback-redo');
     if (action === 'engine-start-all') await startEngine();
     if (action === 'engine-start') await startEngine([...panel.querySelectorAll('[data-sector]:checked')].map((el) => el.dataset.sector));
@@ -2189,6 +2348,7 @@ $('#banners').addEventListener('click', async (e) => {
   const ui = e.target.closest('[data-ui-action]');
   if (ui?.dataset.uiAction === 'setup') return openSetup();
   if (ui?.dataset.uiAction === 'settings') return openSettings();
+  if (ui?.dataset.uiAction === 'connections') return openSetup({ step: 'connect' });
   if (ui?.dataset.uiAction === 'answer') return openTask(ui.dataset.taskId);
   const action = e.target.closest('[data-notice-action]')?.dataset.noticeAction;
   if (!action) return;
@@ -3501,6 +3661,14 @@ async function openIpadDialog() {
 function setSheet(mode) {
   document.body.dataset.sheet = mode;
 }
+
+// After sending something on a phone or iPad, the keyboard goes away and the
+// panel shrinks back, so the map shows the agent getting to work.
+function doneTyping() {
+  if (!SHEET_QUERY.matches) return;
+  document.activeElement?.blur();
+  if (document.body.dataset.sheet === 'expanded') setSheet('normal');
+}
 $('#sheet-handle').addEventListener('click', () => {
   setSheet(document.body.dataset.sheet === 'normal' ? 'collapsed' : 'normal');
 });
@@ -3598,6 +3766,18 @@ function renderPanel() {
   applyStatic(panel);
 }
 
+// Live events come in bursts while the team works (several a second): they
+// redraw at most once per frame.
+let refreshQueued = false;
+function scheduleRefresh() {
+  if (refreshQueued) return;
+  refreshQueued = true;
+  requestAnimationFrame(() => {
+    refreshQueued = false;
+    refresh();
+  });
+}
+
 // Update the parts that change with live events without wiping form inputs.
 function refresh() {
   renderTop();
@@ -3627,6 +3807,7 @@ function applySnapshot(snap) {
   state.aiReady = snap.aiReady ?? true;
   state.achievements = snap.achievements || {};
   state.libraryCount = snap.libraryCount || 0;
+  state.health = snap.health || null;
   game.setAgents(state.agents);
   for (const a of state.agents) game.setStatus(a.id, a.live?.status || 'idle');
   updateGameLabels();
@@ -3668,12 +3849,12 @@ function connect() {
           notify(t('ask.title', { name: a.name }), data.activity || '');
         }
         game.setStatus(a.id, data.status);
-        refresh();
+        scheduleRefresh();
         break;
       }
       case 'agentConfig':
         replaceAgent(data);
-        refresh();
+        scheduleRefresh();
         break;
       case 'task': {
         const task = data;
@@ -3715,7 +3896,7 @@ function connect() {
             }).catch(() => {});
           }
         }
-        refresh();
+        scheduleRefresh();
         break;
       }
       case 'draft': {
@@ -3760,6 +3941,13 @@ function connect() {
         break;
       case 'library':
         if (state.view.name === 'library') loadLibraryList();
+        break;
+      case 'earnings':
+        if (state.view.name === 'engine') loadEarnings();
+        break;
+      case 'health':
+        state.health = data.health;
+        renderTop();
         break;
       case 'uploads':
       case 'notes':

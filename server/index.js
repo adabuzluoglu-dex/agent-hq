@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { unzipSync } from 'fflate';
+import { unzipSync, zipSync, strToU8 } from 'fflate';
 import { AGENTS, AGENT_IDS, getAgent } from './agents.js';
 import { Config } from './config.js';
 import { Store, PRIORITIES } from './store.js';
@@ -28,6 +28,7 @@ const guessType = (url, kind) => typesAt(url)[0]?.id || (kind === 'ollama' ? 'ol
 import { connectionStatus, setAutostart, testConnection as testOne } from './connections.js';
 import { STEPS, Upgrader } from './upgrade.js';
 import { levelOf } from '../public/js/models.js';
+import { cleanEarning, earningsSummary } from '../public/js/earnings.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -66,7 +67,8 @@ function broadcast(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of clients) res.write(payload);
 }
-for (const event of ['agent', 'task', 'log', 'notes', 'budget', 'draft', 'achievement', 'library']) runtime.on(event, (data) => broadcast(event, data));
+for (const event of ['agent', 'task', 'log', 'notes', 'budget', 'draft', 'achievement', 'library', 'earnings']) runtime.on(event, (data) => broadcast(event, data));
+runtime.on('health', (data) => broadcast('health', { health: data }));
 upgrader.on('upgrade', (data) => broadcast('upgrade', data));
 upgrader.on('changed', () => broadcast('snapshot', snapshot()));
 setInterval(() => {
@@ -106,6 +108,7 @@ function snapshot() {
     budget: runtime.budget(),
     achievements: store.achievements,
     libraryCount: library.list().length,
+    health: runtime.health,
     // true once at least one agent has a working AI connection
     aiReady: AGENTS.some((a) => config.resolveBrain(a.id).ready),
   };
@@ -155,7 +158,9 @@ function readJson(req, maxBytes = 1024 * 1024) {
     });
     req.on('end', () => {
       try {
-        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+        // every route takes an object; null, a list or a bare value counts as empty
+        resolve(body && typeof body === 'object' && !Array.isArray(body) ? body : {});
       } catch {
         reject(new Error('Invalid JSON'));
       }
@@ -222,7 +227,8 @@ function serveStatic(req, res, url) {
 
 // ---------- reading task options from a request ----------
 
-const clip = (s, n) => String(s || '').trim().slice(0, n);
+// Text fields are strings; anything else (a number, an object) counts as empty.
+const clip = (s, n) => (typeof s === 'string' ? s.trim().slice(0, n) : '');
 
 function taskOptions(body) {
   const opts = {
@@ -365,7 +371,8 @@ async function api(req, res, url) {
     }
     if (b && method === 'PUT') {
       try {
-        const saved = library.write(b, String((await readJson(req, 512 * 1024)).content ?? ''), { by: 'you' });
+        const { content } = await readJson(req, 512 * 1024);
+        const saved = library.write(b, typeof content === 'string' ? content : '', { by: 'you' });
         broadcast('library', {});
         return send(res, 200, saved);
       } catch (err) {
@@ -507,7 +514,7 @@ async function api(req, res, url) {
     if (b === 'pull' && method === 'POST') {
       const body = await readJson(req);
       const model = String(body.model || '').trim();
-      if (!/^[\w.:/-]{1,120}$/.test(model)) return send(res, 400, { error: 'local.badModel' });
+      if (!/^[\w.:/-]{1,120}$/.test(model) || model.includes('..')) return send(res, 400, { error: 'local.badModel' });
       const base = localBase(body.url || config.data.localUrl);
       if (localJobs.has(`pull ${model}`)) return send(res, 200, { started: false });
       localJobs.add(`pull ${model}`);
@@ -645,7 +652,8 @@ async function api(req, res, url) {
     if (c === 'memory') {
       if (method === 'GET') return send(res, 200, { text: memory.read(agent.id) });
       if (method === 'PUT') {
-        memory.write(agent.id, String((await readJson(req)).text || ''));
+        const { text } = await readJson(req);
+        memory.write(agent.id, typeof text === 'string' ? text : '');
         return send(res, 200, { text: memory.read(agent.id) });
       }
     }
@@ -658,6 +666,43 @@ async function api(req, res, url) {
       const view = await noteForViewer(WORKSPACE_DIR, agent.id, d, unzipSync);
       return view ? send(res, 200, view) : send(res, 404, { error: 'Note not found' });
     }
+  }
+
+  // The earnings tracker: money the user made, with totals.
+  if (a === 'earnings') {
+    const view = () => ({ list: [...store.earnings].reverse(), summary: earningsSummary(store.earnings) });
+    if (!b && method === 'GET') return send(res, 200, view());
+    if (!b && method === 'POST') {
+      const { entry, error } = cleanEarning(await readJson(req));
+      if (error) return send(res, 400, { error });
+      runtime.addEarning(entry);
+      return send(res, 201, view());
+    }
+    if (b && method === 'DELETE') {
+      store.removeEarning(b);
+      broadcast('earnings', {});
+      return send(res, 200, view());
+    }
+  }
+
+  // Every result as Markdown files in a zip, one folder per agent.
+  if (a === 'results' && b === 'export' && method === 'GET') {
+    const files = {};
+    const used = new Set();
+    const safe = (s) => String(s).replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'result';
+    const add = (task, at, title, text, earlier) => {
+      const who = agentView(getAgent(task.agentId)).name;
+      let name = `${safe(who)}/${new Date(at).toLocaleDateString('sv')} ${safe(title)}${earlier ? ' (earlier)' : ''}`;
+      for (let i = 2; used.has(name); i++) name = `${name.replace(/ \(\d+\)$/, '')} (${i})`;
+      used.add(name);
+      files[`${name}.md`] = strToU8(`<!-- ${who} · ${new Date(at).toLocaleString()} · ${task.prompt.replace(/\s+/g, ' ').slice(0, 300).replace(/-->/g, '')} -->\n\n${text}\n`);
+    };
+    for (const t of store.tasks.values()) {
+      if (t.result && (t.lastDoneAt || t.status === 'done')) add(t, t.lastDoneAt || t.finishedAt || t.createdAt, t.digest?.title || t.prompt, t.result, false);
+      for (const h of t.history || []) add(t, h.at, h.digest?.title || t.prompt, h.result, true);
+    }
+    if (!Object.keys(files).length) return send(res, 404, { error: 'results.nothingToExport' });
+    return sendFile(res, `agent-hq-results-${new Date().toLocaleDateString('sv')}.zip`, 'application/zip', Buffer.from(zipSync(files, { level: 6 })));
   }
 
   // "Mark all as seen" on the results board (of one agent, or everyone's).
@@ -688,6 +733,7 @@ async function api(req, res, url) {
       return send(res, 201, store.summary(runtime.followUp(task, prompt)));
     }
     if (c === 'seen' && method === 'POST') return send(res, 200, { changed: runtime.markSeen([task.id]) });
+    if (c === 'star' && method === 'POST') return send(res, 200, store.summary(runtime.star(task.id, (await readJson(req)).starred)));
     if (c === 'checks' && method === 'POST') return send(res, 200, store.summary(runtime.setChecks(task.id, (await readJson(req)).checked)));
     if (c === 'rate' && method === 'POST') {
       const body = await readJson(req);
@@ -790,3 +836,6 @@ function shutdown() {
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+// The agents work around the clock: an unexpected error in the background is
+// logged, not allowed to stop everything.
+process.on('unhandledRejection', (err) => console.error('Unexpected error (Agent HQ keeps running):', err));

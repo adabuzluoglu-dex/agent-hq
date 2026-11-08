@@ -26,6 +26,7 @@ export const ACHIEVEMENTS = [
   { id: 'go_getter', icon: '✅' }, // you ticked off every next step of a result
   { id: 'self_taught', icon: '🎓' }, // an agent studied its own work and wrote lessons
   { id: 'upgraded', icon: '⚡' }, // the one-click upgrade of the local AI ran
+  { id: 'first_coin', icon: '💵' }, // the first money recorded in the earnings tracker
 ];
 
 const IDS = new Set(ACHIEVEMENTS.map((a) => a.id));

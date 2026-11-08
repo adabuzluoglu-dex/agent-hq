@@ -153,6 +153,13 @@ jobs:
           $scan = @(Invoke-RestMethod "$base/api/local/scan")
           Write-Host "Local AIs: main $($ais.main.url) running=$($ais.main.running), $($scan.Count) found by the scan"
 
+          # The earnings tracker: record, total, remove.
+          $earn = Invoke-RestMethod -Method Post -Uri "$base/api/earnings" -ContentType 'application/json' -Body (@{ amount = 9.99; currency = 'usd'; source = 'nova'; note = 'CI sale' } | ConvertTo-Json)
+          if ($earn.summary.currencies.USD.all -ne 9.99) { throw "Earnings: $($earn | ConvertTo-Json -Depth 5)" }
+          $earn = Invoke-RestMethod -Method Delete -Uri "$base/api/earnings/$($earn.list[0].id)"
+          if ($earn.list.Count -ne 0) { throw 'An earning was not removed' }
+          Write-Host 'Earnings tracker: OK'
+
 
           Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Process cmd -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $launcher.Id } | Stop-Process -Force

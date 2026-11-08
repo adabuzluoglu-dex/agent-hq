@@ -197,7 +197,13 @@ Press **💰** in the toolbar (or **Start** on the Money engine card above the t
 
 The first round starts right away. After that each job runs at its time (about 5 runs a day in all), builds on its earlier results and on what teammates saved in the library, and ends with **✅ Your next steps**: exactly what to do with the work today. Results are in each agent's tasks and **Files** tab; with phone notifications on, you get them on your phone.
 
-Before starting, open **Tell the agents about you** and fill in what you can do, your country and currency, your budget, your time, your platforms, your goal and what to avoid. Every agent reads it before every task. Untick any sectors you don't want. **Run all now** starts every waiting job at once, and **Stop** ends them all. Tell Ledger what you earn ("I sold 2 planners for $9 each today") so the money report is right.
+Before starting, open **Tell the agents about you** and fill in what you can do, your country and currency, your budget, your time, your platforms, your goal and what to avoid. Every agent reads it before every task. Untick any sectors you don't want. **Run all now** starts every waiting job at once, and **Stop** ends them all.
+
+### 💵 Earnings: see what really makes money
+
+The Money engine screen has an **Earnings** tracker. Record each sale, paid gig or affiliate payout (a refund or fee with a minus sign): amount, currency, which sector it came from, what it was and when. You see this month, the last 7 days and all time per currency, a 30-day chart, and which sectors bring in the most. You can also just tell an agent ("I sold 2 planners for $9 each today"): it records it for you with its *Earnings* ability, marked "added by …" so you can check it.
+
+The agents read it too: Ledger and Sage get the whole picture for the money report and the plan, and every other sector learns how much its own work brought in, so it builds on what sells and changes what doesn't. Amounts in different currencies are never added together.
 
 What to expect:
 
@@ -297,7 +303,7 @@ When an agent needs something only you know ("Which color should the logo be?"),
 
 - **📜 Quest log** lists every task of the whole team. Filter it (active, needs you, done, failed, recurring), pick one agent, or search all tasks and answers. Clear finished tasks there or in an agent's task list.
 - **📊 Records** shows the last 30 days: tasks done per day, AI cost per day, the success rate and each agent's totals, also as a table.
-- **🏆 Trophies**: the guild wins 21 trophies along the way, like *First Quest*, *Chain Reaction*, *Night Owl*, *Self-Taught* and *Living Legend*.
+- **🏆 Trophies**: the guild wins 22 trophies along the way, like *First Quest*, *Chain Reaction*, *First Coin*, *Self-Taught* and *Living Legend*.
 
 ### Phone notifications
 
@@ -395,7 +401,7 @@ When an agent finishes, you see it right away:
 - a glowing 📜 scroll over the agent's head on the map, a 📬 badge on its card, and a counter on **📬** in the toolbar, until you open the result;
 - **New results** at the top of the team list.
 
-**📬 Finished work** (toolbar, the `D` key, or the *done* counter in the top bar) lists everything the team delivered, newest first and grouped by day. Each result is a card with its title, a short summary, the next steps and the files the agent made. Filter by *New*, *All*, *Money engine* or *Problems* (tasks that couldn't finish), or by agent, and **Mark all as seen**. The Money engine screen also shows each sector's latest result.
+**📬 Finished work** (toolbar, the `D` key, or the *done* counter in the top bar) lists everything the team delivered, newest first and grouped by day. Each result is a card with its title, a short summary, the next steps and the files the agent made. Search them, filter by *New*, *All*, *⭐ Starred*, *Money engine* or *Problems* (tasks that couldn't finish), or by agent, and **Mark all as seen**. **Download all (.zip)** (full version) saves every result as a Markdown file, one folder per agent. The Money engine screen also shows each sector's latest result.
 
 Open a result and you get:
 
@@ -403,11 +409,14 @@ Open a result and you get:
 - the files the agent made in this task, one tap to open;
 - **📖 Read** for the whole result in a large reader, **Copy** and **Download**;
 - **👍 / 👎**: tell the agent what you liked or what should be better. It remembers this in its notebook and follows it in the next tasks. After a 👎, **Ask … to redo it** sends your feedback straight back as a follow-up;
+- **⭐ Star** a result to keep it: starred results are never cleared or removed to make room (Agent HQ keeps the newest 600 tasks; results you haven't opened yet are kept too);
 - **Earlier results**: recurring tasks (and the Money engine's daily jobs) keep their last 30 results, so yesterday's article or last week's plan is never overwritten. Search finds them too.
 
 ## Running 24/7
 
-The agents work for as long as the server runs, including when the browser is closed. Tasks and results are saved to `data/`, so after a restart everything picks up where it left off.
+The agents work for as long as the server runs, including when the browser is closed. Tasks and results are saved to `data/` within a second of changing, so after a restart everything picks up where it left off. Agent HQ also keeps a safety copy of the tasks (hourly) and the settings: if a file is ever damaged, for example by a power cut in the middle of saving, it's set aside and Agent HQ carries on from the copy instead of starting empty.
+
+When the AI stops answering (Ollama closed, the internet down, the AI service busy), a banner says so; waiting tasks try again by themselves, and the banner goes away once work finishes again.
 
 On Windows, turn on **🔌 Connections › Start with Windows** (or run **Start with Windows** in the package folder), and set sleep to *Never* (Settings › System › Power › Screen and sleep). On other systems, or for a server, keep it running in the background like this:
 

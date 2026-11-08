@@ -1,11 +1,14 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { isRecurring } from './schedule.js';
 import { digest } from '../public/js/digest.js';
+import { readJsonFile, writeJsonFile } from './safefile.js';
 
 const MAX_TASKS = 600;
 const MAX_LOG = 200;
+const OLD_LOG = 40; // log lines kept for a task finished more than a few days ago
+const OLD_AFTER_MS = 3 * 86400_000;
+const MAX_EARNINGS = 2000;
 const KEEP_DAYS = 90;
 export const PRIORITIES = { normal: 0, high: 1, urgent: 2 };
 const FINISHED = ['done', 'failed', 'cancelled'];
@@ -26,8 +29,11 @@ export class Store {
     this.daily = {}; // 'YYYY-MM-DD' (local date) -> { cost, done, failed }
     this.agentSpend = {}; // 'YYYY-MM-DD' -> { agentId: dollars }
     this.achievements = {}; // achievement id -> unlocked at (ms)
+    this.earnings = []; // money the user made: [{ id, amount, currency, source, note, at }]
+    const saved = readJsonFile(this.file);
+    if (!saved) return; // first run
     try {
-      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      const raw = saved.data;
       for (const t of raw.tasks || []) {
         // a task that was mid-run when the server stopped goes back in the queue
         if (t.status === 'running') t.status = 'queued';
@@ -46,19 +52,23 @@ export class Store {
       for (const [day, cost] of Object.entries(raw.spend || {})) this.day(day).cost ||= cost;
       this.agentSpend = raw.agentSpend || {};
       this.achievements = raw.achievements || {};
-    } catch {
-      // first run
+      this.earnings = Array.isArray(raw.earnings) ? raw.earnings : [];
+      this.compact();
+    } catch (err) {
+      console.error(`Some saved tasks couldn't be read: ${err.message}`);
     }
   }
 
+  // Saved within a second of the first change. (A timer that every change
+  // pushed back would never fire while the agents keep working.)
   save() {
-    clearTimeout(this.saveTimer);
+    if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => this.flush(), 800);
   }
 
   flush() {
     clearTimeout(this.saveTimer);
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    this.saveTimer = null;
     const body = JSON.stringify({
       tasks: [...this.tasks.values()],
       paused: this.paused,
@@ -66,15 +76,10 @@ export class Store {
       daily: this.daily,
       agentSpend: this.agentSpend,
       achievements: this.achievements,
+      earnings: this.earnings,
     });
-    fs.writeFileSync(this.file + '.tmp', body);
-    try {
-      fs.renameSync(this.file + '.tmp', this.file);
-    } catch {
-      // Windows can refuse the swap while antivirus scans the file; write directly instead.
-      fs.writeFileSync(this.file, body);
-      fs.rmSync(this.file + '.tmp', { force: true });
-    }
+    // a copy of the last good version is kept every hour (safefile.js)
+    writeJsonFile(this.file, body, { keepCopyMs: 3600_000 });
   }
 
   createTask({
@@ -185,18 +190,45 @@ export class Store {
     this.save();
   }
 
-  // Drop the oldest finished one-off tasks once we keep too many.
+  // Drop the oldest finished one-off tasks once we keep too many. Starred
+  // results and results the user hasn't opened yet are kept.
   prune() {
     if (this.tasks.size <= MAX_TASKS) return;
     const finished = [...this.tasks.values()]
-      .filter((t) => !isRecurring(t) && FINISHED.includes(t.status))
+      .filter((t) => !isRecurring(t) && FINISHED.includes(t.status) && !t.starred && !t.unread)
       .sort((a, b) => a.createdAt - b.createdAt);
     for (const t of finished.slice(0, this.tasks.size - MAX_TASKS)) this.tasks.delete(t.id);
   }
 
-  // Finished one-off tasks (of one agent, or everyone's) that can be cleared away.
+  // Finished one-off tasks (of one agent, or everyone's) that can be cleared
+  // away. Starred results stay.
   finishedTasks(agentId = null) {
-    return [...this.tasks.values()].filter((t) => (!agentId || t.agentId === agentId) && !isRecurring(t) && FINISHED.includes(t.status));
+    return [...this.tasks.values()].filter((t) => (!agentId || t.agentId === agentId) && !isRecurring(t) && FINISHED.includes(t.status) && !t.starred);
+  }
+
+  // Keeps the saved file small: tasks that finished days ago keep only their
+  // last log lines (their results stay whole).
+  compact(now = Date.now()) {
+    for (const t of this.tasks.values()) {
+      if (t.status === 'running' || t.log.length <= OLD_LOG || now - (t.finishedAt || now) < OLD_AFTER_MS) continue;
+      t.log.splice(0, t.log.length - OLD_LOG);
+    }
+  }
+
+  // ---------- the earnings tracker ----------
+
+  addEarning(entry) {
+    const e = { id: crypto.randomUUID().slice(0, 8), ...entry };
+    this.earnings = [...this.earnings, e].sort((a, b) => a.at - b.at).slice(-MAX_EARNINGS);
+    this.save();
+    return e;
+  }
+
+  removeEarning(id) {
+    const before = this.earnings.length;
+    this.earnings = this.earnings.filter((e) => e.id !== id);
+    this.save();
+    return this.earnings.length < before;
   }
 
   // Full-text search over task prompts, results and errors.
