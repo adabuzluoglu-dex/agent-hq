@@ -14,6 +14,8 @@ import { binaryNote, decodeText, kindOf, officeText, readZip, sizeLabel } from '
 import { ENGINE_JOBS, businessText, cleanBusiness, engineJob, engineRules } from './sectors.js';
 import { digest } from './digest.js';
 import { EARNING_SOURCES, cleanEarning, cleanGoal, earningsSummary, earningsText, goalProgress, goalText } from './earnings.js';
+import { missionById, missionSteps } from './missions.js';
+import { journalOf } from './journal.js';
 
 export const features = {
   providers: false,
@@ -50,6 +52,9 @@ export const features = {
   connections: false, // nothing to connect: the page runs on the viewer's Claude account
   upgrade: false, // no AI on the viewer's computer here
   workHours: false, // the team works while the page is open
+  research: false, // the Research Lab needs teammates working together (full version)
+  training: false, // self-training runs on the AI on a PC (full version)
+  usage: false, // per-model usage needs the full version
   hintKey: 'web.hint',
 };
 
@@ -169,6 +174,8 @@ function snapshot() {
     tasks: [...state.tasks.values()].sort((a, b) => b.createdAt - a.createdAt).map(summary),
     settings: { language: state.settings.language, model: state.settings.model, effort: state.settings.effort, templates: state.settings.templates || [], business: state.settings.business || {}, incomeGoal: cleanGoal(state.settings.incomeGoal) },
     paused: state.settings.paused,
+    // the latest steps of all tasks, for the live feed
+    feed: [...state.tasks.values()].flatMap((t) => t.log.slice(-20).map((e) => ({ ...e, taskId: t.id, agentId: t.agentId }))).sort((x, y) => x.t - y.t).slice(-80),
   };
 }
 
@@ -526,6 +533,7 @@ function handOff(task) {
     priority: task.priority,
     chainStep: (task.chainStep || 1) + 1,
     chainLength: task.chainLength || 1 + task.then.length,
+    mission: task.mission ? { ...task.mission, step: (task.mission.step || 1) + 1 } : null,
   });
   task.handedTo = created.id;
   emit('task', summary(created));
@@ -777,7 +785,7 @@ function chainSteps(then) {
     .map((s) => ({ agentId: s.agentId, prompt: String(s.prompt).trim().slice(0, 20000) }));
 }
 
-function newTask(agentId, prompt, { followUpOf = null, priority = 'normal', then = [], from = 'you', handoffFrom = null, chainStep = 0, chainLength = 0, engine = '' } = {}) {
+function newTask(agentId, prompt, { followUpOf = null, priority = 'normal', then = [], from = 'you', handoffFrom = null, chainStep = 0, chainLength = 0, engine = '', mission = null } = {}) {
   const steps = chainSteps(then);
   if (steps.length && !chainLength) [chainStep, chainLength] = [1, 1 + steps.length];
   const task = {
@@ -792,6 +800,7 @@ function newTask(agentId, prompt, { followUpOf = null, priority = 'normal', then
     chainStep,
     chainLength,
     engine,
+    mission, // the ready-made mission it belongs to: { id, run, step, of }
     status: 'queued',
     createdAt: Date.now(),
     startedAt: null,
@@ -831,6 +840,8 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
       return summary(task);
     }
     if (c === 'files') return filesApi(agent, method, path.split('/').filter(Boolean)[4], body);
+    // what the agent did over the last week (its steps, by day)
+    if (c === 'journal' && method === 'GET') return journalOf(agent.id, [...state.tasks.values()]);
     if (c === 'memory' && method === 'GET') return { text: own(agent.id).memory || '' };
     if (c === 'memory' && method === 'PUT') {
       setMemory(agent.id, body.text || '');
@@ -936,6 +947,23 @@ export async function api(path, { method = 'GET', body = {} } = {}) {
       emit('snapshot', snapshot());
       return { removed: state.settings.templates.length < list.length };
     }
+  }
+
+  // A ready-made mission (missions.js): its steps become a hand-off chain.
+  if (a === 'missions' && b && method === 'POST') {
+    const mission = missionById(b);
+    if (!mission || mission.lab) throw new Error('mission.unknown');
+    const steps = missionSteps(mission, body.values && typeof body.values === 'object' ? body.values : {}, state.settings.language);
+    if (steps.error) throw new Error(steps.error);
+    const [first, ...rest] = steps;
+    const task = newTask(first.agentId, first.prompt, {
+      then: rest,
+      priority: body.priority,
+      mission: { id: mission.id, run: crypto.randomUUID().slice(0, 8), step: 1, of: steps.length },
+    });
+    emit('task', summary(task));
+    arm();
+    return summary(task);
   }
 
   // The earnings tracker, kept with the settings (so it syncs between devices).

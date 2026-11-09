@@ -58,7 +58,9 @@ const CONTINUE = 'Your answer was cut off by the length limit. Continue exactly 
 const MAX_CARRIED = 400_000;
 const canContinue = (ctx, n, carried) => n < ctx.maxSteps - 1 && carried.length < MAX_CARRIED;
 // Tokens written per second (0 when unknown), one decimal.
-const speedOf = (tokens, ms) => (tokens > 0 && ms > 0 ? Math.round((tokens / (ms / 1000)) * 10) / 10 : 0);
+// Tokens a second; 0 when there's too little to measure (a few tokens, or an
+// answer that came back in no time), which would give a meaningless number.
+const speedOf = (tokens, ms) => (tokens >= 8 && ms >= 50 ? Math.round((tokens / (ms / 1000)) * 10) / 10 : 0);
 const wrapUpNote = (ctx) => ctx.log('info', `Used ${ctx.maxSteps} steps (the limit in Settings), so it wrote its answer with what it had`);
 
 function optionalFeatures(model, official) {

@@ -14,8 +14,11 @@ export async function loadLanguage(code) {
   applyStatic();
 }
 
+// Only the language's own entries: text like "constructor" isn't a key.
+const own = (table, key) => (Object.hasOwn(table, key) ? table[key] : undefined);
+
 export function t(key, vars = {}) {
-  const text = current[key] ?? fallback[key] ?? key;
+  const text = String(own(current, key) ?? own(fallback, key) ?? key);
   return text.replace(/\{(\w+)\}/g, (_, k) => (k in vars ? vars[k] : `{${k}}`));
 }
 

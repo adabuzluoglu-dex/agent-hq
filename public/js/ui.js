@@ -8,6 +8,7 @@ import { play, setSound, soundOn, resumeIfOn } from './sound.js';
 import { SECTORS, ENGINE_JOBS, BUSINESS_FIELDS, runsPerDay } from './sectors.js';
 import { LOCAL_TYPES, localType, localTypeUrl } from './localtypes.js';
 import { CURRENCIES, EARNING_SOURCES, earningsCsv } from './earnings.js';
+import { MISSIONS, MISSION_CATS, missionById, missionSteps } from './missions.js';
 
 const REPEATS = [0, 15, 60, 360, 1440, 10080];
 const CLOCK_SCHEDULES = ['daily', 'weekdays', 'weekly'];
@@ -82,6 +83,14 @@ const state = {
   quest: { filter: 'all', agent: '', query: '', results: null, limit: PAGE.quest },
   results: { filter: 'new', agent: '', query: '', limit: PAGE.results }, // the results board
   agentLimit: PAGE.agent, // rows on an agent's task list
+  feed: [], // the team's latest steps: [{ t, kind, text, taskId, agentId }]
+  feedOpen: false, // the live feed at the bottom is opened up
+  bubbles: true, // what each agent is doing, shown above it on the map
+  missionCat: 'money',
+  mission: null, // the mission whose form is open
+  research: null, // the Research Lab's projects (loaded from the server)
+  training: null, // every agent's skills and trainings
+  usage: null, // the AI usage page
   earnings: null, // { list, summary } from the earnings tracker
   armed: new Map(), // two-tap confirmations: key -> timer
   minimap: true,
@@ -97,9 +106,12 @@ game.attachMinimap($('#minimap'));
 
 try {
   state.minimap = localStorage.getItem('hq-minimap') !== 'off';
+  state.feedOpen = localStorage.getItem('hq-feed') === 'open';
+  state.bubbles = localStorage.getItem('hq-bubbles') !== 'off';
 } catch {
-  // keep the default
+  // keep the defaults
 }
+game.setBubbles(state.bubbles);
 
 // ---------- helpers ----------
 
@@ -242,6 +254,49 @@ const tasksByAgent = memo(() => {
 function tasksFor(agentId) {
   return tasksByAgent().get(agentId) || [];
 }
+
+// The place that's open is lit on the rail.
+function markPlace() {
+  const place = { team: 'team', agent: 'team', task: 'team', live: 'live', results: 'results', questlog: 'questlog', missions: 'missions', research: 'research', engine: 'engine', training: 'training', usage: 'usage', library: 'library' }[state.view.name];
+  for (const b of document.querySelectorAll('#toolbar [data-tool]')) b.classList.toggle('active', b.dataset.tool === place);
+}
+
+// ---------- what the agents are doing ----------
+
+const FEED_MAX = 200;
+// The icon of a step: its tool, or what kind of line it is.
+const TOOL_ICONS = {
+  web_search: '🔎', fetch_url: '🌐', web_fetch: '🌐', watch_page: '🔔', calculate: '🧮', publish: '📤', save_note: '💾', read_note: '📖', list_notes: '🗂️',
+  library_list: '📚', library_search: '📚', library_read: '📚', library_write: '📚', delegate_task: '📨', wait_for_teammates: '⏳', ask_user: '❓',
+  record_earning: '💵', remember: '🧠', run_app: '⚒️',
+};
+const KIND_ICONS = { thought: '💭', info: '•', error: '⚠️', result: '✅', tool: '🔧' };
+const stepTool = (e) => (e.kind === 'tool' ? String(e.text).match(/^([a-z_]+)/)?.[1] || '' : '');
+const logIcon = (e) => (e.kind === 'tool' ? TOOL_ICONS[stepTool(e)] || '🔧' : KIND_ICONS[e.kind] || '•');
+// A step in words: "web_search: etsy planners" becomes "Searched: etsy planners".
+function stepHtml(e) {
+  if (e.kind !== 'tool') return esc(t(e.text));
+  const m = String(e.text).match(/^([a-z_]+)( \(before starting\))?: ?([\s\S]*)$/);
+  if (!m) return esc(e.text);
+  const key = `step.${m[1]}`;
+  const verb = t(key) === key ? m[1] : t(key);
+  return `<b>${esc(verb)}</b>${m[3] ? ` ${esc(m[3])}` : ''}`;
+}
+const isWorking = (a) => WORKING.has(a?.live?.status);
+// A writing speed worth showing (tokens a second): not 0, not impossibly fast.
+const realTps = (v) => (v > 0 && v < 5000 ? v : 0);
+// What an agent is doing, for its label on the map (null when it isn't working).
+function activityOf(a) {
+  const live = a.live || {};
+  if (!isWorking(a) || !live.activity) return null;
+  return { text: t(live.activity), step: live.step || 0, max: live.maxSteps || 0, tps: realTps(live.tps) };
+}
+// "Step 3 of 25 · 38 t/s"
+function stepText(live) {
+  if (!live?.maxSteps) return '';
+  return [t('live.step', { n: live.step || 0, of: live.maxSteps }), realTps(live.tps) ? `${Math.round(live.tps)} t/s` : ''].filter(Boolean).join(' · ');
+}
+const stepPct = (live) => (live?.maxSteps ? Math.max(4, Math.min(100, Math.round(((live.step || 0) / live.maxSteps) * 100))) : 0);
 // Queued and due now (a recurring or scheduled task waiting for its time isn't).
 const waiting = (x) => x.status === 'queued' && !(x.nextRunAt > Date.now());
 
@@ -309,13 +364,20 @@ function renderTop() {
   const countTrophies = $('#count-trophies');
   countTrophies.hidden = !unlocked;
   countTrophies.textContent = String(unlocked);
-  $('#toolbar [data-tool="sound"]').textContent = soundOn() ? '🔊' : '🔇';
-  $('#toolbar [data-tool="sound"]').classList.toggle('on', soundOn());
-  $('#toolbar [data-tool="follow"]').classList.toggle('on', Boolean(game.followId));
-  $('#toolbar [data-tool="minimap"]').classList.toggle('on', state.minimap);
+  const countWorking = $('#count-working');
+  countWorking.hidden = !working;
+  countWorking.textContent = String(working);
+  markPlace();
+  $('#mapdock [data-tool="sound"]').textContent = soundOn() ? '🔊' : '🔇';
+  $('#mapdock [data-tool="sound"]').classList.toggle('on', soundOn());
+  $('#mapdock [data-tool="follow"]').classList.toggle('on', Boolean(game.followId));
+  $('#mapdock [data-tool="minimap"]').classList.toggle('on', state.minimap);
+  $('#mapdock [data-tool="bubbles"]').classList.toggle('on', state.bubbles);
+  $('#feed').classList.toggle('busy', working > 0);
   if ($('#minimap').hidden !== !state.minimap) {
     $('#minimap').hidden = !state.minimap;
-    layout(); // the toolbar gets the room the minimap had
+    document.body.classList.toggle('minimap-off', !state.minimap);
+    layout(); // the live feed gets the room the minimap had
   }
 
   const banners = [];
@@ -529,8 +591,10 @@ function renderTeam() {
   panel.innerHTML = `
     <h2>${esc(t('team.title'))}</h2>
     <p class="hint">${esc(t(features.hintKey))}</p>
+    <div id="today"></div>
     <div id="new-results"></div>
     <div id="engine-card"></div>
+    <h3>${esc(t('team.roster'))}</h3>
     <div class="roster" id="roster"></div>
     <h3>${esc(t('team.broadcast'))}</h3>
     ${composer('quick', { team: true })}`;
@@ -540,9 +604,25 @@ function renderTeam() {
 
 // The parts of the team view that follow the work.
 function renderTeamLive() {
+  setHtml($('#today'), todayTiles());
   setHtml($('#new-results'), newResultsStrip());
   setHtml($('#engine-card'), engineCard());
   renderRoster();
+}
+
+// Today at a glance, at the top of the team view.
+function todayTiles() {
+  const startOfDay = new Date(new Date().setHours(0, 0, 0, 0)).getTime();
+  const tasks = tasksByAge();
+  const working = state.agents.filter(isWorking).length;
+  const doneToday = tasks.filter((x) => !x.parentId && (x.lastDoneAt || 0) >= startOfDay).length;
+  const queued = tasks.filter(waiting).length;
+  return `<div class="today">
+    <button class="today-tile live" data-action="live"><b>${working}</b><span>${esc(t('today.working'))}</span></button>
+    <button class="today-tile ok" data-action="results"><b>${doneToday}</b><span>${esc(t('today.done'))}</span></button>
+    <button class="today-tile gold" data-action="results"><b>${unreadCount()}</b><span>${esc(t('today.new'))}</span></button>
+    <button class="today-tile" data-action="questlog"><b>${queued}</b><span>${esc(t('today.queued'))}</span></button>
+  </div>`;
 }
 
 function heroCard(a) {
@@ -550,14 +630,19 @@ function heroCard(a) {
   const queued = tasksFor(a.id).filter(waiting).length;
   const asking = live.status === 'asking';
   const resting = a.brain?.paused;
+  const busy = isWorking(a);
   const { level, pct } = xp(a.stats?.done);
   const fresh = unreadCount(a.id);
   const sub = live.activity && live.status !== 'idle' ? t(live.activity) : classTitle(a);
-  return `<button class="hero${asking ? ' asking' : ''}${resting ? ' resting' : ''}" data-agent="${a.id}" style="--hue:${esc(a.color)}">
+  // while it works: how far into its steps it is, and how fast it writes
+  const work = busy && live.maxSteps
+    ? `<div class="work"><div class="stepbar"><span style="width:${stepPct(live)}%"></span></div><small>${esc(stepText(live))}</small></div>`
+    : `<div class="xp" title="${esc(t('level.progress', { pct }))}"><span style="width:${pct}%"></span></div>`;
+  return `<button class="hero${asking ? ' asking' : ''}${resting ? ' resting' : ''}${busy ? ' busy' : ''}" data-agent="${a.id}" style="--hue:${esc(a.color)}">
         ${avatar(a)}
-        <div style="min-width:0"><div class="name"><span>${esc(a.name)}</span><span class="lvl" title="${esc(t('level.title'))}">${esc(t('level.short', { n: level }))}</span>${resting ? ' 💤' : ''}</div>
+        <div style="min-width:0"><div class="name"><span>${esc(a.name)}</span><span class="lvl" title="${esc(t('level.title'))}">${esc(t('level.short', { n: level }))}</span>${resting ? ' 💤' : ''}${a.brain?.effective?.provider === 'local' ? `<span title="${esc(t('live.localAi'))}" aria-label="${esc(t('live.localAi'))}">🖥️</span>` : ''}</div>
           <div class="sub">${esc(sub)}</div>
-          <div class="xp" title="${esc(t('level.progress', { pct }))}"><span style="width:${pct}%"></span></div></div>
+          ${work}</div>
         <div class="state">${statusBadge(live.status || 'idle')}${fresh ? `<span class="badge new" title="${esc(t('results.newFor', { n: fresh, name: a.name }))}">📬 ${fresh}</span>` : ''}${queued ? `<small>${esc(t('top.queued', { n: queued }))}</small>` : ''}</div>
       </button>`;
 }
@@ -892,7 +977,7 @@ function renderAgent() {
   const a = agentById(state.view.id);
   if (!a) return backToTeam();
   const tab = state.view.tab;
-  const tabs = ['tasks', 'brain', ...(features.files || features.uploads ? ['files'] : []), ...(features.apps ? ['apps'] : [])];
+  const tabs = ['tasks', 'journal', ...(features.training ? ['skills'] : []), 'brain', ...(features.files || features.uploads ? ['files'] : []), ...(features.apps ? ['apps'] : [])];
   panel.innerHTML = `
     <div class="topnav">
       <button class="ghost" data-action="team">${esc(t('agent.back'))}</button>
@@ -909,9 +994,9 @@ function renderAgent() {
         <div class="sub" style="font-size:12px;color:var(--ink-soft)">${esc(classTitle(a))}</div>
         ${features.engine && SECTORS[a.id] ? `<button class="link sector-link" data-action="engine-open">💰 ${esc(t(`sector.${a.id}`))}</button>` : ''}
         <div class="xp"><span style="width:${xp(a.stats?.done).pct}%"></span></div>
-        <div id="agent-live"></div>
       </div>
     </div>
+    <div id="agent-live"></div>
     ${a.brain?.paused ? `<p class="note" style="margin-top:4px">💤 ${esc(t('rest.note', { name: a.name }))}</p>` : ''}
     ${composer('agent', { agentId: a.id })}
     <div class="tabs" role="tablist">
@@ -920,22 +1005,14 @@ function renderAgent() {
     <div id="tab-body"></div>`;
   renderAgentLive();
   if (tab === 'tasks') renderAgentTasks();
+  if (tab === 'journal') renderJournal(a);
+  if (tab === 'skills') renderSkills(a);
   if (tab === 'brain') renderBrain(a);
   if (tab === 'files') renderFiles(a);
   if (tab === 'apps') renderApps(a);
   bindComposer('agent', { agentId: a.id });
 }
 
-function renderAgentLive() {
-  const el = $('#agent-live');
-  const a = agentById(state.view.id);
-  if (!el || !a) return;
-  const live = a.live || {};
-  const stats = t(features.tokens ? 'agent.stats' : 'agent.statsShort', { done: a.stats.done, failed: a.stats.failed, tokens: fmtTokens(a.stats.inputTokens + a.stats.outputTokens), cost: money(a.stats.costUSD || 0) });
-  el.innerHTML = `
-    <div class="pills" style="margin-top:6px">${statusBadge(live.status || 'idle')}</div>
-    <div class="activity">${esc(live.status !== 'idle' && live.activity ? t(live.activity) : stats)}</div>`;
-}
 
 function renderAgentTasks() {
   const body = $('#tab-body');
@@ -1447,6 +1524,9 @@ function renderTaskDetails({ ifChanged = false } = {}) {
     summary.chainLength ? `<span class="badge">⛓️ ${esc(t('chain.step', { n: summary.chainStep, of: summary.chainLength }))}</span>` : '',
     summary.runs ? `<span class="badge">${esc(t('task.runs', { n: summary.runs }))}</span>` : '',
     summary.costUSD ? `<span class="badge">🪙 ${esc(money(summary.costUSD))}</span>` : '',
+    summary.training ? `<span class="badge violet">🎓 ${esc(t('training.badge'))}</span>` : '',
+    summary.research ? `<span class="badge">🔬 ${esc(t('research.badge'))}</span>` : '',
+    summary.mission ? `<span class="badge">🧩 ${esc(t('missions.step', { n: summary.mission.step, of: summary.mission.of }))}</span>` : '',
     sched ? `<span class="badge">🔁 ${esc(sched)}</span>` : '',
     (sched || retrying || summary.nextRunAt > Date.now()) && summary.status === 'queued' ? `<span class="badge">${esc(t(retrying ? 'task.retryAt' : 'task.next', { time: relTime(summary.nextRunAt) }))}</span>` : '',
   ].join(' ');
@@ -1485,10 +1565,13 @@ function renderTaskDetails({ ifChanged = false } = {}) {
   const qa = state.openTask?.id === summary.id ? state.openTask.qa || [] : [];
   if (qa.length) result += `<h3>${esc(t('ask.history'))}</h3><div class="box stack">${qa.map((x) => `<div><b>❓ ${esc(x.q)}</b><br>↳ ${esc(x.a)}</div>`).join('')}</div>`;
   const log = state.openTask?.id === summary.id ? state.openTask.log : [];
+  const sources = sourcesIn(log, full.result);
   el.innerHTML = `
     <div class="pills">${meta}</div>
+    ${perfBadges(summary)}
     <div class="pills">${actions}</div>
     ${result}
+    ${sources.length ? `<h3>🔗 ${esc(t('task.sources', { n: sources.length }))}</h3><div class="sources">${sources.slice(0, 25).map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u.replace(/^https?:\/\/(www\.)?/, ''))}</a>`).join('')}</div>` : ''}
     <h3>${esc(t('task.log'))}</h3>
     <div class="box log" id="task-log">${log.map(logLine).join('') || `<span class="empty">${esc(t('task.noLog'))}</span>`}</div>`;
   const logEl = $('#task-log');
@@ -1655,7 +1738,32 @@ function debugSection(summary) {
 }
 
 function logLine(e) {
-  return `<div><time>${esc(clockTime(e.t))}</time><span class="k-${esc(e.kind)}">${esc(e.text)}</span></div>`;
+  return `<div><time>${esc(clockTime(e.t))}</time><i aria-hidden="true">${logIcon(e)}</i><span class="k-${esc(e.kind)}">${stepHtml(e)}</span></div>`;
+}
+
+// The web pages a task used: from its steps and its answer.
+function sourcesIn(log = [], result = '') {
+  const urls = new Set();
+  for (const text of [...log.filter((e) => e.kind === 'tool').map((e) => e.text), result || '']) {
+    for (const m of String(text).matchAll(/https?:\/\/[^\s)<>"'\]|]+/g)) urls.add(m[0].replace(/[.,;:!?]+$/, ''));
+  }
+  return [...urls];
+}
+
+// How a task ran: steps, tokens, writing speed, the model and where it ran.
+function perfBadges(task) {
+  const p = task.perf;
+  const live = task.status === 'running' ? agentById(task.agentId)?.live : null;
+  if (!p && !live?.maxSteps) return '';
+  const steps = live?.maxSteps ? stepText(live) : p?.steps ? t('task.perfSteps', { n: p.steps }) : '';
+  const tokens = p ? (p.input || 0) + (p.output || 0) : 0;
+  return `<div class="pills perf">
+    ${steps ? `<span class="badge${live ? ' busy' : ''}">🪜 ${esc(steps)}</span>` : ''}
+    ${tokens ? `<span class="badge" title="${esc(t('task.perfTokensTitle', { inp: fmtTokens(p.input || 0), out: fmtTokens(p.output || 0) }))}">🔤 ${esc(fmtTokens(tokens))}</span>` : ''}
+    ${realTps(p?.tps) && !live ? `<span class="badge">⚡ ${esc(Math.round(p.tps))} t/s</span>` : ''}
+    ${p?.ms >= 1000 ? `<span class="badge" title="${esc(t('task.perfTime'))}">⏱️ ${esc(duration(p.ms))}</span>` : ''}
+    ${p?.model ? `<span class="badge">${p.local ? '🖥️' : '☁️'} ${esc(modelName(p.model))}</span>` : ''}
+  </div>`;
 }
 
 // ---------- quest log ----------
@@ -1957,6 +2065,595 @@ async function markSeen(taskId) {
   renderTop();
 }
 
+// ---------- the live feed (bottom of the map) ----------
+
+// A step of an agent, as a line of the feed.
+function feedItem(f) {
+  const a = agentById(f.agentId);
+  return `<li><button type="button" class="feed-item k-${esc(f.kind)}" data-task="${esc(f.taskId)}" style="--hue:${esc(a?.color || '#888')}">
+    ${a ? `<img src="${portraitOf(a)}" alt="" />` : '<span></span>'}
+    <span class="fi-who">${esc(a?.name || f.agentId || '')}</span>
+    <span class="fi-text">${logIcon(f)} ${stepHtml(f)}</span>
+    <time>${esc(clockTime(f.t))}</time>
+  </button></li>`;
+}
+
+function addFeed(entry) {
+  state.feed.push(entry);
+  if (state.feed.length > FEED_MAX) state.feed.splice(0, state.feed.length - FEED_MAX);
+  scheduleFeed();
+}
+
+let feedQueued = false;
+function scheduleFeed() {
+  if (feedQueued) return;
+  feedQueued = true;
+  requestAnimationFrame(() => {
+    feedQueued = false;
+    renderFeed();
+    if (state.view.name === 'live') renderLiveList();
+  });
+}
+
+function renderFeed() {
+  const last = state.feed.at(-1);
+  setHtml($('#feed-ticker'), last ? `<ol class="live-list">${feedItem(last)}</ol>` : `<span class="empty" style="padding:0">${esc(t('feed.empty'))}</span>`);
+  if (state.feedOpen) setHtml($('#feed-list'), state.feed.slice(-40).reverse().map(feedItem).join(''));
+}
+
+function setFeedOpen(open) {
+  state.feedOpen = open;
+  $('#feed').classList.toggle('open', open);
+  $('#feed-toggle').setAttribute('aria-expanded', String(open));
+  try {
+    localStorage.setItem('hq-feed', open ? 'open' : 'closed');
+  } catch {
+    // fine
+  }
+  renderFeed();
+  layout();
+}
+$('#feed-toggle').addEventListener('click', () => setFeedOpen(!state.feedOpen));
+$('#feed-open').addEventListener('click', () => openLive());
+$('#feed').addEventListener('click', (e) => {
+  const id = e.target.closest('[data-task]')?.dataset.task;
+  if (!id) return;
+  if (state.tasks.has(id)) openTask(id);
+  else toast(t('results.gone'));
+});
+setFeedOpen(state.feedOpen);
+
+function toggleBubbles() {
+  state.bubbles = !state.bubbles;
+  game.setBubbles(state.bubbles);
+  try {
+    localStorage.setItem('hq-bubbles', state.bubbles ? 'on' : 'off');
+  } catch {
+    // fine
+  }
+  toast(t(state.bubbles ? 'bubbles.on' : 'bubbles.off'));
+  renderTop();
+}
+
+// The header of a place in the panel.
+function viewHead(icon, title, hint) {
+  return `<div class="topnav"><button class="ghost" data-action="team">${esc(t('agent.back'))}</button></div>
+    <div class="view-head"><h2><span class="vh-icon" aria-hidden="true">${icon}</span>${esc(title)}</h2>${hint ? `<p class="hint" style="margin:0">${esc(hint)}</p>` : ''}</div>`;
+}
+
+function openView(name) {
+  state.view = { name };
+  game.select(null);
+  if (document.body.dataset.sheet === 'collapsed') setSheet('normal');
+  renderPanel();
+  renderTop();
+}
+
+// ---------- Live: who is working on what, and every step ----------
+
+function openLive() {
+  openView('live');
+}
+
+function renderLive() {
+  panel.innerHTML = `${viewHead('📡', t('live.title'), t('live.hint'))}
+    <h3>${esc(t('live.now'))}</h3>
+    <div id="now-list" class="now-list"></div>
+    <h3>${esc(t('live.steps'))}</h3>
+    <div class="row" style="margin-bottom:6px">
+      <select id="live-agent" aria-label="${esc(t('quest.agent'))}"><option value="">${esc(t('quest.everyone'))}</option>${state.agents.map((a) => `<option value="${a.id}">${esc(a.emoji)} ${esc(a.name)}</option>`).join('')}</select>
+    </div>
+    <ol id="live-list" class="live-list"></ol>`;
+  $('#live-agent').addEventListener('change', () => {
+    $('#live-list')._html = null;
+    renderLiveList();
+  });
+  renderLiveNow();
+  renderLiveList();
+}
+
+function renderLiveNow() {
+  const box = $('#now-list');
+  if (!box) return;
+  const busy = state.agents.filter(isWorking);
+  setHtml(box, busy.length
+    ? busy.map((a) => {
+      const live = a.live || {};
+      const task = live.taskId && state.tasks.get(live.taskId);
+      return `<button type="button" class="now-card" ${task ? `data-task="${esc(task.id)}"` : `data-agent="${a.id}"`} style="--hue:${esc(a.color)}">
+        ${avatar(a)}
+        <div style="min-width:0">
+          <div class="row" style="justify-content:space-between"><b>${esc(a.name)}</b>${statusBadge(live.status)}</div>
+          <div class="nc-what">${esc(t(live.activity || ''))}</div>
+          ${live.maxSteps ? `<div class="stepbar"><span style="width:${stepPct(live)}%"></span></div>` : ''}
+          <div class="nc-nums">${stepText(live) ? `<span>${esc(stepText(live))}</span>` : ''}${live.model ? `<span>${live.local ? '🖥️' : '☁️'} ${esc(modelName(live.model))}</span>` : ''}${task?.startedAt ? `<span>⏱️ ${esc(relTime(task.startedAt))}</span>` : ''}</div>
+          ${task && t(live.activity || '') !== (task.digest?.title || task.prompt) ? `<div class="note" style="margin:4px 0 0">📜 ${esc((task.digest?.title || task.prompt).slice(0, 120))}</div>` : ''}
+        </div>
+      </button>`;
+    }).join('')
+    : `<p class="empty">${esc(t('live.nobody'))}</p>`);
+}
+
+function renderLiveList() {
+  const list = $('#live-list');
+  if (!list) return;
+  const who = $('#live-agent')?.value || '';
+  const items = state.feed.filter((f) => !who || f.agentId === who).slice(-100).reverse();
+  setHtml(list, items.length ? items.map(feedItem).join('') : `<li class="empty">${esc(t('feed.empty'))}</li>`);
+}
+
+// ---------- an agent: live card, journal, skills ----------
+
+function renderAgentLive() {
+  const el = $('#agent-live');
+  const a = agentById(state.view.id);
+  if (!el || !a) return;
+  const live = a.live || {};
+  const busy = isWorking(a);
+  const stats = t(features.tokens ? 'agent.stats' : 'agent.statsShort', { done: a.stats.done, failed: a.stats.failed, tokens: fmtTokens(a.stats.inputTokens + a.stats.outputTokens), cost: money(a.stats.costUSD || 0) });
+  const task = live.taskId && state.tasks.get(live.taskId);
+  setHtml(el, `<div class="live-card${busy ? ' busy' : ''}">
+    <div class="lc-top">${statusBadge(live.status || 'idle')}<span class="lc-nums">${a.brain?.effective?.model ? `<span>${a.brain.effective.provider === 'local' ? '🖥️' : '☁️'} ${esc(modelName(a.brain.effective.model))}</span>` : ''}</span></div>
+    <div class="lc-what">${esc(busy && live.activity ? t(live.activity) : stats)}</div>
+    ${busy && live.maxSteps ? `<div class="stepbar"><span style="width:${stepPct(live)}%"></span></div><div class="lc-nums"><span>${esc(stepText(live))}</span>${task?.startedAt ? `<span>⏱️ ${esc(relTime(task.startedAt))}</span>` : ''}</div>` : ''}
+    ${task && busy ? `<button class="link" data-task="${esc(task.id)}" style="justify-self:start">📜 ${esc((task.digest?.title || task.prompt).slice(0, 100))}</button>` : ''}
+  </div>`);
+}
+
+const JOURNAL_ICONS = { result: '✅', error: '⚠️', info: '•' };
+async function renderJournal(a) {
+  const body = $('#tab-body');
+  body.innerHTML = `<p class="empty">${esc(t('local.checking'))}</p>`;
+  let j;
+  try {
+    j = await api(`/api/agents/${a.id}/journal`);
+  } catch (err) {
+    body.innerHTML = `<p class="note">${esc(t(err.message))}</p>`;
+    return;
+  }
+  if (state.view.name !== 'agent' || state.view.id !== a.id || state.view.tab !== 'journal') return;
+  if (!j.items.length) {
+    body.innerHTML = `<p class="empty">${esc(t('journal.empty', { name: a.name }))}</p>`;
+    return;
+  }
+  const byDay = new Map();
+  for (const e of j.items) {
+    const date = new Date(e.t).toLocaleDateString('sv');
+    if (!byDay.has(date)) byDay.set(date, []);
+    byDay.get(date).push(e);
+  }
+  const html = [];
+  for (const [date, items] of byDay) {
+    const d = j.days.find((x) => x.date === date) || {};
+    html.push(`<h4>${esc(dayLabel(items[0].t))}</h4>
+      <div class="jr-sum">
+        <div class="today-tile ok"><b>${d.results || 0}</b><span>${esc(t('journal.results'))}</span></div>
+        <div class="today-tile live"><b>${d.searches || 0}</b><span>${esc(t('journal.searches'))}</span></div>
+        <div class="today-tile"><b>${d.pages || 0}</b><span>${esc(t('journal.pages'))}</span></div>
+        <div class="today-tile gold"><b>${d.files || 0}</b><span>${esc(t('journal.files'))}</span></div>
+      </div>`);
+    let lastTask = '';
+    for (const e of items.slice(0, 60)) {
+      const task = e.taskId !== lastTask ? `<small>📜 ${esc(e.title)}</small>` : '';
+      lastTask = e.taskId;
+      html.push(`<button type="button" class="jr" data-task="${esc(e.taskId)}"><time>${esc(clockTime(e.t))}</time><span class="jr-icon">${e.kind === 'tool' ? logIcon(e) : JOURNAL_ICONS[e.kind] || '•'}</span><span class="jr-text">${stepHtml(e)}${task}</span></button>`);
+    }
+  }
+  body.innerHTML = `<div class="journal">${html.join('')}</div>`;
+}
+
+async function renderSkills(a) {
+  const body = $('#tab-body');
+  if (!state.training) {
+    body.innerHTML = `<p class="empty">${esc(t('local.checking'))}</p>`;
+    await loadTraining({ render: false });
+  }
+  if (state.view.name !== 'agent' || state.view.id !== a.id || state.view.tab !== 'skills') return;
+  const me = state.training?.agents?.find((x) => x.id === a.id);
+  if (!me) {
+    body.innerHTML = `<p class="note">${esc(t('training.unavailable'))}</p>`;
+    return;
+  }
+  body.innerHTML = trainCard(a, me, { full: true });
+}
+
+// ---------- missions ----------
+
+function openMissions() {
+  openView('missions');
+}
+
+function missionTeam(m) {
+  return [...new Set(m.steps.map((s) => s.agentId))].map((id) => agentById(id)).filter(Boolean);
+}
+const L = () => (document.documentElement.lang === 'tr' ? 'tr' : 'en');
+
+function renderMissions() {
+  const m = state.mission && missionById(state.mission);
+  if (m) return renderMissionForm(m);
+  const cat = state.missionCat;
+  panel.innerHTML = `${viewHead('🧩', t('missions.title'), t('missions.hint'))}
+    <div class="cat-tabs" role="tablist">${MISSION_CATS.map((c) => `<button type="button" role="tab" aria-selected="${c.id === cat}" class="${c.id === cat ? 'on' : ''}" data-cat="${c.id}">${c.icon} ${esc(c[L()] || c.en)}</button>`).join('')}</div>
+    <div class="mission-grid">${MISSIONS.filter((x) => x.cat === cat && (!x.lab || features.research)).map((x) => `
+      <button type="button" class="mission-card" data-mission="${x.id}">
+        <span class="mc-icon" aria-hidden="true">${x.icon}</span>
+        <b>${esc(x.title[L()] || x.title.en)}</b>
+        <small>${esc(x.desc[L()] || x.desc.en)}</small>
+        <span class="mc-team">${(x.lab ? ['sage', 'nova', 'scout', 'atlas'].map(agentById).filter(Boolean) : missionTeam(x)).map((a) => `<img src="${portraitOf(a)}" alt="${esc(a.name)}" title="${esc(a.name)}" />`).join('')}</span>
+      </button>`).join('')}</div>
+    <h3>${esc(t('missions.yours'))}</h3>
+    <div id="mission-runs" class="stack"></div>`;
+  renderMissionRuns();
+}
+
+function renderMissionForm(m) {
+  const lang = L();
+  const preview = missionSteps(m, Object.fromEntries(m.fields.map((f) => [f.id, `[${f[lang] || f.en}]`])), lang);
+  panel.innerHTML = `<div class="topnav"><button class="ghost" data-action="missions-back">${esc(t('missions.back'))}</button></div>
+    <div class="view-head"><h2><span class="vh-icon" aria-hidden="true">${m.icon}</span>${esc(m.title[lang] || m.title.en)}</h2><p class="hint" style="margin:0">${esc(m.desc[lang] || m.desc.en)}</p></div>
+    ${m.lab ? `<div class="box"><p style="margin:0">${esc(t('missions.labHint'))}</p><div class="row" style="margin-top:10px"><span></span><button class="primary" data-action="research-open">🔬 ${esc(t('research.open'))}</button></div></div>` : `
+    <form id="mission-form" class="box mission-form" autocomplete="off">
+      ${m.fields.map((f) => `<label for="mf-${f.id}" style="${f === m.fields[0] ? 'margin-top:0' : ''}">${esc(f[lang] || f.en)}${f.required ? '' : ` <small style="font-weight:400">(${esc(t('missions.optional'))})</small>`}</label>
+        ${f.long ? `<textarea id="mf-${f.id}" name="${f.id}" rows="3" ${f.required ? 'required' : ''} placeholder="${esc(f.ph?.[lang] || f.ph?.en || '')}"></textarea>` : `<input id="mf-${f.id}" name="${f.id}" ${f.required ? 'required' : ''} maxlength="200" placeholder="${esc(f.ph?.[lang] || f.ph?.en || '')}" />`}`).join('')}
+      ${features.priority ? `<label for="mf-priority">${esc(t('compose.priority'))}</label><select id="mf-priority" name="priority">${PRIORITIES.map((p) => `<option value="${p}">${esc(t(`priority.${p}`))}</option>`).join('')}</select>` : ''}
+      <div class="row" style="margin-top:12px"><span class="note" style="margin:0">${esc(m.schedule ? t('missions.weekly') : t('missions.chainNote', { n: m.steps.length }))}</span><button class="primary" type="submit">▶ ${esc(t('missions.start'))}</button></div>
+    </form>
+    <h3>${esc(t('missions.how'))}</h3>
+    <ol class="mission-steps">${preview.map((s) => {
+      const a = agentById(s.agentId);
+      return `<li>${a ? `<img src="${portraitOf(a)}" alt="" />` : '<span></span>'}<span><b style="color:var(--ink)">${esc(a?.name || s.agentId)}</b>: ${esc(s.prompt.slice(0, 160))}${s.prompt.length > 160 ? '…' : ''}</span></li>`;
+    }).join('')}</ol>`}`;
+  $('#mission-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    // by name through the form's elements: a field called "length" isn't the form's length
+    const field = (name) => e.target.elements.namedItem(name);
+    const values = Object.fromEntries(m.fields.map((fl) => [fl.id, field(fl.id)?.value || '']));
+    const priority = field('priority')?.value || 'normal';
+    try {
+      const task = await api(`/api/missions/${m.id}`, { method: 'POST', body: { values, priority } });
+      state.tasks.set(task.id, task);
+      toast(waitsForHours({ priority }) ? t('hours.assigned', { name: agentById(task.agentId)?.name, from: state.hours.from }) : t('missions.started', { name: agentById(task.agentId)?.name }));
+      play('assign');
+      askNotificationPermission();
+      doneTyping();
+      state.mission = null;
+      renderMissions();
+    } catch (err) {
+      toast(t(err.message, { field: err.field || '' }));
+    }
+  });
+}
+
+// Missions that ran or run: grouped by their run, newest first.
+function missionRuns() {
+  const runs = new Map();
+  for (const task of tasksByAge()) {
+    if (!task.mission?.run) continue;
+    if (!runs.has(task.mission.run)) runs.set(task.mission.run, []);
+    runs.get(task.mission.run).push(task);
+  }
+  return [...runs.values()].map((tasks) => tasks.sort((a, b) => (a.mission.step || 0) - (b.mission.step || 0)));
+}
+
+function renderMissionRuns() {
+  const box = $('#mission-runs');
+  if (!box) return;
+  const runs = missionRuns().slice(0, 12);
+  setHtml(box, runs.length ? runs.map((steps) => {
+    const first = steps[0];
+    const m = missionById(first.mission.id);
+    const of = first.mission.of || steps.length;
+    const done = steps.filter((x) => x.status === 'done' && !x.then?.length).length + steps.filter((x) => x.handedTo).length;
+    const last = steps.at(-1);
+    const failed = steps.some((x) => x.status === 'failed');
+    const finished = last.status === 'done' && !last.then?.length && (last.mission.step || 1) >= of;
+    return `<button type="button" class="mission-run" data-task="${esc(last.id)}">
+      <div class="mr-head"><b>${m ? `${m.icon} ${esc(m.title[L()] || m.title.en)}` : '🧩'}</b>${finished ? `<span class="badge ok">✓ ${esc(t('missions.finished'))}</span>` : failed ? `<span class="badge bad">⚠️ ${esc(t('task.status.failed'))}</span>` : `<span class="badge busy">${esc(t('missions.step', { n: Math.min(of, done + 1), of }))}</span>`}</div>
+      <div class="stepbar"><span style="width:${Math.round((Math.min(done, of) / of) * 100)}%"></span></div>
+      <ol class="mission-steps">${Array.from({ length: of }, (_, i) => {
+        const task = steps.find((x) => (x.mission.step || 1) === i + 1);
+        const a = task ? agentById(task.agentId) : null;
+        const cls = task && (task.handedTo || (task.status === 'done' && !task.then?.length)) ? 'done' : task?.status === 'running' ? 'now' : '';
+        return `<li class="${cls}">${a ? `<img src="${portraitOf(a)}" alt="" />` : '<span></span>'}<span>${task ? esc((task.digest?.title || task.prompt).slice(0, 90)) : '…'}</span></li>`;
+      }).join('')}</ol>
+    </button>`;
+  }).join('') : `<p class="empty">${esc(t('missions.none'))}</p>`);
+}
+
+// ---------- the Research Lab ----------
+
+const ANGLE_AGENTS = { facts: 'nova', news: 'scout', market: 'atlas', people: 'echo', money: 'ledger', tech: 'byte', how: 'hermes' };
+const DEPTH_ANGLES = { quick: [], standard: ['facts', 'news', 'market'], deep: ['facts', 'news', 'market', 'people', 'money'] };
+
+function openResearch() {
+  if (!features.research) return;
+  openView('research');
+}
+
+function renderResearch() {
+  panel.innerHTML = `${viewHead('🔬', t('research.title'), t('research.hint'))}
+    <form id="research-form" class="box composer" autocomplete="off">
+      <label for="rx-question" style="margin-top:0">${esc(t('research.question'))}</label>
+      <textarea id="rx-question" name="question" rows="3" required maxlength="2000" placeholder="${esc(t('research.questionPh'))}"></textarea>
+      <label>${esc(t('research.depth'))}</label>
+      <div class="seg" role="radiogroup">${['quick', 'standard', 'deep'].map((d) => `<label><input type="radio" name="depth" value="${d}" ${d === 'standard' ? 'checked' : ''} /><span>${esc(t(`research.depth.${d}`))}<small>${esc(t(`research.depth.${d}.note`))}</small></span></label>`).join('')}</div>
+      <div id="rx-angles">
+        <label>${esc(t('research.angles'))}</label>
+        <div class="angle-list">${Object.keys(ANGLE_AGENTS).map((id) => {
+          const a = agentById(ANGLE_AGENTS[id]);
+          return `<label class="angle"><input type="checkbox" name="angle" value="${id}" ${DEPTH_ANGLES.standard.includes(id) ? 'checked' : ''} />${a ? `<img src="${portraitOf(a)}" alt="" />` : '<span></span>'}<span>${esc(t(`research.angle.${id}`))}<small>${esc(a?.name || '')}</small></span></label>`;
+        }).join('')}</div>
+      </div>
+      <div class="row" style="margin-top:8px"><span class="note" style="margin:0">${esc(t('research.note'))}</span><button class="primary" type="submit">🔬 ${esc(t('research.start'))}</button></div>
+    </form>
+    <h3>${esc(t('research.projects'))}</h3>
+    <div id="rx-list" class="stack"><p class="empty">${esc(t('local.checking'))}</p></div>`;
+  const form = $('#research-form');
+  form.addEventListener('change', (e) => {
+    if (e.target.name !== 'depth') return;
+    const depth = e.target.value;
+    $('#rx-angles').hidden = depth === 'quick';
+    for (const box of form.querySelectorAll('[name=angle]')) box.checked = DEPTH_ANGLES[depth].includes(box.value);
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const depth = form.depth.value;
+    const angles = [...form.querySelectorAll('[name=angle]:checked')].map((x) => x.value);
+    if (depth !== 'quick' && !angles.length) return toast(t('research.noAngles'));
+    try {
+      const res = await api('/api/research', { method: 'POST', body: { question: form.question.value, depth, angles } });
+      for (const task of [res.report, ...res.parts]) state.tasks.set(task.id, task);
+      toast(res.parts.length ? t('research.started', { n: res.parts.length }) : t('research.startedOne', { name: agentById(res.report.agentId)?.name || '' }));
+      play('assign');
+      askNotificationPermission();
+      form.question.value = '';
+      doneTyping();
+      loadResearch();
+    } catch (err) {
+      toast(t(err.message));
+    }
+  });
+  loadResearch();
+}
+
+let researchAt = 0;
+let researchTimer = null;
+// Task changes while the Research Lab is open: its projects are loaded again
+// (at most every two seconds).
+function researchChanged() {
+  if (researchAt === dataVersion) return;
+  researchAt = dataVersion;
+  clearTimeout(researchTimer);
+  researchTimer = setTimeout(() => state.view.name === 'research' && loadResearch(), 1500);
+}
+
+async function loadResearch() {
+  try {
+    state.research = await api('/api/research');
+  } catch (err) {
+    setHtml($('#rx-list'), `<p class="note">${esc(t(err.message))}</p>`);
+    return;
+  }
+  renderResearchList();
+}
+
+function renderResearchList() {
+  const box = $('#rx-list');
+  if (!box) return;
+  const list = state.research || [];
+  setHtml(box, list.length ? list.map((r) => {
+    const running = r.status === 'running' || r.parts.some((p) => p.status === 'running' || p.status === 'queued') || r.status === 'queued';
+    const done = r.status === 'done';
+    const partsDone = r.parts.filter((p) => p.status === 'done').length;
+    return `<div class="rx-card${done ? ' done' : running ? ' running' : ''}">
+      <div class="rx-head"><b>${esc(r.digest?.title && done ? r.digest.title : r.question)}</b>${taskBadge({ status: r.status })}</div>
+      <div class="rc-head"><span class="badge">${esc(t(`research.depth.${r.depth}`))}</span>${r.parts.length ? `<span>${esc(t('research.anglesDone', { n: partsDone, of: r.parts.length }))}</span>` : ''}<span>🔗 ${esc(t('research.sources', { n: r.sources.length }))}</span><span class="spacer"></span><time>${esc(relTime(r.createdAt))}</time></div>
+      ${done && r.digest?.summary ? `<p class="rc-summary">${esc(r.digest.summary)}</p>` : ''}
+      ${r.parts.length ? `<div class="rx-angles">${r.parts.map((p) => {
+        const a = agentById(p.agentId);
+        return `<button type="button" class="rx-angle" data-task="${esc(p.id)}">${a ? `<img src="${portraitOf(a)}" alt="" />` : '<span></span>'}<span>${esc(t(`research.angle.${p.angle}`))} · <b>${esc(a?.name || p.agentId)}</b></span>${taskBadge({ status: p.status })}</button>`;
+      }).join('')}</div>` : ''}
+      ${!done && r.searches.length ? `<div class="rx-searches">${r.searches.slice(0, 6).map((q) => `<span>🔎 ${esc(q.query.slice(0, 60))}</span>`).join('')}</div>` : ''}
+      <div class="rx-actions">${done || r.status === 'failed' ? `<button class="${done ? 'primary' : ''}" data-task="${esc(r.id)}">📖 ${esc(t(done ? 'research.openReport' : 'research.openTask'))}</button>` : `<button data-task="${esc(r.id)}">📜 ${esc(t('research.openTask'))}</button>`}</div>
+    </div>`;
+  }).join('') : `<p class="empty">${esc(t('research.none'))}</p>`);
+}
+
+// ---------- training ----------
+
+function openTraining() {
+  if (!features.training) return;
+  openView('training');
+}
+
+async function loadTraining({ render = true } = {}) {
+  try {
+    state.training = await api('/api/training');
+  } catch (err) {
+    setHtml($('#train-list'), `<p class="note">${esc(t(err.message))}</p>`);
+    return;
+  }
+  if (!render) return;
+  if (state.view.name === 'training') renderTrainingList();
+  if (state.view.name === 'agent' && state.view.tab === 'skills') renderSkills(agentById(state.view.id));
+}
+
+function renderTraining() {
+  const s = state.training?.settings || state.settings.training || { on: true, perDay: 1, cloud: false };
+  panel.innerHTML = `${viewHead('🎓', t('training.title'), t('training.hint'))}
+    <form id="train-settings" class="box">
+      <label class="ability" style="margin:0"><input type="checkbox" name="on" ${s.on ? 'checked' : ''} /><span>${esc(t('training.on'))}<small>${esc(t('training.onHint'))}</small></span></label>
+      <div class="row" style="margin-top:8px;flex-wrap:wrap">
+        <div style="flex:1 1 150px"><label for="train-per-day" style="margin-top:0">${esc(t('training.perDay'))}</label><select id="train-per-day" name="perDay">${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${Number(s.perDay) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+        <label class="ability" style="flex:2 1 220px;margin:0"><input type="checkbox" name="cloud" ${s.cloud ? 'checked' : ''} /><span>${esc(t('training.cloud'))}<small>${esc(t('training.cloudHint'))}</small></span></label>
+      </div>
+    </form>
+    <div class="row" style="margin-top:10px"><span class="note" style="margin:0">${esc(t('training.allHint'))}</span><button class="primary" data-action="train-all">🏋️ ${esc(t('training.all'))}</button></div>
+    <h3>${esc(t('training.agents'))}</h3>
+    <div id="train-list" class="train-grid"><p class="empty">${esc(t('local.checking'))}</p></div>`;
+  $('#train-settings').addEventListener('change', async (e) => {
+    const f = e.currentTarget;
+    try {
+      state.settings = await api('/api/settings', { method: 'PUT', body: { training: { on: f.on.checked, perDay: Number(f.perDay.value), cloud: f.cloud.checked } } });
+      toast(t('settings.saved'));
+      loadTraining();
+    } catch (err) {
+      toast(t(err.message));
+    }
+  });
+  if (state.training) renderTrainingList();
+  loadTraining();
+}
+
+// Why an agent isn't training now, in words.
+function trainState(me) {
+  const going = state.training?.going?.find((g) => g.agentId === me.id);
+  if (going) return `<span class="badge violet">🎓 ${esc(t(going.status === 'running' ? 'training.now' : 'training.queued'))}</span>`;
+  if (me.problem === 'off') return `<span class="badge">${esc(t('training.problem.off'))}</span>`;
+  if (me.problem) return `<span class="badge${me.problem === 'doneToday' ? ' ok' : ' warn'}">${esc(t(`training.problem.${me.problem}`))}</span>`;
+  return `<span class="badge">${esc(t('training.ready'))}</span>`;
+}
+
+function trainCard(a, me, { full = false } = {}) {
+  const last = me.history?.[0];
+  const going = state.training?.going?.some((g) => g.agentId === me.id);
+  return `<div class="train-card${going ? ' going' : ''}" style="--hue:${esc(a.color)}">
+    <div class="tc-head">${avatar(a)}<div style="min-width:0"><b>${esc(a.name)}</b><small>${esc(me.local ? t('training.local') : t('training.cloudAi'))} · ${esc(t('training.today', { n: me.trainedToday }))}</small></div>${trainState(me)}</div>
+    <div class="skills">${me.skills.map((sk) => `<div class="skill"><b>${esc(t(`skill.${sk.id}`))}</b><span class="lvl">${esc(t('level.short', { n: sk.level }))}</span><div class="skill-bar" title="${esc(t('training.xp', { xp: sk.xp }))}"><span style="width:${Math.max(2, sk.pct)}%"></span></div></div>`).join('')}</div>
+    ${last ? `<div class="tc-last">🏋️ <b>${esc(last.title || t(`skill.${last.skill}`))}</b> · ${esc(relTime(last.at))}${last.taskId && state.tasks.has(last.taskId) ? ` · <button class="link" data-task="${esc(last.taskId)}">${esc(t('results.open'))}</button>` : ''}</div>` : `<div class="tc-last">${esc(t('training.never'))}</div>`}
+    ${me.lessons?.length ? (full ? `<h3 style="margin:6px 0 2px">${esc(t('training.lessons'))}</h3><ul class="lessons">${me.lessons.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : `<details class="more"><summary>${esc(t('training.lessonsN', { n: me.lessons.length }))}</summary><ul class="lessons" style="margin-top:6px">${me.lessons.slice(0, 6).map((l) => `<li>${esc(l)}</li>`).join('')}</ul></details>`) : ''}
+    ${full && me.history?.length > 1 ? `<h3 style="margin:6px 0 2px">${esc(t('training.history'))}</h3><div class="journal">${me.history.slice(0, 10).map((h) => `<button type="button" class="jr" ${h.taskId ? `data-task="${esc(h.taskId)}"` : ''}><time>${esc(fmtDate(h.at, { day: 'numeric', month: 'short' }))}</time><span class="jr-icon">🎓</span><span class="jr-text">${esc(h.title || '')}<small>${esc(t(`skill.${h.skill}`))}</small></span></button>`).join('')}</div>` : ''}
+    <div class="row"><span></span><button data-action="train-now" data-agent-id="${a.id}" ${going || me.problem === 'resting' || me.problem === 'noAi' ? 'disabled' : ''}>🏋️ ${esc(t('training.trainNow'))}</button></div>
+  </div>`;
+}
+
+function renderTrainingList() {
+  const box = $('#train-list');
+  if (!box || !state.training) return;
+  setHtml(box, state.training.agents.map((me) => {
+    const a = agentById(me.id);
+    return a ? trainCard(a, me) : '';
+  }).join(''));
+}
+
+async function trainNow(id) {
+  try {
+    const res = await api(`/api/training/${id}`, { method: 'POST', body: {} });
+    toast(t(res.started.length ? 'training.started' : 'training.nobody', { n: res.started.length, name: agentById(id)?.name || '' }));
+    if (res.started.length) play('assign');
+    loadTraining();
+  } catch (err) {
+    toast(t(err.message, { name: agentById(id)?.name || '' }));
+  }
+}
+
+// ---------- AI usage ----------
+
+function openUsage() {
+  if (!features.usage) return;
+  openView('usage');
+}
+
+function renderUsage() {
+  panel.innerHTML = `${viewHead('📈', t('usage.title'), t('usage.hint'))}
+    <div id="usage-body"><p class="empty">${esc(t('local.checking'))}</p></div>`;
+  if (state.usage) renderUsageBody();
+  loadUsage();
+}
+
+async function loadUsage() {
+  try {
+    state.usage = await api('/api/usage');
+  } catch (err) {
+    setHtml($('#usage-body'), `<p class="note">${esc(t(err.message))}</p>`);
+    return;
+  }
+  if (state.view.name === 'usage') renderUsageBody();
+}
+
+const benching = new Set();
+function renderUsageBody() {
+  const box = $('#usage-body');
+  const u = state.usage;
+  if (!box || !u) return;
+  const lang = document.documentElement.lang || undefined;
+  const fastest = Math.max(1, ...u.models.map((m) => realTps(m.tps) || realTps(m.bench?.tps)));
+  const tiles = `<div class="usage-tiles">
+    <div class="stat-tile"><b>${esc(u.totals.calls.toLocaleString(lang))}</b><span>${esc(t('usage.calls'))}</span></div>
+    <div class="stat-tile"><b>${esc(fmtTokens(u.totals.input + u.totals.output))}</b><span>${esc(t('usage.tokens'))}</span></div>
+    <div class="stat-tile cost"><b>${esc(money(u.totals.cost))}</b><span>${esc(t('usage.cost'))}</span></div>
+    <div class="stat-tile saved"><b>${esc(money(u.totals.saved))}</b><span title="${esc(t('usage.savedTitle', { model: modelName(u.reference) }))}">${esc(t('usage.saved'))}</span></div>
+  </div>`;
+  const chart = u.days.some((d) => d.local || d.cloud)
+    ? `<h3>${esc(t('usage.days'))}</h3>${barChart(u.days, { stacked: ['local', 'cloud'], label: (d) => `${d.date}: ${t('usage.dayTip', { local: fmtTokens(d.local), cloud: fmtTokens(d.cloud), cost: money(d.cost) })}`, format: (v) => fmtTokens(v), fitWidth: box.clientWidth || panel.clientWidth - 40 })}
+      <div class="legend"><span><i style="background:var(--live)"></i>${esc(t('usage.local'))}</span><span><i style="background:var(--violet)"></i>${esc(t('usage.cloudAi'))}</span></div>`
+    : '';
+  const loaded = u.local?.loaded?.length
+    ? `<h3>${esc(t('usage.loaded'))}</h3><div class="loaded">${u.local.loaded.map((m) => `<span class="chip" title="${esc(t('usage.until', { time: clockTime(m.until) }))}">🧠 ${esc(m.id)} · ${esc(t('usage.mem', { gb: m.vramGB || m.sizeGB }))}</span>`).join('')}</div>`
+    : '';
+  const models = u.models.length ? u.models.map((m) => {
+    const b = m.bench;
+    const tps = realTps(m.tps) || realTps(b?.tps);
+    return `<div class="model-row${m.local ? ' local' : ''}">
+      <div class="mr-top"><b>${esc(m.id)}</b><span class="badge${m.local ? ' busy' : ''}">${m.local ? `🖥️ ${esc(t('usage.local'))}` : `☁️ ${esc(m.provider || t('usage.cloudAi'))}`}</span></div>
+      <div class="mr-nums">
+        <div><b>${esc(m.calls.toLocaleString(lang))}</b><span>${esc(t('usage.calls'))}</span></div>
+        <div><b>${esc(fmtTokens(m.input + m.output))}</b><span>${esc(t('usage.tokens'))}</span></div>
+        <div><b>${tps ? esc(`${Math.round(tps)} t/s`) : '–'}</b><span>${esc(t('usage.speed'))}</span></div>
+        <div><b>${esc(m.local ? money(m.saved) : money(m.cost))}</b><span>${esc(t(m.local ? 'usage.saved' : 'usage.cost'))}</span></div>
+      </div>
+      ${tps ? `<div class="speed"><div class="stepbar"><span style="width:${Math.round((tps / fastest) * 100)}%"></span></div><span>${esc(t('usage.timeTotal', { time: duration(m.ms) }))}</span></div>` : ''}
+      ${b ? `<div class="note" style="margin:0">⚡ ${esc(b.ok ? t('usage.benchResult', { tps: b.tps, read: b.promptTps, load: (b.loadMs / 1000).toFixed(1), tools: t(b.tools === true ? 'usage.toolsYes' : b.tools === false ? 'usage.toolsNo' : 'usage.toolsUnknown') }) : t('usage.benchFailed', { error: b.error === 'slow' ? t('usage.tooSlow') : b.error }))} · ${esc(relTime(b.at))}</div>` : ''}
+      ${m.local ? `<div class="row"><span></span><button data-action="bench" data-model="${esc(m.id)}" ${benching.has(m.id) ? 'disabled' : ''}>${benching.has(m.id) ? `⏳ ${esc(t('usage.benching'))}` : `⚡ ${esc(t('usage.bench'))}`}</button></div>` : ''}
+    </div>`;
+  }).join('') : `<p class="empty">${esc(t('usage.none'))}</p>`;
+  const agents = `<div class="table-wrap"><table class="records-table"><thead><tr><th>${esc(t('usage.agent'))}</th><th>${esc(t('usage.model'))}</th><th>${esc(t('usage.tokens'))}</th><th>${esc(t('usage.cost'))}</th></tr></thead><tbody>${u.agents.map((x) => {
+    const a = agentById(x.id);
+    return `<tr><td>${esc(a?.emoji || '')} ${esc(a?.name || x.id)}</td><td style="text-align:left">${x.provider === 'local' ? '🖥️' : x.provider === 'none' ? '—' : '☁️'} ${esc(x.model ? modelName(x.model) : '')}</td><td>${esc(fmtTokens(x.tokens))}</td><td>${esc(money(x.cost))}</td></tr>`;
+  }).join('')}</tbody></table></div>`;
+  setHtml(box, `${tiles}${chart}${loaded}<h3>${esc(t('usage.models'))}</h3><div class="model-list">${models}</div>${u.local ? `<p class="note">${esc(t('usage.benchHint'))}</p>` : ''}<h3>${esc(t('usage.agents'))}</h3>${agents}`);
+  bindChartTips(box);
+}
+
+async function runBench(model) {
+  benching.add(model);
+  renderUsageBody();
+  try {
+    await api('/api/local/bench', { method: 'POST', body: { model } });
+    toast(t('usage.benchStarted', { model }));
+  } catch (err) {
+    benching.delete(model);
+    toast(t(err.message));
+    renderUsageBody();
+  }
+}
+// the speed test reports back as a 'local' event
+const benchListener = (data) => {
+  if (data.phase !== 'bench' || !data.result) return;
+  benching.delete(data.model);
+  toast(data.result.ok ? t('usage.benchDone', { model: data.model, tps: data.result.tps }) : t('usage.benchFailed', { error: data.result.error }));
+};
+
 // ---------- library ----------
 
 function openLibrary() {
@@ -2196,7 +2893,9 @@ async function openTrophies() {
 function openHelp() {
   const dlg = $('#modal');
   const keys = [
-    ['/', 'help.k.task'], ['1 … 0', 'help.k.agent'], ['Esc', 'help.k.back'], ['D', 'help.k.results'], ['L', 'help.k.questlog'], ['B', 'help.k.library'],
+    ['/', 'help.k.task'], ['1 … 0', 'help.k.agent'], ['Esc', 'help.k.back'], ['H', 'help.k.team'], ['W', 'help.k.live'], ['I', 'help.k.missions'],
+    ...(features.research ? [['S', 'help.k.research']] : []), ...(features.training ? [['P', 'help.k.training']] : []), ...(features.usage ? [['A', 'help.k.usage']] : []),
+    ['D', 'help.k.results'], ['L', 'help.k.questlog'], ['B', 'help.k.library'],
     ['R', 'help.k.records'], ['T', 'help.k.trophies'], ['F', 'help.k.follow'], ['+ / −', 'help.k.zoom'], ['C', 'help.k.recenter'],
     ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ...(features.upgrade ? [['U', 'help.k.upgrade']] : []), ['?', 'help.k.help'],
   ];
@@ -2286,6 +2985,18 @@ panel.addEventListener('click', async (e) => {
     state.quest.limit = PAGE.quest;
     return renderQuestLog();
   }
+  const missionCard = e.target.closest('[data-mission]')?.dataset.mission;
+  if (missionCard) {
+    state.mission = missionCard;
+    renderPanel();
+    panel.scrollTop = 0;
+    return;
+  }
+  const cat = e.target.closest('[data-cat]')?.dataset.cat;
+  if (cat) {
+    state.missionCat = cat;
+    return renderMissions();
+  }
   const earnDelete = e.target.closest('[data-earn-delete]');
   if (earnDelete) {
     if (!armed(`earn-${earnDelete.dataset.earnDelete}`, earnDelete)) return;
@@ -2346,6 +3057,15 @@ panel.addEventListener('click', async (e) => {
       renderResultList();
     }
     if (action === 'earn-csv') exportEarnings();
+    if (action === 'live') openLive();
+    if (action === 'missions-back') {
+      state.mission = null;
+      renderPanel();
+    }
+    if (action === 'research-open') openResearch();
+    if (action === 'train-now') await trainNow(target.dataset.agentId);
+    if (action === 'train-all') await trainNow('all');
+    if (action === 'bench') await runBench(target.dataset.model);
     if (action === 'retry-failed') {
       const res = await api('/api/tasks/retry-failed', { method: 'POST', body: state.results.agent ? { agentId: state.results.agent } : {} });
       toast(t('results.retried', { n: res.retried }));
@@ -2536,6 +3256,13 @@ function toggleFollow() {
 }
 
 const TOOLS = {
+  team: () => backToTeam(),
+  live: () => openLive(),
+  missions: () => openMissions(),
+  research: () => (features.research ? openResearch() : null),
+  training: () => (features.training ? openTraining() : null),
+  usage: () => (features.usage ? openUsage() : null),
+  bubbles: toggleBubbles,
   engine: () => (features.engine ? openEngine() : null),
   connections: () => (features.connections ? openSetup({ step: 'connect' }) : null),
   results: openResults,
@@ -2553,13 +3280,15 @@ const TOOLS = {
   ipad: () => openIpadDialog(),
   help: openHelp,
 };
-$('#toolbar').addEventListener('click', (e) => {
-  const tool = e.target.closest('[data-tool]')?.dataset.tool;
-  if (tool) TOOLS[tool]?.();
-});
+for (const bar of [$('#toolbar'), $('#mapdock')]) {
+  bar.addEventListener('click', (e) => {
+    const tool = e.target.closest('[data-tool]')?.dataset.tool;
+    if (tool) TOOLS[tool]?.();
+  });
+}
 $('#btn-ipad').hidden = !features.ipad;
 $('#chip-done').addEventListener('click', openResults);
-for (const [tool, flag] of [['engine', 'engine'], ['connections', 'connections'], ['upgrade', 'upgrade'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog']]) {
+for (const [tool, flag] of [['engine', 'engine'], ['connections', 'connections'], ['upgrade', 'upgrade'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog'], ['research', 'research'], ['training', 'training'], ['usage', 'usage']]) {
   $(`#toolbar [data-tool="${tool}"]`).hidden = !features[flag];
 }
 
@@ -2617,7 +3346,7 @@ document.addEventListener('keydown', (e) => {
     if (a) openAgent(a.id);
     return;
   }
-  const map = { d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
+  const map = { h: 'team', w: 'live', i: 'missions', s: 'research', p: 'training', a: 'usage', d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
   if (map[key] || map[e.key]) {
     e.preventDefault();
     TOOLS[map[key] || map[e.key]]();
@@ -2848,7 +3577,7 @@ function connCard(id, icon, ok, status, body) {
   return `<details class="conn" id="conn-${id}">
     <summary><span class="conn-icon" aria-hidden="true">${icon}</span>
       <span class="conn-title"><b>${esc(t(`conn.${id}`))}</b><small>${esc(t(`conn.${id}.what`))}</small></span>
-      <span class="badge ${ok ? 'ok' : ''}">${ok ? '✅ ' : ''}${esc(status)}</span></summary>
+      <span class="badge ${ok ? 'ok' : ''}" title="${esc(status)}">${ok ? '✅ ' : ''}${esc(status)}</span></summary>
     <div class="conn-body">${body}</div>
   </details>`;
 }
@@ -3925,9 +4654,13 @@ function doneTyping() {
 $('#sheet-handle').addEventListener('click', () => {
   setSheet(document.body.dataset.sheet === 'normal' ? 'collapsed' : 'normal');
 });
-// Give the on-screen keyboard room: typing a task expands the sheet.
+// Give the on-screen keyboard room: typing a task expands the sheet. A tick
+// box, a choice or a slider brings up no keyboard, so the sheet stays (and
+// the rail stays in reach).
+const NO_KEYBOARD = new Set(['checkbox', 'radio', 'range', 'color', 'file', 'button', 'submit', 'reset', 'image']);
 panel.addEventListener('focusin', (e) => {
-  if (SHEET_QUERY.matches && e.target.matches('input, textarea')) setSheet('expanded');
+  const typing = e.target.matches('textarea') || (e.target.matches('input') && !NO_KEYBOARD.has(e.target.type));
+  if (SHEET_QUERY.matches && typing) setSheet('expanded');
 });
 panel.addEventListener('focusout', (e) => {
   if (SHEET_QUERY.matches && !panel.contains(e.relatedTarget) && document.body.dataset.sheet === 'expanded') setSheet('normal');
@@ -4002,6 +4735,11 @@ function renderPanel() {
     else if (state.view.name === 'library') renderLibrary();
     else if (state.view.name === 'engine') renderEngine();
     else if (state.view.name === 'results') renderResults();
+    else if (state.view.name === 'live') renderLive();
+    else if (state.view.name === 'missions') renderMissions();
+    else if (state.view.name === 'research') renderResearch();
+    else if (state.view.name === 'training') renderTraining();
+    else if (state.view.name === 'usage') renderUsage();
   };
   const key = `${state.view.name}:${state.view.id || ''}`;
   if (key === shownView) {
@@ -4017,6 +4755,7 @@ function renderPanel() {
     panel.scrollTop = 0;
   }
   applyStatic(panel);
+  markPlace();
 }
 
 // Live events come in bursts while the team works (several a second): they
@@ -4043,6 +4782,9 @@ function refresh() {
   }
   if (state.view.name === 'task') renderTaskDetails({ ifChanged: true });
   if (state.view.name === 'questlog' && !state.quest.results) renderQuestList();
+  if (state.view.name === 'live') renderLiveNow();
+  if (state.view.name === 'missions') renderMissionRuns();
+  if (state.view.name === 'research') researchChanged();
 }
 
 function applySnapshot(snap) {
@@ -4058,7 +4800,12 @@ function applySnapshot(snap) {
   state.health = snap.health || null;
   state.hours = snap.hours || null;
   game.setAgents(state.agents);
-  for (const a of state.agents) game.setStatus(a.id, a.live?.status || 'idle');
+  for (const a of state.agents) {
+    game.setStatus(a.id, a.live?.status || 'idle');
+    game.setActivity(a.id, activityOf(a));
+  }
+  state.feed = (snap.feed || []).slice(-FEED_MAX);
+  scheduleFeed();
   updateGameLabels();
   updateWorld();
 }
@@ -4082,7 +4829,11 @@ function connect() {
         const a = agentById(data.id);
         if (!a) return;
         const wasAsking = a.live?.status === 'asking';
-        a.live = { status: data.status, activity: data.activity, taskId: data.taskId };
+        // all it's doing: status, activity and task, and while it works the
+        // step it's on of its limit, how fast it writes and which model
+        a.live = { ...data };
+        delete a.live.id;
+        delete a.live.stats;
         if (data.stats) {
           const before = levelOf(a.stats?.done);
           a.stats = data.stats;
@@ -4098,6 +4849,7 @@ function connect() {
           notify(t('ask.title', { name: a.name }), data.activity || '');
         }
         game.setStatus(a.id, data.status);
+        game.setActivity(a.id, activityOf(a));
         scheduleRefresh();
         break;
       }
@@ -4161,6 +4913,7 @@ function connect() {
       }
       case 'log': {
         const { taskId, entry } = data;
+        addFeed({ ...entry, taskId, agentId: data.agentId || state.tasks.get(taskId)?.agentId });
         if (state.openTask?.id !== taskId) return;
         state.openTask.log.push(entry);
         const logEl = $('#task-log');
@@ -4180,6 +4933,16 @@ function connect() {
       }
       case 'local':
         localListener?.(data);
+        // a model's speed test finished: the AI usage page shows it
+        benchListener(data);
+        if (data.phase === 'bench' && state.view.name === 'usage') loadUsage();
+        break;
+      case 'training':
+        if (data.levelUp) {
+          toast(`🎓 <b>${esc(t('training.levelUp', { name: agentById(data.agentId)?.name, skill: t(`skill.${data.skill}`) }))}</b>`, { gold: true, html: true });
+          play('level');
+        }
+        if (state.view.name === 'training' || (state.view.name === 'agent' && state.view.tab === 'skills')) loadTraining();
         break;
       case 'upgrade':
         upgradeListener?.(data);
@@ -4233,31 +4996,27 @@ function connect() {
 
 function layout() {
   const sheet = SHEET_QUERY.matches;
-  // the toolbar and banners sit below the top bar, however many rows it wraps to
+  // the rail and banners sit below the top bar, however many rows it wraps to
   const root = document.documentElement.style;
   const topBottom = Math.round($('#topbar').getBoundingClientRect().bottom);
   root.setProperty('--top-bottom', `${topBottom}px`);
-  // On a short screen the tools go into two columns, so none of them hides
-  // under the minimap or below the window.
   const tools = $('#toolbar');
-  tools.classList.remove('cols');
-  if (!sheet) {
-    const minimap = $('#minimap');
-    const room = innerHeight - (topBottom + 12) - 12 - (minimap.hidden ? 0 : minimap.offsetHeight + 12);
-    if (tools.offsetHeight > room) {
-      root.setProperty('--tool-max', `${Math.max(120, room)}px`);
-      tools.classList.add('cols');
-    }
-  }
-  root.setProperty('--tool-right', `${Math.round(sheet ? 0 : tools.getBoundingClientRect().right)}px`);
-  const toolBottom = topBottom + 8 + tools.offsetHeight;
+  const toolBottom = Math.round(tools.getBoundingClientRect().bottom);
   root.setProperty('--tool-bottom', `${toolBottom}px`);
-  game.setInsets(sheet ? 0 : panelWrap.offsetWidth + 24, sheet ? panelWrap.offsetHeight + 16 : 0, (sheet ? toolBottom : topBottom) + 8);
+  if (sheet) {
+    game.setInsets(0, panelWrap.offsetHeight + 16, toolBottom + 8, 0);
+    return;
+  }
+  // the map fits between the rail, the panel, the top bar and the live feed
+  const feed = $('#feed');
+  const feedTop = feed.offsetParent ? feed.getBoundingClientRect().top : innerHeight;
+  game.setInsets(panelWrap.offsetWidth + 20, Math.max(0, innerHeight - feedTop) + 8, topBottom + 8, Math.round(tools.getBoundingClientRect().right) + 4);
 }
 window.addEventListener('resize', layout);
 new ResizeObserver(layout).observe(panelWrap);
 new ResizeObserver(layout).observe($('#topbar'));
 new ResizeObserver(layout).observe($('#toolbar'));
+new ResizeObserver(layout).observe($('#feed'));
 setSheet('normal');
 
 updateClock();

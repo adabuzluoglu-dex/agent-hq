@@ -39,6 +39,9 @@ export const features = {
   upgrade: true, // the one-click upgrade of the AI on this PC
   exportResults: true, // every result as Markdown files in a zip (and the earnings as a CSV file)
   workHours: true, // the team starts tasks only in the hours you choose
+  research: true, // the Research Lab: one question, several agents, one report
+  training: true, // agents train themselves when idle (skills, lessons)
+  usage: true, // the AI usage page: tokens, speed and cost per model, speed tests
   hintKey: 'team.hint',
 };
 

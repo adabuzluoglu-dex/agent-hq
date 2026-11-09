@@ -14,6 +14,25 @@ When agents are idle they wander: they warm up by the fire, have an ale in the t
 | 💻 Byte | Artificer | Engineer | | 📰 Scout | Ranger | News scout |
 | 📣 Echo | Herald | Marketer | | 🗂️ Hermes | Courier | Personal assistant |
 
+## 🧭 Getting around
+
+The screen is a command centre laid over the guild hall:
+
+- **The rail on the left** has a labelled button for every place: 🏠 **Team**, 📡 **Live**, 📬 **Results**, 📜 **Quests**, 🧩 **Missions**, 🔬 **Research**, 💰 **Money**, 🎓 **Training**, 📈 **AI usage**, 📚 **Library**, 📊 **Records**, 🏆 **Trophies**, 🔌 **Connect** and ⚡ **Upgrade**. Counters show new results, agents at work and tasks in progress. On a phone or a portrait iPad the rail runs across the top.
+- **The panel on the right** holds whatever is open; on phones and iPads it's a sheet you pull up or down.
+- **The live feed** along the bottom shows the team's newest step as it happens (a search, a page read, a file saved, a finished result); open it for the last 40 steps, and tap a step to open its task.
+- **Above every working agent on the map** a label says what it is doing right now ("🔎 etsy planner trends 2026", "📝 writing…"), with a thin bar for the steps it has used. 💬 in the map controls turns the labels off.
+- **The map controls** (above the minimap): follow an agent, zoom, the whole map, the activity labels, the minimap, sound, iPad and help.
+
+The interface comes in a dark glass look and a light one; it follows your system's setting (and claude.ai's theme switch in the web version).
+
+## 📡 See what they're doing, and what they did
+
+- **📡 Live** (`W`): every agent at work with what it's doing, the step it's on out of its limit, how fast its AI writes (tokens a second), which AI it uses and for how long; below, every step of the team, newest first, for everyone or one agent.
+- **Each agent's card** on the team view shows the same while it works: its activity and a progress bar of its steps.
+- **A task** shows how it ran: steps, tokens read and written, writing speed, time and the model (🖥️ on this PC, ☁️ online), the **sources** it used (every web page, one click to open), and its steps as a **timeline** with an icon for each (🔎 searched, 🌐 read a page, 💾 saved a file, 📚 wrote to the library, 📨 handed a part to a teammate, ✅ finished…).
+- **📓 Journal** (an agent's Journal tab): what the agent did over the last week, day by day: its results, searches, pages read and files saved, then every step with the task it belonged to.
+
 ## Quick start
 
 ### Windows 10 / 11: nothing to install
@@ -84,7 +103,7 @@ The agents run on a computer, so they can browse the web and work 24/7 even whil
    ```bash
    npm run ipad
    ```
-2. The terminal prints a **QR code**. Point your iPad's **Camera** app at it and tap the link. You can also click **📱** in the game's top bar on the computer to show the same QR code. The iPad must be on the same Wi-Fi as the computer.
+2. The terminal prints a **QR code**. Point your iPad's **Camera** app at it and tap the link. You can also click **📱** in the map controls on the computer to show the same QR code. The iPad must be on the same Wi-Fi as the computer.
 3. In Safari on the iPad, tap **Share → Add to Home Screen**. **Agent HQ** now opens full screen from its own icon, like a normal app.
 
 On iPad you drag with one finger to move around the office, pinch to zoom, and tap an agent (or their room) to give them a task. In portrait the panel becomes a sheet at the bottom; tap its handle to hide it and see more of the office.
@@ -160,7 +179,7 @@ Each one in the list shows whether it runs, its models, and who uses it. Pick **
 
 ### ⚡ One-click upgrade: the local AI improves itself
 
-Press **⚡** in the toolbar (or `U`, or **⚙️ Settings › Local AI › Upgrade**, or the AI card in 🔌 Connections). The window shows what each step will do on your PC; untick any you don't want and press **Upgrade now**:
+Press **⚡ Upgrade** on the rail (or `U`, or **⚙️ Settings › Local AI › Upgrade**, or the AI card in 🔌 Connections). The window shows what each step will do on your PC; untick any you don't want and press **Upgrade now**:
 
 1. 🌐 **Connect to the internet.** Offline mode goes off, a real web search checks that it works, and local models start **searching the web before each task**, so even small models work with current information.
 2. 🖥️ **Update Ollama** when a newer version is out (on Windows it updates by itself with winget; elsewhere it tells you where to get it). If Ollama isn't installed or running, it's installed or started.
@@ -172,6 +191,31 @@ Tick **Upgrade by itself every week** and the same steps run once a week while n
 
 Models that can't use tools always get the web searched for them: the model writes a search query, Agent HQ searches and reads the top pages, and the findings go into the task. Turn on **Settings › Local AI › Search the web before each task** to do this for every local model.
 
+### How the local AI runs
+
+Small models on a PC need some help to work as agents. Agent HQ:
+
+- **Uses each model's real memory.** It reads how much text the model was made for (from Ollama) and never asks it to hold more, which only costs memory and confuses it.
+- **Keeps the instructions in view.** When a long task outgrows the model's memory, older search results, long files the agent already saved and then the middle of the task are shortened, so the agent's instructions and the task are never pushed out (Ollama would otherwise drop the start of the conversation without a word).
+- **Understands tool calls written as text.** Small models sometimes write a search or a file save out as text instead of making it; those are recognised and run.
+- **Stops repeat loops.** A call repeated with exactly the same words isn't run again, and after three repeats the agent writes its answer with what it has.
+- **Keeps the model loaded.** The team's model is loaded when Agent HQ starts and stays in memory between tasks, so answers start quickly.
+- **Measures speed.** Every answer's writing speed (tokens a second) is shown live and kept per model (see AI usage below).
+
+### 🎓 Training: agents improve themselves
+
+When an agent on the AI on this PC has had nothing to do for 20 minutes, it gives itself a **training task**: it looks at its recent results and your 👍/👎 feedback, picks one of its skills to improve (Nova: research, products, writing; Quill: writing, SEO, editing; Byte: coding, automation, research; and so on), practises it by making something reusable for the team (a checklist, a template, a short guide with good and bad examples, a brief of what works right now) and saves it to the 📚 library. It ends with 3 to 5 lessons, which go into its memory and guide all its later work.
+
+Every training grows that skill (+40 XP; a level every 100), and so do finished tasks and your 👍. **🎓 Training** (`P`) shows each agent's skills, its last training, the lessons it keeps and whether it can train now; each agent's **Skills** tab has the same with its whole training history.
+
+Rules: one training at a time for the team, never while real work waits, at most one a day per agent (up to five in the Training page), and only on the local AI, where it's free (tick **Agents on a paid AI train too** if you want those as well). **Train now** starts one for an agent at once; **Train everyone now** for all who can. Turn it off with the switch at the top. A trained agent's result appears in its tasks and in the Live feed, not as a new result for you.
+
+### 📈 AI usage and speed tests
+
+**📈 AI usage** (`A`) shows every answer the agents got from an AI: per model the answers, tokens read and written, writing speed, the time it spent and the cost, and for models on this PC what the same work would have cost with Claude Sonnet online (**saved**). A 30-day chart shows tokens on this PC and online, the **In memory** row shows which models Ollama holds right now (with their memory and until when), and a table shows each agent's AI, tokens and cost.
+
+**⚡ Test speed** on a local model asks it a short question and a tool question: you see how fast it writes and reads, how long it takes to load, and whether it can use tools (agents need that to search, save files and work together). Use it to pick the best model for your PC.
+
 ### What it costs
 
 With local AI there's nothing to pay per task. With an online AI, you pay the provider for what the agents use. The top bar shows what the team has spent today, each task shows its own cost, and each agent's card shows its total. Set a **daily spending limit** (default $5; 0 means no limit) in the setup window or in Settings: when it's reached, work in progress stops and goes back into the queue, and the team continues when the limit allows (the next day, or after you raise it). Costs are estimated from the provider's token counts and list prices.
@@ -180,7 +224,7 @@ If the AI provider is busy or the internet drops, the task waits and tries again
 
 ## 💰 The Money engine: earn online with one click
 
-Press **💰** in the toolbar (or **Start** on the Money engine card above the team list) and every agent starts working its own online-income sector, on its own schedule:
+Press **💰 Money** on the rail (or **Start** on the Money engine card above the team list) and every agent starts working its own online-income sector, on its own schedule:
 
 | Agent | Sector | What it hands you | When |
 |---|---|---|---|
@@ -216,9 +260,35 @@ What to expect:
 - **Honest work only.** The agents are told to stay legal and within platform rules: no spam, fake reviews, copied content or misleading claims, and affiliate links are marked.
 - In the **web version**, one click runs one round of every sector while the page is open (it can't run on a timer). Tap **Start** again the next day.
 
+## 🧩 Missions: ready-made jobs for anything
+
+**🧩 Missions** (`I`) has 35 ready-made jobs in seven groups. Pick one, answer a few questions, and the right agents work through it one after another, each getting the result of the step before (a hand-off chain you can follow in each task). Your missions show below the catalogue with their steps and progress.
+
+| Group | Missions |
+|---|---|
+| 💰 Make money | Launch a digital product · Print-on-demand designs · Freelance gig kit · Affiliate content plan · Price my product or service · Find my best side hustle |
+| 🔬 Research | Deep research (Research Lab) · Market research report · Competitor analysis · Compare before buying · Fact-check a claim · Weekly trend watch (every Monday) |
+| 🤖 Use AI | Prompt pack for my work · Automate a chore with AI · The best AI tools for me · Design my own AI assistant · Get more from local AI |
+| 🎓 Learn | Learn a skill in 30 days · Explain it simply · Exam study plan · Language practice pack |
+| ✍️ Create content | Blog post, idea to publish · YouTube video · Newsletter issue · A week of social posts · Write an e-book |
+| 💼 Career & business | Business plan · CV and cover letter · Job search plan · Pitch deck outline · Client email templates |
+| 🏠 Everyday life | Plan a trip · Weekly meal plan · Monthly budget · Gift ideas |
+
+For example **Launch a digital product** asks for a topic and who it's for; Scout finds what sells right now, Nova makes the whole product and saves it as a file, and Echo writes the sales listing and five launch posts. Missions come in English and Turkish (the agents write in your language). The missions are in `public/js/missions.js`: add your own there.
+
+## 🔬 Research Lab: one question, several agents
+
+**🔬 Research** (`S`) researches one question from several angles at the same time. Pick how deep:
+
+- **Quick**: one agent (Nova) researches and writes the report.
+- **Standard**: three angles, each to its own agent: 📚 facts and evidence (Nova), 📰 what's new (Scout), 📈 market and numbers (Atlas).
+- **Deep**: five angles with more steps each, adding 💬 what people say (Echo) and 💰 costs and money (Ledger). You can also pick 🛠️ how it works (Byte) and 🗂️ how to act on it (Hermes).
+
+Each agent searches the web widely, reads the best sources and writes its findings with links; when every angle is done, Sage writes one report (a short answer, key findings with sources, where sources disagree, next steps, all the sources) and saves it to the 📚 library so the team can use it later. While it runs you see each angle's progress and the searches being made; afterwards, the report and every source. The full version only (it needs teammates working together).
+
 ## 🔌 Connections: everything the agents can use
 
-Press **🔌** in the toolbar (or `K`, or **⚙️ Settings › Connections**) to see everything the agents are connected to, on one screen. It's also the third step of the setup. Only the AI is required; each of the others gives the agents a new way to work for you. Every card shows whether it's connected, and most have a **Test** button that tries it for real.
+Press **🔌 Connect** on the rail (or `K`, or **⚙️ Settings › Connections**) to see everything the agents are connected to, on one screen. It's also the third step of the setup. Only the AI is required; each of the others gives the agents a new way to work for you. Every card shows whether it's connected, and most have a **Test** button that tries it for real.
 
 | Connection | What it does | How to connect |
 |---|---|---|
@@ -301,13 +371,13 @@ When an agent needs something only you know ("Which color should the logo be?"),
 
 ### The team library
 
-**📚 Library** in the toolbar holds documents the whole team shares, written in Markdown: facts about your business, your brand voice, product details, research to reuse. Agents look things up there when a task needs it and save what they learn for their teammates. Add, edit and delete documents yourself too. They're stored in `data/library/`.
+**📚 Library** on the rail holds documents the whole team shares, written in Markdown: facts about your business, your brand voice, product details, research to reuse. Agents look things up there when a task needs it and save what they learn for their teammates. Add, edit and delete documents yourself too. They're stored in `data/library/`.
 
 ### Quest log, records and trophies
 
 - **📜 Quest log** lists every task of the whole team. Filter it (active, needs you, done, failed, recurring), pick one agent, or search all tasks and answers. Clear finished tasks there or in an agent's task list.
 - **📊 Records** shows the last 30 days: tasks done per day, AI cost per day, the success rate and each agent's totals, also as a table.
-- **🏆 Trophies**: the guild wins 23 trophies along the way, like *First Quest*, *Chain Reaction*, *First Coin*, *On Target*, *Self-Taught* and *Living Legend*.
+- **🏆 Trophies**: the guild wins 26 trophies along the way, like *First Quest*, *Chain Reaction*, *First Coin*, *On Target*, *Practice Makes Perfect*, *Deep Diver*, *Mission Complete* and *Living Legend*.
 
 ### Phone notifications
 
@@ -331,7 +401,7 @@ In ⚙️ **Settings › Phone notifications**, paste a link and your phone gets
 
 ### Sound and keyboard
 
-**🔇** in the toolbar turns on sound: a quiet dungeon ambience with crackling torches, and chimes when tasks finish, agents level up or ask you something. Press **?** for help. Shortcuts:
+**🔇** in the map controls turns on sound: a quiet dungeon ambience with crackling torches, and chimes when tasks finish, agents level up or ask you something. Press **?** for help. Shortcuts:
 
 | Key | Does | | Key | Does |
 |---|---|---|---|---|
@@ -343,6 +413,9 @@ In ⚙️ **Settings › Phone notifications**, paste a link and your phone gets
 | `R` / `T` | Records / Trophies | | Arrow keys | Move the map |
 | `E` | Money engine | | `K` | Connections |
 | `D` | Finished work | | `U` | Upgrade the local AI |
+| `H` | The team | | `W` | Live |
+| `I` | Missions | | `S` | Research Lab |
+| `P` | Training | | `A` | AI usage |
 | `?` | Help | | | |
 
 ### AI debugger
@@ -404,10 +477,10 @@ Agents can't run code (other than the apps you give them), spend money, send ema
 When an agent finishes, you see it right away:
 
 - a message at the bottom with what it delivered and an **Open** button (and a desktop or phone notification, if you turned those on);
-- a glowing 📜 scroll over the agent's head on the map, a 📬 badge on its card, and a counter on **📬** in the toolbar, until you open the result;
+- a glowing 📜 scroll over the agent's head on the map, a 📬 badge on its card, and a counter on **📬 Results** on the rail, until you open the result;
 - **New results** at the top of the team list.
 
-**📬 Finished work** (toolbar, the `D` key, or the *done* counter in the top bar) lists everything the team delivered, newest first and grouped by day. Each result is a card with its title, a short summary, the next steps and the files the agent made. Search them, filter by *New*, *All*, *⭐ Starred*, *Money engine* or *Problems* (tasks that couldn't finish), or by agent, and **Mark all as seen**. Fixed what stopped them (a key, the connection, the spending limit)? **↻ Try all again** under *Problems* sends every failed task back to work at once. Long lists show the newest first, with **Show more** for the rest. **Download all (.zip)** (full version) saves every result as a Markdown file, one folder per agent. The Money engine screen also shows each sector's latest result.
+**📬 Finished work** (📬 Results on the rail, the `D` key, or the *done* counter in the top bar) lists everything the team delivered, newest first and grouped by day. Each result is a card with its title, a short summary, the next steps and the files the agent made. Search them, filter by *New*, *All*, *⭐ Starred*, *Money engine* or *Problems* (tasks that couldn't finish), or by agent, and **Mark all as seen**. Fixed what stopped them (a key, the connection, the spending limit)? **↻ Try all again** under *Problems* sends every failed task back to work at once. Long lists show the newest first, with **Show more** for the rest. **Download all (.zip)** (full version) saves every result as a Markdown file, one folder per agent. The Money engine screen also shows each sector's latest result.
 
 Open a result and you get:
 
@@ -451,6 +524,7 @@ Use **⏸ Pause all** in the top bar to stop all work immediately. Work that's i
 | `ACCESS_TOKEN` | auto | Access code required when `HOST` isn't localhost. If unset, one is generated and saved in `data/access-token`. |
 | `DATA_DIR` | `./data` | Where tasks, settings and agent files are stored |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | — | Optional. Keys entered in Settings take precedence. |
+| `TRAIN_IDLE_MINUTES` | `20` | How long an agent has nothing to do before it trains itself |
 
 ## Languages
 
@@ -470,6 +544,8 @@ server/
                 (public/js/localtypes.js lists the kinds of local AI app it knows)
   connections.js  The Connections screen: what's connected, a real test of each, starting with Windows
   upgrade.js    The one-click upgrade: internet, Ollama and model updates, a stronger model, self-study
+  training.js   Self-training: skills, XP, the practice brief, what a training taught
+  research.js   The Research Lab: angles, the report brief, sources
   errors.js     Clear messages for AI provider errors, and the free key test
                 (the AI debugger lives in runtime.js: debugTask)
   tools.js      What agents can do: web search, page reader, files, delegation, memory,
@@ -497,7 +573,9 @@ public/
   js/sprites.js    The agents as fantasy adventurers, and their portraits
   js/render.js  The renderer: cached sprites, depth sorting, light and shadow
   js/game.js    Agent movement and behaviour, chats, camera, minimap
-  js/ui.js      Side panel, task views, quest log, library, records, settings, live updates
+  js/ui.js      The interface: rail, panel views, live feed, missions, research, training, AI usage, settings
+  js/missions.js   The 35 ready-made missions (shared with the server and the web version)
+  js/journal.js    An agent's journal of the last week (shared)
   js/markdown.js   Safe Markdown for agents' answers
   js/sound.js   Sound effects and ambience (Web Audio, no files)
   fonts/        Cinzel, the title font (SIL Open Font License)

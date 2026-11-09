@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
   <title>Agent HQ</title>
-  <meta name="theme-color" content="#1b140f" />
+  <meta name="theme-color" content="#090b12" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Agent HQ" />
@@ -12,12 +12,13 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/icons/icon-180.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
-  <link rel="preload" href="/fonts/cinzel-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/fonts/space-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
   <canvas id="world" aria-label="The guild hall where the AI agents live and work"></canvas>
 
+  <!-- the status strip -->
   <header id="topbar" class="frame">
     <div class="brand"><span class="crest" aria-hidden="true">🏰</span><span data-i18n="app.title">Agent HQ</span></div>
     <div class="hud" id="hud">
@@ -34,27 +35,57 @@
     </div>
   </header>
 
-  <nav id="toolbar" class="frame" aria-label="Tools">
-    <button data-tool="results" data-i18n-title="tool.results" aria-label="Finished work">📬<span class="count new" id="count-new" hidden></span></button>
-    <button data-tool="engine" data-i18n-title="tool.engine" aria-label="Money engine">💰</button>
-    <button data-tool="connections" data-i18n-title="tool.connections" aria-label="Connections">🔌</button>
-    <button data-tool="upgrade" data-i18n-title="tool.upgrade" aria-label="Upgrade local AI">⚡</button>
-    <button data-tool="questlog" data-i18n-title="tool.questlog" aria-label="Quest log">📜<span class="count" id="count-active" hidden></span></button>
-    <button data-tool="library" data-i18n-title="tool.library" aria-label="Library">📚</button>
-    <button data-tool="records" data-i18n-title="tool.records" aria-label="Records">📊</button>
-    <button data-tool="trophies" data-i18n-title="tool.trophies" aria-label="Trophies">🏆<span class="count" id="count-trophies" hidden></span></button>
-    <div class="sep" role="separator"></div>
+  <!-- the navigation rail: every place in the HQ, with its name -->
+  <nav id="toolbar" class="frame" aria-label="Places">
+    <div class="nav-group">
+      <button data-tool="team" data-i18n-title="tool.team" aria-label="Team"><span class="ni" aria-hidden="true">🏠</span><span class="nl" data-i18n="nav.team">Team</span></button>
+      <button data-tool="live" data-i18n-title="tool.live" aria-label="Live"><span class="ni" aria-hidden="true">📡</span><span class="nl" data-i18n="nav.live">Live</span><span class="count live" id="count-working" hidden></span></button>
+      <button data-tool="results" data-i18n-title="tool.results" aria-label="Finished work"><span class="ni" aria-hidden="true">📬</span><span class="nl" data-i18n="nav.results">Results</span><span class="count new" id="count-new" hidden></span></button>
+      <button data-tool="questlog" data-i18n-title="tool.questlog" aria-label="Quest log"><span class="ni" aria-hidden="true">📜</span><span class="nl" data-i18n="nav.quests">Quests</span><span class="count" id="count-active" hidden></span></button>
+    </div>
+    <div class="nav-group">
+      <button data-tool="missions" data-i18n-title="tool.missions" aria-label="Missions"><span class="ni" aria-hidden="true">🧩</span><span class="nl" data-i18n="nav.missions">Missions</span></button>
+      <button data-tool="research" data-i18n-title="tool.research" aria-label="Research Lab"><span class="ni" aria-hidden="true">🔬</span><span class="nl" data-i18n="nav.research">Research</span></button>
+      <button data-tool="engine" data-i18n-title="tool.engine" aria-label="Money engine"><span class="ni" aria-hidden="true">💰</span><span class="nl" data-i18n="nav.money">Money</span></button>
+      <button data-tool="training" data-i18n-title="tool.training" aria-label="Training"><span class="ni" aria-hidden="true">🎓</span><span class="nl" data-i18n="nav.training">Training</span></button>
+    </div>
+    <div class="nav-group">
+      <button data-tool="usage" data-i18n-title="tool.usage" aria-label="AI usage"><span class="ni" aria-hidden="true">📈</span><span class="nl" data-i18n="nav.usage">AI usage</span></button>
+      <button data-tool="library" data-i18n-title="tool.library" aria-label="Library"><span class="ni" aria-hidden="true">📚</span><span class="nl" data-i18n="nav.library">Library</span></button>
+      <button data-tool="records" data-i18n-title="tool.records" aria-label="Records"><span class="ni" aria-hidden="true">📊</span><span class="nl" data-i18n="nav.records">Records</span></button>
+      <button data-tool="trophies" data-i18n-title="tool.trophies" aria-label="Trophies"><span class="ni" aria-hidden="true">🏆</span><span class="nl" data-i18n="nav.trophies">Trophies</span><span class="count" id="count-trophies" hidden></span></button>
+    </div>
+    <div class="nav-group">
+      <button data-tool="connections" data-i18n-title="tool.connections" aria-label="Connections"><span class="ni" aria-hidden="true">🔌</span><span class="nl" data-i18n="nav.connections">Connect</span></button>
+      <button data-tool="upgrade" data-i18n-title="tool.upgrade" aria-label="Upgrade local AI"><span class="ni" aria-hidden="true">⚡</span><span class="nl" data-i18n="nav.upgrade">Upgrade</span></button>
+    </div>
+  </nav>
+
+  <!-- map controls -->
+  <div id="mapdock" class="frame" role="toolbar" aria-label="Map">
     <button data-tool="follow" data-i18n-title="tool.follow" aria-label="Follow">🎯</button>
     <button data-tool="zoomin" data-i18n-title="tool.zoomin" aria-label="Zoom in">＋</button>
     <button data-tool="zoomout" data-i18n-title="tool.zoomout" aria-label="Zoom out">－</button>
     <button data-tool="recenter" data-i18n-title="tool.recenter" aria-label="Whole map">⌖</button>
+    <button data-tool="bubbles" data-i18n-title="tool.bubbles" aria-label="What they're doing">💬</button>
     <button data-tool="minimap" data-i18n-title="tool.minimap" aria-label="Minimap">🗺️</button>
     <button data-tool="sound" data-i18n-title="tool.sound" aria-label="Sound">🔇</button>
     <button data-tool="ipad" id="btn-ipad" data-i18n-title="ipad.button" aria-label="iPad">📱</button>
     <button data-tool="help" data-i18n-title="tool.help" aria-label="Help">📖</button>
-  </nav>
+  </div>
 
   <canvas id="minimap" class="frame" aria-label="Map overview"></canvas>
+
+  <!-- the team's latest steps, live -->
+  <section id="feed" class="frame" aria-label="Live activity">
+    <div class="feed-head">
+      <button type="button" id="feed-toggle" class="ghost" aria-expanded="false"><span class="dot" aria-hidden="true"></span><span data-i18n="feed.title">Live</span></button>
+      <div id="feed-ticker" class="feed-ticker" aria-live="off"></div>
+      <button type="button" id="feed-open" class="ghost icon" data-i18n-title="feed.openAll" aria-label="Open the live view">⤢</button>
+    </div>
+    <ol id="feed-list" class="feed-list"></ol>
+  </section>
+
   <div id="banners"></div>
 
   <aside id="panel-wrap" class="frame">

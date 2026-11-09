@@ -8,6 +8,8 @@ const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'readin
 const STATUS_ICON = {
   thinking: '💭', searching: '🔎', browsing: '🌐', writing: '📝', reading: '📖', delegating: '📨', waiting: '⏳', running: '⚒️', studying: '📚', done: '✅', error: '⚠️',
 };
+// Statuses that show the agent's activity label above it.
+const ACTIVE = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running', 'studying']);
 // Idle agents who end up at one of these spots near each other chat a little (as in AI Town).
 const SOCIAL = new Set(['chat', 'feast', 'couch', 'ale', 'fire', 'eat', 'cook', 'water', 'admire', 'armchair']);
 const CHAT_SECONDS = 4.5;
@@ -50,6 +52,7 @@ class Resident {
     this.desk = deskSpots[data.office];
     this.bed = bedSpots[data.office];
     this.emote = null; // { icon, until, jump }
+    this.activity = null; // { text, step, max, tps } while it works (setActivity)
     this.speech = null; // { text, until }
     this.chattedAt = -CHAT_COOLDOWN;
     this.blinkAt = Math.random() * 4;
@@ -78,6 +81,7 @@ export class Game {
     this.rightInset = 0;
     this.bottomInset = 0;
     this.topInset = 60;
+    this.leftInset = 0;
     this.particles = [];
     this.floaters = []; // floating texts: { x, y, text, color, until, born }
     this.last = performance.now();
@@ -111,6 +115,18 @@ export class Game {
   // aiState: ok | none | busy; budgetLeft: 0..1 of today's limit left
   setWorldState(state) {
     Object.assign(this.world, state);
+  }
+
+  // What an agent is doing right now, shown above it while it works:
+  // { text, step, max, tps } (or null).
+  setActivity(id, activity) {
+    const r = this.residents.get(id);
+    if (r) r.activity = activity && activity.text ? activity : null;
+  }
+
+  // Show or hide those activity labels.
+  setBubbles(on) {
+    this.bubbles = Boolean(on);
   }
 
   // Agents with new results carry a glowing scroll until the user looks.
@@ -186,22 +202,23 @@ export class Game {
     this.userMovedCamera = true;
   }
 
-  // The parts of the screen the panels cover (the map fits in the rest).
-  setInsets(right, bottom, top = 60) {
+  // The parts of the screen covered by the interface (the map fits between them).
+  setInsets(right, bottom, top = 60, left = 0) {
     this.rightInset = right;
     this.bottomInset = bottom;
     this.topInset = top;
+    this.leftInset = left;
     if (!this.userMovedCamera) this.fit();
   }
 
   viewSize() {
-    return { w: this.canvas.clientWidth - this.rightInset, h: this.canvas.clientHeight - this.bottomInset };
+    return { w: this.canvas.clientWidth - this.rightInset - this.leftInset, h: this.canvas.clientHeight - this.bottomInset };
   }
 
   // The middle of the uncovered part of the screen.
   viewCenter() {
     const { w, h } = this.viewSize();
-    return { x: w / 2, y: this.topInset + (h - this.topInset) / 2 };
+    return { x: this.leftInset + w / 2, y: this.topInset + (h - this.topInset) / 2 };
   }
 
   resize() {
@@ -217,7 +234,7 @@ export class Game {
     const top = Math.min(this.topInset, h * 0.4);
     const zoom = Math.min((w - 24) / (b.maxX - b.minX), (h - top - 20) / (b.maxY - b.minY));
     this.cam.zoom = Math.max(0.2, Math.min(2.2, zoom));
-    this.cam.x = w / 2 - ((b.minX + b.maxX) / 2) * this.cam.zoom;
+    this.cam.x = this.leftInset + w / 2 - ((b.minX + b.maxX) / 2) * this.cam.zoom;
     this.cam.y = top + (h - top) / 2 - ((b.minY + b.maxY) / 2) * this.cam.zoom;
     this.camTarget = null;
   }
@@ -648,7 +665,8 @@ export class Game {
         ctx.globalAlpha = 1;
         speechBottom = top - 8 * k;
       }
-      if (r.speech && r.speech.until > this.time && !(r.speechFrom > this.time)) this.drawSpeech(ctx, sx, speechBottom, r.speech.text, k);
+      if (this.bubbles !== false && r.activity && ACTIVE.has(r.status)) this.drawActivity(ctx, sx, speechBottom, r, k);
+      else if (r.speech && r.speech.until > this.time && !(r.speechFrom > this.time)) this.drawSpeech(ctx, sx, speechBottom, r.speech.text, k);
     }
     // floating texts (+1 ⭐, LEVEL UP)
     for (const f of this.floaters) {
@@ -668,6 +686,61 @@ export class Game {
     }
     ctx.textAlign = 'start';
     ctx.textBaseline = 'alphabetic';
+  }
+
+  // A small dark label: what the agent is doing (its search, the page it
+  // reads, what it writes), with a bar for the steps it has used.
+  drawActivity(ctx, x, bottom, r, k) {
+    const a = r.activity;
+    const icon = STATUS_ICON[r.status] || '⚙️';
+    const extra = a.tps ? ` · ${Math.round(a.tps)} t/s` : '';
+    const font = `600 ${Math.round(10 * k)}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+    ctx.font = font;
+    const full = `${icon} ${a.text}`;
+    const maxW = 200 * k;
+    // measured once for each text and size, not on every frame
+    const key = `${font}|${Math.round(maxW)}|${full}|${extra}`;
+    if (r.activityKey !== key) {
+      const tail = ctx.measureText(extra).width;
+      const chars = Array.from(full); // whole characters: an emoji isn't cut in half
+      let shown = full;
+      while (chars.length > 6 && ctx.measureText(shown).width + tail > maxW - 16 * k) {
+        chars.splice(-2);
+        shown = `${chars.join('').trimEnd()}…`;
+      }
+      r.activityKey = key;
+      r.activityLabel = shown + extra;
+      r.activityWidth = Math.min(maxW, ctx.measureText(r.activityLabel).width + 16 * k);
+    }
+    const label = r.activityLabel;
+    const w = r.activityWidth;
+    const h = 20 * k;
+    const left = x - w / 2;
+    const top = bottom - h - 3 * k;
+    ctx.fillStyle = 'rgba(10,13,22,0.9)';
+    roundRect(ctx, left, top, w, h, 7 * k);
+    ctx.fill();
+    ctx.strokeStyle = r.data.color || 'rgba(61,219,208,0.8)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    // the pointer down to the agent
+    ctx.fillStyle = 'rgba(10,13,22,0.9)';
+    ctx.beginPath();
+    ctx.moveTo(x - 4, top + h - 0.5);
+    ctx.lineTo(x, top + h + 4.5);
+    ctx.lineTo(x + 4, top + h - 0.5);
+    ctx.fill();
+    // steps used, as a thin bar along the bottom
+    if (a.max > 0 && a.step > 0) {
+      const pct = Math.max(0.04, Math.min(1, a.step / a.max));
+      ctx.fillStyle = 'rgba(61,219,208,0.85)';
+      roundRect(ctx, left + 4 * k, top + h - 3.2 * k, (w - 8 * k) * pct, 1.8 * k, 1 * k);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#eef2fb';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, x, top + h / 2 - 0.5);
   }
 
   drawSpeech(ctx, x, bottom, text, k) {

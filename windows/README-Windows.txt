@@ -10,6 +10,39 @@ Keep the black window open: the agents work while it runs. Close it to stop them
 The first time, Windows may say "Windows protected your PC" because this app isn't
 from the Microsoft Store. Click "More info", then "Run anyway".
 
+Getting around
+--------------
+The rail on the left leads everywhere: Team, Live, Results, Quests, Missions,
+Research, Money, Training, AI usage, Library, Records, Trophies, Connect and
+Upgrade. The live feed along the bottom shows each step the team takes, and a
+label above every working agent on the map says what it is doing right now
+(the speech-bubble button in the map controls turns the labels off).
+Keys: H team, W live, I missions, S research, P training, A AI usage.
+
+Live: what they're doing
+------------------------
+Live shows every agent at work: what it's doing, which step it's on, how fast
+its AI writes, and every step of the team. A task shows its steps as a
+timeline, the web pages it used and its speed. An agent's Journal tab shows
+what it did over the last week, day by day.
+
+Missions and the Research Lab
+-----------------------------
+Missions has 35 ready-made jobs (make money, research, use AI, learn, create
+content, career and business, everyday life): answer a few questions and the
+right agents work through it one after another. The Research Lab asks several
+agents to research one question from different angles at once; Sage then
+writes one report with sources and saves it to the library.
+
+Training and AI usage
+---------------------
+Agents on the AI on this PC train themselves when they have had nothing to do
+for 20 minutes: each picks a skill to improve, practises by making something
+for the team library and writes down what it learned. The Training page shows
+their skills and lessons ("Train now" to start one). AI usage shows the tokens,
+speed and cost of every model, what working locally saved, and a speed test
+for each local model.
+
 Give the agents a brain
 -----------------------
 The first time, a setup window opens in the office. Choose where the AI runs:
@@ -42,7 +75,7 @@ Then choose the whole team or one agent and a model, and click "Use it".
 
 One-click upgrade of the local AI
 ---------------------------------
-Click the lightning button in the toolbar (or press U). In one go the local AI
+Click "Upgrade" on the rail at the left (or press U). In one go the local AI
 connects to the internet (offline mode off, a real search test, and local
 models search the web before each task), Ollama and the models are updated,
 the team moves to a stronger model if your PC has the memory for one, and
@@ -52,18 +85,18 @@ every week" and it repeats weekly while no agent is busy.
 
 Money engine (earn online with one click)
 -----------------------------------------
-Click the coin button in the toolbar, fill in "Tell the agents about you" (your
-skills, country, budget, time, platforms and goal) and click "Start the money
-engine". Each agent then works its own sector on a schedule (opportunities,
-digital products, e-commerce, articles, social posts, designs, small tools,
-freelance clients, money tracking) and prepares finished work, and every
-morning Sage gives you a short to-do list. You publish and sell; the agents
-don't spend money or sign up for anything. It uses AI credits: the daily
-spending limit in Settings caps the cost. "Stop" ends it.
+Click "Money" on the rail at the left (or press E), fill in "Tell the agents
+about you" (your skills, country, budget, time, platforms and goal) and click
+"Start the money engine". Each agent then works its own sector on a schedule
+(opportunities, digital products, e-commerce, articles, social posts, designs,
+small tools, freelance clients, money tracking) and prepares finished work,
+and every morning Sage gives you a short to-do list. You publish and sell; the
+agents don't spend money or sign up for anything. It uses AI credits: the
+daily spending limit in Settings caps the cost. "Stop" ends it.
 
 Connections
 -----------
-The plug button in the toolbar (or the K key, or Settings > Connections) shows
+"Connect" on the rail (or the K key, or Settings > Connections) shows
 everything the agents can use, each with a Test button:
 - Web research: built-in, or a free Brave Search or Tavily key for better results.
 - Phone notifications: see below.
@@ -98,8 +131,8 @@ post") and save it as a template. Press ? in the app for all keyboard shortcuts.
 Finished work
 -------------
 When an agent finishes, a message with an Open button appears, a glowing scroll
-floats over its head and the mailbox button in the toolbar counts the new
-results. The mailbox (or the D key) lists everything the team delivered,
+floats over its head and "Results" on the rail counts the new results.
+Results (or the D key) lists everything the team delivered,
 newest first: a title, a summary, the next steps and the files made. Open one
 to tick off its next steps, read it full screen, and give it a thumbs up or
 down: the agent remembers your feedback, and "Ask ... to redo it" sends it
@@ -110,7 +143,7 @@ key, the connection, the spending limit), "Try all again" restarts them all.
 
 Agents can ask you a question when they need your decision: a ! appears above
 them and a banner shows the question. They also share a team Library of
-documents (add your own facts there), and the toolbar has the Quest log of all
+documents (add your own facts there), and the rail has the Quest log of all
 tasks, Records (30 days of work and costs) and Trophies.
 
 Phone notifications

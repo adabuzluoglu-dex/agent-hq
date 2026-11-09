@@ -179,6 +179,23 @@ jobs:
           Invoke-RestMethod -Method Put -Uri "$base/api/settings" -ContentType 'application/json' -Body '{"workHours":{"on":false},"incomeGoal":{"amount":0}}' | Out-Null
           Write-Host "Goal, CSV, work hours (open=$($hours.open)), try all again and daily summary: OK"
 
+          # Training, AI usage, the journal, the live feed, missions and the Research Lab (no AI in CI).
+          $train = Invoke-RestMethod "$base/api/training"
+          if ($train.agents.Count -ne 10 -or $train.agents[0].skills.Count -ne 3) { throw "Training: $($train | ConvertTo-Json -Depth 4)" }
+          $usage = Invoke-RestMethod "$base/api/usage"
+          if ($usage.days.Count -ne 30 -or $null -eq $usage.totals) { throw "AI usage: $($usage | ConvertTo-Json -Depth 3)" }
+          $journal = Invoke-RestMethod "$base/api/agents/nova/journal"
+          if ($null -eq $journal.items) { throw "Journal: $($journal | ConvertTo-Json -Depth 3)" }
+          if ($null -eq (Invoke-RestMethod "$base/api/state").feed) { throw 'No live feed in the state' }
+          $mission = Invoke-RestMethod -Method Post -Uri "$base/api/missions/price-it" -ContentType 'application/json; charset=utf-8' -Body '{"values":{"product":"mumlar","market":"Türkiye"}}'
+          if ($mission.mission.id -ne 'price-it' -or $mission.chainLength -ne 2 -or $mission.prompt -notlike '*mumlar*') { throw "Mission: $($mission | ConvertTo-Json -Depth 3)" }
+          $rx = Invoke-RestMethod -Method Post -Uri "$base/api/research" -ContentType 'application/json' -Body '{"question":"Which planners sell best?","depth":"standard"}'
+          if ($rx.parts.Count -ne 3 -or $rx.report.after.Count -ne 3) { throw "Research: $($rx | ConvertTo-Json -Depth 3)" }
+          $list = @(Invoke-RestMethod "$base/api/research")
+          if ($list[0].parts.Count -ne 3) { throw "Research list: $($list | ConvertTo-Json -Depth 4)" }
+          Invoke-RestMethod -Method Post -Uri "$base/api/tasks/clear" -ContentType 'application/json' -Body '{}' | Out-Null
+          Write-Host "Training, AI usage, journal, feed, missions and Research Lab: OK"
+
 
           Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Process cmd -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $launcher.Id } | Stop-Process -Force

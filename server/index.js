@@ -30,6 +30,7 @@ import { STEPS, Upgrader } from './upgrade.js';
 import { costOf, levelOf } from '../public/js/models.js';
 import { cleanEarning, earningsCsv, earningsSummary, goalProgress } from '../public/js/earnings.js';
 import { missionById, missionSteps } from '../public/js/missions.js';
+import { journalOf } from '../public/js/journal.js';
 import { ANGLES, DEPTHS } from './research.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
@@ -818,6 +819,9 @@ async function api(req, res, url) {
         }
       }
     }
+    // What the agent did over the last week: its steps, newest first, and a
+    // count per day (results, searches, pages read, files saved).
+    if (c === 'journal' && method === 'GET') return send(res, 200, journalOf(agent.id, [...store.tasks.values()]));
     if (c === 'memory') {
       if (method === 'GET') return send(res, 200, { text: memory.read(agent.id) });
       if (method === 'PUT') {

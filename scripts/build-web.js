@@ -24,6 +24,8 @@ const MODULES = [
   ['./sectors.js', 'public/js/sectors.js'],
   ['./digest.js', 'public/js/digest.js'],
   ['./earnings.js', 'public/js/earnings.js'],
+  ['./missions.js', 'public/js/missions.js'],
+  ['./journal.js', 'public/js/journal.js'],
   ['./localtypes.js', 'public/js/localtypes.js'],
   ['./game.js', 'public/js/game.js'],
   ['./i18n.js', 'public/js/i18n.js'],
