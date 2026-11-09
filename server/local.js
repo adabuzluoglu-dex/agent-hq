@@ -107,21 +107,118 @@ export function hasModel(models, id) {
   return models.some((m) => m.id === id || m.id === `${id}:latest`);
 }
 
-// What an Ollama model can do: ['completion', 'tools', 'vision', 'thinking', …],
-// or null when unknown (other servers, older Ollama).
-const caps = new Map();
-export async function capabilities(url, model) {
+// What an Ollama model is and can do (from /api/show), cached:
+//   capabilities: ['completion', 'tools', 'vision', 'thinking', …] or null when unknown
+//   contextLength: the most text (tokens) it was made to read at once, or 0
+//   family, params ("8.2B"), quantization ("Q4_K_M")
+// Other servers and older Ollama: everything unknown.
+const infos = new Map();
+export async function modelInfo(url, model) {
   const key = `${localBase(url)} ${model}`;
-  if (caps.has(key)) return caps.get(key);
-  let list = null;
+  if (infos.has(key)) return infos.get(key);
+  let info = { capabilities: null, contextLength: 0, family: '', params: '', quantization: '' };
   try {
-    const info = await getJson(`${localBase(url)}/api/show`, { method: 'POST', body: { model }, timeout: 10_000 });
-    list = Array.isArray(info.capabilities) ? info.capabilities : null;
+    const show = await getJson(`${localBase(url)}/api/show`, { method: 'POST', body: { model }, timeout: 10_000 });
+    const meta = show.model_info || {};
+    const ctxKey = Object.keys(meta).find((k) => k.endsWith('.context_length'));
+    info = {
+      capabilities: Array.isArray(show.capabilities) ? show.capabilities : null,
+      contextLength: Number(ctxKey && meta[ctxKey]) || 0,
+      family: show.details?.family || meta['general.architecture'] || '',
+      params: show.details?.parameter_size || '',
+      quantization: show.details?.quantization_level || '',
+    };
   } catch {
-    // unknown
+    // unknown: the model may not be installed yet, or this isn't Ollama
+    return info;
   }
-  caps.set(key, list);
-  return list;
+  infos.set(key, info);
+  return info;
+}
+export async function capabilities(url, model) {
+  return (await modelInfo(url, model)).capabilities;
+}
+// After a model is downloaded again (upgrade), its details may have changed.
+export function forgetModelInfo(url, model) {
+  infos.delete(`${localBase(url)} ${model}`);
+}
+
+// The models Ollama holds in memory right now: [{ id, sizeGB, vramGB, until }].
+export async function loadedModels(url) {
+  try {
+    const { models = [] } = await getJson(`${localBase(url)}/api/ps`, { timeout: 3000 });
+    return models.map((m) => ({
+      id: m.name || m.model,
+      sizeGB: Math.round(((m.size || 0) / 1024 ** 3) * 10) / 10,
+      vramGB: Math.round(((m.size_vram || 0) / 1024 ** 3) * 10) / 10,
+      until: Date.parse(m.expires_at) || 0,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+// Loads a model into memory ahead of its first task (Ollama), so the first
+// answer doesn't wait for it. Quietly does nothing when that isn't possible.
+export async function warmUp(url, model, keepAlive = '30m') {
+  try {
+    await getJson(`${localBase(url)}/api/generate`, { method: 'POST', body: { model, keep_alive: keepAlive }, timeout: 120_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// A short, fixed test of a local model: how fast it loads and writes, and
+// whether it can call a tool. { ok, loadMs, promptTps, tps, tools, error }
+export async function benchModel(url, model, { signal } = {}) {
+  const base = localBase(url);
+  const timeout = AbortSignal.timeout(180_000);
+  const sig = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  try {
+    const caps = await capabilities(base, model);
+    const noThink = caps?.includes('thinking') ? { think: false } : {};
+    const gen = await getJson(`${base}/api/chat`, {
+      method: 'POST',
+      signal: sig,
+      body: {
+        model,
+        stream: false,
+        keep_alive: '30m',
+        options: { num_predict: 160, temperature: 0.2 },
+        ...noThink,
+        messages: [{ role: 'user', content: 'Write five short, practical tips for selling a printable planner online. One line each.' }],
+      },
+    });
+    const sec = (ns) => (Number(ns) || 0) / 1e9;
+    const tps = gen.eval_count && sec(gen.eval_duration) ? gen.eval_count / sec(gen.eval_duration) : 0;
+    const promptTps = gen.prompt_eval_count && sec(gen.prompt_eval_duration) ? gen.prompt_eval_count / sec(gen.prompt_eval_duration) : 0;
+    // can it call a tool? (an agent needs that to search, save files and work with teammates)
+    let tools = caps && !caps.includes('tools') ? false : null;
+    if (tools === null) {
+      try {
+        const call = await getJson(`${base}/api/chat`, {
+          method: 'POST',
+          signal: sig,
+          body: {
+            model,
+            stream: false,
+            keep_alive: '30m',
+            options: { num_predict: 200, temperature: 0 },
+            ...noThink,
+            tools: [{ type: 'function', function: { name: 'web_search', description: 'Search the web', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } }],
+            messages: [{ role: 'user', content: 'Use the web_search tool to look up the current price of gold.' }],
+          },
+        });
+        tools = Boolean(call.message?.tool_calls?.length) || /"name"\s*:\s*"web_search"|<tool_call>/.test(call.message?.content || '');
+      } catch (err) {
+        tools = /does not support tools/i.test(err.message) ? false : null;
+      }
+    }
+    return { ok: true, loadMs: Math.round((Number(gen.load_duration) || 0) / 1e6), promptTps: Math.round(promptTps), tps: Math.round(tps * 10) / 10, tools, at: Date.now() };
+  } catch (err) {
+    return { ok: false, error: err.name === 'TimeoutError' ? 'slow' : String(err.message || err).slice(0, 200), at: Date.now() };
+  }
 }
 
 export function ollamaBinary() {

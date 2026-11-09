@@ -28,6 +28,9 @@ export const ACHIEVEMENTS = [
   { id: 'upgraded', icon: '⚡' }, // the one-click upgrade of the local AI ran
   { id: 'first_coin', icon: '💵' }, // the first money recorded in the earnings tracker
   { id: 'goal_reached', icon: '🎯' }, // this month's earnings reached the income goal
+  { id: 'diligent', icon: '🏋️' }, // the team finished 10 self-trainings
+  { id: 'deep_diver', icon: '🔬' }, // a Research Lab report was finished
+  { id: 'mission_complete', icon: '🧩' }, // a ready-made mission was finished
 ];
 
 const IDS = new Set(ACHIEVEMENTS.map((a) => a.id));

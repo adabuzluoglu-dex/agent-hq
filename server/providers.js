@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { attachmentText } from './uploads.js';
 import { ProviderError, explainError, httpError } from './errors.js';
-import { DEFAULT_LOCAL_URL, capabilities, kindOf, localBase, startOllama } from './local.js';
+import { DEFAULT_LOCAL_URL, kindOf, localBase, modelInfo, startOllama } from './local.js';
 
 // Each provider runs one task to completion as a tool-use loop and returns
 // the agent's final answer. They all talk to the runtime through `ctx`:
@@ -49,12 +49,16 @@ const CUT_OFF = 'Your previous message was cut off by the length limit, so this 
 // The last step of a task: no more tools, the answer with what the agent has,
 // instead of failing with nothing after all that work.
 const WRAP_UP = 'You have reached the step limit for this task. Do not use any more tools: write your complete final answer now from what you have found and made, and say briefly what is still unfinished, if anything.';
+// …and when a small model keeps making the same call.
+const REPEAT_WRAP = 'You keep repeating the same step. Do not use any more tools: write your complete final answer now from what you have found and made, and say briefly what is still unfinished, if anything.';
 const lastStep = (ctx, n) => n > 0 && n === ctx.maxSteps - 1;
 // A long answer that hits the length limit is continued in the next step
 // (up to this size), so e-books and big guides arrive whole.
 const CONTINUE = 'Your answer was cut off by the length limit. Continue exactly where it stopped, without repeating anything.';
 const MAX_CARRIED = 400_000;
 const canContinue = (ctx, n, carried) => n < ctx.maxSteps - 1 && carried.length < MAX_CARRIED;
+// Tokens written per second (0 when unknown), one decimal.
+const speedOf = (tokens, ms) => (tokens > 0 && ms > 0 ? Math.round((tokens / (ms / 1000)) * 10) / 10 : 0);
 const wrapUpNote = (ctx) => ctx.log('info', `Used ${ctx.maxSteps} steps (the limit in Settings), so it wrote its answer with what it had`);
 
 function optionalFeatures(model, official) {
@@ -132,6 +136,7 @@ async function runAnthropic(ctx) {
       wrapUpNote(ctx);
     }
     let res;
+    const started = Date.now();
     for (let attempt = 0; ; attempt++) {
       try {
         res = await step();
@@ -155,7 +160,9 @@ async function runAnthropic(ctx) {
         throw explainError(err);
       }
     }
-    ctx.addUsage(res.model || model, res.usage || {});
+    const ms = Date.now() - started;
+    ctx.addUsage(res.model || model, { ...(res.usage || {}), ms });
+    ctx.onStep?.({ step: n + 1, max: ctx.maxSteps, tps: speedOf(res.usage?.output_tokens, ms) });
 
     if (res.stop_reason === 'refusal') throw new ProviderError('err.refused', { detail: res.stop_details?.explanation || '' });
     const raw = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
@@ -240,17 +247,27 @@ async function runOpenAICompatible(ctx) {
   };
   if (local && (!useTools || ctx.local?.webBoost)) await addResearch();
   let carried = '';
+  const names = new Set(ctx.tools.map((t) => t.name));
+  const guard = loopGuard();
+  let forceFinal = false;
   for (let step = 0; step < ctx.maxSteps; step++) {
     ctx.checkBudget();
     ctx.setStatus('thinking');
-    const final = lastStep(ctx, step);
-    if (final) {
-      messages.push({ role: 'user', content: WRAP_UP });
-      wrapUpNote(ctx);
+    const final = lastStep(ctx, step) || forceFinal;
+    if (final && messages.at(-1).role !== 'user') {
+      messages.push({ role: 'user', content: forceFinal ? REPEAT_WRAP : WRAP_UP });
+      if (forceFinal) ctx.log('info', 'It kept repeating the same steps, so it writes its answer now with what it has');
+      else wrapUpNote(ctx);
+    }
+    // a local server reads only so much at once (the setting): make room first
+    if (local) {
+      const shortened = fitContext(messages, Number(ctx.local?.context) || 16384);
+      if (shortened) ctx.log('info', `Made room in the AI's memory: shortened ${shortened} older part${shortened === 1 ? '' : 's'} of the work so the instructions and the task stay in view`);
     }
     let data;
     let toolsRefused = false;
     const release = ctx.slot ? await ctx.slot() : null;
+    const started = Date.now();
     try {
       const res = await fetch(`${baseUrl}/chat/completions`, {
         method: 'POST',
@@ -281,11 +298,23 @@ async function runOpenAICompatible(ctx) {
       step--;
       continue;
     }
-    ctx.addUsage(model, { input_tokens: data.usage?.prompt_tokens || 0, output_tokens: data.usage?.completion_tokens || 0 });
+    const ms = Date.now() - started;
+    ctx.addUsage(model, { input_tokens: data.usage?.prompt_tokens || 0, output_tokens: data.usage?.completion_tokens || 0, ms, local });
+    ctx.onStep?.({ step: step + 1, max: ctx.maxSteps, tps: speedOf(data.usage?.completion_tokens, ms) });
     const msg = data.choices?.[0]?.message;
     if (!msg) throw new ProviderError('err.empty');
+    let calls = msg.tool_calls || [];
+    // a local model that writes its tool call out as text: still a tool call
+    if (local && !calls.length && useTools && !final) {
+      const written = textToolCalls(msg.content, names);
+      if (written.length) {
+        calls = written.map((c, i) => ({ id: `text_call_${step}_${i}`, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } }));
+        msg.content = '';
+        msg.tool_calls = calls;
+        ctx.log('info', `Understood ${written.map((c) => c.name).join(', ')} written out as text, and ran it`);
+      }
+    }
     messages.push(msg);
-    const calls = msg.tool_calls || [];
     if (!calls.length) {
       const answer = (msg.content || '').trim();
       if (data.choices[0].finish_reason === 'length' && answer && canContinue(ctx, step, carried)) {
@@ -306,9 +335,11 @@ async function runOpenAICompatible(ctx) {
       } catch {
         input = null;
       }
-      const out = input ? await ctx.callTool(call.function.name, input) : { content: 'Arguments were not valid JSON', is_error: true };
+      const repeated = input && local ? guard.check(call.function.name, input) : null;
+      const out = !input ? { content: 'Arguments were not valid JSON', is_error: true } : repeated || (await ctx.callTool(call.function.name, input));
       messages.push({ role: 'tool', tool_call_id: call.id, content: out.content });
     }
+    if (guard.stuck) forceFinal = true;
   }
   throw new ProviderError('err.steps');
 }
@@ -366,6 +397,140 @@ function localError(err) {
 // Thinking models may put their reasoning in <think> tags.
 const visible = (text) => text.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
 
+// ---------- helping small local models along ----------
+
+// A rough count of the tokens a message takes (about 3 characters each in
+// English and Turkish, a fixed amount for an image).
+const tokensOf = (m) =>
+  Math.ceil(((typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content || '').length) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0)) / 3.2) +
+  (m.images?.length || 0) * 800 + 4;
+export const conversationTokens = (messages) => messages.reduce((n, m) => n + tokensOf(m), 0);
+
+// A local AI reads at most `limit` tokens at once. When the conversation
+// grows past that, Ollama quietly drops its start, which is the agent's
+// instructions and the task. Before that happens, older tool results (then
+// older notes, then the middle of the task) are shortened instead; the
+// instructions are never touched. Returns how many messages were shortened.
+export function fitContext(messages, limit, reserve = 1536) {
+  const budget = Math.max(1024, limit - reserve); // room left for the answer
+  let total = conversationTokens(messages);
+  if (total <= budget) return 0;
+  let cut = 0;
+  const cutText = (text, keep) => (text.length > keep + 100 ? `${text.slice(0, keep)}\n[… shortened to fit the AI's memory: ${text.length - keep} more characters were here]` : text);
+  // long text the agent sent with a tool (a whole file it saved, say)
+  const cutArgs = (args, keep) => Object.fromEntries(Object.entries(args).map(([k, v]) => [k, typeof v === 'string' ? cutText(v, keep) : v]));
+  const cutCall = (c, keep) => {
+    const fn = c.function || {};
+    if (typeof fn.arguments === 'string') {
+      try {
+        return { ...c, function: { ...fn, arguments: JSON.stringify(cutArgs(JSON.parse(fn.arguments), keep)) } };
+      } catch {
+        return c;
+      }
+    }
+    return fn.arguments && typeof fn.arguments === 'object' ? { ...c, function: { ...fn, arguments: cutArgs(fn.arguments, keep) } } : c;
+  };
+  const shrink = (m, keep) => {
+    const before = tokensOf(m);
+    if (typeof m.content === 'string') m.content = cutText(m.content, keep);
+    if (Array.isArray(m.tool_calls)) m.tool_calls = m.tool_calls.map((c) => cutCall(c, keep));
+    const after = tokensOf(m);
+    if (after < before) {
+      total -= before - after;
+      cut++;
+    }
+  };
+  const work = messages.slice(2); // everything after the instructions and the task
+  // 1) older results and calls, oldest first (the newest two stay whole)
+  for (const m of work.slice(0, -2)) {
+    if (total <= budget) break;
+    shrink(m, m.role === 'tool' ? 600 : 300);
+  }
+  // 2) still too long: shorter still, up to the newest message
+  for (const m of work.slice(0, -1)) {
+    if (total <= budget) break;
+    shrink(m, 200);
+  }
+  // 3) the newest result alone is too big: keep what fits
+  if (total > budget && work.length) {
+    const last = work.at(-1);
+    shrink(last, Math.max(1200, Math.floor((budget - (total - tokensOf(last))) * 3.2)));
+  }
+  // 4) the task itself (research notes, attached files): keep its start and end
+  const task = messages[1];
+  if (total > budget && task && typeof task.content === 'string' && task.content.length > 2400) {
+    const room = Math.max(1800, Math.floor((budget - (total - tokensOf(task))) * 3.2));
+    if (room < task.content.length) {
+      const before = tokensOf(task);
+      const head = Math.floor(room * 0.75);
+      task.content = `${task.content.slice(0, head)}\n[… the middle was shortened to fit the AI's memory …]\n${task.content.slice(-(room - head))}`;
+      total -= before - tokensOf(task);
+      cut++;
+    }
+  }
+  return cut;
+}
+
+// Small models sometimes write a tool call as text instead of making it:
+// <tool_call>{…}</tool_call>, a bare JSON object (maybe in a code block), or
+// name({…}). Those are understood as calls of the tools that exist.
+export function textToolCalls(content, names) {
+  const text = visible(String(content || ''));
+  if (!text) return [];
+  const found = [];
+  const parse = (s) => {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return undefined;
+    }
+  };
+  const add = (obj) => {
+    if (!obj || typeof obj !== 'object') return;
+    if (Array.isArray(obj)) return obj.forEach(add);
+    const name = obj.name || obj.tool || obj.function?.name;
+    let args = obj.arguments ?? obj.parameters ?? obj.args ?? obj.input ?? obj.function?.arguments ?? {};
+    if (typeof args === 'string') args = parse(args);
+    if (names.has(name) && args && typeof args === 'object' && !Array.isArray(args)) found.push({ name, args });
+  };
+  for (const m of text.matchAll(/<tool_call>\s*([\s\S]*?)\s*(?:<\/tool_call>|$)/g)) add(parse(m[1]));
+  if (!found.length) {
+    const fenced = text.match(/^```(?:json|tool_call|tool)?\s*([\s\S]*?)\s*```$/);
+    const body = (fenced ? fenced[1] : text).trim();
+    if (/^[[{]/.test(body)) add(parse(body));
+  }
+  if (!found.length) {
+    const m = text.match(/^([a-z_]+)\s*\(\s*(\{[\s\S]*\})\s*\)$/);
+    if (m && names.has(m[1])) {
+      const args = parse(m[2]);
+      if (args && typeof args === 'object') found.push({ name: m[1], args });
+    }
+  }
+  return found.slice(0, 5);
+}
+
+// Small models sometimes make the same call again and again. A repeat isn't
+// run (the model is told to use what it has); after three, it writes its answer.
+const REPEATABLE = new Set(['wait_for_teammates']);
+export function loopGuard() {
+  const seen = new Map();
+  let repeats = 0;
+  return {
+    check(name, input) {
+      if (REPEATABLE.has(name)) return null;
+      const key = `${name} ${JSON.stringify(input)}`;
+      const n = (seen.get(key) || 0) + 1;
+      seen.set(key, n);
+      if (n === 1) return null;
+      repeats++;
+      return { content: `You already called ${name} with exactly these arguments; its result is above. Don't repeat it: use what you have, try something different, or write your final answer.`, is_error: true };
+    },
+    get stuck() {
+      return repeats >= 3;
+    },
+  };
+}
+
 // One streamed reply from Ollama's own API (it takes the context size, which
 // its OpenAI-style API ignores).
 async function ollamaChat(base, body, ctx) {
@@ -391,7 +556,10 @@ async function ollamaChat(base, body, ctx) {
   let thinking = '';
   const calls = [];
   const usage = { input_tokens: 0, output_tokens: 0 };
+  const timing = { totalMs: 0, evalMs: 0, promptMs: 0, loadMs: 0 };
+  const started = Date.now();
   let lastDraft = 0;
+  let lastThought = 0;
   const decoder = new TextDecoder();
   let buffer = '';
   try {
@@ -411,6 +579,13 @@ async function ollamaChat(base, body, ctx) {
         if (data.done) {
           usage.input_tokens = data.prompt_eval_count || 0;
           usage.output_tokens = data.eval_count || 0;
+          const ms = (ns) => Math.round((Number(ns) || 0) / 1e6);
+          Object.assign(timing, { evalMs: ms(data.eval_duration), promptMs: ms(data.prompt_eval_duration), loadMs: ms(data.load_duration) });
+        }
+        // what a thinking model is working out, as it thinks (shown as its activity)
+        if (m.thinking && Date.now() - lastThought > 700) {
+          lastThought = Date.now();
+          ctx.onProgress?.(thinking.slice(-200));
         }
         // the answer as it's written (once it's clearly an answer, not a note before a tool call)
         if (!calls.length && content.length > 200 && Date.now() - lastDraft > 400) {
@@ -423,7 +598,8 @@ async function ollamaChat(base, body, ctx) {
     if (ctx.signal.aborted) throw err;
     throw localError(err);
   }
-  return { content, thinking, calls, usage };
+  timing.totalMs = Date.now() - started;
+  return { content, thinking, calls, usage, timing };
 }
 
 // Web research before the task, for a local model that can't search by
@@ -479,7 +655,8 @@ async function searchForTask(ctx) {
 async function runOllama(ctx, base) {
   const { model } = ctx.brain;
   if (!model) throw new ProviderError('err.noModel');
-  const can = await capabilities(base, model); // null: unknown, try everything
+  const info = await modelInfo(base, model);
+  const can = info.capabilities; // null: unknown, try everything
   let useTools = ctx.tools.length > 0 && (!can || can.includes('tools')) && !NO_TOOLS.has(model);
   const vision = !can || can.includes('vision');
   const think = can?.includes('thinking') ? ctx.effort !== 'low' : undefined;
@@ -491,20 +668,31 @@ async function runOllama(ctx, base) {
   const unread = files.filter((f) => f.kind === 'pdf' || (f.kind === 'image' && !vision)).map((f) => f.name);
   const text = ctx.prompt + attachmentText(files.filter((f) => f.kind !== 'pdf' && f.kind !== 'image')) +
     (unread.length ? `\n\n(The user also attached files this local model can't open: ${unread.join(', ')}.)` : '');
-  const options = { num_ctx: ctx.local?.context || 16384 };
+  // How much the model reads at once: the setting, but never more than the
+  // model was made for (more only costs memory and confuses it).
+  const wanted = Number(ctx.local?.context) || 16384;
+  const numCtx = info.contextLength ? Math.min(wanted, info.contextLength) : wanted;
+  if (info.contextLength && info.contextLength < wanted) ctx.log('info', `${model} reads at most ${info.contextLength.toLocaleString('en-US')} tokens at once, so that's its memory for this task`);
+  const options = { num_ctx: numCtx };
   const research = ctx.webTools && ctx.research && (!useTools || ctx.local?.webBoost) ? await researchFirst(base, model, options, can?.includes('thinking'), ctx) : '';
   const messages = [
     { role: 'system', content: ctx.system },
     { role: 'user', content: text + research, ...(images.length ? { images: images.map((f) => f.base64) } : {}) },
   ];
+  const names = new Set(ctx.tools.map((t) => t.name));
+  const guard = loopGuard();
+  let forceFinal = false;
   for (let step = 0; step < ctx.maxSteps; step++) {
     ctx.checkBudget();
     ctx.setStatus('thinking');
-    const final = lastStep(ctx, step);
+    const final = lastStep(ctx, step) || forceFinal;
     if (final && messages.at(-1).role !== 'user') {
-      messages.push({ role: 'user', content: WRAP_UP });
-      wrapUpNote(ctx);
+      messages.push({ role: 'user', content: forceFinal ? REPEAT_WRAP : WRAP_UP });
+      if (forceFinal) ctx.log('info', 'It kept repeating the same steps, so it writes its answer now with what it has');
+      else wrapUpNote(ctx);
     }
+    const shortened = fitContext(messages, numCtx);
+    if (shortened) ctx.log('info', `Made room in the AI's memory: shortened ${shortened} older part${shortened === 1 ? '' : 's'} of the work so the instructions and the task stay in view`);
     const release = await localSlot(ctx.signal);
     let reply;
     try {
@@ -520,17 +708,27 @@ async function runOllama(ctx, base) {
     } finally {
       release();
     }
-    ctx.addUsage(model, reply.usage);
+    ctx.addUsage(model, { ...reply.usage, ms: reply.timing.totalMs, evalMs: reply.timing.evalMs, local: true });
+    ctx.onStep?.({ step: step + 1, max: ctx.maxSteps, tps: speedOf(reply.usage.output_tokens, reply.timing.evalMs || reply.timing.totalMs) });
     if (reply.thinking.trim()) ctx.log('thought', reply.thinking.trim().slice(0, 1500));
-    messages.push({ role: 'assistant', content: reply.content, ...(reply.calls.length ? { tool_calls: reply.calls } : {}) });
-    if (!reply.calls.length) {
+    let calls = reply.calls;
+    // a tool call written out as text is still a tool call
+    if (!calls.length && useTools && !final) {
+      const written = textToolCalls(reply.content, names);
+      if (written.length) {
+        calls = written.map((c) => ({ function: { name: c.name, arguments: c.args } }));
+        ctx.log('info', `Understood ${written.map((c) => c.name).join(', ')} written out as text, and ran it`);
+      }
+    }
+    messages.push({ role: 'assistant', content: calls === reply.calls ? reply.content : '', ...(calls.length ? { tool_calls: calls } : {}) });
+    if (!calls.length) {
       const answer = visible(reply.content);
       if (!answer) throw new ProviderError('err.empty');
       ctx.onDraft?.(answer);
       return answer;
     }
-    if (visible(reply.content)) ctx.log('thought', visible(reply.content).slice(0, 1500));
-    for (const call of reply.calls) {
+    if (calls === reply.calls && visible(reply.content)) ctx.log('thought', visible(reply.content).slice(0, 1500));
+    for (const call of calls) {
       const name = call.function?.name || '';
       let input = call.function?.arguments;
       if (typeof input === 'string') {
@@ -540,9 +738,11 @@ async function runOllama(ctx, base) {
           input = null;
         }
       }
-      const out = input && typeof input === 'object' ? await ctx.callTool(name, input) : { content: 'Arguments were not valid JSON', is_error: true };
+      const valid = input && typeof input === 'object';
+      const out = !valid ? { content: 'Arguments were not valid JSON', is_error: true } : guard.check(name, input) || (await ctx.callTool(name, input));
       messages.push({ role: 'tool', tool_name: name, content: out.content });
     }
+    if (guard.stuck) forceFinal = true;
   }
   throw new ProviderError('err.steps');
 }

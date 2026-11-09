@@ -34,6 +34,11 @@ const DEFAULTS = {
   upgradeOptions: { internet: true, ollama: true, models: true, stronger: true, study: true },
   autoUpgrade: false,
   lastUpgrade: null, // { at, summary: [{ id, state, text }] }
+  // speed tests of local models (AI usage page): { model: { ok, tps, promptTps, loadMs, tools, at } }
+  modelBench: {},
+  // self-training (training.js): agents give themselves practice tasks when idle.
+  // perDay: at most this many per agent a day; cloud: also agents on a paid AI
+  training: { on: true, perDay: 1, cloud: false },
   // Connections (the setup's Connections step):
   searchProvider: 'builtin', // builtin (DuckDuckGo/Bing) | brave | tavily, for non-Claude AIs
   braveApiKey: '',
@@ -78,6 +83,14 @@ const MAX_TEMPLATES = 60;
 // or off (see tools.js); all are on unless the user turns one off.
 export const ABILITIES = ['web', 'watch', 'files', 'library', 'team', 'memory', 'calc', 'ask', 'apps', 'publish', 'earnings'];
 
+// Self-training settings: on/off, how many a day per agent (1-5), and
+// whether agents on a paid AI train too.
+function cleanTraining(raw) {
+  const t = raw && typeof raw === 'object' ? raw : {};
+  const yes = (v) => v === true || v === 'true' || v === 'on';
+  return { on: 'on' in t ? yes(t.on) : true, perDay: Math.round(clampNumber(t.perDay, 1, 5, 1)), cloud: yes(t.cloud) };
+}
+
 const clampNumber = (value, min, max, fallback) => {
   const n = Number(value);
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
@@ -99,6 +112,8 @@ export class Config {
     this.data.notifyOn = { ...DEFAULTS.notifyOn, ...(this.data.notifyOn || {}) };
     this.data.upgradeOptions = { ...DEFAULTS.upgradeOptions, ...(this.data.upgradeOptions || {}) };
     this.data.workHours = cleanHours(this.data.workHours);
+    this.data.training = cleanTraining(this.data.training);
+    if (!this.data.modelBench || typeof this.data.modelBench !== 'object' || Array.isArray(this.data.modelBench)) this.data.modelBench = {};
     this.data.incomeGoal = cleanGoal(this.data.incomeGoal);
     this.migrateOllama();
     this.dropDemoMode();
@@ -170,8 +185,10 @@ export class Config {
         this.data[key] = value === true || value === 'true' || value === 'on';
       } else if (key === 'upgradeOptions') {
         if (value && typeof value === 'object') for (const k of Object.keys(DEFAULTS.upgradeOptions)) if (k in value) this.data.upgradeOptions[k] = Boolean(value[k]);
-      } else if (key === 'lastUpgrade' || key === 'lastDaily') {
+      } else if (key === 'lastUpgrade' || key === 'lastDaily' || key === 'modelBench') {
         // written by the server itself, not from Settings
+      } else if (key === 'training') {
+        if (value && typeof value === 'object') this.data.training = cleanTraining({ ...this.data.training, ...value });
       } else if (key === 'workHours') {
         this.data.workHours = cleanHours(value, this.data.workHours);
       } else if (key === 'incomeGoal') {
@@ -235,6 +252,13 @@ export class Config {
     if (apps.length) current.apps = apps;
     else delete current.apps;
     this.data.agents[id] = current;
+    this.save();
+  }
+
+  // A model's speed test (AI usage page); the 40 newest are kept.
+  setBench(model, result) {
+    const all = { ...this.data.modelBench, [model]: result };
+    this.data.modelBench = Object.fromEntries(Object.entries(all).sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0)).slice(0, 40));
     this.save();
   }
 

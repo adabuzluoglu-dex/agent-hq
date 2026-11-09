@@ -19,7 +19,7 @@ import { normalizeSchedule } from './schedule.js';
 import { sendNotification } from './notify.js';
 import { createBackup, readBackup, restoreBackup } from './backup.js';
 import { ACHIEVEMENTS } from './achievements.js';
-import { installOllama, localBase, localStatus, ollamaBinary, probeLocal, pullModel, scanLocal, startOllama } from './local.js';
+import { benchModel, installOllama, loadedModels, localBase, localStatus, ollamaBinary, probeLocal, pullModel, scanLocal, startOllama, warmUp } from './local.js';
 import { localType, typesAt } from '../public/js/localtypes.js';
 
 // What kind of local AI app is at this address: by its usual port, or by the
@@ -27,8 +27,10 @@ import { localType, typesAt } from '../public/js/localtypes.js';
 const guessType = (url, kind) => typesAt(url)[0]?.id || (kind === 'ollama' ? 'ollama' : 'custom');
 import { connectionStatus, setAutostart, testConnection as testOne } from './connections.js';
 import { STEPS, Upgrader } from './upgrade.js';
-import { levelOf } from '../public/js/models.js';
+import { costOf, levelOf } from '../public/js/models.js';
 import { cleanEarning, earningsCsv, earningsSummary, goalProgress } from '../public/js/earnings.js';
+import { missionById, missionSteps } from '../public/js/missions.js';
+import { ANGLES, DEPTHS } from './research.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -67,7 +69,7 @@ function broadcast(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of clients) res.write(payload);
 }
-for (const event of ['agent', 'task', 'log', 'notes', 'budget', 'draft', 'achievement', 'library', 'earnings', 'hours']) runtime.on(event, (data) => broadcast(event, data));
+for (const event of ['agent', 'task', 'log', 'notes', 'budget', 'draft', 'achievement', 'library', 'earnings', 'hours', 'training']) runtime.on(event, (data) => broadcast(event, data));
 runtime.on('health', (data) => broadcast('health', { health: data }));
 upgrader.on('upgrade', (data) => broadcast('upgrade', data));
 upgrader.on('changed', () => broadcast('snapshot', snapshot()));
@@ -110,6 +112,7 @@ function snapshot() {
     libraryCount: library.list().length,
     health: runtime.health,
     hours: runtime.hoursState(), // work hours: { on, from, to, open, next }
+    feed: runtime.feed.slice(-80), // the team's latest steps (live activity feed)
     // true once at least one agent has a working AI connection
     aiReady: AGENTS.some((a) => config.resolveBrain(a.id).ready),
   };
@@ -262,6 +265,63 @@ function taskOptions(body) {
       .map((s) => ({ agentId: s.agentId, prompt: clip(s.prompt, 8000) }));
   }
   return opts;
+}
+
+// The AI usage page: every model the team used (tokens, time, writing speed,
+// cost; for local models what the same work would have cost with a Claude
+// model online), 30 days of tokens on this PC and online, each agent's AI,
+// the models the local AI holds in memory and the speed tests.
+const REFERENCE_MODEL = 'claude-sonnet-5-5';
+async function usageView() {
+  const speed = (m) => (m.speedMs ? Math.round((m.speedTokens / (m.speedMs / 1000)) * 10) / 10 : 0);
+  const models = Object.entries(store.usage.models)
+    .map(([id, m]) => ({
+      id,
+      provider: m.provider || '',
+      local: Boolean(m.local),
+      calls: m.calls || 0,
+      input: m.input || 0,
+      output: m.output || 0,
+      ms: m.ms || 0,
+      cost: m.cost || 0,
+      tps: speed(m),
+      saved: m.local ? costOf(REFERENCE_MODEL, { input_tokens: m.input, output_tokens: m.output }) : 0,
+      lastAt: m.lastAt || 0,
+      bench: config.data.modelBench?.[id] || null,
+    }))
+    .sort((x, y) => y.lastAt - x.lastAt);
+  const days = [];
+  for (let i = 29; i >= 0; i--) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const date = d.toLocaleDateString('sv');
+    const day = { date, local: 0, cloud: 0, cost: 0, calls: 0 };
+    for (const [id, t] of Object.entries(store.usage.days[date] || {})) {
+      const tokens = (t.input || 0) + (t.output || 0);
+      if (store.usage.models[id]?.local) day.local += tokens;
+      else day.cloud += tokens;
+      day.cost += t.cost || 0;
+      day.calls += t.calls || 0;
+    }
+    days.push(day);
+  }
+  const agents = AGENTS.map((ag) => {
+    const s = store.stats[ag.id] || {};
+    const brain = config.resolveBrain(ag.id);
+    return { id: ag.id, provider: brain.provider, model: brain.model, tokens: (s.inputTokens || 0) + (s.outputTokens || 0), cost: s.costUSD || 0, done: s.done || 0 };
+  });
+  const sum = (key) => models.reduce((n, m) => n + (m[key] || 0), 0);
+  const main = config.generalBrain();
+  return {
+    models,
+    days,
+    agents,
+    totals: { calls: sum('calls'), input: sum('input'), output: sum('output'), ms: sum('ms'), cost: sum('cost'), saved: sum('saved') },
+    reference: REFERENCE_MODEL,
+    local: main.provider === 'local' || AGENTS.some((ag) => config.resolveBrain(ag.id).provider === 'local')
+      ? { url: localBase(config.data.localUrl), loaded: await loadedModels(config.data.localUrl), bench: config.data.modelBench || {} }
+      : null,
+  };
 }
 
 function stats() {
@@ -535,8 +595,86 @@ async function api(req, res, url) {
   // AI on this PC: what's running and installed, start Ollama, download a
   // model, or install Ollama (Windows). Downloads and installs report their
   // progress as "local" events.
+  // AI usage: tokens, time, speed and cost per model, day and agent.
+  if (a === 'usage' && method === 'GET') return send(res, 200, await usageView());
+
+  // The Research Lab: projects (GET), or a new one (POST { question, depth, angles }).
+  if (a === 'research' && !b) {
+    if (method === 'GET') return send(res, 200, runtime.researchView());
+    if (method === 'POST') {
+      const body = await readJson(req);
+      const question = clip(body.question, 2000);
+      if (!question) return send(res, 400, { error: 'research.noQuestion' });
+      const depth = DEPTHS[body.depth] ? body.depth : 'standard';
+      const angles = Array.isArray(body.angles) ? body.angles.filter((x) => typeof x === 'string' && ANGLES[x]) : null;
+      if (depth !== 'quick' && angles && !angles.length) return send(res, 400, { error: 'research.noAngles' });
+      const { report, parts } = runtime.startResearch({ question, depth, angles, priority: PRIORITIES[body.priority] !== undefined ? body.priority : 'normal' });
+      return send(res, 201, { report: store.summary(report), parts: parts.map((p) => store.summary(p)) });
+    }
+  }
+
+  // A ready-made mission (missions.js): its steps become a hand-off chain.
+  if (a === 'missions' && b && method === 'POST') {
+    const mission = missionById(b);
+    if (!mission || mission.lab) return send(res, 404, { error: 'mission.unknown' });
+    const body = await readJson(req);
+    const steps = missionSteps(mission, body.values && typeof body.values === 'object' ? body.values : {}, config.data.language);
+    if (steps.error) return send(res, 400, { error: steps.error, field: steps.field });
+    const [first, ...rest] = steps;
+    const task = runtime.addTask({
+      agentId: first.agentId,
+      prompt: first.prompt,
+      then: rest,
+      priority: PRIORITIES[body.priority] !== undefined ? body.priority : 'normal',
+      mission: { id: mission.id, run: Math.random().toString(36).slice(2, 10), step: 1, of: steps.length },
+      ...(mission.schedule ? { schedule: mission.schedule } : {}),
+    });
+    return send(res, 201, store.summary(task));
+  }
+
+  // Self-training: every agent's skills and trainings; "Train now".
+  if (a === 'training') {
+    if (!b && method === 'GET') return send(res, 200, runtime.trainingView());
+    if (b && method === 'POST') {
+      const ids = b === 'all' ? AGENTS.map((ag) => ag.id).filter((id) => !runtime.trainingProblem(id)) : AGENT_IDS.has(b) ? [b] : null;
+      if (!ids) return send(res, 404, { error: 'Unknown agent' });
+      const started = [];
+      for (const id of ids) {
+        const problem = runtime.trainingProblem(id, { manual: true });
+        if (b !== 'all' && problem) return send(res, 409, { error: `training.${problem}` });
+        if (!problem) started.push(runtime.startTraining(id, { manual: true }).id);
+      }
+      return send(res, 201, { started });
+    }
+  }
+
   if (a === 'local') {
     if (b === 'status' && method === 'GET') return send(res, 200, await localStatus(url.searchParams.get('url') || config.data.localUrl));
+    // what's in the local AI's memory right now
+    if (b === 'loaded' && method === 'GET') return send(res, 200, await loadedModels(url.searchParams.get('url') || config.data.localUrl));
+    // load a model now, so its first task doesn't wait
+    if (b === 'warm' && method === 'POST') {
+      const body = await readJson(req);
+      const model = String(body.model || config.generalBrain().model || '').trim();
+      if (!/^[\w.:/-]{1,120}$/.test(model)) return send(res, 400, { error: 'local.badModel' });
+      return send(res, 200, { warm: await warmUp(localBase(body.url || config.data.localUrl), model) });
+    }
+    // a short speed and tool test of one model; the result comes as a 'local' event
+    if (b === 'bench' && method === 'POST') {
+      const body = await readJson(req);
+      const model = String(body.model || '').trim();
+      if (!/^[\w.:/-]{1,120}$/.test(model) || model.includes('..')) return send(res, 400, { error: 'local.badModel' });
+      if (localJobs.has(`bench ${model}`)) return send(res, 200, { started: false });
+      localJobs.add(`bench ${model}`);
+      broadcast('local', { phase: 'bench', model, running: true });
+      benchModel(localBase(body.url || config.data.localUrl), model)
+        .then((result) => {
+          config.setBench(model, result);
+          broadcast('local', { phase: 'bench', model, result });
+        })
+        .finally(() => localJobs.delete(`bench ${model}`));
+      return send(res, 202, { started: true });
+    }
     if (b === 'start' && method === 'POST') {
       const base = localBase((await readJson(req)).url || config.data.localUrl);
       const started = await startOllama(base);
@@ -850,6 +988,11 @@ server.on('error', async (err) => {
 
 server.listen(PORT, HOST, async () => {
   runtime.start();
+  // the team's local model goes into memory now, so the first task doesn't wait for it
+  setTimeout(() => {
+    const main = config.generalBrain();
+    if (main.provider === 'local' && main.model) warmUp(main.baseUrl || config.data.localUrl, main.model);
+  }, 3000);
   setInterval(() => upgrader.maybeRunWeekly(), 15 * 60_000);
   console.log(`\n🏰 AI Agent HQ is open at ${localUrl}`);
   console.log('   Keep this window open: the agents work while it runs. Close it (or press Ctrl+C) to stop them.');

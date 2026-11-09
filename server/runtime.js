@@ -12,6 +12,8 @@ import { ENGINE_JOBS, businessText, engineJob, engineRules } from '../public/js/
 import { digest } from '../public/js/digest.js';
 import { EARNING_SOURCES, earningsSummary, earningsText, goalProgress, goalText } from '../public/js/earnings.js';
 import { inHours, nextStart } from '../public/js/hours.js';
+import { ANGLES, DEPTHS, LEAD, QUICK_AGENT, REPORT_STEPS, partBrief, partTitle, reportBrief, reportTitle, searchesOf, sourcesOf } from './research.js';
+import { AGENT_SKILLS, CHECK_MS, IDLE_MS, XP, addXp, countTraining, record, rememberTraining, skillView, trainedSkill, trainingBrief, trainingTitle, trainingTopic } from './training.js';
 
 const LANGUAGE_NAMES = { en: 'English', tr: 'Turkish (Türkçe)', es: 'Spanish (Español)', de: 'German (Deutsch)' };
 // When the AI is busy or unreachable, try again after 1, 5 and 15 minutes.
@@ -20,6 +22,7 @@ const DRAFT_EVERY_MS = 400;
 const PROGRESS_EVERY_MS = 700;
 const FINISHED = ['done', 'failed', 'cancelled'];
 const HISTORY = 30; // earlier results kept per task (recurring runs, retries)
+const FEED = 200; // steps kept for the live activity feed
 const HISTORY_CHARS = 40_000;
 
 class BudgetReached extends Error {}
@@ -48,7 +51,13 @@ export class Runtime extends EventEmitter {
     this.answers = new Map(); // task id -> resolve(answer) while an agent waits for the user
     this.drafts = new Map(); // task id -> the answer being written right now
     this.health = null; // { error, agentId, at }: the AI isn't answering (a temporary problem)
+    // live status; while a task runs also: step, maxSteps, tps (tokens/second), model, local
     this.live = Object.fromEntries(AGENTS.map((a) => [a.id, { status: 'idle', activity: '', taskId: null }]));
+    // the team's latest steps across all tasks, for the live activity feed
+    this.feed = feedFrom(store);
+    // when each agent last worked (self-training starts after a quiet spell)
+    this.idleSince = Object.fromEntries(AGENTS.map((a) => [a.id, Date.now()]));
+    this.trainCheckAt = 0;
   }
 
   start() {
@@ -104,6 +113,198 @@ export class Runtime extends EventEmitter {
       const task = this.store.nextDue(agent.id, open ? null : (t) => this.startsAnytime(t));
       if (task) this.run(agent, task).catch((err) => console.error(`${agent.id}: unexpected error while running a task:`, err));
     }
+    if (open) this.maybeTrain();
+  }
+
+  // ---------- self-training (training.js) ----------
+
+  // Why an agent can't train by itself right now, or null.
+  trainingProblem(agentId, { manual = false } = {}) {
+    const t = this.config.data.training || {};
+    if (!manual && !t.on) return 'off';
+    const problem = this.agentProblem(agentId);
+    if (problem) return problem === 'resting' ? 'resting' : 'noAi';
+    if (!manual && this.config.resolveBrain(agentId).provider !== 'local' && !t.cloud) return 'cloud';
+    if (!manual && (record(this.store, agentId).count || 0) >= (t.perDay || 1)) return 'doneToday';
+    return null;
+  }
+
+  // Once a minute: an agent that has been idle a while (and isn't needed)
+  // gives itself a training task. One training at a time for the team, and
+  // none while real work waits.
+  maybeTrain(now = Date.now()) {
+    if (now - this.trainCheckAt < CHECK_MS) return;
+    this.trainCheckAt = now;
+    if (!this.config.data.training?.on || this.trainingGoing()) return;
+    if (AGENTS.some((a) => this.store.nextDue(a.id))) return;
+    for (const agent of AGENTS) {
+      if (this.running.has(agent.id) || now - (this.idleSince[agent.id] || now) < IDLE_MS) continue;
+      if (this.trainingProblem(agent.id)) continue;
+      if ([...this.store.tasks.values()].some((t) => t.agentId === agent.id && t.status === 'queued')) continue;
+      this.startTraining(agent.id);
+      return;
+    }
+  }
+
+  trainingGoing() {
+    return [...this.store.tasks.values()].some((t) => t.training && (t.status === 'queued' || t.status === 'running'));
+  }
+
+  // A training task for one agent (by itself, or "Train now" from the user).
+  startTraining(agentId, { manual = false } = {}) {
+    countTraining(this.store, agentId);
+    const task = this.addTask({ agentId, prompt: trainingTitle(this.config.data.language, this.nameOf(agentId)), training: true, priority: manual ? 'high' : 'normal' });
+    this.emit('training', { agentId });
+    return task;
+  }
+
+  // What the agent reads when its training starts.
+  trainingPrompt(task) {
+    const mine = [...this.store.tasks.values()]
+      .filter((t) => t.agentId === task.agentId && t.id !== task.id && !t.training && !t.parentId && t.result && (t.status === 'done' || t.lastDoneAt))
+      .sort((a, b) => (b.lastDoneAt || b.finishedAt) - (a.lastDoneAt || a.finishedAt))
+      .slice(0, 6)
+      .map((t) => `- "${(t.digest?.title || t.prompt).replace(/\s+/g, ' ').slice(0, 100)}"${t.rating > 0 ? ' (the user liked it)' : t.rating < 0 ? " (the user wasn't happy)" : ''}${t.feedback ? `: "${t.feedback.slice(0, 200)}"` : ''}`);
+    const lessons = this.memory.lessons(task.agentId);
+    const earlier = (this.store.skills[task.agentId]?.history || []).slice(0, 6).map((h) => `- ${h.title || h.skill}`);
+    const abilities = this.config.abilities(task.agentId);
+    return trainingBrief({
+      agent: { web: abilities.web },
+      name: this.nameOf(task.agentId),
+      skills: skillView(this.store, task.agentId),
+      recent: mine.join('\n'),
+      lessons: lessons.map((l) => `- ${l}`).join('\n'),
+      earlier: earlier.join('\n'),
+      business: businessText(this.config.data.business),
+      goal: goalText(this.config.data.incomeGoal, this.store.earnings),
+      library: abilities.library,
+    });
+  }
+
+  // A finished training: its lessons join the agent's memory, the skill grows.
+  finishTraining(task) {
+    const lines = task.result.split('\n');
+    const start = lines.findIndex((l) => /^\s{0,3}#{1,6}\s.*\b(lessons?|dersler?)\b/i.test(l));
+    const lessons = [];
+    if (start >= 0) {
+      for (const line of lines.slice(start + 1)) {
+        if (/^\s{0,3}#{1,6}\s/.test(line)) break;
+        const item = line.match(/^\s*(?:[-*+•]|\d+[.)])\s+(.+)/)?.[1];
+        if (item) lessons.push(item.replace(/\*\*/g, '').trim());
+      }
+    }
+    if (lessons.length) {
+      this.memory.addLessons(task.agentId, lessons.slice(0, 5));
+      this.log(task, 'info', `Saved ${Math.min(5, lessons.length)} new lessons to its memory`);
+      this.unlock('self_taught');
+    }
+    const skill = trainedSkill(task.result, task.agentId);
+    const gain = addXp(this.store, task.agentId, skill, XP.training);
+    const title = trainingTopic(task.result) || task.digest?.title || '';
+    rememberTraining(this.store, task.agentId, { skill: gain?.skill || skill, title, taskId: task.id, lessons: lessons.length });
+    if (gain) this.log(task, 'info', `Trained ${gain.skill}: +${XP.training} XP${gain.levelUp ? ' (a new level!)' : ''}`);
+    const total = Object.values(this.store.skills).reduce((n, r) => n + (r.history?.length || 0), 0);
+    if (total >= 10) this.unlock('diligent');
+    this.emit('training', { agentId: task.agentId, skill: gain?.skill, levelUp: Boolean(gain?.levelUp) });
+  }
+
+  // ---------- the Research Lab (research.js) ----------
+
+  // A research project: each angle goes to its agent; the report (the lead,
+  // or one agent for a quick project) starts when they are all finished.
+  startResearch({ question, depth = 'standard', angles = null, priority = 'normal' }) {
+    const lang = this.config.data.language;
+    const d = DEPTHS[depth] ? depth : 'standard';
+    const chosen = (Array.isArray(angles) && d !== 'quick' ? angles.filter((a) => ANGLES[a]) : DEPTHS[d].angles).slice(0, 7);
+    const quick = !chosen.length;
+    const report = this.addTask({
+      agentId: quick ? QUICK_AGENT : LEAD,
+      prompt: reportTitle(lang, question),
+      research: { question, depth: quick ? 'quick' : d, role: 'report', angles: chosen },
+      maxSteps: quick ? DEPTHS.quick.steps : REPORT_STEPS,
+      priority,
+    });
+    const parts = chosen.map((angle, i) => this.addTask({
+      agentId: ANGLES[angle].agentId,
+      prompt: partTitle(lang, angle, question),
+      research: { question, depth: d, role: 'part', angle, n: i + 1, of: chosen.length },
+      parentId: report.id,
+      from: LEAD,
+      maxSteps: DEPTHS[d].steps,
+      priority,
+    }));
+    if (parts.length) {
+      report.after = parts.map((p) => p.id);
+      this.store.save();
+      this.emit('task', this.store.summary(report));
+    }
+    return { report, parts };
+  }
+
+  // The Research Lab page: projects, newest first, with their angles and sources.
+  researchView() {
+    const all = [...this.store.tasks.values()];
+    return all
+      .filter((t) => t.research?.role === 'report')
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 30)
+      .map((r) => {
+        const parts = all.filter((t) => t.parentId === r.id && t.research?.role === 'part').sort((a, b) => (a.research.n || 0) - (b.research.n || 0));
+        const tasks = [...parts, r];
+        return {
+          id: r.id,
+          question: r.research.question,
+          depth: r.research.depth,
+          status: r.status,
+          createdAt: r.createdAt,
+          finishedAt: r.lastDoneAt || r.finishedAt || 0,
+          digest: r.digest || null,
+          error: r.error || '',
+          parts: parts.map((p) => ({ id: p.id, agentId: p.agentId, angle: p.research.angle, status: p.status, steps: p.perf?.steps || 0, sources: sourcesOf([p]).length, title: p.digest?.title || '' })),
+          sources: sourcesOf(tasks),
+          searches: searchesOf(tasks).slice(0, 12),
+        };
+      });
+  }
+
+  // A finished report goes into the team library (unless the agent saved it).
+  saveReport(task) {
+    const title = (task.digest?.title || task.research.question).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 70);
+    const name = `Research - ${title}`;
+    // the agent saved it itself during this run (any "Research – …" document written since it started)
+    const saved = this.library.list().some((d) => /^research\s*[–-]/i.test(d.name) && (d.updated || 0) >= (task.startedAt || 0));
+    if (!saved) {
+      try {
+        this.library.write(name, task.result, { by: task.agentId });
+        this.log(task, 'info', `Saved the report to the team library as "${name}"`);
+        this.emit('library', {});
+      } catch (err) {
+        this.log(task, 'error', `Couldn't save the report to the library: ${err.message}`);
+      }
+    }
+    this.unlock('deep_diver');
+  }
+
+  // The Training page: every agent's skills, trainings and lessons.
+  trainingView() {
+    return {
+      settings: this.config.data.training,
+      going: [...this.store.tasks.values()].filter((t) => t.training && (t.status === 'queued' || t.status === 'running')).map((t) => ({ id: t.id, agentId: t.agentId, status: t.status })),
+      agents: AGENTS.map((a) => {
+        const r = record(this.store, a.id);
+        return {
+          id: a.id,
+          skills: skillView(this.store, a.id),
+          trainedToday: r.count || 0,
+          lastAt: r.lastAt || 0,
+          history: r.history || [],
+          lessons: this.memory.lessons(a.id),
+          local: this.config.resolveBrain(a.id).provider === 'local',
+          problem: this.trainingProblem(a.id),
+          idleFor: this.running.has(a.id) ? 0 : Date.now() - (this.idleSince[a.id] || Date.now()),
+        };
+      }),
+    };
   }
 
   // Work hours as the screens show them.
@@ -458,7 +659,10 @@ export class Runtime extends EventEmitter {
       const title = task.digest?.title || task.prompt.slice(0, 80);
       this.memory.add(task.agentId, `The user ${value > 0 ? 'liked' : "wasn't happy with"} your result "${title}"${text ? `: ${text}` : ''}`);
     }
-    if (changed && value > 0) this.unlock('crowd_pleaser');
+    if (changed && value > 0) {
+      this.unlock('crowd_pleaser');
+      addXp(this.store, task.agentId, AGENT_SKILLS[task.agentId]?.[0], XP.liked);
+    }
     this.store.save();
     this.emit('task', this.store.summary(task));
     return task;
@@ -466,6 +670,8 @@ export class Runtime extends EventEmitter {
 
   log(task, kind, text) {
     const entry = this.store.addLog(task, kind, text);
+    this.feed.push({ ...entry, taskId: task.id, agentId: task.agentId });
+    if (this.feed.length > FEED) this.feed.splice(0, this.feed.length - FEED);
     this.emit('log', { taskId: task.id, agentId: task.agentId, entry });
   }
 
@@ -560,6 +766,15 @@ export class Runtime extends EventEmitter {
     if (previous) {
       prompt = `This is step ${task.chainStep} of ${task.chainLength} in a hand-off chain the user set up. Your teammate ${this.nameOf(previous.agentId)} finished the step before yours.\n\nTheir step:\n${previous.prompt}\n\nTheir result:\n${previous.result.slice(0, 15000)}\n\nYour step (${now}):\n${task.prompt}`;
     }
+    if (task.training) prompt += `\n\n${this.trainingPrompt(task)}`;
+    if (task.research?.role === 'part') prompt += `\n\n${partBrief(task.research.question, task.research.angle, task.research.n, task.research.of)}`;
+    if (task.research?.role === 'report') {
+      const parts = [...this.store.tasks.values()]
+        .filter((t) => t.parentId === task.id && t.research?.role === 'part')
+        .sort((a, b) => (a.research.n || 0) - (b.research.n || 0))
+        .map((t) => ({ ...t, name: this.nameOf(t.agentId) }));
+      prompt += `\n\n${reportBrief(task.research.question, task.research.depth, parts)}`;
+    }
     const job = task.engine && engineJob(task.engine);
     if (job) {
       prompt += `\n\n${engineRules(job, { tools: true, web: this.config.abilities(task.agentId).web })}`;
@@ -576,7 +791,7 @@ export class Runtime extends EventEmitter {
     if (task.team) {
       prompt += '\n\nThis is a TEAM PROJECT and you lead it. Plan the work, hand the right parts to the right teammates with delegate_task (they work in parallel), call wait_for_teammates to collect their results, then combine everything into one polished final deliverable and save it with save_note.';
     }
-    const children = this.openChildren(task);
+    const children = task.research ? [] : this.openChildren(task);
     if (children.length) {
       prompt += `\n\nYou already handed out these parts earlier in this task (they keep running, don't hand them out again):\n${children.map((c) => `- ${this.nameOf(c.agentId)} (task ${c.id}, ${c.status}): ${c.prompt.slice(0, 200)}`).join('\n')}\nCall wait_for_teammates to collect their results.`;
     }
@@ -734,7 +949,8 @@ export class Runtime extends EventEmitter {
     task.runs += 1;
     const costBefore = task.costUSD || 0;
     const saved = new Set(); // files the agent saves in this run
-    this.live[agent.id].taskId = task.id;
+    Object.assign(this.live[agent.id], { taskId: task.id, step: 0, maxSteps: task.maxSteps || this.config.data.maxSteps, tps: 0, model: brain.model, local: brain.provider === 'local' });
+    task.perf = { steps: 0, input: 0, output: 0, ms: 0, tps: 0, model: brain.model, local: brain.provider === 'local' };
     this.log(task, 'info', `Run #${task.runs} started with ${brain.provider} / ${brain.model}${task.team ? ' (team project)' : ''}${task.chainLength ? ` (step ${task.chainStep} of ${task.chainLength})` : ''}`);
     this.emit('task', this.store.summary(task));
     this.setLive(agent.id, 'thinking', task.prompt);
@@ -758,7 +974,7 @@ export class Runtime extends EventEmitter {
       library: this.library,
       apps: this.apps(agent.id),
       signal: controller.signal,
-      maxSteps: this.config.data.maxSteps,
+      maxSteps: task.maxSteps || this.config.data.maxSteps,
       effort: brain.effort,
       local: this.localSettings(),
       attachments,
@@ -793,12 +1009,26 @@ export class Runtime extends EventEmitter {
       },
       addUsage: (model, usage) => {
         const cost = costOf(model, usage);
-        this.store.bumpStat(agent.id, 'inputTokens', (usage.input_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0));
+        const input = (usage.input_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0);
+        this.store.bumpStat(agent.id, 'inputTokens', input);
         this.store.bumpStat(agent.id, 'outputTokens', usage.output_tokens || 0);
         this.store.bumpStat(agent.id, 'costUSD', cost);
         this.store.addSpend(cost, agent.id);
+        this.store.addUsage({ model, provider: brain.provider, input, output: usage.output_tokens || 0, ms: usage.ms || 0, evalMs: usage.evalMs || 0, cost, local: brain.provider === 'local' });
         task.costUSD = (task.costUSD || 0) + cost;
+        const perf = (task.perf ||= { steps: 0, input: 0, output: 0, ms: 0, tps: 0 });
+        perf.input += input;
+        perf.output += usage.output_tokens || 0;
+        perf.ms += usage.ms || 0;
         this.emit('budget', this.budget());
+      },
+      // each answer of the model: the step it's on and how fast it writes
+      onStep: ({ step, max, tps }) => {
+        const perf = (task.perf ||= { steps: 0, input: 0, output: 0, ms: 0, tps: 0 });
+        perf.steps = step;
+        if (tps) perf.tps = tps;
+        Object.assign(this.live[agent.id], { step, maxSteps: max, ...(tps ? { tps } : {}) });
+        this.setLive(agent.id, this.live[agent.id].status);
       },
       checkBudget: () => {
         if (this.budget().over || this.agentBudgetOver(agent.id)) throw new BudgetReached();
@@ -840,7 +1070,8 @@ export class Runtime extends EventEmitter {
       task.runCost = (task.costUSD || 0) - costBefore;
       // a new result to look at, unless it's a part for a teammate or the
       // middle step of a hand-off chain (their final result is what counts)
-      task.unread = !task.parentId && !task.then?.length;
+      // (a training is the agent's own: it shows on the Training page instead)
+      task.unread = !task.parentId && !task.then?.length && !task.training;
       task.status = 'done';
       task.lastOutcome = 'done';
       task.lastDoneAt = Date.now();
@@ -850,7 +1081,14 @@ export class Runtime extends EventEmitter {
       this.store.bumpStat(agent.id, 'done');
       this.store.countOutcome('done');
       if (task.study) this.learnFrom(task);
-      else if (abilities.memory) this.memory.addTask(agent.id, task);
+      else if (task.training) this.finishTraining(task);
+      else {
+        if (task.research?.role === 'report') this.saveReport(task);
+        if (abilities.memory) this.memory.addTask(agent.id, task);
+        addXp(this.store, agent.id, AGENT_SKILLS[agent.id]?.[0], XP.done);
+      }
+      // the last step of a mission
+      if (task.mission && !task.then?.length) this.unlock('mission_complete');
       this.setLive(agent.id, 'done', task.prompt);
       this.handOff(task);
       for (const id of onTaskDone(task, this.store)) this.unlock(id);
@@ -903,7 +1141,8 @@ export class Runtime extends EventEmitter {
         task.nextRunAt = nextOccurrence(task);
       }
       this.running.delete(agent.id);
-      this.live[agent.id].taskId = null;
+      this.idleSince[agent.id] = Date.now();
+      Object.assign(this.live[agent.id], { taskId: null, step: 0, maxSteps: 0, tps: 0 });
       this.store.save();
       // A task deleted while it ran stays deleted.
       if (this.store.tasks.has(task.id)) this.emit('task', this.store.summary(task));
@@ -944,10 +1183,18 @@ export class Runtime extends EventEmitter {
       priority: task.priority,
       chainStep: (task.chainStep || 1) + 1,
       chainLength: task.chainLength || 1 + task.then.length,
+      mission: task.mission ? { ...task.mission, step: (task.mission.step || 1) + 1 } : null,
     });
     task.handedTo = created.id;
     this.log(task, 'info', `Handed the result to ${this.nameOf(next.agentId)} (task ${created.id})`);
   }
+}
+
+// The live feed after a restart: the newest log lines of all tasks.
+function feedFrom(store) {
+  const out = [];
+  for (const t of store.tasks.values()) for (const e of t.log.slice(-30)) out.push({ ...e, taskId: t.id, agentId: t.agentId });
+  return out.sort((a, b) => a.t - b.t).slice(-FEED);
 }
 
 // The task an agent gets when it upgrades itself.

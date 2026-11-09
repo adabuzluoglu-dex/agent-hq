@@ -32,6 +32,9 @@ export class Store {
     this.agentSpend = {}; // 'YYYY-MM-DD' -> { agentId: dollars }
     this.achievements = {}; // achievement id -> unlocked at (ms)
     this.earnings = []; // money the user made: [{ id, amount, currency, source, note, at }]
+    // AI use per model: { models: { model: totals }, days: { 'YYYY-MM-DD': { model: totals } } }
+    this.usage = { models: {}, days: {} };
+    this.skills = {}; // agentId -> { skill: xp } from self-training (training.js)
     const saved = readJsonFile(this.file);
     if (!saved) return; // first run
     try {
@@ -55,6 +58,8 @@ export class Store {
       this.agentSpend = raw.agentSpend || {};
       this.achievements = raw.achievements || {};
       this.earnings = Array.isArray(raw.earnings) ? raw.earnings : [];
+      if (raw.usage?.models && raw.usage?.days) this.usage = raw.usage;
+      if (raw.skills && typeof raw.skills === 'object') this.skills = raw.skills;
       this.compact();
     } catch (err) {
       console.error(`Some saved tasks couldn't be read: ${err.message}`);
@@ -79,6 +84,8 @@ export class Store {
       agentSpend: this.agentSpend,
       achievements: this.achievements,
       earnings: this.earnings,
+      usage: this.usage,
+      skills: this.skills,
     });
     // a copy of the last good version is kept every hour (safefile.js)
     writeJsonFile(this.file, body, { keepCopyMs: 3600_000 });
@@ -87,6 +94,7 @@ export class Store {
   createTask({
     agentId, prompt, repeatMinutes = 0, schedule = null, startAt = 0, from = 'you', parentId = null, team = false,
     followUpOf = null, priority = 'normal', then = [], handoffFrom = null, chainStep = 0, chainLength = 0, engine = '', study = false,
+    training = false, research = null, after = [], maxSteps = 0, mission = null,
   }) {
     const now = Date.now();
     const task = {
@@ -108,6 +116,11 @@ export class Store {
       chainLength,
       engine, // the Money engine job this task runs (sectors.js), or ''
       study, // the agent studies its own past work and writes lessons (the upgrade)
+      training, // a practice task the agent gave itself (training.js)
+      research, // a Research Lab project: { question, depth, angle?, role: 'part' | 'report' }
+      after: Array.isArray(after) ? after : [], // starts only once these tasks have finished
+      maxSteps: Number(maxSteps) || 0, // its own step limit (0: the one in Settings)
+      mission, // the ready-made mission it belongs to: { id, run }
       nextRunAt: Math.max(now, Number(startAt) || 0),
       createdAt: now,
       startedAt: null,
@@ -140,11 +153,22 @@ export class Store {
     for (const t of this.tasks.values()) {
       if (t.agentId !== agentId || t.status !== 'queued' || t.nextRunAt > now) continue;
       if (allowed && !allowed(t)) continue;
+      if (this.waiting(t)) continue;
       const rank = PRIORITIES[t.priority] || 0;
       const bestRank = best ? PRIORITIES[best.priority] || 0 : -1;
       if (!best || rank > bestRank || (rank === bestRank && t.nextRunAt < best.nextRunAt)) best = t;
     }
     return best;
+  }
+
+  // True while a task still waits for the tasks it starts after (the
+  // Research Lab's report waits for its research parts). A task that was
+  // deleted counts as finished.
+  waiting(task) {
+    return (task.after || []).some((id) => {
+      const t = this.tasks.get(id);
+      return t && !FINISHED.includes(t.status);
+    });
   }
 
   static today() {
@@ -182,8 +206,35 @@ export class Store {
     this.save();
   }
 
+  // One answer from an AI model: tokens, time and cost, per model and per day.
+  // { model, provider, input, output, ms, evalMs, cost, local }
+  addUsage(u) {
+    if (!u.model) return;
+    const add = (t) => {
+      t.calls = (t.calls || 0) + 1;
+      t.input = (t.input || 0) + (u.input || 0);
+      t.output = (t.output || 0) + (u.output || 0);
+      t.ms = (t.ms || 0) + (u.ms || 0);
+      t.cost = (t.cost || 0) + (u.cost || 0);
+      // writing speed: only answers whose writing time is known count
+      if (u.output && (u.evalMs || u.ms)) {
+        t.speedTokens = (t.speedTokens || 0) + u.output;
+        t.speedMs = (t.speedMs || 0) + (u.evalMs || u.ms);
+      }
+      return t;
+    };
+    const m = add((this.usage.models[u.model] ||= {}));
+    m.provider = u.provider || m.provider || '';
+    m.local = Boolean(u.local);
+    m.lastAt = Date.now();
+    const day = (this.usage.days[Store.today()] ||= {});
+    add((day[u.model] ||= {}));
+    this.trimDays();
+    this.save();
+  }
+
   trimDays() {
-    for (const map of [this.daily, this.agentSpend]) {
+    for (const map of [this.daily, this.agentSpend, this.usage.days]) {
       for (const d of Object.keys(map).sort().slice(0, -KEEP_DAYS)) delete map[d];
     }
   }

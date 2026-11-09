@@ -52,12 +52,20 @@ export class Memory {
     this.write(agentId, `${[...keep, ...lines].join('\n')}\n`);
   }
 
+  // Lessons from a training join the ones it has (newest first, the oldest
+  // drop off past the limit).
+  addLessons(agentId, lessons) {
+    const fresh = lessons.map((l) => String(l).replace(/\s+/g, ' ').trim()).filter(Boolean);
+    const old = this.lessons(agentId).filter((l) => !fresh.includes(l));
+    this.setLessons(agentId, [...fresh, ...old]);
+  }
+
   lessons(agentId) {
     return this.read(agentId).split('\n').filter(isLesson).map((l) => l.replace(/^- \d{4}-\d{2}-\d{2}: Lesson: /, ''));
   }
 }
 
-const MAX_LESSONS = 8;
+const MAX_LESSONS = 12;
 const LESSON = 'Lesson: ';
 const isLesson = (line) => /^- \d{4}-\d{2}-\d{2}: Lesson: /.test(line);
 
