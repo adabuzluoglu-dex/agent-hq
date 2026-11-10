@@ -142,12 +142,11 @@ jobs:
           if ($null -eq $local.running -or -not $local.suggested) { throw "Local AI status: $($local | ConvertTo-Json -Depth 3)" }
           Write-Host "Local AI: running=$($local.running), Ollama installed=$($local.ollamaInstalled), suggested model=$($local.suggested)"
 
-          # The shortcut Agent HQ writes itself (no PowerShell in the package): Windows reads it
-          # and opens it, also in a folder with a space and Turkish letters. The two ways a
-          # shortcut can hold its target are also tried one by one (shown, not required).
-          $dir = Join-Path $env:RUNNER_TEMP 'Kısayol deneme'
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          Set-Content -Path "$dir\mark.cmd" -Value @('@echo off', 'echo %~1> "%~dp0marked-%~1.txt"') -Encoding ascii
+          # The shortcut Agent HQ writes itself (no PowerShell in the package): Windows opens it
+          # with its arguments in its folder, also in a folder with a space and Turkish letters.
+          # Windows Script Host can only read shortcuts back in a folder whose name fits the ANSI
+          # code page, so that check is for the plain folder. The two ways a shortcut holds its
+          # target are also tried one by one (shown, not required).
           $mjs = Join-Path $env:RUNNER_TEMP 'lnk-test.mjs'
           Set-Content -Path $mjs -Encoding utf8 -Value @(
             "import fs from 'node:fs';",
@@ -157,18 +156,24 @@ jobs:
             "const kinds = { both: undefined, env: { linkInfo: false }, linkinfo: { env: false } };",
             "for (const [name, parts] of Object.entries(kinds)) fs.writeFileSync(dir + '\\' + name + '.lnk', shortcutBytes({ target, args: name, workingDir: dir }, parts));"
           )
-          & "$app\node\node.exe" $mjs "$app\server\shortcut.js" "$dir\mark.cmd" $dir
-          if ($LASTEXITCODE -ne 0) { throw 'Could not write the test shortcuts' }
-          $works = @{}
-          foreach ($name in 'both', 'env', 'linkinfo') {
-            $sc = (New-Object -ComObject WScript.Shell).CreateShortcut("$dir\$name.lnk")
-            try { Start-Process -FilePath "$dir\$name.lnk" } catch { Write-Host "  '$name' could not be opened: $_" }
-            foreach ($i in 1..30) { if (Test-Path "$dir\marked-$name.txt") { break }; Start-Sleep -Milliseconds 250 }
-            $ran = (Test-Path "$dir\marked-$name.txt") -and (Get-Content "$dir\marked-$name.txt").Trim() -eq $name
-            $works[$name] = $ran -and $sc.TargetPath -eq "$dir\mark.cmd" -and $sc.Arguments -eq $name -and $sc.WorkingDirectory -eq $dir
-            Write-Host "Shortcut '$name': target '$($sc.TargetPath)', arguments '$($sc.Arguments)', folder '$($sc.WorkingDirectory)', opens: $ran"
+          foreach ($folder in 'Shortcut test', 'Kısayol deneme') {
+            $dir = Join-Path $env:RUNNER_TEMP $folder
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            Set-Content -Path "$dir\mark.cmd" -Value @('@echo off', 'chcp 65001 >nul', 'echo %~1^|%CD%> "%~dp0marked-%~1.txt"') -Encoding ascii
+            & "$app\node\node.exe" $mjs "$app\server\shortcut.js" "$dir\mark.cmd" $dir
+            if ($LASTEXITCODE -ne 0) { throw 'Could not write the test shortcuts' }
+            foreach ($name in 'both', 'env', 'linkinfo') {
+              try { Start-Process -FilePath "$dir\$name.lnk" } catch { Write-Host "  '$name' could not be opened: $($_.Exception.Message)" }
+              foreach ($i in 1..30) { if (Test-Path "$dir\marked-$name.txt") { break }; Start-Sleep -Milliseconds 250 }
+              $got = if (Test-Path "$dir\marked-$name.txt") { (Get-Content "$dir\marked-$name.txt" -Encoding utf8 -Raw).Trim() } else { '' }
+              $sc = (New-Object -ComObject WScript.Shell).CreateShortcut("$dir\$name.lnk")
+              Write-Host "Shortcut '$name' in '$folder': opened with '$got'; reads as target '$($sc.TargetPath)', arguments '$($sc.Arguments)', folder '$($sc.WorkingDirectory)'"
+              if ($name -eq 'both') {
+                if ($got -ne "both|$dir") { throw "The shortcut in '$folder' did not open its target with its arguments in its folder" }
+                if ($folder -eq 'Shortcut test' -and ($sc.TargetPath -ne "$dir\mark.cmd" -or $sc.Arguments -ne 'both' -or $sc.WorkingDirectory -ne $dir)) { throw "The shortcut in '$folder' reads back wrong" }
+              }
+            }
           }
-          if (-not $works['both']) { throw 'A shortcut written by Agent HQ does not work on Windows' }
           Write-Host 'Shortcuts written by Agent HQ open on Windows: OK'
 
           # Connections: Start with Windows on and off, and the work folder test.
