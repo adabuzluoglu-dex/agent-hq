@@ -27,14 +27,14 @@ export class Store {
   load() {
     this.tasks = new Map();
     this.paused = false;
-    this.stats = {}; // agentId -> { done, failed, inputTokens, outputTokens, costUSD }
-    this.daily = {}; // 'YYYY-MM-DD' (local date) -> { cost, done, failed }
-    this.agentSpend = {}; // 'YYYY-MM-DD' -> { agentId: dollars }
+    this.stats = {}; // agentId -> { done, failed, inputTokens, outputTokens }
+    this.daily = {}; // 'YYYY-MM-DD' (local date) -> { done, failed }
     this.achievements = {}; // achievement id -> unlocked at (ms)
     this.earnings = []; // money the user made: [{ id, amount, currency, source, note, at }]
     // AI use per model: { models: { model: totals }, days: { 'YYYY-MM-DD': { model: totals } } }
     this.usage = { models: {}, days: {} };
     this.skills = {}; // agentId -> { skill: xp } from self-training (training.js)
+    this.growth = {}; // self-review, exams, tuning, playbooks (improve.js)
     const saved = readJsonFile(this.file);
     if (!saved) return; // first run
     try {
@@ -53,13 +53,11 @@ export class Store {
       this.paused = Boolean(raw.paused);
       this.stats = raw.stats || {};
       this.daily = raw.daily || {};
-      // older versions kept only the money spent per day
-      for (const [day, cost] of Object.entries(raw.spend || {})) this.day(day).cost ||= cost;
-      this.agentSpend = raw.agentSpend || {};
       this.achievements = raw.achievements || {};
       this.earnings = Array.isArray(raw.earnings) ? raw.earnings : [];
       if (raw.usage?.models && raw.usage?.days) this.usage = raw.usage;
       if (raw.skills && typeof raw.skills === 'object') this.skills = raw.skills;
+      if (raw.growth && typeof raw.growth === 'object') this.growth = raw.growth;
       this.compact();
     } catch (err) {
       console.error(`Some saved tasks couldn't be read: ${err.message}`);
@@ -81,11 +79,11 @@ export class Store {
       paused: this.paused,
       stats: this.stats,
       daily: this.daily,
-      agentSpend: this.agentSpend,
       achievements: this.achievements,
       earnings: this.earnings,
       usage: this.usage,
       skills: this.skills,
+      growth: this.growth,
     });
     // a copy of the last good version is kept every hour (safefile.js)
     writeJsonFile(this.file, body, { keepCopyMs: 3600_000 });
@@ -176,27 +174,7 @@ export class Store {
   }
 
   day(date = Store.today()) {
-    return (this.daily[date] ||= { cost: 0, done: 0, failed: 0 });
-  }
-
-  spentToday() {
-    return this.daily[Store.today()]?.cost || 0;
-  }
-
-  agentSpentToday(agentId) {
-    return this.agentSpend[Store.today()]?.[agentId] || 0;
-  }
-
-  addSpend(dollars, agentId = null) {
-    if (!dollars) return;
-    const today = Store.today();
-    this.day(today).cost += dollars;
-    if (agentId) {
-      const spend = (this.agentSpend[today] ||= {});
-      spend[agentId] = (spend[agentId] || 0) + dollars;
-    }
-    this.trimDays();
-    this.save();
+    return (this.daily[date] ||= { done: 0, failed: 0 });
   }
 
   countOutcome(outcome) {
@@ -206,8 +184,8 @@ export class Store {
     this.save();
   }
 
-  // One answer from an AI model: tokens, time and cost, per model and per day.
-  // { model, provider, input, output, ms, evalMs, cost, local }
+  // One answer from a model: tokens and time, per model and per day.
+  // { model, input, output, ms, evalMs }
   addUsage(u) {
     if (!u.model) return;
     const add = (t) => {
@@ -215,7 +193,6 @@ export class Store {
       t.input = (t.input || 0) + (u.input || 0);
       t.output = (t.output || 0) + (u.output || 0);
       t.ms = (t.ms || 0) + (u.ms || 0);
-      t.cost = (t.cost || 0) + (u.cost || 0);
       // writing speed: only answers whose writing time is known count
       if (u.output && (u.evalMs || u.ms)) {
         t.speedTokens = (t.speedTokens || 0) + u.output;
@@ -224,8 +201,7 @@ export class Store {
       return t;
     };
     const m = add((this.usage.models[u.model] ||= {}));
-    m.provider = u.provider || m.provider || '';
-    m.local = Boolean(u.local);
+    m.local = true; // (models of online services, from earlier versions, are kept without it)
     m.lastAt = Date.now();
     const day = (this.usage.days[Store.today()] ||= {});
     add((day[u.model] ||= {}));
@@ -234,13 +210,13 @@ export class Store {
   }
 
   trimDays() {
-    for (const map of [this.daily, this.agentSpend, this.usage.days]) {
+    for (const map of [this.daily, this.usage.days]) {
       for (const d of Object.keys(map).sort().slice(0, -KEEP_DAYS)) delete map[d];
     }
   }
 
   bumpStat(agentId, field, amount = 1) {
-    const s = (this.stats[agentId] ||= { done: 0, failed: 0, inputTokens: 0, outputTokens: 0, costUSD: 0 });
+    const s = (this.stats[agentId] ||= { done: 0, failed: 0, inputTokens: 0, outputTokens: 0 });
     s[field] = (s[field] || 0) + amount;
     this.save();
   }

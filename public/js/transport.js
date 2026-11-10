@@ -1,24 +1,19 @@
-// How the interface talks to the agents. This version talks to the Node
-// server; the iPad web version (web/transport.js) swaps in an in-page engine
-// with the same api()/subscribe() shape.
+// How the interface talks to the agents: the Agent HQ server on this PC.
 
 export const features = {
-  providers: true, // choose AI provider, model and API keys
   repeat: true, // recurring tasks
   files: true, // agents save files
   uploads: true, // you attach files to agents
   uploadMax: 100 * 1024 * 1024,
   system: true, // "this PC" check against the PC requirements
-  models: true, // choose a Claude model per agent
   ipad: true, // "open on iPad" QR code
-  tokens: true, // token usage and cost stats
-  setup: true, // first-run "connect your AI" wizard
+  setup: true, // first-run setup: the local AI, about you, connections
   team: true, // whole-team projects led by Sage
   memory: true, // each agent's editable memory
   notifications: true, // desktop notifications when tasks finish
   download: true, // save a result as a .md file
   apps: true, // run the user's own programs (.bat, .exe…)
-  debugger: true, // AI debugger in the task view (team's general AI)
+  debugger: true, // AI debugger in the task view (the team's model)
   priority: true, // normal / high / urgent tasks
   schedule: true, // daily, weekday and weekly tasks at a set time, or a later start
   chains: true, // "then hand the result to…" steps
@@ -28,7 +23,6 @@ export const features = {
   records: true, // stats and trophies
   rest: true, // send an agent to rest (it takes no new tasks)
   abilities: true, // turn tools on or off per agent
-  agentBudget: true, // a daily spending limit per agent
   notify: true, // phone notifications through a webhook (ntfy, Discord, Slack, Telegram)
   backup: true, // download and restore everything as a zip
   clear: true, // clear finished tasks
@@ -110,7 +104,7 @@ export async function sendFile(path, file) {
   return data;
 }
 
-const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'budget', 'draft', 'achievement', 'library', 'local', 'upgrade', 'earnings', 'health', 'hours', 'training', 'host'];
+const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'draft', 'achievement', 'library', 'local', 'upgrade', 'earnings', 'health', 'hours', 'training', 'host', 'growth'];
 
 // Calls on(name, data) for every live event, plus 'connected'/'disconnected'.
 export function subscribe(on) {

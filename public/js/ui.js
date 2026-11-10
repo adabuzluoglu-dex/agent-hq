@@ -1,7 +1,7 @@
 import { Game } from './game.js';
 import { LANGUAGES, applyStatic, loadLanguage, t } from './i18n.js';
 import { api, features, subscribe, uploadFile, downloadFile, sendFile } from './transport.js';
-import { CLAUDE_MODELS, levelOf, modelName } from './models.js';
+import { levelOf, modelName } from './models.js';
 import { markdown, esc } from './markdown.js';
 import { portrait, skinOf } from './sprites.js';
 import { play, setSound, soundOn, resumeIfOn } from './sound.js';
@@ -14,9 +14,8 @@ const REPEATS = [0, 15, 60, 360, 1440, 10080];
 const CLOCK_SCHEDULES = ['daily', 'weekdays', 'weekly'];
 const PRIORITIES = ['normal', 'high', 'urgent'];
 const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running', 'studying', 'asking']);
-const PROVIDERS = ['local', 'anthropic', 'openai', 'compatible'];
-// Effort levels each version offers (claude.ai pages take up to "high").
-const EFFORTS = features.providers ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high'];
+// How a model answers: it thinks first (medium), or answers straight away (low, faster).
+const EFFORTS = ['medium', 'low'];
 const ABILITIES = [
   ['web', '🌐'], ['watch', '🔔'], ['files', '📎'], ['library', '📚'], ['team', '🤝'], ['memory', '🧠'], ['calc', '🧮'], ['ask', '❓'], ['apps', '⚒️'], ['publish', '📤'], ['earnings', '💵'],
 ];
@@ -74,8 +73,7 @@ const state = {
   connected: false,
   debugPending: null, // task id the AI debugger is working on
   notices: [], // extra banners from the transport: [{key, vars?, action?, actionKey?, bad?}]
-  budget: null, // { spentToday, limit, over } (server version)
-  aiReady: true, // false until an AI is connected (server version)
+  aiReady: true, // false until a model is chosen for the team
   achievements: {},
   libraryCount: 0,
   drafts: new Map(), // task id -> the answer being written
@@ -176,7 +174,7 @@ function clockTime(ts) {
 function fmtTokens(n) {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n || 0);
 }
-const money = (usd) => `$${(usd || 0) < 1 ? (usd || 0).toFixed(3) : usd.toFixed(2)}`;
+const money = (usd) => `$${(usd || 0) < 1 ? (usd || 0).toFixed(3) : usd.toFixed(2)}`; // what the same work would cost online
 
 function statusBadge(status) {
   const cls = status === 'asking' ? 'gold' : WORKING.has(status) ? 'busy' : status === 'done' ? 'ok' : status === 'error' ? 'bad' : '';
@@ -258,7 +256,7 @@ function tasksFor(agentId) {
 
 // The place that's open is lit on the rail.
 function markPlace() {
-  const place = { team: 'team', agent: 'team', task: 'team', live: 'live', results: 'results', questlog: 'questlog', missions: 'missions', research: 'research', engine: 'engine', training: 'training', usage: 'usage', library: 'library' }[state.view.name];
+  const place = { localai: 'localai', team: 'team', agent: 'team', task: 'team', live: 'live', results: 'results', questlog: 'questlog', missions: 'missions', research: 'research', engine: 'engine', training: 'training', usage: 'usage', library: 'library' }[state.view.name];
   for (const b of document.querySelectorAll('#toolbar [data-tool]')) b.classList.toggle('active', b.dataset.tool === place);
 }
 
@@ -337,15 +335,6 @@ function renderTop() {
   const chipDone = $('#chip-done');
   chipDone.textContent = `🏆 ${t('top.done', { n: state.agents.reduce((s, a) => s + (a.stats?.done || 0), 0) })}`;
   chipDone.title = t('results.title');
-  const cost = $('#chip-cost');
-  cost.hidden = !state.budget;
-  if (state.budget) {
-    const { spentToday, limit } = state.budget;
-    $('#cost-text').textContent = limit ? t('top.costLimit', { spent: money(spentToday), limit: money(limit) }) : t('top.cost', { spent: money(spentToday) });
-    $('#cost-fill').style.width = `${limit ? Math.max(0, 100 - (spentToday / limit) * 100) : 100}%`;
-    cost.title = t('top.costTitle');
-    cost.classList.toggle('over', Boolean(state.budget.over));
-  }
   renderHostChip();
   const pause = $('#btn-pause');
   pause.innerHTML = `<span aria-hidden="true">${state.paused ? '▶️' : '⏸️'}</span> <span class="label">${esc(t(state.paused ? 'top.resume' : 'top.pause'))}</span>`;
@@ -360,12 +349,12 @@ function renderTop() {
   countNew.hidden = !fresh;
   countNew.textContent = String(fresh);
   $('#toolbar [data-tool="results"]').classList.toggle('glow', fresh > 0);
-  // the upgrade is for the AI on this PC: its button shows once an agent uses it
-  $('#toolbar [data-tool="upgrade"]').hidden = !features.upgrade || !state.agents.some((a) => a.brain?.effective?.provider === 'local');
+  $('#toolbar [data-tool="upgrade"]').hidden = !features.upgrade;
   const unlocked = Object.keys(state.achievements || {}).length;
   const countTrophies = $('#count-trophies');
   countTrophies.hidden = !unlocked;
   countTrophies.textContent = String(unlocked);
+  $('#count-host').hidden = !hostTrouble();
   const countWorking = $('#count-working');
   countWorking.hidden = !working;
   countWorking.textContent = String(working);
@@ -402,9 +391,6 @@ function renderTop() {
     const fix = features.connections ? `<button data-ui-action="connections">🔌 ${esc(t('conn.title'))}</button>` : '';
     const problem = t(h.error);
     banners.push(`<div class="banner frame bad"><span>⚠️ ${esc(problem)}${/again|tekrar/i.test(problem) ? '' : ` ${esc(t('health.retry'))}`}</span>${fix}</div>`);
-  }
-  if (state.budget?.over) {
-    banners.push(`<div class="banner frame"><span>💸 ${esc(t('budget.reached', { limit: money(state.budget.limit) }))}</span><button data-ui-action="settings">${esc(t('top.settings'))}</button></div>`);
   }
   for (const task of questions().slice(0, 3)) {
     const a = agentById(task.agentId);
@@ -518,11 +504,6 @@ async function hostAction(action, model = '') {
   }
 }
 
-// The Local AI place (until it has its own page: the setup's AI step).
-function openLocalAi() {
-  if (features.setup) openSetup();
-}
-
 function updateClock() {
   const now = new Date();
   const h = now.getHours();
@@ -537,10 +518,15 @@ function updateGameLabels() {
 }
 
 function updateWorld() {
-  const b = state.budget;
+  // the AI core in the hall shows how the local AI is doing
+  const h = hostState();
+  const today = new Date().setHours(0, 0, 0, 0);
+  const doneToday = [...state.tasks.values()].filter((x) => !x.parentId && (x.lastDoneAt || 0) >= today).length;
   game.setWorldState({
-    aiState: state.aiReady ? 'ok' : 'none',
-    budgetLeft: b?.limit ? Math.max(0, 1 - b.spentToday / b.limit) : 1,
+    aiState: !state.aiReady ? 'none' : !h || h.phase === 'ready' ? 'ok' : HOST_BUSY.has(h.phase) ? 'busy' : 'down',
+    loaded: Boolean(h && hostLoaded(h)),
+    hoard: 0.35 + 0.65 * Math.min(1, doneToday / 12),
+    lightTheme: matchMedia('(prefers-color-scheme: light)').matches,
   });
   // a scroll over the head of each agent with results you haven't seen
   game.setUnread(Object.fromEntries(state.agents.map((a) => [a.id, unreadCount(a.id)])));
@@ -751,7 +737,7 @@ function heroCard(a) {
     : `<div class="xp" title="${esc(t('level.progress', { pct }))}"><span style="width:${pct}%"></span></div>`;
   return `<button class="hero${asking ? ' asking' : ''}${resting ? ' resting' : ''}${busy ? ' busy' : ''}" data-agent="${a.id}" style="--hue:${esc(a.color)}">
         ${avatar(a)}
-        <div style="min-width:0"><div class="name"><span>${esc(a.name)}</span><span class="lvl" title="${esc(t('level.title'))}">${esc(t('level.short', { n: level }))}</span>${resting ? ' 💤' : ''}${a.brain?.effective?.provider === 'local' ? `<span title="${esc(t('live.localAi'))}" aria-label="${esc(t('live.localAi'))}">🖥️</span>` : ''}</div>
+        <div style="min-width:0"><div class="name"><span>${esc(a.name)}</span><span class="lvl" title="${esc(t('level.title'))}">${esc(t('level.short', { n: level }))}</span>${resting ? ' 💤' : ''}${a.brain?.provider === 'local' ? `<span title="${esc(t('live.ownModel', { model: modelName(a.brain.effective.model) }))}" aria-label="${esc(t('live.ownModel', { model: modelName(a.brain.effective.model) }))}">🧠</span>` : ''}</div>
           <div class="sub">${esc(sub)}</div>
           ${work}</div>
         <div class="state">${statusBadge(live.status || 'idle')}${fresh ? `<span class="badge new" title="${esc(t('results.newFor', { n: fresh, name: a.name }))}">📬 ${fresh}</span>` : ''}${queued ? `<small>${esc(t('top.queued', { n: queued }))}</small>` : ''}</div>
@@ -1007,15 +993,7 @@ function renderEngineLive() {
   const going = engineTasks();
   const running = going.length > 0;
   const runs = ENGINE_JOBS.reduce((n, job) => n + runsPerDay(job.schedule), 0);
-  const priced = [...state.tasks.values()].filter((x) => x.status === 'done' && x.costUSD > 0);
-  const avg = priced.length ? priced.reduce((n, x) => n + x.costUSD, 0) / priced.length : 0;
-  const limit = Number(state.settings.dailyBudget) || 0;
-  const allLocal = state.agents.length && state.agents.every((a) => a.brain?.effective?.provider === 'local');
-  const costNotes = allLocal ? `${t('engine.runs', { n: runs.toFixed(1) })} ${t('engine.localCost')}` : features.schedule && features.tokens ? [
-    t('engine.runs', { n: runs.toFixed(1) }),
-    avg ? t('engine.cost', { avg: money(avg), cost: money(avg * runs) }) : '',
-    limit ? t('engine.limit', { limit: money(limit) }) : t('engine.noLimit'),
-  ].filter(Boolean).join(' ') : '';
+  const costNotes = `${t('engine.runs', { n: runs.toFixed(1) })} ${t('engine.localCost')}`;
   live.innerHTML = `
     <div class="box engine-status">
       <p style="margin:0 0 10px"><b>${esc(running ? t('engine.running', { n: going.length, next: engineNext() }) : t('engine.idle'))}</b></p>
@@ -1164,9 +1142,8 @@ function taskRow(task, { who = false } = {}) {
 
 function renderBrain(a) {
   const b = a.brain;
-  const providerLabel = (p) => t(`brain.${p}`);
-  const using = t('brain.using', { provider: providerLabel(b.effective.provider), model: b.effective.model ? modelName(b.effective.model) : t('model.auto') }) +
-    (b.effective.effort ? ` · ${t(`effort.${b.effective.effort}`)}` : '');
+  const using = t('brain.using', { model: b.effective.model ? modelName(b.effective.model) : t('model.none') }) +
+    (b.effective.effort === 'low' ? ` · ${t('effort.low')}` : '');
   const abilities = features.abilities ? `
       <h3>${esc(t('abilities.title'))}</h3>
       <p class="note" style="margin:0 0 8px">${esc(t('abilities.hint', { name: a.name }))}</p>
@@ -1176,11 +1153,8 @@ function renderBrain(a) {
   $('#tab-body').innerHTML = `
     <form id="brain-form">
       <p class="hint" style="margin-top:10px">${esc(using)}</p>
-      ${features.providers ? providerFields(a) : accountBrainFields(a)}
+      ${brainFields(a)}
       ${abilities}
-      ${features.agentBudget ? `<label for="brain-budget">${esc(t('brain.budget'))}</label>
-      <input id="brain-budget" name="dailyBudget" type="number" min="0" step="any" value="${esc(b.dailyBudget || 0)}" />
-      <p class="note" style="margin-top:4px">${esc(t('brain.budgetNote', { spent: money(a.spentToday || 0) }))}</p>` : ''}
       ${features.memory ? `<h3>${esc(t('memory.title'))}</h3><label for="memory-text" style="margin-top:0">${esc(t('memory.label', { name: a.name }))}</label>
       <textarea id="memory-text" name="memory" rows="6" placeholder="${esc(t('memory.empty'))}" disabled>…</textarea>
       <p class="note" style="margin-top:4px">${esc(t('memory.hint', { name: a.name }))}</p>` : ''}
@@ -1194,15 +1168,9 @@ function renderBrain(a) {
   $('#brain-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
-    const body = { name: f.name.value, instructions: f.instructions.value, model: pickedModel(f, 'model'), effort: f.effort.value };
-    if (features.providers) {
-      Object.assign(body, { provider: f.provider.value, baseUrl: f.baseUrl.value });
-      // a local AI from the Local AIs window: its address (and key) come from there
-      if (f.provider.value === 'local' && f.localAi) body.baseUrl = f.localAi.value;
-      if (f.apiKey.value) body.apiKey = f.apiKey.value;
-    }
+    // the model, and the local AI app it runs in ('' = the team's)
+    const body = { name: f.name.value, instructions: f.instructions.value, model: pickedModel(f, 'model'), effort: f.effort.value, baseUrl: f.localAi?.value || '' };
     if (features.abilities) body.abilities = Object.fromEntries(ABILITIES.map(([k]) => [k, f[`ability-${k}`].checked]));
-    if (features.agentBudget) body.dailyBudget = Number(f.dailyBudget.value) || 0;
     if (features.memory && !f.memory.disabled && f.memory.value !== f.memory.defaultValue) {
       await api(`/api/agents/${a.id}/memory`, { method: 'PUT', body: { text: f.memory.value } }).catch((err) => toast(t(err.message)));
     }
@@ -1216,7 +1184,6 @@ function renderBrain(a) {
   };
   form.addEventListener('change', (e) => {
     if (e.target.name === 'ability-web' && e.target.checked) form['ability-watch'].checked = true;
-    if (e.target.name === 'provider') form.querySelector('[data-local-only]')?.toggleAttribute('hidden', e.target.value !== 'local');
     syncWatch();
   });
   syncWatch();
@@ -1235,18 +1202,19 @@ async function loadMemory(agentId) {
   }
 }
 
-// A Claude model picker. With allowCustom, "Other model" reveals a text box
-// for any model name (OpenAI and compatible providers).
-function modelPicker(name, value, defaultLabel, allowCustom) {
-  const custom = allowCustom && value && !CLAUDE_MODELS.some((m) => m.id === value);
+// A model picker: the models downloaded to this PC (and the one set, if it
+// isn't there), and "Other model" with a box to type any name.
+function modelPicker(name, value, defaultLabel) {
+  const here = hostState()?.models || [];
+  const models = [...new Set([...here, ...(value ? [value] : [])])];
   return `
       <label for="pick-${name}">${esc(t('model.label'))}</label>
       <select id="pick-${name}" name="${name}Choice" data-model-picker="${name}">
         <option value="">${esc(defaultLabel)}</option>
-        ${CLAUDE_MODELS.map((m) => `<option value="${m.id}" ${value === m.id ? 'selected' : ''}>${esc(m.name)}: ${esc(t(m.noteKey))}</option>`).join('')}
-        ${allowCustom ? `<option value="__custom" ${custom ? 'selected' : ''}>${esc(t('model.custom'))}</option>` : ''}
+        ${models.map((id) => `<option value="${esc(id)}" ${value === id ? 'selected' : ''}>${here.includes(id) ? '✅' : '⬇️'} ${esc(modelName(id))}</option>`).join('')}
+        <option value="__custom">${esc(t('model.custom'))}</option>
       </select>
-      ${allowCustom ? `<input name="${name}" value="${esc(custom ? value : '')}" placeholder="gpt-4.1" aria-label="${esc(t('model.custom'))}" style="margin-top:6px" ${custom ? '' : 'hidden'} />` : ''}`;
+      <input name="${name}" value="" placeholder="qwen3:8b" aria-label="${esc(t('model.custom'))}" style="margin-top:6px" hidden />`;
 }
 
 function pickedModel(form, name) {
@@ -1271,37 +1239,20 @@ document.addEventListener('change', (e) => {
   if (box) box.hidden = e.target.value !== '__custom';
 });
 
-function accountBrainFields(a) {
-  const team = state.settings.model ? modelName(state.settings.model) : t('model.auto');
-  const teamEffort = state.settings.effort ? t(`effort.${state.settings.effort}`) : t('effort.auto');
-  return modelPicker('model', a.brain.model, t('model.teamDefault', { model: team }), false) +
-    effortPicker('effort', a.brain.effort, t('effort.teamDefault', { effort: teamEffort }));
-}
-
-function providerFields(a) {
+// An agent's model: the team's, or one of its own; in the team's local AI or another local AI app.
+function brainFields(a) {
   const b = a.brain;
+  const team = state.settings.defaultModel ? modelName(state.settings.defaultModel) : t('model.none');
+  const others = (state.settings.localAis || []).filter((x) => x.url !== state.settings.localUrl);
   return `
-      <label for="brain-provider">${esc(t('brain.provider'))}</label>
-      <select id="brain-provider" name="provider">
-        <option value="default">${esc(t('brain.default'))}</option>
-        ${PROVIDERS.map((p) => `<option value="${p}" ${b.provider === p ? 'selected' : ''}>${esc(t(`brain.${p}`))}</option>`).join('')}
-      </select>
-      ${features.local ? `<div data-local-only ${b.provider === 'local' ? '' : 'hidden'}>
-        <label for="brain-localai">${esc(t('localais.forAgent'))}</label>
-        <div class="row"><select id="brain-localai" name="localAi">
-          <option value="">⭐ ${esc(t('localais.teamOne'))}</option>
-          ${(state.settings.localAis || []).filter((x) => x.url !== state.settings.localUrl).map((x) => `<option value="${esc(x.url)}" ${b.baseUrl === x.url ? 'selected' : ''}>${esc(localType(x.type).icon)} ${esc(x.name)} · ${esc(x.url)}</option>`).join('')}
-        </select><button type="button" data-action="local-ais">🧩</button></div>
-      </div>` : ''}
-      ${modelPicker('model', b.model, t('brain.modelHint'), true)}
+      ${modelPicker('model', b.model, t('model.teamDefault', { model: team }))}
+      ${others.length || b.baseUrl ? `<label for="brain-localai">${esc(t('localais.forAgent'))}</label>
+      <div class="row"><select id="brain-localai" name="localAi">
+        <option value="">⭐ ${esc(t('localais.teamOne'))}</option>
+        ${others.map((x) => `<option value="${esc(x.url)}" ${b.baseUrl === x.url ? 'selected' : ''}>${esc(localType(x.type).icon)} ${esc(x.name)} · ${esc(x.url)}</option>`).join('')}
+      </select><button type="button" data-action="local-ais" title="${esc(t('localais.title'))}">🧩</button></div>` : ''}
       ${effortPicker('effort', b.effort, t('effort.teamDefault', { effort: t(`effort.${state.settings.effort || 'medium'}`) }))}
-      <label for="brain-key">${esc(t('brain.apiKey'))}</label>
-      <div class="keyrow">
-        <input id="brain-key" name="apiKey" type="password" autocomplete="off" placeholder="${esc(b.apiKeySet ? t('brain.keySet') : '')}" />
-        ${b.apiKeySet ? `<button type="button" data-action="clear-agent-key">${esc(t('settings.clear'))}</button>` : ''}
-      </div>
-      <label for="brain-base">${esc(t('brain.baseUrl'))}</label>
-      <input id="brain-base" name="baseUrl" value="${esc(b.baseUrl)}" placeholder="https://openrouter.ai/api/v1" />`;
+      <p class="note" style="margin-top:4px">${esc(t('brain.modelNote'))}</p>`;
 }
 
 async function saveAgentConfig(id, body, { quiet = false } = {}) {
@@ -1634,7 +1585,6 @@ function renderTaskDetails({ ifChanged = false } = {}) {
     summary.team ? `<span class="badge">👥 ${esc(t('team.badge'))}</span>` : '',
     summary.chainLength ? `<span class="badge">⛓️ ${esc(t('chain.step', { n: summary.chainStep, of: summary.chainLength }))}</span>` : '',
     summary.runs ? `<span class="badge">${esc(t('task.runs', { n: summary.runs }))}</span>` : '',
-    summary.costUSD ? `<span class="badge">🪙 ${esc(money(summary.costUSD))}</span>` : '',
     summary.training ? `<span class="badge violet">🎓 ${esc(t('training.badge'))}</span>` : '',
     summary.research ? `<span class="badge">🔬 ${esc(t('research.badge'))}</span>` : '',
     summary.mission ? `<span class="badge">🧩 ${esc(t('missions.step', { n: summary.mission.step, of: summary.mission.of }))}</span>` : '',
@@ -1670,7 +1620,7 @@ function renderTaskDetails({ ifChanged = false } = {}) {
     result += `<h3>${esc(t('chain.next'))}</h3><div class="box stack">${summary.then.map((s, i) => `<div>⛓️ ${i + 1}. <b>${esc(agentById(s.agentId)?.name || s.agentId)}</b>: ${esc(s.prompt)}</div>`).join('')}</div>`;
   }
   if (summary.history?.length) {
-    result += `<h3>🕘 ${esc(t('results.earlierTitle', { n: summary.history.length }))}</h3><div class="result-list">${summary.history.slice(0, 30).map((h, i) => resultCard({ task: summary, at: h.at, digest: h.digest || { title: summary.prompt.slice(0, 90), summary: '', steps: [] }, files: h.files || [], cost: h.costUSD, rating: h.rating, run: i + 1 }, { compact: true })).join('')}</div>`;
+    result += `<h3>🕘 ${esc(t('results.earlierTitle', { n: summary.history.length }))}</h3><div class="result-list">${summary.history.slice(0, 30).map((h, i) => resultCard({ task: summary, at: h.at, digest: h.digest || { title: summary.prompt.slice(0, 90), summary: '', steps: [] }, files: h.files || [], rating: h.rating, run: i + 1 }, { compact: true })).join('')}</div>`;
   }
   result += debugSection(summary);
   const qa = state.openTask?.id === summary.id ? state.openTask.qa || [] : [];
@@ -1735,7 +1685,6 @@ function resultHero(task) {
   const kicker = [
     `✅ ${t('results.finishedAt', { time: relTime(at) })}`,
     task.status !== 'done' ? t('results.latest') : '',
-    features.tokens && task.runCost ? `🪙 ${money(task.runCost)}` : '',
   ].filter(Boolean).join(' · ');
   const feedback = task.rating ? `
     <div class="rh-feedback">
@@ -1840,7 +1789,7 @@ function debugSection(summary) {
   return `
     <h3>🐞 ${esc(t('debug.title'))}</h3>
     <div class="box md debug-report">${markdown(debug.text)}</div>
-    <p class="note">${esc(t('debug.meta', { model: modelName(debug.model) || debug.model, time: relTime(debug.at), cost: money(debug.costUSD || 0) }))}</p>
+    <p class="note">${esc(t('debug.meta', { model: modelName(debug.model) || debug.model, time: relTime(debug.at) }))}</p>
     ${debug.retry ? `<div class="box" style="margin-top:8px">
       <label for="debug-retry-text" style="margin-top:0">${esc(t('debug.suggested'))}</label>
       <textarea id="debug-retry-text" rows="4">${esc(debug.retry)}</textarea>
@@ -1971,9 +1920,9 @@ const resultEntries = memo(() => {
     if (task.status === 'failed') out.push({ task, at: task.finishedAt || task.createdAt, failed: true, unread: Boolean(task.unread), run: 0 });
     const at = task.lastDoneAt || (task.status === 'done' ? task.finishedAt : 0);
     if (at && task.result) {
-      out.push({ task, at, digest: task.digest || { title: task.prompt.slice(0, 90), summary: '', steps: [] }, files: task.files || [], cost: task.runCost, unread: Boolean(task.unread) && task.status !== 'failed', run: 0 });
+      out.push({ task, at, digest: task.digest || { title: task.prompt.slice(0, 90), summary: '', steps: [] }, files: task.files || [], unread: Boolean(task.unread) && task.status !== 'failed', run: 0 });
     }
-    (task.history || []).forEach((h, i) => out.push({ task, at: h.at, digest: h.digest || { title: task.prompt.slice(0, 90), summary: '', steps: [] }, files: h.files || [], cost: h.costUSD, rating: h.rating, run: i + 1 }));
+    (task.history || []).forEach((h, i) => out.push({ task, at: h.at, digest: h.digest || { title: task.prompt.slice(0, 90), summary: '', steps: [] }, files: h.files || [], rating: h.rating, run: i + 1 }));
   }
   return out.sort((a, b) => b.at - a.at);
 });
@@ -2032,7 +1981,6 @@ function resultCard(e, { compact = false } = {}) {
     steps.length && !e.run ? `<span>✅ ${esc(t('results.stepsDone', { done: checked.size, n: steps.length }))}</span>` : '',
     e.files?.length ? `<span>📄 ${esc(e.files.length === 1 ? e.files[0] : t('results.files', { n: e.files.length }))}</span>` : '',
     e.run ? `<span>🕘 ${esc(t('results.earlier'))}</span>` : '',
-    features.tokens && e.cost ? `<span>🪙 ${esc(money(e.cost))}</span>` : '',
     rating > 0 ? '<span>👍</span>' : rating < 0 ? '<span>👎</span>' : '',
   ].filter(Boolean).join('');
   return `<button class="result-card${e.unread ? ' new' : ''}${compact ? ' compact' : ''}${e.run ? ' old' : ''}" ${open} style="--hue:${esc(a?.color || '#888')}">
@@ -2224,6 +2172,12 @@ function setFeedOpen(open) {
   renderFeed();
   layout();
 }
+panel.addEventListener('submit', (e) => {
+  const form = e.target.closest('[data-try]');
+  if (!form) return;
+  e.preventDefault();
+  sendTry(form);
+});
 $('#feed-toggle').addEventListener('click', () => setFeedOpen(!state.feedOpen));
 $('#feed-open').addEventListener('click', () => openLive());
 $('#feed').addEventListener('click', (e) => {
@@ -2321,10 +2275,10 @@ function renderAgentLive() {
   if (!el || !a) return;
   const live = a.live || {};
   const busy = isWorking(a);
-  const stats = t(features.tokens ? 'agent.stats' : 'agent.statsShort', { done: a.stats.done, failed: a.stats.failed, tokens: fmtTokens(a.stats.inputTokens + a.stats.outputTokens), cost: money(a.stats.costUSD || 0) });
+  const stats = t('agent.stats', { done: a.stats.done, failed: a.stats.failed, tokens: fmtTokens(a.stats.inputTokens + a.stats.outputTokens) });
   const task = live.taskId && state.tasks.get(live.taskId);
   setHtml(el, `<div class="live-card${busy ? ' busy' : ''}">
-    <div class="lc-top">${statusBadge(live.status || 'idle')}<span class="lc-nums">${a.brain?.effective?.model ? `<span>${a.brain.effective.provider === 'local' ? '🖥️' : '☁️'} ${esc(modelName(a.brain.effective.model))}</span>` : ''}</span></div>
+    <div class="lc-top">${statusBadge(live.status || 'idle')}<span class="lc-nums">${a.brain?.effective?.model ? `<span>🖥️ ${esc(modelName(a.brain.effective.model))}</span>` : ''}</span></div>
     <div class="lc-what">${esc(busy && live.activity ? t(live.activity) : stats)}</div>
     ${busy && live.maxSteps ? `<div class="stepbar"><span style="width:${stepPct(live)}%"></span></div><div class="lc-nums"><span>${esc(stepText(live))}</span>${task?.startedAt ? `<span>⏱️ ${esc(relTime(task.startedAt))}</span>` : ''}</div>` : ''}
     ${task && busy ? `<button class="link" data-task="${esc(task.id)}" style="justify-self:start">📜 ${esc((task.digest?.title || task.prompt).slice(0, 100))}</button>` : ''}
@@ -2385,7 +2339,9 @@ async function renderSkills(a) {
     body.innerHTML = `<p class="note">${esc(t('training.unavailable'))}</p>`;
     return;
   }
-  body.innerHTML = trainCard(a, me, { full: true });
+  body.innerHTML = `${trainCard(a, me, { full: true })}<div id="agent-growth" style="margin-top:10px"></div>`;
+  if (state.growth) renderAgentGrowth(a.id);
+  loadGrowth();
 }
 
 // ---------- missions ----------
@@ -2610,22 +2566,22 @@ async function loadTraining({ render = true } = {}) {
 }
 
 function renderTraining() {
-  const s = state.training?.settings || state.settings.training || { on: true, perDay: 1, cloud: false };
+  const s = state.training?.settings || state.settings.training || { on: true, perDay: 1 };
   panel.innerHTML = `${viewHead('🎓', t('training.title'), t('training.hint'))}
     <form id="train-settings" class="box">
       <label class="ability" style="margin:0"><input type="checkbox" name="on" ${s.on ? 'checked' : ''} /><span>${esc(t('training.on'))}<small>${esc(t('training.onHint'))}</small></span></label>
       <div class="row" style="margin-top:8px;flex-wrap:wrap">
         <div style="flex:1 1 150px"><label for="train-per-day" style="margin-top:0">${esc(t('training.perDay'))}</label><select id="train-per-day" name="perDay">${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${Number(s.perDay) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-        <label class="ability" style="flex:2 1 220px;margin:0"><input type="checkbox" name="cloud" ${s.cloud ? 'checked' : ''} /><span>${esc(t('training.cloud'))}<small>${esc(t('training.cloudHint'))}</small></span></label>
       </div>
     </form>
     <div class="row" style="margin-top:10px"><span class="note" style="margin:0">${esc(t('training.allHint'))}</span><button class="primary" data-action="train-all">🏋️ ${esc(t('training.all'))}</button></div>
+    <div id="growth-box" style="margin-top:12px"><p class="empty">${esc(t('local.checking'))}</p></div>
     <h3>${esc(t('training.agents'))}</h3>
     <div id="train-list" class="train-grid"><p class="empty">${esc(t('local.checking'))}</p></div>`;
   $('#train-settings').addEventListener('change', async (e) => {
     const f = e.currentTarget;
     try {
-      state.settings = await api('/api/settings', { method: 'PUT', body: { training: { on: f.on.checked, perDay: Number(f.perDay.value), cloud: f.cloud.checked } } });
+      state.settings = await api('/api/settings', { method: 'PUT', body: { training: { on: f.on.checked, perDay: Number(f.perDay.value) } } });
       toast(t('settings.saved'));
       loadTraining();
     } catch (err) {
@@ -2634,6 +2590,19 @@ function renderTraining() {
   });
   if (state.training) renderTrainingList();
   loadTraining();
+  // the switches of the self-improvement
+  $('#growth-box').addEventListener('change', async (e) => {
+    const f = e.target.closest('#growth-settings');
+    if (!f) return;
+    try {
+      state.settings = await api('/api/settings', { method: 'PUT', body: { improve: Object.fromEntries(['reviews', 'playbooks', 'exams', 'tune'].map((k) => [k, f[k].checked])) } });
+      toast(t('settings.saved'));
+    } catch (err) {
+      toast(t(err.message));
+    }
+  });
+  if (state.growth) renderGrowth();
+  loadGrowth();
 }
 
 // Why an agent isn't training now, in words.
@@ -2649,7 +2618,7 @@ function trainCard(a, me, { full = false } = {}) {
   const last = me.history?.[0];
   const going = state.training?.going?.some((g) => g.agentId === me.id);
   return `<div class="train-card${going ? ' going' : ''}" style="--hue:${esc(a.color)}">
-    <div class="tc-head">${avatar(a)}<div style="min-width:0"><b>${esc(a.name)}</b><small>${esc(me.local ? t('training.local') : t('training.cloudAi'))} · ${esc(t('training.today', { n: me.trainedToday }))}</small></div>${trainState(me)}</div>
+    <div class="tc-head">${avatar(a)}<div style="min-width:0"><b>${esc(a.name)}</b><small>${esc(modelName(me.model || '') || t('training.local'))} · ${esc(t('training.today', { n: me.trainedToday }))}</small></div>${trainState(me)}</div>
     <div class="skills">${me.skills.map((sk) => `<div class="skill"><b>${esc(t(`skill.${sk.id}`))}</b><span class="lvl">${esc(t('level.short', { n: sk.level }))}</span><div class="skill-bar" title="${esc(t('training.xp', { xp: sk.xp }))}"><span style="width:${Math.max(2, sk.pct)}%"></span></div></div>`).join('')}</div>
     ${last ? `<div class="tc-last">🏋️ <b>${esc(last.title || t(`skill.${last.skill}`))}</b> · ${esc(relTime(last.at))}${last.taskId && state.tasks.has(last.taskId) ? ` · <button class="link" data-task="${esc(last.taskId)}">${esc(t('results.open'))}</button>` : ''}</div>` : `<div class="tc-last">${esc(t('training.never'))}</div>`}
     ${me.lessons?.length ? (full ? `<h3 style="margin:6px 0 2px">${esc(t('training.lessons'))}</h3><ul class="lessons">${me.lessons.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : `<details class="more"><summary>${esc(t('training.lessonsN', { n: me.lessons.length }))}</summary><ul class="lessons" style="margin-top:6px">${me.lessons.slice(0, 6).map((l) => `<li>${esc(l)}</li>`).join('')}</ul></details>`) : ''}
@@ -2676,6 +2645,119 @@ async function trainNow(id) {
   } catch (err) {
     toast(t(err.message, { name: agentById(id)?.name || '' }));
   }
+}
+
+// ---------- getting better: reviews, the exam, tuning, playbooks ----------
+
+state.growth = null; // GET /api/growth
+
+let growthTimer = null;
+async function loadGrowth() {
+  try {
+    state.growth = await api('/api/growth');
+  } catch (err) {
+    setHtml($('#growth-box'), `<p class="note">${esc(t(err.message))}</p>`);
+    return;
+  }
+  renderGrowth();
+  if (state.view.name === 'agent' && state.view.tab === 'skills') renderAgentGrowth(state.view.id);
+}
+// a 'growth' event: the page follows (at most twice a second)
+function growthChanged(data) {
+  if (data?.exam) toast(`🎓 <b>${esc(t('growth.examDone', { model: modelName(data.exam.model), score: data.exam.score, of: data.exam.of }))}</b>`, { gold: data.exam.score === data.exam.of, html: true });
+  if (data?.playbook && data.rules?.length) toast(t('growth.playbookDone', { name: agentById(data.playbook)?.name || data.playbook }));
+  if (state.growth && 'running' in (data || {})) state.growth.running = data.running;
+  clearTimeout(growthTimer);
+  growthTimer = setTimeout(() => {
+    if (state.view.name === 'training' || (state.view.name === 'agent' && state.view.tab === 'skills')) loadGrowth();
+  }, 500);
+  renderGrowth();
+}
+
+// A small line chart of scores over the weeks (null: no reviews that week).
+function sparkline(values, max = 10) {
+  const pts = values.map((v, i) => (v == null ? null : [i * 14 + 2, 30 - (v / max) * 26])).filter(Boolean);
+  if (!pts.length) return '<span class="spark empty">–</span>';
+  return `<svg class="spark" viewBox="0 0 102 32" width="102" height="32" aria-hidden="true">
+    <polyline points="${pts.map((p) => p.join(',')).join(' ')}" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+    ${pts.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="2.4" fill="currentColor" />`).join('')}
+  </svg>`;
+}
+
+function renderGrowth() {
+  const box = $('#growth-box');
+  const g = state.growth;
+  if (!box || !g) return;
+  const run = g.running;
+  const e = g.exams.find((x) => x.model === g.model) || g.exams[0];
+  const prev = e ? g.exams.find((x) => x !== e && x.model === e.model) : null;
+  const tuned = e && g.tuning[e.model];
+  const busy = (kind) => run?.kind === kind;
+  const exam = e ? `<div class="gx-exam">
+      <div class="gx-score"><b>${e.score}<small>/${e.of}</small></b><span>${esc(t('growth.examOf', { model: modelName(e.model) }))}</span>${prev ? `<span class="${e.score > prev.score ? 'up' : e.score < prev.score ? 'down' : ''}">${esc(t('growth.lastTime', { score: prev.score, of: prev.of }))}</span>` : ''}</div>
+      <div class="gx-questions">${e.results.map((r) => `<span class="gq ${r.ok ? 'ok' : 'no'}" title="${esc(r.ok ? '' : (r.error || r.answer || '').slice(0, 160))}">${r.ok ? '✅' : '❌'} ${esc(t(`growth.q.${r.id}`))}</span>`).join('')}</div>
+      <small class="note">${esc([relTime(e.at), tuned ? t('growth.tuned', { temperature: tuned.temperature }) : ''].filter(Boolean).join(' · '))}</small>
+    </div>` : `<p class="note" style="margin:0">${esc(t('growth.noExam'))}</p>`;
+  const progress = run ? `<div class="gx-running">⏳ ${esc(run.kind === 'exam' ? t('growth.examRunning', { step: run.step || 0, of: run.of || 0, model: modelName(run.model) }) : run.kind === 'review' ? t('growth.reviewing', { name: agentById(run.agentId)?.name || '' }) : t('growth.writingPlaybook', { name: agentById(run.agentId)?.name || '' }))}${run.kind === 'exam' && run.of ? `<span class="meter wide"><span style="width:${Math.round(((run.step || 0) / run.of) * 100)}%"></span></span>` : ''}</div>` : '';
+  const rows = g.agents.map((x) => {
+    const a = agentById(x.id);
+    if (!a) return '';
+    const trend = x.trend > 0 ? `<span class="up">▲ ${x.trend}</span>` : x.trend < 0 ? `<span class="down">▼ ${Math.abs(x.trend)}</span>` : '';
+    const latest = x.latest[0];
+    return `<div class="gx-agent" style="--hue:${esc(a.color)}">
+      <img src="${portraitOf(a)}" alt="" />
+      <div style="min-width:0"><b>${esc(a.name)}</b><small>${x.reviews ? esc(t('growth.reviews', { n: x.reviews })) : esc(t('growth.noReviews'))}${x.playbook.length ? ` · 📘 ${esc(t('growth.rules', { n: x.playbook.length }))}` : ''}</small>
+        ${latest?.lesson ? `<small class="gx-lesson">💡 ${esc(latest.lesson)}</small>` : ''}</div>
+      <div class="gx-num">${x.reviews ? `<b>${x.score}</b>${trend}` : '–'}</div>
+      <div class="gx-spark">${sparkline(x.weeks)}</div>
+      <button type="button" class="ghost icon" data-growth="playbook" data-agent-id="${a.id}" title="${esc(t('growth.writePlaybook'))}" ${run ? 'disabled' : ''}>📘</button>
+    </div>`;
+  }).join('');
+  const on = g.settings || {};
+  setHtml(box, `<div class="box growth">
+    <div class="gx-top"><div><b>📈 ${esc(t('growth.title'))}</b><small>${esc(t('growth.hint'))}</small></div>
+      <div class="gx-team"><b>${g.team.reviews ? g.team.score : '–'}</b><small>${esc(t('growth.teamScore', { n: g.team.reviews }))}</small></div></div>
+    ${progress}
+    ${exam}
+    <div class="row gx-actions">
+      <button type="button" class="primary" data-growth="exam" ${run || !g.model ? 'disabled' : ''}>🎓 ${esc(busy('exam') ? t('growth.examBusy') : t('growth.runExam'))}</button>
+      <button type="button" data-growth="tune" ${run || !g.model ? 'disabled' : ''} title="${esc(t('growth.tuneHint'))}">🎛️ ${esc(t('growth.tune'))}</button>
+      <button type="button" data-growth="review" ${run ? 'disabled' : ''}>🔍 ${esc(t('growth.reviewNow'))}</button>
+    </div>
+    <h4>${esc(t('growth.agents'))}</h4>
+    <div class="gx-agents">${rows}</div>
+    <details class="more"><summary>${esc(t('growth.settings'))}</summary>
+      <form id="growth-settings" class="gx-settings">
+        ${['reviews', 'playbooks', 'exams', 'tune'].map((k) => `<label class="ability"><input type="checkbox" name="${k}" ${on[k] !== false ? 'checked' : ''} /><span>${esc(t(`growth.on.${k}`))}<small>${esc(t(`growth.on.${k}.hint`))}</small></span></label>`).join('')}
+      </form>
+    </details>
+  </div>`);
+}
+
+async function growthClick(target) {
+  const what = target.dataset.growth;
+  try {
+    if (what === 'exam' || what === 'tune') await api('/api/growth/exam', { method: 'POST', body: { tune: what === 'tune' } });
+    if (what === 'review') await api('/api/growth/review', { method: 'POST', body: {} });
+    if (what === 'playbook') await api(`/api/growth/playbook/${target.dataset.agentId}`, { method: 'POST', body: {} });
+    toast(t(`growth.started.${what}`));
+    loadGrowth();
+  } catch (err) {
+    toast(t(err.message));
+  }
+}
+
+// The agent's own page (Skills tab): its playbook and its latest reviews.
+function renderAgentGrowth(agentId) {
+  const box = $('#agent-growth');
+  const x = state.growth?.agents.find((a) => a.id === agentId);
+  if (!box || !x) return;
+  setHtml(box, `<div class="box growth">
+    <div class="gx-top"><div><b>📈 ${esc(t('growth.title'))}</b><small>${esc(x.reviews ? t('growth.agentScore', { score: x.score, n: x.reviews }) : t('growth.noReviews'))}</small></div><div class="gx-spark">${sparkline(x.weeks)}</div></div>
+    <h4>📘 ${esc(t('growth.playbook'))}</h4>
+    ${x.playbook.length ? `<ol class="playbook">${x.playbook.map((r) => `<li>${esc(r)}</li>`).join('')}</ol>` : `<p class="note" style="margin:0">${esc(t('growth.noPlaybook'))}</p>`}
+    ${x.latest.length ? `<h4>🔍 ${esc(t('growth.latest'))}</h4><div class="gx-reviews">${x.latest.map((r) => `<button type="button" class="gx-review" data-task="${esc(r.taskId)}"><b class="sc s${Math.round(r.score / 2.5)}">${r.score}</b><span><b>${esc(r.title)}</b>${r.better ? `<small>➕ ${esc(r.better)}</small>` : ''}${r.lesson ? `<small>💡 ${esc(r.lesson)}</small>` : ''}</span><time>${esc(relTime(r.at))}</time></button>`).join('')}</div>` : ''}
+  </div>`);
 }
 
 // ---------- AI usage ----------
@@ -2712,12 +2794,12 @@ function renderUsageBody() {
   const tiles = `<div class="usage-tiles">
     <div class="stat-tile"><b>${esc(u.totals.calls.toLocaleString(lang))}</b><span>${esc(t('usage.calls'))}</span></div>
     <div class="stat-tile"><b>${esc(fmtTokens(u.totals.input + u.totals.output))}</b><span>${esc(t('usage.tokens'))}</span></div>
-    <div class="stat-tile cost"><b>${esc(money(u.totals.cost))}</b><span>${esc(t('usage.cost'))}</span></div>
-    <div class="stat-tile saved"><b>${esc(money(u.totals.saved))}</b><span title="${esc(t('usage.savedTitle', { model: modelName(u.reference) }))}">${esc(t('usage.saved'))}</span></div>
+    <div class="stat-tile"><b>${esc(duration(u.totals.ms))}</b><span>${esc(t('usage.time'))}</span></div>
+    <div class="stat-tile saved"><b>${esc(money(u.totals.saved))}</b><span title="${esc(t('usage.savedTitle', { input: u.onlinePrice.input, output: u.onlinePrice.output }))}">${esc(t('usage.saved'))}</span></div>
   </div>`;
-  const chart = u.days.some((d) => d.local || d.cloud)
-    ? `<h3>${esc(t('usage.days'))}</h3>${barChart(u.days, { stacked: ['local', 'cloud'], label: (d) => `${d.date}: ${t('usage.dayTip', { local: fmtTokens(d.local), cloud: fmtTokens(d.cloud), cost: money(d.cost) })}`, format: (v) => fmtTokens(v), fitWidth: box.clientWidth || panel.clientWidth - 40 })}
-      <div class="legend"><span><i style="background:var(--live)"></i>${esc(t('usage.local'))}</span><span><i style="background:var(--violet)"></i>${esc(t('usage.cloudAi'))}</span></div>`
+  const chart = u.days.some((d) => d.input || d.output)
+    ? `<h3>${esc(t('usage.days'))}</h3>${barChart(u.days, { stacked: ['input', 'output'], label: (d) => `${d.date}: ${t('usage.dayTip', { input: fmtTokens(d.input), output: fmtTokens(d.output), calls: d.calls, time: duration(d.ms) })}`, format: (v) => fmtTokens(v), fitWidth: box.clientWidth || panel.clientWidth - 40 })}
+      <div class="legend"><span><i style="background:var(--live)"></i>${esc(t('usage.read'))}</span><span><i style="background:var(--violet)"></i>${esc(t('usage.written'))}</span></div>`
     : '';
   const loaded = u.local?.loaded?.length
     ? `<h3>${esc(t('usage.loaded'))}</h3><div class="loaded">${u.local.loaded.map((m) => `<span class="chip" title="${esc(t('usage.until', { time: clockTime(m.until) }))}">🧠 ${esc(m.id)} · ${esc(t('usage.mem', { gb: m.vramGB || m.sizeGB }))}</span>`).join('')}</div>`
@@ -2725,25 +2807,31 @@ function renderUsageBody() {
   const models = u.models.length ? u.models.map((m) => {
     const b = m.bench;
     const tps = realTps(m.tps) || realTps(b?.tps);
-    return `<div class="model-row${m.local ? ' local' : ''}">
-      <div class="mr-top"><b>${esc(m.id)}</b><span class="badge${m.local ? ' busy' : ''}">${m.local ? `🖥️ ${esc(t('usage.local'))}` : `☁️ ${esc(m.provider || t('usage.cloudAi'))}`}</span></div>
+    return `<div class="model-row local">
+      <div class="mr-top"><b>${esc(m.id)}</b><span class="badge busy">🖥️ ${esc(t('usage.local'))}</span></div>
       <div class="mr-nums">
         <div><b>${esc(m.calls.toLocaleString(lang))}</b><span>${esc(t('usage.calls'))}</span></div>
         <div><b>${esc(fmtTokens(m.input + m.output))}</b><span>${esc(t('usage.tokens'))}</span></div>
         <div><b>${tps ? esc(`${Math.round(tps)} t/s`) : '–'}</b><span>${esc(t('usage.speed'))}</span></div>
-        <div><b>${esc(m.local ? money(m.saved) : money(m.cost))}</b><span>${esc(t(m.local ? 'usage.saved' : 'usage.cost'))}</span></div>
+        <div><b>${esc(money(m.saved))}</b><span>${esc(t('usage.saved'))}</span></div>
       </div>
       ${tps ? `<div class="speed"><div class="stepbar"><span style="width:${Math.round((tps / fastest) * 100)}%"></span></div><span>${esc(t('usage.timeTotal', { time: duration(m.ms) }))}</span></div>` : ''}
-      ${b ? `<div class="note" style="margin:0">⚡ ${esc(b.ok ? t('usage.benchResult', { tps: b.tps, read: b.promptTps, load: (b.loadMs / 1000).toFixed(1), tools: t(b.tools === true ? 'usage.toolsYes' : b.tools === false ? 'usage.toolsNo' : 'usage.toolsUnknown') }) : t('usage.benchFailed', { error: b.error === 'slow' ? t('usage.tooSlow') : b.error }))} · ${esc(relTime(b.at))}</div>` : ''}
-      ${m.local ? `<div class="row"><span></span><button data-action="bench" data-model="${esc(m.id)}" ${benching.has(m.id) ? 'disabled' : ''}>${benching.has(m.id) ? `⏳ ${esc(t('usage.benching'))}` : `⚡ ${esc(t('usage.bench'))}`}</button></div>` : ''}
+      ${b ? `<div class="note" style="margin:0">⚡ ${esc(benchText(b))} · ${esc(relTime(b.at))}</div>` : ''}
+      <div class="row"><span></span><button data-action="bench" data-model="${esc(m.id)}" ${benching.has(m.id) ? 'disabled' : ''}>${benching.has(m.id) ? `⏳ ${esc(t('usage.benching'))}` : `⚡ ${esc(t('usage.bench'))}`}</button></div>
     </div>`;
   }).join('') : `<p class="empty">${esc(t('usage.none'))}</p>`;
-  const agents = `<div class="table-wrap"><table class="records-table"><thead><tr><th>${esc(t('usage.agent'))}</th><th>${esc(t('usage.model'))}</th><th>${esc(t('usage.tokens'))}</th><th>${esc(t('usage.cost'))}</th></tr></thead><tbody>${u.agents.map((x) => {
+  const agents = `<div class="table-wrap"><table class="records-table"><thead><tr><th>${esc(t('usage.agent'))}</th><th>${esc(t('usage.model'))}</th><th>${esc(t('usage.tokens'))}</th><th>✅</th></tr></thead><tbody>${u.agents.map((x) => {
     const a = agentById(x.id);
-    return `<tr><td>${esc(a?.emoji || '')} ${esc(a?.name || x.id)}</td><td style="text-align:left">${x.provider === 'local' ? '🖥️' : x.provider === 'none' ? '—' : '☁️'} ${esc(x.model ? modelName(x.model) : '')}</td><td>${esc(fmtTokens(x.tokens))}</td><td>${esc(money(x.cost))}</td></tr>`;
+    return `<tr><td>${esc(a?.emoji || '')} ${esc(a?.name || x.id)}</td><td style="text-align:left">${x.model ? `${x.own ? '🧠' : '🖥️'} ${esc(modelName(x.model))}` : '—'}</td><td>${esc(fmtTokens(x.tokens))}</td><td>${x.done}</td></tr>`;
   }).join('')}</tbody></table></div>`;
-  setHtml(box, `${tiles}${chart}${loaded}<h3>${esc(t('usage.models'))}</h3><div class="model-list">${models}</div>${u.local ? `<p class="note">${esc(t('usage.benchHint'))}</p>` : ''}<h3>${esc(t('usage.agents'))}</h3>${agents}`);
+  setHtml(box, `${tiles}${chart}${loaded}<h3>${esc(t('usage.models'))}</h3><div class="model-list">${models}</div><p class="note">${esc(t('usage.benchHint'))}</p><h3>${esc(t('usage.agents'))}</h3>${agents}`);
   bindChartTips(box);
+}
+
+// A speed test's result in words.
+function benchText(b) {
+  if (!b.ok) return t('usage.benchFailed', { error: b.error === 'slow' ? t('usage.tooSlow') : b.error });
+  return t('usage.benchResult', { tps: b.tps, read: b.promptTps, load: (b.loadMs / 1000).toFixed(1), tools: t(b.tools === true ? 'usage.toolsYes' : b.tools === false ? 'usage.toolsNo' : 'usage.toolsUnknown') });
 }
 
 async function runBench(model) {
@@ -2764,6 +2852,355 @@ const benchListener = (data) => {
   benching.delete(data.model);
   toast(data.result.ok ? t('usage.benchDone', { model: data.model, tps: data.result.tps }) : t('usage.benchFailed', { error: data.result.error }));
 };
+
+// ---------- the Local AI page: the engine, this PC, the models, how it runs ----------
+
+// What the page loaded from the server: { state, hardware, models, loaded }, and the doctor's last report.
+state.localai = null;
+state.doctor = null;
+state.tries = {}; // the "Try it" box: model -> { prompt, answer, busy }
+
+function openLocalAi() {
+  if (!features.host) return;
+  openView('localai');
+}
+
+function renderLocalAi() {
+  panel.innerHTML = `${viewHead('🖥️', t('localai.title'), t('localai.hint'))}
+    <div id="lai-engine"></div>
+    <div id="lai-doctor"></div>
+    <h3>💻 ${esc(t('localai.pc'))}</h3>
+    <div id="lai-pc" class="lp-pc"><p class="empty">${esc(t('local.checking'))}</p></div>
+    <h3>🧠 ${esc(t('localai.models'))}</h3>
+    <div id="lai-models" class="lp-models"><p class="empty">${esc(t('local.checking'))}</p></div>
+    <h3>⬇️ ${esc(t('localai.get'))}</h3>
+    <div id="lai-pulls"></div>
+    <div id="lai-get" class="lp-get"></div>
+    <form id="lai-pull-form" class="row lp-pull-form" autocomplete="off">
+      <input name="model" placeholder="${esc(t('localai.anyPh'))}" aria-label="${esc(t('localai.any'))}" spellcheck="false" maxlength="120" />
+      <button type="submit">⬇️ ${esc(t('localai.download'))}</button>
+    </form>
+    <p class="note" style="margin-top:4px">${esc(t('localai.anyHint'))} <a href="https://ollama.com/search" target="_blank" rel="noopener noreferrer">ollama.com/search</a></p>
+    <h3>⚙️ ${esc(t('localai.perf'))}</h3>
+    <form id="lai-perf" class="box">${perfFields(state.settings)}
+      <div class="row" style="margin-top:8px"><span></span><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
+    </form>
+    <h3>🧰 ${esc(t('localai.more'))}</h3>
+    <div class="lp-more">
+      <button type="button" data-lai="apps">🧩 ${esc(t('localais.title'))}</button>
+      ${features.upgrade ? `<button type="button" data-lai="upgrade">⚡ ${esc(t('upgrade.open'))}</button>` : ''}
+      ${features.usage ? `<button type="button" data-lai="usage">📈 ${esc(t('usage.title'))}</button>` : ''}
+      <button type="button" data-lai="settings">⚙️ ${esc(t('settings.title'))}</button>
+    </div>`;
+  $('#lai-pull-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const model = e.target.model.value.trim();
+    if (!model) return;
+    await laiPull(model);
+    e.target.model.value = '';
+  });
+  $('#lai-perf').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      state.settings = await api('/api/settings', {
+        method: 'PUT',
+        body: { localAutoStart: f.localAutoStart.checked, localPreload: f.localPreload.checked, localKeepAlive: f.localKeepAlive.value, localContext: f.localContext.value, localParallel: f.localParallel.value },
+      });
+      toast(t('settings.saved'));
+    } catch (err) {
+      toast(t(err.message));
+    }
+  });
+  hostChanged = laiHostChanged;
+  renderLaiEngine();
+  if (state.localai) renderLaiLists();
+  loadLocalAi();
+}
+
+let laiLoading = null;
+let laiAgain = false;
+async function loadLocalAi() {
+  if (laiLoading) {
+    laiAgain = true;
+    return laiLoading;
+  }
+  laiLoading = (async () => {
+    try {
+      state.localai = await api('/api/host');
+      state.host = state.localai.state;
+    } catch (err) {
+      setHtml($('#lai-models'), `<p class="note">${esc(t(err.message))}</p>`);
+      return;
+    }
+    if (state.view.name !== 'localai') return;
+    renderLaiEngine();
+    renderLaiLists();
+  })().finally(() => {
+    laiLoading = null;
+    if (laiAgain) {
+      laiAgain = false;
+      loadLocalAi();
+    }
+  });
+  return laiLoading;
+}
+
+// A "host" event while the page is open: the engine card follows at once; the
+// lists are loaded again when models came, went, or went in or out of memory.
+let laiShown = '';
+function laiHostChanged() {
+  renderLaiEngine();
+  renderLaiPulls();
+  const h = state.host;
+  const key = `${h?.phase} ${h?.model} ${(h?.models || []).join(',')} ${(h?.loaded || []).map((m) => m.id).join(',')}`;
+  if (key !== laiShown) {
+    laiShown = key;
+    loadLocalAi();
+  }
+}
+
+const PHASE_ICON = { ready: '🟢', checking: '⏳', starting: '⏳', loading: '⏳', notInstalled: '⚪', down: '🔴', needsKey: '🔑', noModel: '🟡', modelMissing: '🟡', loadFailed: '🔴' };
+function renderLaiEngine() {
+  const box = $('#lai-engine');
+  const h = state.host;
+  if (!box || !h) return;
+  const asleep = h.phase === 'ready' && h.kind === 'ollama' && !hostLoaded(h);
+  const mem = (h.loaded || []).find((m) => sameModel(m.id, h.model));
+  const where = mem ? (mem.vramGB >= mem.sizeGB * 0.95 ? t('localai.onGpu', { gb: mem.vramGB }) : mem.vramGB > 0.1 ? t('localai.split', { pct: Math.round((mem.vramGB / mem.sizeGB) * 100), gb: mem.sizeGB }) : t('localai.onCpu', { gb: mem.sizeGB })) : '';
+  const su = h.setup && !['done', 'failed'].includes(h.setup.step) ? h.setup : null;
+  const buttons = [];
+  if (h.phase === 'notInstalled' && h.canInstall) buttons.push(`<button class="primary" data-lai="setup">⬇️ ${esc(t('host.action.setup'))}</button>`);
+  if (h.phase === 'notInstalled' && !h.canInstall) buttons.push(`<a class="button-link" href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">⬇️ ollama.com/download</a>`);
+  if (['down', 'loadFailed'].includes(h.phase) && h.installed) buttons.push(`<button class="primary" data-lai="start">▶ ${esc(t('host.action.start'))}</button>`);
+  if (['noModel', 'modelMissing'].includes(h.phase)) buttons.push(`<button class="primary" data-lai="setup">⬇️ ${esc(t('localai.setupModel'))}</button>`);
+  if (h.ours && HOST_BUSY.has(h.phase) === false && ['ready', 'loadFailed', 'noModel', 'modelMissing'].includes(h.phase)) buttons.push(`<button data-lai="restart">↻ ${esc(t('localai.restart'))}</button>`);
+  if (h.phase === 'ready' && h.model && h.kind === 'ollama') buttons.push(asleep ? `<button data-lai="load" data-model="${esc(h.model)}">🧠 ${esc(t('localai.load'))}</button>` : `<button data-lai="unload" data-model="${esc(h.model)}">💤 ${esc(t('localai.unload'))}</button>`);
+  buttons.push(`<button data-lai="doctor">🩺 ${esc(t('localai.doctor'))}</button>`);
+  setHtml(box, `<div class="lp-engine box ${h.phase === 'ready' ? 'ok' : HOST_BUSY.has(h.phase) || su ? 'busy' : 'bad'}">
+    <div class="le-top">
+      <span class="le-core" aria-hidden="true"></span>
+      <div style="min-width:0">
+        <b>${PHASE_ICON[h.phase] || '⚪'} ${esc(su ? t(`host.setup.${su.step}`, { model: su.model || '', detail: '' }) : t(`localai.phase.${asleep ? 'asleep' : h.phase}`, { app: h.app || 'Ollama', version: h.version || '', model: h.model || '', sec: h.waited || 0 }))}</b>
+        <small>${esc([h.app ? `${h.app}${h.version ? ` ${h.version}` : ''}` : '', h.url, h.ours ? t('localai.ours') : h.kind ? t('localai.notOurs') : ''].filter(Boolean).join(' · '))}</small>
+      </div>
+    </div>
+    ${h.model ? `<div class="le-model"><span>⭐ ${esc(t('localai.teamModel'))}: <b>${esc(modelName(h.model))}</b></span>${mem ? `<span>🧠 ${esc(where)}</span>` : asleep ? `<span>💤 ${esc(t('localai.resting'))}</span>` : ''}${h.loadMs ? `<span>⏱️ ${esc(t('localai.loadedIn', { sec: (h.loadMs / 1000).toFixed(1) }))}</span>` : ''}</div>` : ''}
+    ${h.error && h.phase !== 'ready' ? `<pre class="app-output le-error">${esc(h.error.slice(-600))}</pre>` : ''}
+    ${su?.detail ? `<pre class="app-output le-error">${esc(su.detail)}</pre>` : ''}
+    <div class="row le-actions">${buttons.join('')}</div>
+  </div>`);
+}
+
+function renderLaiLists() {
+  const o = state.localai;
+  if (!o) return;
+  laiShown = `${o.state.phase} ${o.state.model} ${(o.state.models || []).join(',')} ${(o.state.loaded || []).map((m) => m.id).join(',')}`;
+  const hw = o.hardware;
+  const gpu = hw.gpus.find((g) => !g.shared) || hw.gpus[0];
+  setHtml($('#lai-pc'), `
+    <div class="stat-tile"><b>${esc(`${hw.ramGB} GB`)}</b><span>${esc(t('localai.ram', { free: hw.freeRamGB }))}</span></div>
+    <div class="stat-tile"><b>${esc(gpu ? (gpu.vramGB ? `${gpu.vramGB}${gpu.atLeast ? '+' : ''} GB` : '✓') : '—')}</b><span title="${esc(gpu?.name || '')}">${esc(gpu ? t(gpu.shared ? 'localai.gpuShared' : 'localai.gpu', { name: gpu.name }) : t('localai.noGpu'))}</span></div>
+    <div class="stat-tile"><b>${esc(String(hw.cores))}</b><span title="${esc(hw.cpu)}">${esc(t('localai.cores'))}</span></div>
+    <div class="stat-tile"><b>${esc(hw.diskFreeGB === null ? '?' : `${Math.round(hw.diskFreeGB)} GB`)}</b><span>${esc(t('localai.disk'))}</span></div>`);
+  // the models on this PC
+  const up = ['ready', 'loading', 'loadFailed', 'modelMissing', 'noModel'].includes(o.state.phase);
+  setHtml($('#lai-models'), !up ? `<p class="empty">${esc(t('localai.modelsDown'))}</p>` : o.models.length ? o.models.map(laiModelCard).join('') : `<p class="empty">${esc(t('localai.noModels'))}</p>`);
+  renderLaiGet();
+  renderLaiPulls();
+}
+
+function laiModelCard(m) {
+  const busy = benching.has(m.id);
+  const tr = state.tries[m.id];
+  const mem = m.loaded;
+  const caps = [
+    m.embedding ? '' : m.tools === true ? `<span class="cap ok" title="${esc(t('localai.cap.toolsHint'))}">🛠️ ${esc(t('localai.cap.tools'))}</span>` : m.tools === false ? `<span class="cap no" title="${esc(t('localai.cap.noToolsHint'))}">🚫 ${esc(t('localai.cap.noTools'))}</span>` : '',
+    m.vision ? `<span class="cap">👁️ ${esc(t('localai.cap.vision'))}</span>` : '',
+    m.thinking ? `<span class="cap">💭 ${esc(t('localai.cap.thinking'))}</span>` : '',
+    m.embedding ? `<span class="cap">🔢 ${esc(t('localai.cap.embedding'))}</span>` : '',
+  ].join('');
+  const facts = [m.params, m.quantization, m.size ? `${(m.size / 1e9).toFixed(1)} GB` : '', m.contextLength ? t('localai.context', { k: Math.round(m.contextLength / 1024) }) : ''].filter(Boolean).join(' · ');
+  const users = m.users.map(agentById).filter(Boolean);
+  return `<div class="lp-model${m.team ? ' team' : ''}${mem ? ' in-memory' : ''}">
+    <div class="lm-top"><b>${esc(modelName(m.id))}</b>${m.team ? `<span class="badge gold">⭐ ${esc(t('localai.teams'))}</span>` : ''}${mem ? `<span class="badge busy" title="${esc(t('usage.until', { time: clockTime(mem.until) }))}">🧠 ${esc(t('localai.inMemory', { gb: mem.vramGB || mem.sizeGB }))}</span>` : ''}</div>
+    <div class="lm-facts">${esc(facts)}</div>
+    ${caps ? `<div class="lm-caps">${caps}</div>` : ''}
+    ${users.length ? `<div class="lm-users">${users.length === state.agents.length ? `<span>👥 ${esc(t('localai.everyone'))}</span>` : `${users.map((a) => `<img src="${portraitOf(a)}" alt="${esc(a.name)}" title="${esc(a.name)}" />`).join('')}`}</div>` : ''}
+    ${m.bench ? `<div class="note" style="margin:0">⚡ ${esc(benchText(m.bench))} · ${esc(relTime(m.bench.at))}</div>` : ''}
+    <div class="lm-actions">
+      ${!m.team && !m.embedding ? `<button type="button" class="primary" data-lai="use" data-model="${esc(m.id)}">⭐ ${esc(t('localai.useTeam'))}</button>` : ''}
+      ${!m.embedding ? (mem ? `<button type="button" data-lai="unload" data-model="${esc(m.id)}">💤 ${esc(t('localai.unloadShort'))}</button>` : `<button type="button" data-lai="load" data-model="${esc(m.id)}">🧠 ${esc(t('localai.loadShort'))}</button>`) : ''}
+      ${!m.embedding ? `<button type="button" data-lai="bench" data-model="${esc(m.id)}" ${busy ? 'disabled' : ''}>${busy ? `⏳ ${esc(t('usage.benching'))}` : `⚡ ${esc(t('usage.bench'))}`}</button>` : ''}
+      ${!m.embedding ? `<button type="button" data-lai="try-open" data-model="${esc(m.id)}">💬 ${esc(t('localai.try'))}</button>` : ''}
+      <button type="button" data-lai="update" data-model="${esc(m.id)}" title="${esc(t('localai.updateHint'))}">⬆️ ${esc(t('localai.update'))}</button>
+      <button type="button" class="danger" data-lai="remove" data-model="${esc(m.id)}" ${m.team ? `title="${esc(t('localai.removeTeam'))}"` : ''}>🗑 ${esc(t('localai.remove'))}</button>
+    </div>
+    ${tr ? `<form class="lm-try" data-try="${esc(m.id)}"><textarea name="prompt" rows="2" placeholder="${esc(t('localai.tryPh'))}">${esc(tr.prompt || '')}</textarea>
+      <div class="row"><span class="note" style="margin:0">${esc(t('localai.tryHint'))}</span><button type="submit" class="primary" ${tr.busy ? 'disabled' : ''}>${tr.busy ? '⏳' : '➤'} ${esc(t('localai.ask'))}</button></div>
+      ${tr.answer ? `<div class="box md lm-answer">${markdown(tr.answer.text || '')}</div><small class="note">${esc([tr.answer.tps ? `${Math.round(tr.answer.tps)} t/s` : '', t('localai.answeredIn', { sec: (tr.answer.ms / 1000).toFixed(1) }), tr.answer.loadMs > 1000 ? t('localai.loadedFirst', { sec: (tr.answer.loadMs / 1000).toFixed(1) }) : ''].filter(Boolean).join(' · '))}</small>` : ''}
+      ${tr.error ? `<p class="note bad">⚠️ ${esc(tr.error)}</p>` : ''}
+    </form>` : ''}
+  </div>`;
+}
+
+function renderLaiGet() {
+  const o = state.localai;
+  if (!o || !$('#lai-get')) return;
+  const here = new Set(o.models.map((m) => m.id.replace(/:latest$/, '')));
+  const pulling = new Set((state.host?.pulls || []).map((p) => p.model));
+  const list = o.hardware.recommended.filter((r) => !here.has(r.id));
+  setHtml($('#lai-get'), list.length ? list.map((r) => `<div class="lp-rec fit-${r.fits}">
+      <div style="min-width:0"><b>${esc(r.id)}</b>${r.id === o.hardware.suggested ? `<span class="badge gold">★ ${esc(t('local.suggested'))}</span>` : ''}${r.vision ? `<span class="cap">👁️ ${esc(t('localai.cap.vision'))}</span>` : ''}
+        <small>${esc(t('localai.recFacts', { size: r.size, ram: r.ram }))} · ${esc(t(`localai.fits.${r.fits}`))}</small></div>
+      <button type="button" ${r.fits === 'no' ? '' : 'class="primary"'} data-lai="pull" data-model="${esc(r.id)}" ${pulling.has(r.id) ? 'disabled' : ''}>⬇️ ${esc(t('localai.download'))}</button>
+    </div>`).join('') : `<p class="note" style="margin:0">${esc(t('localai.allHere'))}</p>`);
+}
+
+function renderLaiPulls() {
+  const box = $('#lai-pulls');
+  if (!box) return;
+  const h = state.host || {};
+  const rows = (h.pulls || []).map((p) => {
+    const pct = p.total ? Math.round((p.completed / p.total) * 100) : 0;
+    return `<div class="lp-pull"><div class="row"><span>⬇️ <b>${esc(p.model)}</b> ${p.total ? esc(t('localai.pullPct', { pct, done: gbOf(p.completed), total: gbOf(p.total) })) : esc(p.status || '…')}</span><button type="button" data-lai="cancel" data-model="${esc(p.model)}">${esc(t('host.action.cancel'))}</button></div><div class="meter wide"><span style="width:${pct}%"></span></div></div>`;
+  });
+  if (h.pullError) rows.push(`<p class="note bad">⚠️ ${esc(t('host.banner.pullFailed', { model: h.pullError.model, error: h.pullError.error }))}</p>`);
+  setHtml(box, rows.join(''));
+  renderLaiGet();
+}
+
+async function laiPull(model) {
+  try {
+    await api('/api/host/pull', { method: 'POST', body: { model } });
+    toast(t('localai.pullStarted', { model }));
+  } catch (err) {
+    toast(t(err.message));
+  }
+}
+
+// The doctor: every check, and the fix for each problem one click away.
+const DOCTOR_ICON = { ok: '✅', info: 'ℹ️', warn: '⚠️', bad: '❌' };
+async function runDoctor() {
+  const box = $('#lai-doctor');
+  if (!box) return;
+  box.innerHTML = `<div class="box lp-doctor"><p style="margin:0">🩺 ${esc(t('localai.doctorRunning'))}</p></div>`;
+  try {
+    state.doctor = await api('/api/host/doctor');
+  } catch (err) {
+    box.innerHTML = `<div class="box lp-doctor"><p class="note bad">${esc(t(err.message))}</p></div>`;
+    return;
+  }
+  renderDoctor();
+  loadLocalAi();
+}
+
+function doctorFix(fix) {
+  if (!fix) return '';
+  const [what, model = ''] = fix.split(':');
+  if (what === 'download') return '<a class="button-link" href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">ollama.com/download</a>';
+  const label = { install: t('host.action.setup'), start: t('host.action.start'), update: t('upgrade.open'), pull: t('localai.getAndUse', { model }), use: t('localai.useModel', { model }), settings: t('top.settings'), key: t('localais.title') }[what] || what;
+  return `<button type="button" data-lai="fix" data-fix="${esc(fix)}">${esc(label)}</button>`;
+}
+
+function renderDoctor() {
+  const box = $('#lai-doctor');
+  const d = state.doctor;
+  if (!box || !d) return;
+  setHtml(box, `<div class="box lp-doctor ${d.ok ? 'ok' : 'bad'}">
+    <div class="row"><b>🩺 ${esc(t(d.ok ? 'localai.doctorOk' : 'localai.doctorBad'))}</b><button type="button" class="ghost icon" data-lai="doctor-close" aria-label="${esc(t('settings.close'))}">✕</button></div>
+    <ul class="checks">${d.checks.map((c) => `<li class="lvl-${c.level}"><span aria-hidden="true">${DOCTOR_ICON[c.level]}</span><div style="min-width:0">${esc(t(c.text, c.vars))}${c.detail ? `<small>${esc(c.detail.split('\n').pop().slice(0, 220))}</small>` : ''}</div>${c.level === 'ok' ? '' : doctorFix(c.fix)}</li>`).join('')}</ul>
+    <small class="note">${esc(t('localai.doctorAt', { time: clockTime(d.at) }))}</small>
+  </div>`);
+}
+
+// Clicks on the Local AI page.
+async function laiClick(target) {
+  const what = target.dataset.lai;
+  const model = target.dataset.model || '';
+  const post = (path, body = {}) => api(path, { method: 'POST', body });
+  try {
+    if (what === 'apps') return openLocalAis();
+    if (what === 'upgrade') return openUpgrade();
+    if (what === 'usage') return openUsage();
+    if (what === 'settings') return openSettings();
+    if (what === 'doctor') return runDoctor();
+    if (what === 'doctor-close') {
+      state.doctor = null;
+      $('#lai-doctor').innerHTML = '';
+      return;
+    }
+    if (what === 'setup') return void (await post('/api/host/setup', {}));
+    if (what === 'start') state.host = await post('/api/host/start');
+    if (what === 'restart') {
+      target.disabled = true;
+      state.host = await post('/api/host/restart');
+    }
+    if (what === 'load') {
+      target.disabled = true;
+      toast(t('localai.loading', { model }));
+      state.host = await post('/api/host/load', { model });
+      toast(t('localai.loaded', { model }));
+    }
+    if (what === 'unload') state.host = await post('/api/host/unload', { model });
+    if (what === 'use') {
+      state.host = await post('/api/host/use', { model });
+      toast(t('localai.used', { model: modelName(model) }), { gold: true });
+    }
+    if (what === 'pull' || what === 'update') return laiPull(model);
+    if (what === 'cancel') return void (await post('/api/host/cancel', { model }));
+    if (what === 'bench') {
+      benching.add(model);
+      renderLaiLists();
+      await post('/api/local/bench', { model });
+      return toast(t('usage.benchStarted', { model }));
+    }
+    if (what === 'try-open') {
+      if (state.tries[model]) delete state.tries[model];
+      else state.tries[model] = { prompt: '' };
+      return renderLaiLists();
+    }
+    if (what === 'remove') {
+      if (!armed(`lai-remove-${model}`, target)) return;
+      state.host = await post('/api/host/remove', { model });
+      toast(t('localai.removed', { model }));
+    }
+    if (what === 'fix') {
+      const [kind, m = ''] = target.dataset.fix.split(':');
+      if (kind === 'install') await post('/api/host/setup', {});
+      if (kind === 'start') state.host = await post('/api/host/restart');
+      if (kind === 'update') return openUpgrade();
+      if (kind === 'settings') return openSettings();
+      if (kind === 'key') return openLocalAis();
+      if (kind === 'pull' || kind === 'use') {
+        state.host = await post('/api/host/use', { model: m });
+        toast(t('localai.used', { model: m }), { gold: true });
+      }
+      setTimeout(() => state.view.name === 'localai' && runDoctor(), 1500);
+    }
+    renderTop();
+    loadLocalAi();
+  } catch (err) {
+    toast(`${t(err.message)}${err.detail ? ` (${String(err.detail).slice(0, 140)})` : ''}`);
+    target.disabled = false;
+  }
+}
+
+// The "Try it" box: one question to one model.
+async function sendTry(form) {
+  const model = form.dataset.try;
+  const prompt = form.prompt.value.trim();
+  if (!prompt) return;
+  state.tries[model] = { prompt, busy: true };
+  renderLaiLists();
+  try {
+    const res = await api('/api/host/try', { method: 'POST', body: { model, prompt } });
+    state.tries[model] = res.ok ? { prompt, answer: res } : { prompt, error: `${t(res.error)}${res.detail ? ` (${res.detail})` : ''}` };
+  } catch (err) {
+    state.tries[model] = { prompt, error: t(err.message) };
+  }
+  if (state.view.name === 'localai') renderLaiLists();
+}
 
 // ---------- library ----------
 
@@ -2922,7 +3359,8 @@ async function openRecords() {
   const days = s.days;
   const done30 = days.reduce((n, d) => n + d.done, 0);
   const failed30 = days.reduce((n, d) => n + d.failed, 0);
-  const cost30 = days.reduce((n, d) => n + d.cost, 0);
+  const tokens30 = days.reduce((n, d) => n + (d.tokens || 0), 0);
+  const minutes30 = days.reduce((n, d) => n + (d.minutes || 0), 0);
   const rate = done30 + failed30 ? Math.round((done30 / (done30 + failed30)) * 100) : 100;
   const agents = [...s.agents].sort((a, b) => b.done - a.done);
   dlg.innerHTML = `
@@ -2932,26 +3370,26 @@ async function openRecords() {
       <div class="stat-grid">
         <div class="stat-tile"><b>${done30}</b><span>${esc(t('records.done30'))}</span></div>
         <div class="stat-tile"><b>${rate}%</b><span>${esc(t('records.rate'))}</span></div>
-        <div class="stat-tile"><b>${esc(money(cost30))}</b><span>${esc(t('records.cost30'))}</span></div>
+        <div class="stat-tile"><b>${esc(fmtTokens(tokens30))}</b><span>${esc(t('records.tokens30'))}</span></div>
         <div class="stat-tile"><b>${s.open}</b><span>${esc(t('records.open'))}</span></div>
       </div>
-      ${profitBox(earned?.summary, cost30)}
+      ${profitBox(earned?.summary, minutes30)}
       <p class="note">${esc(t('records.tip'))}</p>
-      <h3>${esc(t('records.costChart'))}</h3>
-      ${barChart(days, { value: (d) => d.cost, label: (d) => `${d.date}: ${money(d.cost)}`, format: (v) => (v ? `$${v < 1 ? v.toFixed(2) : Math.round(v)}` : '$0') })}
+      <h3>${esc(t('records.tokenChart'))}</h3>
+      ${barChart(days, { value: (d) => d.tokens || 0, label: (d) => `${d.date}: ${t('records.tokenTip', { tokens: fmtTokens(d.tokens || 0), minutes: d.minutes || 0 })}`, format: (v) => fmtTokens(v) })}
       <h3>${esc(t('records.taskChart'))}</h3>
       <div class="legend"><span><i style="background:var(--ok)"></i>✅ ${esc(t('records.done'))}</span><span><i style="background:var(--bad)"></i>⚠️ ${esc(t('records.failed'))}</span></div>
       ${barChart(days, { stacked: ['done', 'failed'], label: (d) => `${d.date}: ✅ ${d.done} · ⚠️ ${d.failed}`, format: (v) => String(Math.round(v)) })}
       <details><summary class="note" style="cursor:pointer">${esc(t('records.table'))}</summary>
-        <div class="table-wrap"><table class="records-table"><thead><tr><th>${esc(t('records.day'))}</th><th>✅</th><th>⚠️</th><th>🪙</th></tr></thead>
-        <tbody>${[...days].reverse().map((d) => `<tr><td>${esc(d.date)}</td><td>${d.done}</td><td>${d.failed}</td><td>${esc(money(d.cost))}</td></tr>`).join('')}</tbody></table></div>
+        <div class="table-wrap"><table class="records-table"><thead><tr><th>${esc(t('records.day'))}</th><th>✅</th><th>⚠️</th><th>${esc(t('records.tokens'))}</th></tr></thead>
+        <tbody>${[...days].reverse().map((d) => `<tr><td>${esc(d.date)}</td><td>${d.done}</td><td>${d.failed}</td><td>${esc(fmtTokens(d.tokens || 0))}</td></tr>`).join('')}</tbody></table></div>
       </details>
       <h3>${esc(t('records.agents'))}</h3>
       <div class="table-wrap"><table class="records-table">
-        <thead><tr><th>${esc(t('records.agent'))}</th><th>${esc(t('records.level'))}</th><th>✅</th><th>⚠️</th><th>${esc(t('records.tokens'))}</th><th>🪙</th></tr></thead>
+        <thead><tr><th>${esc(t('records.agent'))}</th><th>${esc(t('records.level'))}</th><th>✅</th><th>⚠️</th><th>${esc(t('records.tokens'))}</th></tr></thead>
         <tbody>${agents.map((x) => {
           const a = agentById(x.id);
-          return `<tr><td>${esc(a?.emoji || '')} ${esc(a?.name || x.id)}</td><td>${x.level}</td><td>${x.done}</td><td>${x.failed}</td><td>${esc(fmtTokens(x.tokens))}</td><td>${esc(money(x.costUSD))}</td></tr>`;
+          return `<tr><td>${esc(a?.emoji || '')} ${esc(a?.name || x.id)}</td><td>${x.level}</td><td>${x.done}</td><td>${x.failed}</td><td>${esc(fmtTokens(x.tokens))}</td></tr>`;
         }).join('')}</tbody>
       </table></div>
     </div>
@@ -2961,17 +3399,15 @@ async function openRecords() {
   dlg.showModal();
 }
 
-// Money made against what the AI cost, over the last 30 days.
-function profitBox(summary, cost30) {
+// Money made over the last 30 days (the AI on this PC costs nothing per task).
+function profitBox(summary, minutes30) {
   if (!summary?.order?.length) return '';
   const lang = document.documentElement.lang || undefined;
   const fmt = (v, c) => `${(Math.round(v * 100) / 100).toLocaleString(lang, { maximumFractionDigits: 2 })} ${c}`;
   const earned = summary.order.map((c) => fmt(summary.currencies[c].days30, c)).join(' · ');
-  const usd = summary.currencies.USD?.days30;
-  const left = usd === undefined ? '' : ` · ${t('records.profit30', { v: `$${(Math.round((usd - cost30) * 100) / 100).toLocaleString(lang, { maximumFractionDigits: 2 })}` })}`;
   return `<div class="box profit-box">
     <div>💵 <b>${esc(t('records.earned30', { v: earned }))}</b></div>
-    <div class="note" style="margin:4px 0 0">${esc(t('records.aiCost30', { v: money(cost30) }) + left)}</div>
+    <div class="note" style="margin:4px 0 0">${esc(t('records.aiFree30', { minutes: minutes30 }))}</div>
   </div>`;
 }
 
@@ -3004,7 +3440,7 @@ async function openTrophies() {
 function openHelp() {
   const dlg = $('#modal');
   const keys = [
-    ['/', 'help.k.task'], ['1 … 0', 'help.k.agent'], ['Esc', 'help.k.back'], ['H', 'help.k.team'], ['W', 'help.k.live'], ['I', 'help.k.missions'],
+    ['/', 'help.k.task'], ['1 … 0', 'help.k.agent'], ['Esc', 'help.k.back'], ['O', 'help.k.localai'], ['H', 'help.k.team'], ['W', 'help.k.live'], ['I', 'help.k.missions'],
     ...(features.research ? [['S', 'help.k.research']] : []), ...(features.training ? [['P', 'help.k.training']] : []), ...(features.usage ? [['A', 'help.k.usage']] : []),
     ['D', 'help.k.results'], ['L', 'help.k.questlog'], ['B', 'help.k.library'],
     ['R', 'help.k.records'], ['T', 'help.k.trophies'], ['F', 'help.k.follow'], ['+ / −', 'help.k.zoom'], ['C', 'help.k.recenter'],
@@ -3096,6 +3532,10 @@ panel.addEventListener('click', async (e) => {
     state.quest.limit = PAGE.quest;
     return renderQuestLog();
   }
+  const lai = e.target.closest('[data-lai]');
+  if (lai) return laiClick(lai);
+  const grow = e.target.closest('[data-growth]');
+  if (grow) return growthClick(grow);
   const missionCard = e.target.closest('[data-mission]')?.dataset.mission;
   if (missionCard) {
     state.mission = missionCard;
@@ -3231,7 +3671,6 @@ panel.addEventListener('click', async (e) => {
     }
     if (action === 'back-agent') openAgent(state.view.agentId);
     if (action === 'local-ais') openLocalAis();
-    if (action === 'clear-agent-key') await saveAgentConfig(state.view.id, { apiKey: null });
     if (action === 'cancel-task') await api(`/api/tasks/${state.view.id}/cancel`, { method: 'POST', body: {} });
     if (action === 'retry-task') await api(`/api/tasks/${state.view.id}/retry`, { method: 'POST', body: {} });
     if (action === 'copy-result') {
@@ -3368,6 +3807,7 @@ function toggleFollow() {
 
 const TOOLS = {
   team: () => backToTeam(),
+  localai: () => openLocalAi(),
   live: () => openLive(),
   missions: () => openMissions(),
   research: () => (features.research ? openResearch() : null),
@@ -3400,7 +3840,7 @@ for (const bar of [$('#toolbar'), $('#mapdock')]) {
 $('#btn-ipad').hidden = !features.ipad;
 $('#chip-done').addEventListener('click', openResults);
 $('#chip-host').addEventListener('click', () => openLocalAi());
-for (const [tool, flag] of [['engine', 'engine'], ['connections', 'connections'], ['upgrade', 'upgrade'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog'], ['research', 'research'], ['training', 'training'], ['usage', 'usage']]) {
+for (const [tool, flag] of [['localai', 'host'], ['engine', 'engine'], ['connections', 'connections'], ['upgrade', 'upgrade'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog'], ['research', 'research'], ['training', 'training'], ['usage', 'usage']]) {
   $(`#toolbar [data-tool="${tool}"]`).hidden = !features[flag];
 }
 
@@ -3459,7 +3899,7 @@ document.addEventListener('keydown', (e) => {
     if (a) openAgent(a.id);
     return;
   }
-  const map = { h: 'team', w: 'live', i: 'missions', s: 'research', p: 'training', a: 'usage', d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
+  const map = { o: 'localai', h: 'team', w: 'live', i: 'missions', s: 'research', p: 'training', a: 'usage', d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
   if (map[key] || map[e.key]) {
     e.preventDefault();
     TOOLS[map[key] || map[e.key]]();
@@ -3490,7 +3930,7 @@ function openSettings() {
       <div class="dialog-body">
         <h2>⚙️ ${esc(t('settings.title'))}</h2>
         ${features.connections ? `<div class="box row" style="margin-top:12px"><span class="note" style="margin:0">${esc(t('settings.connectionsHint'))}</span><button type="button" data-settings-action="connections">🔌 ${esc(t('conn.title'))}</button></div>` : ''}
-        ${features.providers ? providerSettings(s) : accountSettings(s)}
+        ${localSettings(s)}
         ${features.workHours ? workHoursSettings(s) : ''}
         ${features.notify ? notifySettings(s) : ''}
         ${features.templates ? templateSettings(s) : ''}
@@ -3575,15 +4015,9 @@ function backupSettings() {
 
 // ---------- first-run setup (server version) ----------
 
-const SETUP_PROVIDERS = [
-  ...(features.local ? [{ id: 'local', icon: '🖥️', keyUrl: '' }] : []),
-  { id: 'anthropic', icon: '🟠', keyUrl: 'https://console.anthropic.com/settings/keys' },
-  { id: 'openai', icon: '🟢', keyUrl: 'https://platform.openai.com/api-keys' },
-  { id: 'compatible', icon: '🔗', keyUrl: '' },
-];
-
 const gb = (bytes) => `${(bytes / 1e9).toFixed(1)} GB`;
 let localListener = null; // the setup window's handler for "local" events
+let setupHostListener = null; // …and for the host's state, while its AI step is open
 
 // ---------- the setup: AI, about you, connections, ready ----------
 
@@ -3593,10 +4027,10 @@ function stepper(current) {
   return `<ol class="stepper">${SETUP_STEPS.map(([id, icon], i) => `<li class="${id === current ? 'on' : ''}"><button type="button" data-step="${id}" ${id === current ? 'aria-current="step"' : ''}><span class="n">${i + 1}</span> ${icon} <span class="label">${esc(t(`setup.step.${id}`))}</span></button></li>`).join('')}</ol>`;
 }
 
-// opts: { step: 'ai' | 'about' | 'connect' | 'ready', provider }
+// opts: { step: 'ai' | 'about' | 'connect' | 'ready' }
 function openSetup(opts = {}) {
   const dlg = $('#setup');
-  if (typeof opts === 'string') opts = { step: 'ai', provider: opts };
+  if (typeof opts === 'string') opts = { step: 'ai' };
   dlg.onclick = (e) => {
     const step = e.target.closest('[data-step]')?.dataset.step;
     if (step) setupStep(step);
@@ -3612,7 +4046,8 @@ function openSetup(opts = {}) {
 function setupStep(step, opts = {}) {
   const dlg = $('#setup');
   localListener = null;
-  if (step === 'ai') return setupStepAI(dlg, opts.provider || null);
+  setupHostListener = null;
+  if (step === 'ai') return setupStepAI(dlg);
   if (step === 'about') return setupStepAbout(dlg);
   if (step === 'connect') return setupStepConnect(dlg);
   return setupStepReady(dlg);
@@ -3681,7 +4116,7 @@ async function loadConnections(open = null) {
   if (open) opened.add(`conn-${open}`);
   const c = connStatus;
   const s = state.settings;
-  const cards = [connAI(c), connSearch(c, s), connNotify(c, s), connPublish(c, s), connFolder(c, s), features.apps ? connApps(c) : '', connDevices(c), connAutostart(c), connBudget(c, s)];
+  const cards = [connAI(c), connSearch(c, s), connNotify(c, s), connPublish(c, s), connFolder(c, s), features.apps ? connApps(c) : '', connDevices(c), connAutostart(c)];
   box.innerHTML = cards.join('');
   for (const id of opened) document.getElementById(id)?.setAttribute('open', '');
 }
@@ -3699,11 +4134,10 @@ const connResult = '<p class="note conn-result" aria-live="polite"></p>';
 const secretInput = (name, isSet, placeholder = '') => `<input name="${name}" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(isSet ? t('settings.keySaved') : placeholder)}" />`;
 
 function connAI(c) {
-  const name = c.ai.provider === 'local' ? t('brain.local') : t(`brain.${c.ai.provider}`);
-  const status = c.ai.ready ? `${name} · ${c.ai.model}` : t('conn.notConnected');
+  const status = c.ai.ready ? `${t('brain.local')} · ${modelName(c.ai.model)}` : t('conn.notConnected');
   return connCard('ai', '🧠', c.ai.ready, status, `
     <p class="note" style="margin-top:0">${esc(t(c.ai.ready ? 'conn.ai.ready' : 'conn.ai.missing'))}</p>
-    <div class="row"><span></span>${features.local ? `<button type="button" data-conn-action="local-ais">🧩 ${esc(t('localais.title'))}</button>` : ''}${features.upgrade && c.ai.provider === 'local' ? `<button type="button" data-conn-action="upgrade">⚡ ${esc(t('upgrade.open'))}</button>` : ''}<button type="button" class="${c.ai.ready ? '' : 'primary'}" data-step="ai">${esc(t(c.ai.ready ? 'conn.change' : 'conn.connect'))}</button></div>`);
+    <div class="row"><span></span>${features.local ? `<button type="button" data-conn-action="local-ais">🧩 ${esc(t('localais.title'))}</button>` : ''}${features.upgrade ? `<button type="button" data-conn-action="upgrade">⚡ ${esc(t('upgrade.open'))}</button>` : ''}<button type="button" class="${c.ai.ready ? '' : 'primary'}" data-step="ai">${esc(t(c.ai.ready ? 'conn.change' : 'conn.connect'))}</button></div>`);
 }
 
 function connSearch(c, s) {
@@ -3722,7 +4156,6 @@ function connSearch(c, s) {
       <div data-show="tavily" ${p === 'tavily' ? '' : 'hidden'}><label>${esc(t('conn.search.tavilyKey'))}</label>${secretInput('tavilyApiKey', c.search.tavilySet)}
         <p class="note" style="margin-top:4px">${esc(t('conn.getKey'))} <a href="https://tavily.com" target="_blank" rel="noopener noreferrer">tavily.com</a></p></div>
       <label class="ability" style="margin-top:10px"><input type="checkbox" name="offline" ${s.offline ? 'checked' : ''} /><span>📴 ${esc(t('local.offline'))}<small>${esc(t('local.offlineHint'))}</small></span></label>
-      <p class="note">${esc(t('conn.search.claude'))}</p>
       <div class="row"><span></span><button type="button" data-conn-test="search">${esc(t('conn.test'))}</button><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
       ${connResult}
     </form>`);
@@ -3794,19 +4227,6 @@ function connAutostart(c) {
     ${connResult}`);
 }
 
-function connBudget(c, s) {
-  const local = c.ai.provider === 'local';
-  if (local) return connCard('budget', '💸', true, t('conn.budget.free'), `<p class="note" style="margin-top:0">${esc(t('engine.localCost'))}</p>`);
-  const limit = Number(c.budget.limit) || 0;
-  return connCard('budget', '💸', limit > 0, limit ? money(limit) : t('conn.budget.none'), `
-    <form data-conn="budget">
-      <label>${esc(t('budget.label'))}</label>
-      <input name="dailyBudget" type="number" min="0" step="any" value="${esc(s.dailyBudget ?? 5)}" />
-      <p class="note" style="margin-top:4px">${esc(t('budget.note'))}</p>
-      <div class="row"><span></span><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
-    </form>`);
-}
-
 // What each connection form saves.
 function connBody(kind, form) {
   const secret = (name) => (form[name]?.value ? { [name]: form[name].value } : {});
@@ -3814,7 +4234,6 @@ function connBody(kind, form) {
   if (kind === 'notify') return { ...secret('notifyUrl'), ...notifyBody(form) };
   if (kind === 'publish') return { ...secret('publishUrl'), publishMode: form.publishMode.value };
   if (kind === 'folder') return { workFolder: form.workFolder.value };
-  if (kind === 'budget') return { dailyBudget: form.dailyBudget.value };
   return {};
 }
 
@@ -3950,50 +4369,31 @@ async function setupStepReady(dlg) {
   }
 }
 
-// The first step of the setup: where the agents' AI runs.
-function setupStepAI(dlg, preferred = null) {
+// The first step of the setup: the AI on this PC. One click does what's
+// missing (Windows: installs Ollama; starts it; downloads the chosen model;
+// loads it), and the steps show as they happen.
+function setupStepAI(dlg) {
   const s = state.settings;
-  const first = preferred || (s.defaultProvider && s.defaultProvider !== 'auto' ? s.defaultProvider : SETUP_PROVIDERS[0].id);
   dlg.innerHTML = `
     <form id="setup-form">
       <div class="dialog-body">
         ${stepper('ai')}
-        <h2>🧠 ${esc(t('setup.title'))}</h2>
+        <h2>🖥️ ${esc(t('setup.title'))}</h2>
         <p class="hint" style="margin-top:6px">${esc(t('setup.intro'))}</p>
-        <fieldset class="choices">
-          <legend>${esc(t('setup.provider'))}</legend>
-          ${SETUP_PROVIDERS.map((p) => `
-            <label class="choice"><input type="radio" name="provider" value="${p.id}" ${p.id === first ? 'checked' : ''} />
-              <span><strong>${p.icon} ${esc(t(`setup.p.${p.id}`))}</strong><small>${esc(t(`setup.p.${p.id}.note`))}</small></span></label>`).join('')}
-        </fieldset>
-        <div id="setup-local" hidden>
-          <div class="box local-status" id="local-status" aria-live="polite">${esc(t('local.checking'))}</div>
-          <label for="setup-local-model">${esc(t('local.model'))}</label>
-          <select id="setup-local-model" name="localModel"></select>
-          <input id="setup-local-custom" name="localCustom" placeholder="qwen3:8b" aria-label="${esc(t('model.custom'))}" style="margin-top:6px" hidden />
-          <div id="local-pull" class="pull" hidden><div class="meter"><span></span></div><small></small></div>
-          <details class="more" style="margin-top:8px"><summary>${esc(t('local.advanced'))}</summary>
-            <label for="setup-local-url">${esc(t('local.url'))}</label>
-            <input id="setup-local-url" name="localUrl" value="${esc(s.localUrl || 'http://127.0.0.1:11434')}" spellcheck="false" />
-            <p class="note" style="margin-top:4px">${esc(t('local.urlHint'))}</p>
-          </details>
-          <p class="note">${esc(t('local.note'))}</p>
+        <div class="box local-status" id="local-status" aria-live="polite">${esc(t('local.checking'))}</div>
+        <div id="setup-pc" class="setup-pc"></div>
+        <label for="setup-local-model">${esc(t('local.model'))}</label>
+        <select id="setup-local-model" name="localModel"></select>
+        <input id="setup-local-custom" name="localCustom" placeholder="qwen3:8b" aria-label="${esc(t('model.custom'))}" style="margin-top:6px" hidden />
+        <p class="note" id="setup-model-note"></p>
+        <div id="local-pull" class="pull" hidden><div class="meter"><span></span></div><small></small></div>
+        <details class="more" style="margin-top:8px"><summary>${esc(t('local.advanced'))}</summary>
+          <label for="setup-local-url">${esc(t('local.url'))}</label>
+          <input id="setup-local-url" name="localUrl" value="${esc(s.localUrl || 'http://127.0.0.1:11434')}" spellcheck="false" />
+          <p class="note" style="margin-top:4px">${esc(t('local.urlHint'))}</p>
           <button type="button" class="link" data-setup-action="local-ais">🧩 ${esc(t('localais.otherApps'))}</button>
-        </div>
-        <div id="setup-online">
-          <label for="setup-key">${esc(t('setup.key'))}</label>
-          <input id="setup-key" name="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(s.anthropicApiKeyFromEnv ? t('settings.keyEnv') : 'sk-ant-…')}" />
-          <p class="note" id="setup-key-help"></p>
-          <div id="setup-compatible" hidden>
-            <label for="setup-base">${esc(t('brain.baseUrl'))}</label>
-            <input id="setup-base" name="baseUrl" placeholder="https://openrouter.ai/api/v1" />
-            <label for="setup-model">${esc(t('model.label'))}</label>
-            <input id="setup-model" name="model" placeholder="anthropic/claude-sonnet-5.5" />
-          </div>
-          <label for="setup-budget">${esc(t('budget.label'))}</label>
-          <input id="setup-budget" name="dailyBudget" type="number" min="0" step="any" value="${esc(s.dailyBudget ?? 5)}" />
-          <p class="note">${esc(t('setup.costNote'))}</p>
-        </div>
+        </details>
+        <p class="note">🔒 ${esc(t('local.note'))}</p>
         <p class="setup-error" id="setup-error" role="alert" hidden></p>
       </div>
       <div class="dialog-foot">
@@ -4006,218 +4406,183 @@ function setupStepAI(dlg, preferred = null) {
   const submit = form.querySelector('[type=submit]');
   const error = $('#setup-error');
   const showError = (key, detail = '') => {
-    error.textContent = key ? `${t(key)}${detail ? ` (${detail})` : ''}` : '';
+    error.textContent = key ? `${t(key)}${detail ? ` (${String(detail).split('\n').pop().slice(0, 200)})` : ''}` : '';
     error.hidden = !key;
   };
-  let local = null; // the last local AI status from the server
-  let busy = false;
+  let local = null; // what's at the address: { running, kind, models, recommended, suggested, ollamaInstalled, canInstall, ramGB }
+  let running = false; // the one-click setup is under way
+  const picked = () => (form.localModel.value === '__custom' ? form.localCustom.value.trim() : form.localModel.value);
+  const installed = (id) => local?.models.some((m) => m.id === id || m.id === `${id}:latest`);
 
-  const localUrl = () => form.localUrl.value.trim() || 'http://127.0.0.1:11434';
-  const pickedLocal = () => (form.localModel.value === '__custom' ? form.localCustom.value.trim() : form.localModel.value);
-  const installedModel = (id) => local?.models.some((m) => m.id === id || m.id === `${id}:latest`);
+  // the button says what one click will do
   const updateSubmit = () => {
-    if (busy) return; // it says what's happening while it works
-    const isLocal = form.provider.value === 'local';
-    submit.textContent = t(isLocal && local?.kind === 'ollama' && pickedLocal() && !installedModel(pickedLocal()) ? 'local.downloadConnect' : 'setup.connect');
+    if (running || !form.isConnected) return; // (the setup may have moved on to its next step)
+    const model = picked();
+    submit.textContent = !local ? t('setup.connect')
+      : !local.running && !local.ollamaInstalled ? t(local.canInstall ? 'setup.installAll' : 'setup.connect')
+        : model && !installed(model) && local.kind !== 'openai' ? t('local.downloadConnect')
+          : t('setup.connect');
+    const r = local?.recommended?.find((x) => x.id === model);
+    $('#setup-model-note').textContent = r ? t('setup.modelNote', { size: r.size, ram: r.ram }) : model && installed(model) ? t('setup.modelHere') : '';
   };
 
   function renderLocal() {
     const box = $('#local-status');
-    if (!local) return;
+    if (!local || !box) return;
+    const h = state.host;
     const app = local.kind === 'ollama' ? `Ollama ${local.version}` : t('local.otherApp');
-    let html;
-    if (local.running) {
-      html = `✅ ${esc(t('local.running', { app }))}${local.models.length ? '' : ` ${esc(t('local.noModels'))}`}`;
-    } else if (local.others.length) {
+    if (local.running) box.innerHTML = `✅ ${esc(t('local.running', { app }))}${local.models.length ? '' : ` ${esc(t('local.noModels'))}`}`;
+    else if (local.others.length) {
       const o = local.others[0];
-      html = `🔎 ${esc(t('local.foundOther', { app: o.app, url: o.url }))} <button type="button" data-local="use" data-url="${esc(o.url)}">${esc(t('local.useIt'))}</button>`;
-    } else if (local.ollamaInstalled) {
-      html = `⏸️ ${esc(t('local.notRunning'))} <div class="row" style="margin-top:8px"><button type="button" class="primary" data-local="start">▶ ${esc(t('local.start'))}</button><button type="button" data-local="check">↻ ${esc(t('local.check'))}</button></div>`;
-    } else {
-      html = `${esc(t('local.none'))}<div class="row" style="margin-top:8px;flex-wrap:wrap">
-        ${local.canInstall ? `<button type="button" class="primary" data-local="install">⬇️ ${esc(t('local.install'))}</button>` : ''}
-        <a class="button-link" href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">${esc(t('local.download'))}</a>
-        <button type="button" data-local="check">↻ ${esc(t('local.check'))}</button></div>
-        <p class="note" style="margin:6px 0 0">${esc(t(local.canInstall ? 'local.installHint' : 'local.downloadHint'))}</p>`;
+      box.innerHTML = `🔎 ${esc(t('local.foundOther', { app: o.app, url: o.url }))} <button type="button" data-local="use" data-url="${esc(o.url)}">${esc(t('local.useIt'))}</button>`;
+    } else if (local.ollamaInstalled) box.innerHTML = `⏳ ${esc(h?.phase === 'starting' ? t('host.banner.starting', { sec: h.waited || 0 }) : t('local.notRunningAuto'))}`;
+    else {
+      box.innerHTML = `${esc(t(local.canInstall ? 'setup.notInstalled' : 'local.none'))}${local.canInstall ? '' : `<div class="row" style="margin-top:8px;flex-wrap:wrap"><a class="button-link" href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">${esc(t('local.download'))}</a><button type="button" data-local="check">↻ ${esc(t('local.check'))}</button></div><p class="note" style="margin:6px 0 0">${esc(t('local.downloadHint'))}</p>`}`;
     }
-    box.innerHTML = html;
-    // the model list: installed first, then recommended ones to download
+    $('#setup-pc').innerHTML = local.ramGB ? `<span>💻 ${esc(t('setup.pc', { ram: local.ramGB }))}</span>` : '';
+    // the models: downloaded first, then the recommended ones for this PC
     const select = form.localModel;
     const keep = select.value;
     const options = [];
     for (const m of local.models) options.push(`<option value="${esc(m.id)}">✅ ${esc(m.id)}${m.size ? ` · ${gb(m.size)}` : ''}</option>`);
     if (local.kind !== 'openai') {
-      for (const r of local.recommended.filter((x) => !installedModel(x.id))) {
+      for (const r of local.recommended.filter((x) => !installed(x.id))) {
         const star = r.id === local.suggested ? ` · ★ ${t('local.suggested')}` : '';
         options.push(`<option value="${esc(r.id)}">⬇️ ${esc(r.id)} · ${r.size} GB · ${esc(t('local.forRam', { ram: r.ram }))}${star}</option>`);
       }
     }
     options.push(`<option value="__custom">${esc(t('model.custom'))}</option>`);
     select.innerHTML = options.join('');
-    const want = [keep, s.defaultProvider === 'local' ? s.defaultModel : '', local.suggested].find((v) => v && [...select.options].some((o) => o.value === v || o.value === `${v}:latest`));
+    const want = [keep, s.defaultModel, local.suggested].find((v) => v && [...select.options].some((o) => o.value === v || o.value === `${v}:latest`));
     if (want) select.value = [...select.options].some((o) => o.value === want) ? want : `${want}:latest`;
     else if (local.models.length) select.value = local.models[0].id;
     form.localCustom.hidden = select.value !== '__custom';
     updateSubmit();
   }
 
-  async function checkLocal(path = `/api/local/status?url=${encodeURIComponent(localUrl())}`, body = null) {
-    $('#local-status').textContent = t('local.checking');
+  const localUrl = () => form.localUrl.value.trim() || 'http://127.0.0.1:11434';
+  async function checkLocal() {
     try {
-      local = body ? await api(path, { method: 'POST', body }) : await api(path);
+      local = await api(`/api/local/status?url=${encodeURIComponent(localUrl())}`);
       renderLocal();
     } catch (err) {
       $('#local-status').textContent = t(err.message);
     }
   }
 
-  // Waits for a model download to finish (progress comes as "local" events).
-  function pull(model) {
-    return new Promise((resolve, reject) => {
-      const box = $('#local-pull');
-      box.hidden = false;
-      box.querySelector('small').textContent = t('local.pulling', { model });
-      box.querySelector('.meter span').style.width = '0%';
-      localListener = (e) => {
-        if (e.phase !== 'pull' || e.model !== model) return;
-        if (e.error) return reject(Object.assign(new Error('local.pullFailed'), { detail: e.error }));
-        if (e.done) return resolve();
-        const pct = e.total ? Math.round((e.completed / e.total) * 100) : 0;
-        box.querySelector('.meter span').style.width = `${pct}%`;
-        box.querySelector('small').textContent = e.total ? t('local.pullingPct', { model, pct, done: gb(e.completed), total: gb(e.total) }) : t('local.pulling', { model });
-      };
-      api('/api/local/pull', { method: 'POST', body: { model, url: localUrl() } }).catch(reject);
-    });
-  }
+  // the one-click setup's steps, from the host
+  const showSetup = (h) => {
+    const su = h?.setup;
+    const box = $('#local-pull');
+    if (!su || !running || !box) return;
+    const p = (h.pulls || [])[0];
+    box.hidden = false;
+    const pct = p?.total ? Math.round((p.completed / p.total) * 100) : su.step === 'done' ? 100 : 0;
+    box.querySelector('.meter span').style.width = `${pct}%`;
+    box.querySelector('small').textContent = su.step === 'download' && p?.total
+      ? t('local.pullingPct', { model: p.model, pct, done: gb(p.completed), total: gb(p.total) })
+      : t(`host.setup.${su.step}`, { model: su.model || '', detail: su.detail || '', error: t(su.error || '') });
+    submit.textContent = t(`setup.busy.${su.step}`, { model: su.model || '' });
+  };
 
-  form.addEventListener('click', async (e) => {
+  form.addEventListener('click', (e) => {
     const b = e.target.closest('[data-local]');
     if (!b) return;
-    const what = b.dataset.local;
-    if (what === 'check') checkLocal();
-    if (what === 'use') {
+    if (b.dataset.local === 'check') checkLocal();
+    if (b.dataset.local === 'use') {
       form.localUrl.value = b.dataset.url;
       checkLocal();
     }
-    if (what === 'start') checkLocal('/api/local/start', { url: localUrl() });
-    if (what === 'install') {
-      b.disabled = true;
-      const box = $('#local-status');
-      box.innerHTML = `⏳ ${esc(t('local.installing'))}<pre class="app-output" id="install-log"></pre>`;
-      localListener = (ev) => {
-        if (ev.phase !== 'install') return;
-        if (ev.line) $('#install-log').textContent = `${$('#install-log').textContent}${ev.line}\n`.split('\n').slice(-8).join('\n');
-        if (ev.done) checkLocal();
-        if (ev.error) box.innerHTML = `⚠️ ${esc(t(ev.error))} <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">ollama.com/download</a>`;
-      };
-      try {
-        await api('/api/local/install', { method: 'POST', body: {} });
-      } catch (err) {
-        box.textContent = t(err.message);
-      }
-    }
   });
-
-  const update = () => {
-    const p = SETUP_PROVIDERS.find((x) => x.id === form.provider.value);
-    const isLocal = p.id === 'local';
-    $('#setup-local').hidden = !isLocal;
-    $('#setup-online').hidden = isLocal;
-    $('#setup-compatible').hidden = p.id !== 'compatible';
-    if (!isLocal) {
-      form.apiKey.placeholder = { anthropic: 'sk-ant-…', openai: 'sk-…', compatible: t('setup.keyOptional') }[p.id];
-      $('#setup-key-help').innerHTML = p.keyUrl
-        ? `${esc(t('setup.keyHelp'))} <a href="${p.keyUrl}" target="_blank" rel="noopener noreferrer">${esc(p.keyUrl.replace('https://', ''))}</a>`
-        : esc(t('setup.keyHelpCompatible'));
-    } else if (!local) checkLocal();
-    form.localCustom.hidden = form.localModel.value !== '__custom';
-    updateSubmit();
-  };
   form.addEventListener('change', (e) => {
     if (e.target.name === 'localUrl') checkLocal();
-    update();
+    form.localCustom.hidden = form.localModel.value !== '__custom';
+    updateSubmit();
   });
   form.addEventListener('input', (e) => {
     if (e.target.name === 'localCustom') updateSubmit();
   });
-  update();
   form.querySelector('[value=later]').addEventListener('click', () => dlg.close());
+  // while the dialog is open: the host's state (Ollama starting by itself, a download…)
+  setupHostListener = (h) => {
+    if (!dlg.open) return (setupHostListener = null);
+    if (running) return showSetup(h);
+    if (!local?.running && ['ready', 'noModel', 'modelMissing', 'loading', 'loadFailed'].includes(h.phase)) checkLocal();
+    else renderLocal();
+  };
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (busy) return;
-    busy = true;
-    submit.disabled = true;
+    if (running) return;
+    const model = picked();
+    if (!model && local?.running) return showError('err.noModel');
     showError(null);
-    const isLocal = form.provider.value === 'local';
+    running = true;
+    submit.disabled = true;
     try {
-      let body;
-      if (isLocal) {
-        const model = pickedLocal();
-        if (!model) throw new Error('err.noModel');
-        if (local?.kind === 'ollama' && !installedModel(model)) {
-          submit.textContent = t('local.downloading');
-          await pull(model);
-          await checkLocal();
-        }
-        body = { provider: 'local', baseUrl: localUrl(), model };
-      } else {
-        body = { provider: form.provider.value, apiKey: form.apiKey.value, baseUrl: form.baseUrl.value, model: form.model.value, dailyBudget: form.dailyBudget.value };
+      if (localUrl() !== state.settings.localUrl) state.settings = await api('/api/settings', { method: 'PUT', body: { localUrl: localUrl() } });
+      // another local AI app (LM Studio…): its model is checked and used as it is
+      if (local?.kind === 'openai') {
+        const res = await api('/api/setup', { method: 'POST', body: { baseUrl: localUrl(), model } });
+        return done(res.name);
       }
-      submit.textContent = t('setup.checking');
-      const res = await api('/api/setup', { method: 'POST', body });
-      state.aiReady = true;
-      toast(t('setup.done', { name: res.name }), { gold: true });
-      play('level');
-      setupStep('about'); // on to the rest of the setup
+      const end = new Promise((resolve) => {
+        const was = setupHostListener;
+        setupHostListener = (h) => {
+          was?.(h);
+          if (h.setup && ['done', 'failed'].includes(h.setup.step)) resolve(h.setup);
+        };
+      });
+      await api('/api/host/setup', { method: 'POST', body: { model } });
+      const result = await end;
+      if (result.step === 'failed') throw Object.assign(new Error(result.error), { detail: result.detail });
+      done(result.model);
     } catch (err) {
       showError(err.message, err.detail || '');
+      $('#local-pull').hidden = true;
     } finally {
-      busy = false;
+      running = false;
       submit.disabled = false;
       updateSubmit();
     }
   });
-  if (form.provider.value !== 'local') form.apiKey.focus();
+  function done(name) {
+    state.aiReady = true;
+    toast(t('setup.done', { name: modelName(name) }), { gold: true });
+    play('level');
+    setupStep('about'); // on to the rest of the setup
+  }
+  checkLocal();
 }
 
 // ---------- PC requirements ----------
 
 // [label, minimum, recommended, check id] — the texts are translation keys.
-const REQUIREMENTS = features.system
-  ? [
-      ['req.os', 'req.os.min', 'req.os.rec', 'os'],
-      ['req.cpu', 'req.cpu.min', 'req.cpu.rec', 'cpu'],
-      ['req.ram', 'req.ram.min', 'req.ram.rec', 'ram'],
-      ['req.disk', 'req.disk.min', 'req.disk.rec', 'disk'],
-      ['req.screen', 'req.screen.min', 'req.screen.rec', 'screen'],
-      ['req.gpu', 'req.gpu.min', 'req.gpu.rec', 'gpu'],
-      ['req.localai', 'req.localai.min', 'req.localai.rec', 'localai'],
-      ['req.browser', 'req.browser.min', 'req.browser.rec', 'browser'],
-      ['req.internet', 'req.internet.min', 'req.internet.rec', 'internet'],
-    ]
-  : [
-      ['reqWeb.device', 'reqWeb.device.min', 'reqWeb.device.rec', 'cpu'],
-      ['req.ram', 'reqWeb.ram.min', 'reqWeb.ram.rec', 'ram'],
-      ['req.screen', 'reqWeb.screen.min', 'req.screen.rec', 'screen'],
-      ['req.browser', 'reqWeb.browser.min', 'reqWeb.browser.rec', 'browser'],
-      ['req.internet', 'req.internet.min', 'req.internet.rec', 'internet'],
-      ['reqWeb.account', 'reqWeb.account.min', 'reqWeb.account.rec', 'account'],
-    ];
+const REQUIREMENTS = [
+  ['req.os', 'req.os.min', 'req.os.rec', 'os'],
+  ['req.cpu', 'req.cpu.min', 'req.cpu.rec', 'cpu'],
+  ['req.ram', 'req.ram.min', 'req.ram.rec', 'ram'],
+  ['req.gpu', 'req.gpu.min', 'req.gpu.rec', 'gpu'],
+  ['req.disk', 'req.disk.min', 'req.disk.rec', 'disk'],
+  ['req.localai', 'req.localai.min', 'req.localai.rec', 'localai'],
+  ['req.screen', 'req.screen.min', 'req.screen.rec', 'screen'],
+  ['req.browser', 'req.browser.min', 'req.browser.rec', 'browser'],
+  ['req.internet', 'req.internet.min', 'req.internet.rec', 'internet'],
+];
 
 function requirementsSection() {
   const rows = REQUIREMENTS.map(
     ([label, min, rec, id]) => `<tr><th scope="row">${esc(t(label))}</th><td>${esc(t(min))}</td><td>${esc(t(rec))}</td><td data-check="${id}">${esc(t('req.checking'))}</td></tr>`,
   ).join('');
   return `
-        <h3>${esc(t(features.system ? 'req.title' : 'reqWeb.title'))}</h3>
-        <p class="note" style="margin-top:4px">${esc(t(features.system ? 'req.intro' : 'reqWeb.intro'))}</p>
+        <h3>${esc(t('req.title'))}</h3>
+        <p class="note" style="margin-top:4px">${esc(t('req.intro'))}</p>
         <div class="req-wrap">
           <table class="req">
-            <thead><tr><th scope="col">${esc(t('req.item'))}</th><th scope="col">${esc(t('req.min'))}</th><th scope="col">${esc(t('req.rec'))}</th><th scope="col">${esc(t(features.system ? 'req.this' : 'req.thisDevice'))}</th></tr></thead>
+            <thead><tr><th scope="col">${esc(t('req.item'))}</th><th scope="col">${esc(t('req.min'))}</th><th scope="col">${esc(t('req.rec'))}</th><th scope="col">${esc(t('req.this'))}</th></tr></thead>
             <tbody>${rows}</tbody>
           </table>
         </div>
-        ${features.system ? `<p class="note">${esc(t('req.note247'))}</p>` : ''}`;
+        <p class="note">${esc(t('req.note247'))}</p>`;
 }
 
 // level: ok (meets recommended), fine (meets minimum), warn (below minimum).
@@ -4238,89 +4603,67 @@ async function fillDeviceCheck() {
   const width = Math.round(screen.width * (window.devicePixelRatio || 1));
   const height = Math.round(screen.height * (window.devicePixelRatio || 1));
   set('screen', width >= 1920 && height >= 1080 ? 'ok' : width >= 1280 ? 'fine' : 'warn', `${width} × ${height}`);
-  set('gpu', 'ok', t('req.gpu.this'));
   const modern = typeof HTMLDialogElement === 'function' && CSS.supports('color', 'color-mix(in srgb, red, blue)');
   set('browser', modern ? 'ok' : 'warn', t(modern ? 'req.browser.ok' : 'req.browser.old'));
   set('internet', navigator.onLine ? 'ok' : 'warn', t(navigator.onLine ? 'req.online' : 'req.offline'));
-  set('account', 'ok', t('reqWeb.account.this'));
-  if (!features.system) {
-    const cores = navigator.hardwareConcurrency || null;
-    set('cpu', grade(cores, 2, 4), cores ? t('req.cores', { n: cores }) : t('req.unknown'));
-    const mem = navigator.deviceMemory || null; // Chrome/Edge only, rounded and capped at 8
-    set('ram', grade(mem, 2, 4), mem ? t('req.gb', { n: mem >= 8 ? '8+' : mem }) : t('req.unknown'));
-    return;
-  }
+  // the graphics card and the model for this PC, from the local AI's host
+  api('/api/host').then(({ hardware: hw }) => {
+    const gpu = hw.gpus.find((g) => !g.shared) || hw.gpus[0];
+    if (!gpu) set('gpu', 'fine', t('req.gpu.none'));
+    else set('gpu', gpu.shared || gpu.vramGB >= 7.5 ? 'ok' : 'fine', `${gpu.name}${gpu.vramGB ? ` · ${gpu.vramGB}${gpu.atLeast ? '+' : ''} GB` : ''}`);
+    set('localai', hw.ramGB >= 15.5 || hw.vramGB >= 7.5 ? 'ok' : hw.ramGB >= 7.5 ? 'fine' : 'warn', hw.ramGB < 7.5 ? t('req.localai.small') : t('req.localai.this', { model: hw.suggested }));
+  }).catch(() => ['gpu', 'localai'].forEach((id) => set(id, 'unknown', t('req.unknown'))));
   try {
     const sys = await api('/api/system');
     const win = sys.os.platform === 'win32';
     const osOk = !['ia32', 'arm'].includes(sys.arch) && (!win || sys.os.build >= 19041);
     set('os', !osOk ? 'warn' : win && sys.os.build < 22000 ? 'fine' : 'ok', `${sys.os.name}${sys.os.build ? ` (build ${sys.os.build})` : ''}, ${sys.arch === 'x64' || sys.arch === 'arm64' ? '64-bit' : sys.arch}`);
     set('cpu', grade(sys.cpuCores, 2, 4), t('req.cores', { n: sys.cpuCores }) + (sys.cpuModel ? ` · ${sys.cpuModel}` : ''));
-    // A "4 GB" PC reports a little less than 4, so the thresholds sit just below.
-    set('ram', grade(sys.totalMemGB, 3.5, 7.5), t('req.gb', { n: sys.totalMemGB.toFixed(1) }));
-    set('disk', grade(sys.freeDiskGB, 0.5, 2), sys.freeDiskGB == null ? t('req.unknown') : t('req.free', { n: sys.freeDiskGB.toFixed(1) }));
-    // which local model fits this much memory (as in server/local.js)
-    const fits = sys.totalMemGB < 12 ? 'qwen3:4b' : sys.totalMemGB < 28 ? 'qwen3:8b' : 'qwen3.8:27b';
-    set('localai', grade(sys.totalMemGB, 7.5, 15.5), sys.totalMemGB < 7.5 ? t('req.localai.small') : t('req.localai.this', { model: fits }));
+    // An "8 GB" PC reports a little less than 8, so the thresholds sit just below.
+    set('ram', grade(sys.totalMemGB, 7.5, 15.5), t('req.gb', { n: sys.totalMemGB.toFixed(1) }));
+    set('disk', grade(sys.freeDiskGB, 6, 20), sys.freeDiskGB == null ? t('req.unknown') : t('req.free', { n: sys.freeDiskGB.toFixed(1) }));
   } catch {
-    for (const id of ['os', 'cpu', 'ram', 'disk', 'localai']) set(id, 'unknown', t('req.unknown'));
+    for (const id of ['os', 'cpu', 'ram', 'disk']) set(id, 'unknown', t('req.unknown'));
   }
 }
 
-// Settings when the agents run on Claude through the viewer's own account.
-function accountSettings(s) {
+// The team's model and how the AI on this PC runs.
+function localSettings(s) {
   return `
-        <p class="hint" style="margin-top:8px">${esc(t('settings.accountNote'))}</p>
-        <h3>${esc(t('settings.teamBrain'))}</h3>
-        ${modelPicker('model', s.model, t('model.auto'), false)}
-        ${effortPicker('effort', s.effort, t('effort.auto'))}
-        <p class="note">${esc(t('settings.teamBrainNote'))}</p>`;
-}
-
-function providerSettings(s) {
-  return `
-        <h3>${esc(t('settings.brain'))}</h3>
-        <label for="set-provider">${esc(t('settings.provider'))}</label>
-        <select id="set-provider" name="defaultProvider">
-          <option value="auto">${esc(t('settings.auto'))}</option>
-          ${PROVIDERS.map((p) => `<option value="${p}" ${s.defaultProvider === p ? 'selected' : ''}>${esc(t(`brain.${p}`))}</option>`).join('')}
-        </select>
-        ${modelPicker('defaultModel', s.defaultModel, t('brain.modelHint'), true)}
-        ${features.local ? `<h3>${esc(t('local.title'))}</h3>
-        <p class="note" style="margin-top:4px">${esc(t('local.settingsHint'))}</p>
-        <div class="row" style="margin-top:6px;flex-wrap:wrap"><span></span><button type="button" data-settings-action="local-ais">🧩 ${esc(t('localais.title'))}</button><button type="button" data-settings-action="local-setup">🖥️ ${esc(t('local.setup'))}</button></div>
+        <h3>🖥️ ${esc(t('settings.brain'))}</h3>
+        <div class="row" style="margin-top:4px;flex-wrap:wrap"><span class="note" style="margin:0">${esc(t('local.settingsHint'))}</span><button type="button" data-settings-action="localai">🖥️ ${esc(t('localai.title'))}</button><button type="button" data-settings-action="local-ais">🧩 ${esc(t('localais.title'))}</button></div>
+        ${modelPicker('defaultModel', s.defaultModel, t('model.none'))}
+        <label for="set-effort">${esc(t('effort.label'))}</label>
+        <select id="set-effort" name="effort">${EFFORTS.map((e) => `<option value="${e}" ${s.effort === e ? 'selected' : ''}>${esc(t(`effort.${e}`))}</option>`).join('')}</select>
+        <h3>⚙️ ${esc(t('localai.perf'))}</h3>
+        ${perfFields(s)}
         <label for="set-local-url">${esc(t('local.url'))}</label>
         <input id="set-local-url" name="localUrl" value="${esc(s.localUrl || '')}" placeholder="http://127.0.0.1:11434" spellcheck="false" />
-        <div class="row">
-          <div><label for="set-local-ctx">${esc(t('local.context'))}</label>
-            <select id="set-local-ctx" name="localContext">${[8192, 16384, 32768, 65536].map((n) => `<option value="${n}" ${Number(s.localContext) === n ? 'selected' : ''}>${esc(t(`local.ctx.${n}`))}</option>`).join('')}</select></div>
-          <div><label for="set-local-par">${esc(t('local.parallel'))}</label>
-            <select id="set-local-par" name="localParallel">${[1, 2, 3, 4].map((n) => `<option value="${n}" ${Number(s.localParallel) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
-        </div>
+        <p class="note" style="margin-top:4px">${esc(t('local.urlHint'))}</p>
         <label class="ability" style="margin-top:10px"><input type="checkbox" name="offline" ${s.offline ? 'checked' : ''} /><span>📴 ${esc(t('local.offline'))}<small>${esc(t('local.offlineHint'))}</small></span></label>
         <label class="ability" style="margin-top:6px"><input type="checkbox" name="localWebBoost" ${s.localWebBoost ? 'checked' : ''} /><span>🌐 ${esc(t('local.webBoost'))}<small>${esc(t('local.webBoostHint'))}</small></span></label>
         ${features.upgrade ? `<label class="ability" style="margin-top:6px"><input type="checkbox" name="autoUpgrade" ${s.autoUpgrade ? 'checked' : ''} /><span>📅 ${esc(t('upgrade.auto'))}<small>${esc(t('upgrade.autoHint'))}</small></span></label>
-        <div class="row" style="margin-top:8px"><span class="note" style="margin:0">${esc(t('upgrade.settingsHint'))}</span><button type="button" data-settings-action="upgrade">⚡ ${esc(t('upgrade.open'))}</button></div>` : ''}` : ''}
-        <h3>${esc(t('settings.keys'))}</h3>
-        ${keyField('anthropicApiKey', t('settings.anthropicKey'), s.anthropicApiKeySet, s.anthropicApiKeyFromEnv)}
-        ${keyField('openaiApiKey', t('settings.openaiKey'), s.openaiApiKeySet, s.openaiApiKeyFromEnv)}
-        <label for="set-openai-base">${esc(t('settings.openaiBase'))}</label>
-        <input id="set-openai-base" name="openaiBaseUrl" value="${esc(s.openaiBaseUrl)}" />
-        <label for="set-compatible-base">${esc(t('settings.compatibleBase'))}</label>
-        <input id="set-compatible-base" name="compatibleBaseUrl" value="${esc(s.compatibleBaseUrl)}" placeholder="https://openrouter.ai/api/v1" />
-        ${keyField('compatibleApiKey', t('settings.compatibleKey'), s.compatibleApiKeySet, false)}
+        <div class="row" style="margin-top:8px"><span class="note" style="margin:0">${esc(t('upgrade.settingsHint'))}</span><button type="button" data-settings-action="upgrade">⚡ ${esc(t('upgrade.open'))}</button></div>` : ''}
         <h3>${esc(t('settings.work'))}</h3>
-        <div class="row">
-          <div><label for="set-effort">${esc(t('settings.effort'))}</label>
-            <select id="set-effort" name="effort">${EFFORTS.map((e) => `<option value="${e}" ${s.effort === e ? 'selected' : ''}>${esc(t(`effort.${e}`))}</option>`).join('')}</select></div>
-          <div><label for="set-steps">${esc(t('settings.maxSteps'))}</label><input id="set-steps" name="maxSteps" type="number" min="1" max="100" value="${esc(s.maxSteps)}" /></div>
-        </div>
-        <label for="set-budget">${esc(t('budget.label'))}</label>
-        <div class="row">
-          <input id="set-budget" name="dailyBudget" type="number" min="0" step="any" value="${esc(s.dailyBudget ?? 5)}" aria-describedby="budget-note" />
-          <span class="note" id="budget-note" style="margin:0">${esc(t('budget.note'))}</span>
-        </div>
+        <label for="set-steps">${esc(t('settings.maxSteps'))}</label><input id="set-steps" name="maxSteps" type="number" min="1" max="100" value="${esc(s.maxSteps)}" />
         <p class="note">🔒 ${esc(t('settings.note'))}</p>`;
+}
+
+// How the local AI runs: started with Agent HQ, the model loaded at once, how
+// long it stays in memory, how much it reads at once and how many agents use it.
+function perfFields(s) {
+  return `
+        <label class="ability" style="margin-top:4px"><input type="checkbox" name="localAutoStart" ${s.localAutoStart !== false ? 'checked' : ''} /><span>🚀 ${esc(t('localai.autoStart'))}<small>${esc(t('localai.autoStartHint'))}</small></span></label>
+        <label class="ability" style="margin-top:6px"><input type="checkbox" name="localPreload" ${s.localPreload !== false ? 'checked' : ''} /><span>🧠 ${esc(t('localai.preload'))}<small>${esc(t('localai.preloadHint'))}</small></span></label>
+        <div class="row" style="flex-wrap:wrap">
+          <div style="flex:1 1 140px"><label for="set-keep">${esc(t('localai.keepAlive'))}</label>
+            <select id="set-keep" name="localKeepAlive">${['5m', '30m', '2h', 'forever'].map((k) => `<option value="${k}" ${(s.localKeepAlive || '30m') === k ? 'selected' : ''}>${esc(t(`localai.keep.${k}`))}</option>`).join('')}</select></div>
+          <div style="flex:1 1 140px"><label for="set-local-ctx">${esc(t('local.context'))}</label>
+            <select id="set-local-ctx" name="localContext">${[8192, 16384, 32768, 65536].map((n) => `<option value="${n}" ${Number(s.localContext) === n ? 'selected' : ''}>${esc(t(`local.ctx.${n}`))}</option>`).join('')}</select></div>
+          <div style="flex:1 1 100px"><label for="set-local-par">${esc(t('local.parallel'))}</label>
+            <select id="set-local-par" name="localParallel">${[1, 2, 3, 4].map((n) => `<option value="${n}" ${Number(s.localParallel) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+        </div>
+        <p class="note" style="margin-top:4px">${esc(t('localai.perfHint'))}</p>`;
 }
 
 function bindSettingsForm(dlg) {
@@ -4354,9 +4697,9 @@ function bindSettingsForm(dlg) {
       dlg.close();
       openLocalAis();
     }
-    if (action === 'local-setup') {
+    if (action === 'local-setup' || action === 'localai') {
       dlg.close();
-      openSetup('local');
+      openLocalAi();
     }
     if (action === 'connections') {
       dlg.close();
@@ -4417,9 +4760,7 @@ function bindSettingsForm(dlg) {
       delete body.workFrom;
       delete body.workTo;
     }
-    if (form.offline) body.offline = form.offline.checked;
-    if (form.localWebBoost) body.localWebBoost = form.localWebBoost.checked;
-    if (form.autoUpgrade) body.autoUpgrade = form.autoUpgrade.checked;
+    for (const name of ['offline', 'localWebBoost', 'autoUpgrade', 'localAutoStart', 'localPreload']) if (form[name]) body[name] = form[name].checked;
     try {
       state.settings = await api('/api/settings', { method: 'PUT', body });
       dlg.close();
@@ -4853,6 +5194,7 @@ function renderPanel() {
     else if (state.view.name === 'research') renderResearch();
     else if (state.view.name === 'training') renderTraining();
     else if (state.view.name === 'usage') renderUsage();
+    else if (state.view.name === 'localai') renderLocalAi();
   };
   const key = `${state.view.name}:${state.view.id || ''}`;
   if (key === shownView) {
@@ -4906,7 +5248,6 @@ function applySnapshot(snap) {
   dataChanged();
   state.settings = snap.settings;
   state.paused = snap.paused;
-  state.budget = snap.budget || null;
   state.aiReady = snap.aiReady ?? true;
   state.achievements = snap.achievements || {};
   state.libraryCount = snap.libraryCount || 0;
@@ -5045,17 +5386,23 @@ function connect() {
         renderTop();
         break;
       }
+      case 'growth':
+        growthChanged(data);
+        break;
       case 'host':
         // the local AI: starting, loading, ready, a download's progress…
         state.host = data;
         renderTop();
+        updateWorld();
         if (state.view.name === 'localai') hostChanged?.();
+        setupHostListener?.(data);
         break;
       case 'local':
         localListener?.(data);
         // a model's speed test finished: the AI usage page shows it
         benchListener(data);
         if (data.phase === 'bench' && state.view.name === 'usage') loadUsage();
+        if (data.phase === 'bench' && data.result && state.view.name === 'localai') loadLocalAi();
         break;
       case 'training':
         if (data.levelUp) {
@@ -5088,11 +5435,6 @@ function connect() {
       case 'uploads':
       case 'notes':
         if (state.view.name === 'agent' && state.view.id === data.agentId && state.view.tab === 'files') renderFiles(agentById(data.agentId));
-        break;
-      case 'budget':
-        state.budget = data;
-        updateWorld();
-        renderTop();
         break;
       case 'paused':
         state.paused = data.paused;

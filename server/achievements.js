@@ -16,7 +16,7 @@ export const ACHIEVEMENTS = [
   { id: 'night_owl', icon: '🦉' }, // a task finished between midnight and 5
   { id: 'early_bird', icon: '🐓' }, // a task finished between 5 and 7 in the morning
   { id: 'marathon', icon: '🏃' }, // a recurring task ran 10 times
-  { id: 'thrifty', icon: '🪙' }, // 5 tasks finished in a day for under $0.50
+  { id: 'powerhouse', icon: '⚙️' }, // the AI on this PC has read and written a million tokens
   { id: 'librarian', icon: '📚' }, // 5 documents in the team library
   { id: 'watchman', icon: '🔔' }, // a watched page changed
   { id: 'tinkerer', icon: '🔨' }, // an agent ran one of your apps
@@ -31,6 +31,9 @@ export const ACHIEVEMENTS = [
   { id: 'diligent', icon: '🏋️' }, // the team finished 10 self-trainings
   { id: 'deep_diver', icon: '🔬' }, // a Research Lab report was finished
   { id: 'mission_complete', icon: '🧩' }, // a ready-made mission was finished
+  { id: 'self_critic', icon: '🔍' }, // the agents reviewed 10 pieces of their own work
+  { id: 'playbook', icon: '📘' }, // an agent wrote its first playbook
+  { id: 'top_marks', icon: '🥇' }, // the team's model got every exam question right
 ];
 
 const IDS = new Set(ACHIEVEMENTS.map((a) => a.id));
@@ -52,8 +55,8 @@ export function onTaskDone(task, store) {
   if (hour < 5) ids.push('night_owl');
   else if (hour < 7) ids.push('early_bird');
   if ((task.repeatMinutes || task.schedule) && task.runs >= 10) ids.push('marathon');
-  const today = store.day();
-  if (today.done >= 5 && today.cost < 0.5) ids.push('thrifty');
+  const tokens = Object.values(store.stats).reduce((n, x) => n + (x.inputTokens || 0) + (x.outputTokens || 0), 0);
+  if (tokens >= 1_000_000) ids.push('powerhouse');
   return ids;
 }
 

@@ -6,6 +6,7 @@ import { W, H, rooms, items, walls, wallDecor, lights } from './world.js';
 import { iso, glow } from './iso.js';
 import { drawFloor, drawRug, drawBackWall, drawInnerWall, drawWallDecorLive, drawRoomLabel, drawRunesGlow, BACK_H, wallHeight } from './art-room.js';
 import { STATIC, LIVE } from './art-items.js';
+import { coreColor, drawHallShadow, drawSky } from './atmosphere.js';
 
 
 const SPRITE_SCALE = 2; // cached art resolution (crisp on retina at zoom 1)
@@ -66,8 +67,7 @@ export class Renderer {
     const bg = canvas((b.maxX - b.minX) * SPRITE_SCALE, (b.maxY - b.minY) * SPRITE_SCALE);
     const g = bg.getContext('2d');
     g.setTransform(SPRITE_SCALE, 0, 0, SPRITE_SCALE, -b.minX * SPRITE_SCALE, -b.minY * SPRITE_SCALE);
-    g.fillStyle = '#0a0810';
-    g.fillRect(b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY);
+    // (transparent around the hall: the night sky shows there)
     for (const room of rooms) drawFloor(g, room);
     for (const it of items) if (it.flat) drawRug(g, it, this.look);
     const backs = walls.filter((w) => w.kind === 'back').sort((p, q) => p.tx + p.ty - (q.tx + q.ty));
@@ -187,11 +187,12 @@ export class Renderer {
     if (!this.background) return;
     const { cam, dpr, width, height, scene } = view;
     const z = cam.zoom * dpr;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = '#07060b';
-    ctx.fillRect(0, 0, width, height);
+    // the night sky behind the hall, and the shadow the hall casts on it
+    drawSky(ctx, width, height, scene.time, scene.lightTheme);
     ctx.setTransform(z, 0, 0, z, cam.x * dpr, cam.y * dpr);
     ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    drawHallShadow(ctx);
     const b = this.bounds;
     ctx.drawImage(this.background, b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY);
     const vis = { x0: -cam.x / cam.zoom, y0: -cam.y / cam.zoom, x1: (width / dpr - cam.x) / cam.zoom, y1: (height / dpr - cam.y) / cam.zoom };
@@ -250,11 +251,14 @@ export class Renderer {
       const rx = L.r * 45;
       if (wx + rx < vis.x0 || wx - rx > vis.x1 || wy + rx < vis.y0 || wy - rx > vis.y1) continue;
       const flick = L.flicker ? 1 - L.flicker * (0.06 + 0.05 * Math.sin(scene.time * 11 + L.x * 3) + 0.04 * Math.sin(scene.time * 23 + L.y * 5)) : 1;
-      const strength = (L.strength || 1) * flick;
+      // the AI core lights the hall in its state's colour: brighter while agents work, dim when it's down
+      const core = L.core && scene.ai;
+      const coreStrength = core ? (scene.ai.state === 'down' ? 0.45 : scene.ai.state === 'none' ? 0.5 : 1 + Math.min(6, scene.ai.working) * 0.08) : 1;
+      const strength = (L.strength || 1) * flick * coreStrength;
       const sx = wx * k + ox;
       const sy = wy * k + oy;
       const r = rx * k * flick;
-      for (const [c2d, alpha, color] of [[l, Math.min(1, 0.95 * strength), null], [gl, 0.22 * strength, L.color]]) {
+      for (const [c2d, alpha, color] of [[l, Math.min(1, 0.95 * strength), null], [gl, 0.22 * strength, core ? coreColor(scene.ai) : L.color]]) {
         c2d.save();
         c2d.translate(sx, sy);
         c2d.scale(1, 0.62);

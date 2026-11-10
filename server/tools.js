@@ -684,16 +684,13 @@ function appTool(apps) {
 const ALL_ON = new Proxy({}, { get: () => true });
 
 // The tools an agent gets for a task:
-// - Anthropic models get Anthropic's own server-side web search/fetch tools
-//   instead of the DuckDuckGo-based ones (see providers.js);
 // - delegated tasks can't hand work on, so they don't get the team tools;
 // - run_app only for agents the user gave apps to;
 // - abilities the user switched off are left out.
-export function toolsFor(provider, { delegated = false, apps = [], abilities = ALL_ON, publishing = false } = {}) {
+export function toolsFor({ delegated = false, apps = [], abilities = ALL_ON, publishing = false } = {}) {
   const tools = Object.entries(DEFINITIONS)
     .filter(([, d]) => abilities[d.ability] !== false)
     .filter(([name]) => name !== 'publish' || publishing)
-    .filter(([name]) => provider !== 'anthropic' || !['web_search', 'fetch_url'].includes(name))
     .filter(([name]) => !delegated || !['delegate_task', 'wait_for_teammates'].includes(name))
     .filter(([name]) => name !== 'run_app')
     .map(([name, d]) => ({ name, description: d.description, schema: d.schema }));

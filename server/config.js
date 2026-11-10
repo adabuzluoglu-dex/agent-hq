@@ -7,19 +7,12 @@ import { readJsonFile, writeJsonFile } from './safefile.js';
 import { DEFAULT_HOURS, cleanHours } from '../public/js/hours.js';
 import { cleanGoal } from '../public/js/earnings.js';
 
-// Settings that can be changed from the in-game Settings window. API keys may
-// also come from the environment (ANTHROPIC_API_KEY / OPENAI_API_KEY).
+// Settings that can be changed from the in-game Settings window and the
+// Local AI page. Every agent works with the AI on this PC.
 const DEFAULTS = {
-  defaultProvider: 'auto', // auto | local | anthropic | openai | compatible
-  defaultModel: '',
-  anthropicApiKey: '',
-  openaiApiKey: '',
-  openaiBaseUrl: 'https://api.openai.com/v1',
-  compatibleBaseUrl: '',
-  compatibleApiKey: '',
-  effort: 'medium',
+  defaultModel: '', // the team's model (the host picks one when it's empty and a model is downloaded)
+  effort: 'medium', // 'low': models that can think first answer without thinking (faster)
   maxSteps: 25,
-  dailyBudget: 5, // US dollars per day; 0 = no limit
   // AI on this PC (local.js): where it listens, how much text a model reads
   // at once (tokens), and how many agents use it at the same time
   localUrl: DEFAULT_LOCAL_URL,
@@ -43,10 +36,13 @@ const DEFAULTS = {
   // speed tests of local models (AI usage page): { model: { ok, tps, promptTps, loadMs, tools, at } }
   modelBench: {},
   // self-training (training.js): agents give themselves practice tasks when idle.
-  // perDay: at most this many per agent a day; cloud: also agents on a paid AI
-  training: { on: true, perDay: 1, cloud: false },
+  // perDay: at most this many per agent a day
+  training: { on: true, perDay: 1 },
+  // self-improvement (improve.js): agents review their finished work, write
+  // playbooks, and the team's model takes an exam weekly and is tuned by it
+  improve: { reviews: true, playbooks: true, exams: true, tune: true },
   // Connections (the setup's Connections step):
-  searchProvider: 'builtin', // builtin (DuckDuckGo/Bing) | brave | tavily, for non-Claude AIs
+  searchProvider: 'builtin', // builtin (DuckDuckGo/Bing) | brave | tavily
   braveApiKey: '',
   tavilyApiKey: '',
   publishUrl: '', // the user's Zapier / Make / n8n webhook that posts content to their channels
@@ -67,34 +63,33 @@ const DEFAULTS = {
   templates: [], // saved tasks: [{ id, name, prompt, agentId, priority }]
   // what the user told the Money engine about themselves (sectors.js BUSINESS_FIELDS)
   business: {},
-  // per-agent overrides: { provider, model, effort, apiKey, baseUrl, instructions,
-  // name, apps, abilities, paused, dailyBudget }
+  // per-agent overrides: { model, baseUrl (another local AI app), effort,
+  // instructions, name, apps, abilities, paused }
   agents: {},
 };
 
-export const PROVIDER_DEFAULT_MODELS = {
-  anthropic: 'claude-opus-5-5',
-  openai: 'gpt-4.1',
-  compatible: '',
-  local: '',
-};
-
-const PROVIDERS = ['auto', 'local', 'anthropic', 'openai', 'compatible'];
-const AGENT_PROVIDERS = ['default', 'local', 'anthropic', 'openai', 'compatible'];
-export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-const SECRET_KEYS = ['anthropicApiKey', 'openaiApiKey', 'compatibleApiKey', 'notifyUrl', 'braveApiKey', 'tavilyApiKey', 'publishUrl'];
+export const EFFORTS = ['low', 'medium'];
+const SECRET_KEYS = ['notifyUrl', 'braveApiKey', 'tavilyApiKey', 'publishUrl'];
+// Settings of the versions that also worked with online AI services: dropped when read.
+const GONE = ['defaultProvider', 'anthropicApiKey', 'openaiApiKey', 'openaiBaseUrl', 'compatibleBaseUrl', 'compatibleApiKey', 'dailyBudget'];
 const MAX_TEMPLATES = 60;
 
 // What an agent is allowed to do. Each ability switches a group of tools on
 // or off (see tools.js); all are on unless the user turns one off.
 export const ABILITIES = ['web', 'watch', 'files', 'library', 'team', 'memory', 'calc', 'ask', 'apps', 'publish', 'earnings'];
 
-// Self-training settings: on/off, how many a day per agent (1-5), and
-// whether agents on a paid AI train too.
+// Self-training settings: on/off and how many a day per agent (1-5).
 function cleanTraining(raw) {
   const t = raw && typeof raw === 'object' ? raw : {};
   const yes = (v) => v === true || v === 'true' || v === 'on';
-  return { on: 'on' in t ? yes(t.on) : true, perDay: Math.round(clampNumber(t.perDay, 1, 5, 1)), cloud: yes(t.cloud) };
+  return { on: 'on' in t ? yes(t.on) : true, perDay: Math.round(clampNumber(t.perDay, 1, 5, 1)) };
+}
+
+// Self-improvement switches: each one on unless switched off.
+function cleanImprove(raw) {
+  const t = raw && typeof raw === 'object' ? raw : {};
+  const on = (k) => !(k in t) || t[k] === true || t[k] === 'true' || t[k] === 'on';
+  return { reviews: on('reviews'), playbooks: on('playbooks'), exams: on('exams'), tune: on('tune') };
 }
 
 const clampNumber = (value, min, max, fallback) => {
@@ -119,43 +114,43 @@ export class Config {
     this.data.upgradeOptions = { ...DEFAULTS.upgradeOptions, ...(this.data.upgradeOptions || {}) };
     this.data.workHours = cleanHours(this.data.workHours);
     this.data.training = cleanTraining(this.data.training);
+    this.data.improve = cleanImprove(this.data.improve);
     if (!this.data.modelBench || typeof this.data.modelBench !== 'object' || Array.isArray(this.data.modelBench)) this.data.modelBench = {};
     if (!KEEP_ALIVE.includes(this.data.localKeepAlive)) this.data.localKeepAlive = DEFAULTS.localKeepAlive;
     this.data.incomeGoal = cleanGoal(this.data.incomeGoal);
-    this.migrateOllama();
-    this.dropDemoMode();
+    if (!EFFORTS.includes(this.data.effort)) this.data.effort = this.data.effort === 'low' ? 'low' : 'medium';
+    this.localOnly();
   }
 
-  // The demo brain is gone: agents only work with a real AI.
-  dropDemoMode() {
-    if (this.data.defaultProvider === 'mock') this.data.defaultProvider = 'auto';
-    for (const own of Object.values(this.data.agents)) if (own.provider === 'mock') own.provider = 'default';
-  }
-
-  // Settings from the first version, which had an "ollama" provider, become
-  // the local AI.
-  migrateOllama() {
-    if (this.data.ollamaBaseUrl) this.data.localUrl = localBase(this.data.ollamaBaseUrl);
-    delete this.data.ollamaBaseUrl;
-    if (this.data.defaultProvider === 'ollama') this.data.defaultProvider = 'local';
-    for (const own of Object.values(this.data.agents)) {
-      if (own.provider !== 'ollama') continue;
-      own.provider = 'local';
-      delete own.baseUrl;
+  // Agent HQ runs on the AI on this PC only. Settings from versions that
+  // also worked with online AI services are brought over: their API keys and
+  // spending limits are dropped, and a team or an agent that was on an
+  // online AI is on the local one from now on (the host picks a model).
+  localOnly() {
+    const d = this.data;
+    if (d.ollamaBaseUrl) d.localUrl = localBase(d.ollamaBaseUrl); // the very first version
+    delete d.ollamaBaseUrl;
+    const wasLocal = ['local', 'ollama'].includes(d.defaultProvider) || d.defaultProvider === undefined;
+    if (!wasLocal) d.defaultModel = ''; // an online model's name means nothing here
+    for (const key of GONE) delete d[key];
+    for (const own of Object.values(d.agents)) {
+      if ('provider' in own) {
+        // an entry of an earlier version: its own local AI or model is kept,
+        // its own online AI isn't (it's on the team's from now on)
+        const mine = own.provider === 'local' || own.provider === 'ollama';
+        if (own.provider !== 'local') delete own.baseUrl;
+        if (!mine && !(own.provider === 'default' && wasLocal)) delete own.model;
+        delete own.provider;
+      } else if (!wasLocal) delete own.model; // a model of the online AI the team was on
+      if (!EFFORTS.includes(own.effort)) delete own.effort;
+      delete own.apiKey;
+      delete own.dailyBudget;
     }
   }
 
   save() {
     // the keys live here: a copy of the last good version is kept (safefile.js)
     writeJsonFile(this.file, JSON.stringify(this.data, null, 2), { mode: 0o600, keepCopyMs: 10 * 60_000 });
-  }
-
-  anthropicKey() {
-    return this.data.anthropicApiKey || process.env.ANTHROPIC_API_KEY || '';
-  }
-
-  openaiKey() {
-    return this.data.openaiApiKey || process.env.OPENAI_API_KEY || '';
   }
 
   // Applies a partial update. For secrets: a non-empty string sets the key,
@@ -169,9 +164,6 @@ export class Config {
         else if (typeof value === 'string' && value.trim()) this.data[key] = value.trim();
       } else if (key === 'maxSteps') {
         this.data.maxSteps = Math.round(clampNumber(parseInt(value, 10), 1, 100, DEFAULTS.maxSteps));
-      } else if (key === 'dailyBudget') {
-        const n = Number(value);
-        if (Number.isFinite(n)) this.data.dailyBudget = Math.min(10000, Math.max(0, Math.round(n * 100) / 100));
       } else if (key === 'askTimeoutHours') {
         this.data.askTimeoutHours = clampNumber(value, 0.25, 168, DEFAULTS.askTimeoutHours);
       } else if (key === 'notifyOn') {
@@ -196,6 +188,8 @@ export class Config {
         if (value && typeof value === 'object') for (const k of Object.keys(DEFAULTS.upgradeOptions)) if (k in value) this.data.upgradeOptions[k] = Boolean(value[k]);
       } else if (key === 'lastUpgrade' || key === 'lastDaily' || key === 'modelBench') {
         // written by the server itself, not from Settings
+      } else if (key === 'improve') {
+        if (value && typeof value === 'object') this.data.improve = cleanImprove({ ...this.data.improve, ...value });
       } else if (key === 'training') {
         if (value && typeof value === 'object') this.data.training = cleanTraining({ ...this.data.training, ...value });
       } else if (key === 'workHours') {
@@ -206,8 +200,6 @@ export class Config {
         if (typeof value === 'string' && /^([01]?\d|2[0-3]):[0-5]\d$/.test(value.trim())) this.data.notifyDailyAt = value.trim().padStart(5, '0');
       } else if (key === 'business') {
         this.data.business = cleanBusiness(value);
-      } else if (key === 'defaultProvider') {
-        if (PROVIDERS.includes(value)) this.data.defaultProvider = value;
       } else if (key === 'effort') {
         if (EFFORTS.includes(value)) this.data.effort = value;
       } else if (typeof value === 'string') {
@@ -223,20 +215,20 @@ export class Config {
 
   updateAgent(id, patch) {
     const current = { ...this.agent(id) };
-    for (const key of ['model', 'baseUrl', 'instructions', 'name']) {
+    for (const key of ['model', 'instructions', 'name']) {
       if (typeof patch[key] === 'string') current[key] = patch[key].trim().slice(0, { instructions: 8000, name: 24 }[key] || 300);
     }
-    if (typeof patch.provider === 'string' && AGENT_PROVIDERS.includes(patch.provider)) current.provider = patch.provider;
+    // its own local AI app (another address than the team's), or '' for the team's
+    if (typeof patch.baseUrl === 'string') current.baseUrl = patch.baseUrl.trim() ? localBase(patch.baseUrl).slice(0, 300) : '';
+    // "the team's AI": no model and no address of its own
+    if (patch.provider === 'default') {
+      current.model = '';
+      current.baseUrl = '';
+    }
+    for (const key of ['model', 'baseUrl']) if (!current[key]) delete current[key];
     if (typeof patch.effort === 'string') current.effort = EFFORTS.includes(patch.effort) ? patch.effort : '';
     if (!current.effort) delete current.effort;
-    if (patch.apiKey === null) delete current.apiKey;
-    else if (typeof patch.apiKey === 'string' && patch.apiKey.trim()) current.apiKey = patch.apiKey.trim();
     if (typeof patch.paused === 'boolean') current.paused = patch.paused;
-    if ('dailyBudget' in patch) {
-      const n = clampNumber(patch.dailyBudget, 0, 10000, 0);
-      if (n) current.dailyBudget = Math.round(n * 100) / 100;
-      else delete current.dailyBudget;
-    }
     if (patch.abilities && typeof patch.abilities === 'object') {
       const off = ABILITIES.filter((a) => patch.abilities[a] === false);
       if (off.length) current.abilities = Object.fromEntries(off.map((a) => [a, false]));
@@ -327,44 +319,22 @@ export class Config {
     return this.data.templates.length < before;
   }
 
-  // The team's general AI connection from Settings, ignoring any agent's own brain.
+  // The team's AI from Settings, ignoring any agent's own model.
   generalBrain() {
     return this.resolveBrain('');
   }
 
-  // Which provider/model/key an agent actually uses right now.
+  // The model and the local AI an agent works with right now: its own model
+  // or local AI app when it has one, else the team's.
   resolveBrain(agentId) {
     const own = this.data.agents[agentId] || {};
-    let provider = own.provider && own.provider !== 'default' ? own.provider : this.data.defaultProvider;
-    if (provider === 'auto') {
-      provider = this.anthropicKey() ? 'anthropic' : this.openaiKey() ? 'openai' : this.data.compatibleBaseUrl ? 'compatible' : 'none';
-    }
-    const usesDefault = !own.provider || own.provider === 'default';
-    const model = own.model || (usesDefault && this.data.defaultModel) || PROVIDER_DEFAULT_MODELS[provider] || '';
-    let apiKey = own.apiKey || '';
-    let baseUrl = own.baseUrl || '';
-    if (provider === 'anthropic') apiKey ||= this.anthropicKey();
-    if (provider === 'openai') {
-      apiKey ||= this.openaiKey();
-      baseUrl ||= this.data.openaiBaseUrl;
-    }
-    if (provider === 'compatible') {
-      apiKey ||= this.data.compatibleApiKey;
-      baseUrl ||= this.data.compatibleBaseUrl;
-    }
-    if (provider === 'local') {
-      baseUrl ||= this.data.localUrl || DEFAULT_LOCAL_URL;
-      apiKey ||= this.localAiAt(baseUrl)?.apiKey || '';
-    }
+    const model = own.model || this.data.defaultModel || '';
+    const baseUrl = localBase(own.baseUrl || this.data.localUrl || DEFAULT_LOCAL_URL);
+    const apiKey = this.localAiAt(baseUrl)?.apiKey || '';
     const effort = own.effort || this.data.effort || 'medium';
-    // Without these an agent can't work; its tasks wait until the AI is connected.
-    const problem =
-      provider === 'none' ? 'noProvider'
-        : (provider === 'anthropic' || provider === 'openai') && !apiKey ? 'noKey'
-          : provider === 'compatible' && !baseUrl ? 'noBaseUrl'
-            : !model ? 'noModel'
-              : null;
-    return { provider, model, effort, apiKey, baseUrl, instructions: own.instructions || '', ready: !problem, problem };
+    // Without a model an agent can't work; its tasks wait until one is chosen.
+    const problem = model ? null : 'noModel';
+    return { provider: 'local', model, effort, apiKey, baseUrl, own: Boolean(own.model || own.baseUrl), instructions: own.instructions || '', ready: !problem, problem };
   }
 
   publicSettings() {
@@ -375,8 +345,6 @@ export class Config {
       else if (SECRET_KEYS.includes(key)) out[key + 'Set'] = Boolean(value);
       else out[key] = value;
     }
-    out.anthropicApiKeyFromEnv = !this.data.anthropicApiKey && Boolean(process.env.ANTHROPIC_API_KEY);
-    out.openaiApiKeyFromEnv = !this.data.openaiApiKey && Boolean(process.env.OPENAI_API_KEY);
     // Enough to recognise the notification and publishing targets without revealing their tokens.
     for (const [key, host] of [['notifyUrl', 'notifyHost'], ['publishUrl', 'publishHost']]) {
       try {
@@ -392,18 +360,17 @@ export class Config {
     const own = this.data.agents[id] || {};
     const brain = this.resolveBrain(id);
     return {
-      provider: own.provider || 'default',
+      // 'default': the team's model; 'local': a model or a local AI app of its own
+      provider: brain.own ? 'local' : 'default',
       model: own.model || '',
       effort: own.effort || '',
       baseUrl: own.baseUrl || '',
       instructions: own.instructions || '',
       name: own.name || '',
-      apiKeySet: Boolean(own.apiKey),
       apps: own.apps || [],
       abilities: this.abilities(id),
       paused: Boolean(own.paused),
-      dailyBudget: own.dailyBudget || 0,
-      effective: { provider: brain.provider, model: brain.model, effort: brain.effort, ready: brain.ready, problem: brain.problem },
+      effective: { provider: 'local', model: brain.model, baseUrl: brain.baseUrl, effort: brain.effort, ready: brain.ready, problem: brain.problem },
     };
   }
 
@@ -412,7 +379,6 @@ export class Config {
     const out = structuredClone(this.data);
     if (!withSecrets) {
       for (const key of SECRET_KEYS) out[key] = '';
-      for (const own of Object.values(out.agents)) delete own.apiKey;
       for (const ai of out.localAis || []) ai.apiKey = '';
     }
     return out;

@@ -1,6 +1,7 @@
 // Furniture and props, drawn in world pixels. STATIC[kind] paints the parts
 // that never change (cached as a sprite by render.js); LIVE[kind] paints the
 // moving parts every frame: flames, glowing orbs, bubbles, the gold hoard.
+import { coreColor } from './atmosphere.js';
 import { iso, RX, RY, shade, mix, rgba, rng, hash, poly, faces, facePoint, faceQuad, block, cylinder, flame, glow, INK } from './iso.js';
 
 const WOOD = '#7a4a28';
@@ -1430,7 +1431,8 @@ export const LIVE = {
   greatcrystal(ctx, it, scene) {
     const cx = it.x + it.w / 2;
     const cy = it.y + it.d / 2;
-    const color = scene.aiState === 'ok' ? [110, 210, 255] : scene.aiState === 'busy' ? [150, 255, 200] : [190, 80, 90];
+    // the AI core: its colour says how the AI on this PC is doing (atmosphere.js)
+    const color = coreColor(scene.ai || { state: scene.aiState === 'none' ? 'none' : 'ok', working: 0 });
     const [sx, sy] = iso(cx, cy, 52 + Math.sin(scene.time * 1.6) * 4);
     glow(ctx, sx, sy, 40, color, 0.35 + 0.15 * Math.sin(scene.time * 2.2));
     const s = 1 + 0.03 * Math.sin(scene.time * 3);
@@ -1453,8 +1455,8 @@ export const LIVE = {
     ctx.stroke();
   },
   goldpile(ctx, it, scene) {
-    // the hoard is as big as what's left of today's budget
-    const left = scene.budgetLeft ?? 1;
+    // the hoard grows with the work the team finished today
+    const left = scene.hoard ?? 1;
     const cx = it.x + it.w / 2;
     const cy = it.y + it.d / 2;
     const size = 0.35 + 0.65 * left;

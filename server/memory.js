@@ -60,6 +60,21 @@ export class Memory {
     this.setLessons(agentId, [...fresh, ...old]);
   }
 
+  // The agent's playbook: a few rules it distilled from its lessons and its
+  // best work (improve.js), in data/memory/<agent>.playbook.md.
+  playbook(agentId) {
+    try {
+      return fs.readFileSync(path.join(this.dir, `${agentId}.playbook.md`), 'utf8').split('\n').map((l) => l.replace(/^- /, '').trim()).filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
+  setPlaybook(agentId, rules) {
+    fs.mkdirSync(this.dir, { recursive: true });
+    fs.writeFileSync(path.join(this.dir, `${agentId}.playbook.md`), rules.map((r) => `- ${r}`).join('\n') + '\n');
+  }
+
   lessons(agentId) {
     return this.read(agentId).split('\n').filter(isLesson).map((l) => l.replace(/^- \d{4}-\d{2}-\d{2}: Lesson: /, ''));
   }

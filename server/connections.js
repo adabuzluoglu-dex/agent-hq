@@ -53,7 +53,7 @@ export function connectionStatus({ config, root, lan }) {
   const business = d.business || {};
   const apps = Object.values(d.agents).map((a) => (a.apps || []).length);
   return {
-    ai: { ready: brain.ready, provider: brain.provider, model: brain.model, problem: brain.problem },
+    ai: { ready: brain.ready, model: brain.model, problem: brain.problem },
     business: { filled: BUSINESS_FIELDS.filter(([key]) => business[key]).length, total: BUSINESS_FIELDS.length },
     search: { provider: d.searchProvider, braveSet: Boolean(d.braveApiKey), tavilySet: Boolean(d.tavilyApiKey), offline: d.offline },
     notify: { set: Boolean(d.notifyUrl) },
@@ -62,7 +62,6 @@ export function connectionStatus({ config, root, lan }) {
     apps: { count: apps.reduce((n, x) => n + x, 0), agents: apps.filter(Boolean).length },
     devices: { lan },
     autostart: autostartInfo(root),
-    budget: { limit: d.dailyBudget },
   };
 }
 

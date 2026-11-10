@@ -1,23 +1,92 @@
 AI AGENT HQ FOR WINDOWS
 =======================
 
+Agent HQ runs AI models on this PC, keeps them running, and puts ten AI agents
+to work on your tasks. No API key, nothing to pay per task: what the agents
+read and write stays on this PC (only their web searches go out, and
+Settings > "Offline mode" stops those too).
+
 Start
 -----
 Double-click "Start Agent HQ". A black window opens and your browser shows the
 guild hall, where your ten agents live and work.
-Keep the black window open: the agents work while it runs. Close it to stop them.
+Keep the black window open: the agents work while it runs. Close it to stop
+them (an Ollama that Agent HQ started stops too and frees the memory).
 
 The first time, Windows may say "Windows protected your PC" because this app isn't
 from the Microsoft Store. Click "More info", then "Run anyway".
 
+Set up the local AI (the first time)
+------------------------------------
+The setup window shows this PC (memory, graphics card, disk) and the model
+that suits it. Click "Install everything": Agent HQ installs Ollama (a free
+app, no administrator needed), starts it, downloads the model and loads it
+into memory, step by step. That's all.
+
+From then on the local AI starts by itself whenever Agent HQ starts: Agent HQ
+starts Ollama, loads the team's model so the first task starts at once, and
+starts Ollama again if it stops or crashes. Tasks you give while it's starting
+or loading wait in the queue and run as soon as it's ready. The chip in the
+top bar shows where it stands, and a banner gives the fix one click away when
+something's wrong (Start it now, Download a model, Use a smaller model...).
+
+The Local AI page
+-----------------
+"Local AI" on the rail (or the O key) is where you manage the AI on this PC:
+- The engine: running or not, its version, the team's model and whether it
+  runs on the graphics card or the processor. Start, Restart, Load now, Free
+  the memory.
+- This PC: memory, graphics card, processor cores and free disk space.
+- Models on this PC: size, what each can do (tools, images, thinking), which
+  agents use it, its speed. Use for the team, Load / Unload, Test speed,
+  Try it (ask it anything), Update and Remove.
+- Get more models: the recommended ones, each marked "fits this PC", "tight"
+  or "too big", or any model from ollama.com by its name. Downloads show
+  their progress and can be cancelled.
+- How the local AI runs: start it with Agent HQ, how long a model stays in
+  memory, how much text it reads at once, how many agents use it at once.
+- Check everything: the doctor (see below).
+
+Model         Download   Your PC should have
+qwen3:4b      2.5 GB     8 GB RAM            light, fine for most tasks
+bonsai-2:9b   3.2 GB     8 GB RAM            small, also reads images
+qwen3:8b      5.2 GB     16 GB RAM           good balance
+ornith-1.5:9b 6.6 GB     16 GB RAM           newer, also reads images
+qwen3.8:27b   18 GB      32 GB RAM or a 24 GB graphics card   strongest
+
+Check the local AI (the doctor)
+-------------------------------
+Double-click "Check the local AI" (Agent HQ must be running), or click "Check
+everything" on the Local AI page. It checks Ollama, its version, the model,
+tools, memory, a test answer and its speed, the graphics card and disk space,
+and fixes what it can.
+
+Getting better over time
+------------------------
+The agents and the model improve by themselves while nothing else waits:
+- Reviews: after a task, its agent scores its own result 1-10, says what
+  would have made it better and keeps one lesson for next time.
+- Playbooks: after a few lessons, an agent writes 5 to 8 rules from them and
+  its best work, and follows them in every task (its Skills tab shows them).
+- The weekly exam: the team's model answers the same seven questions every
+  week, checked automatically, so you see whether the team got better.
+- Tuning: the exam is taken with a careful and a creative setting, and the
+  better one is used for all the model's work.
+- Training: an agent with nothing to do for 20 minutes practises one of its
+  skills and saves something useful to the team library.
+The Training page (P) shows it all, with buttons to run the exam, tune the
+model or review now. Double-click "Improve the local AI" to do a round of all
+of it at once (Agent HQ must be running).
+
 Getting around
 --------------
 The rail on the left leads everywhere: Team, Live, Results, Quests, Missions,
-Research, Money, Training, AI usage, Library, Records, Trophies, Connect and
-Upgrade. The live feed along the bottom shows each step the team takes, and a
-label above every working agent on the map says what it is doing right now
-(the speech-bubble button in the map controls turns the labels off).
-Keys: H team, W live, I missions, S research, P training, A AI usage.
+Research, Money, Training, Local AI, AI usage, Library, Records, Trophies,
+Connect and Upgrade. The live feed along the bottom shows each step the team
+takes, and a label above every working agent on the map says what it is doing
+right now (the speech-bubble button in the map controls turns the labels off).
+Keys: H team, W live, I missions, S research, P training, O local AI,
+A AI usage.
 
 Live: what they're doing
 ------------------------
@@ -34,36 +103,10 @@ right agents work through it one after another. The Research Lab asks several
 agents to research one question from different angles at once; Sage then
 writes one report with sources and saves it to the library.
 
-Training and AI usage
----------------------
-Agents on the AI on this PC train themselves when they have had nothing to do
-for 20 minutes: each picks a skill to improve, practises by making something
-for the team library and writes down what it learned. The Training page shows
-their skills and lessons ("Train now" to start one). AI usage shows the tokens,
-speed and cost of every model, what working locally saved, and a speed test
-for each local model.
-
-Give the agents a brain
------------------------
-The first time, a setup window opens in the office. Choose where the AI runs:
-
-- On this PC (free and private): click "Install Ollama" if it isn't installed
-  yet (a free app, about 1 GB), then pick a model (the one marked with a star
-  fits your PC) and click "Download and connect". Nothing is paid per task.
-  16 GB of RAM or a graphics card makes it faster; 8 GB works with a small
-  model. Settings > "Offline mode" keeps everything on this PC.
-- Online: paste an Anthropic API key (from https://console.anthropic.com) or an
-  OpenAI API key and click "Test and connect". The key is checked for free
-  before it's saved.
-
-Until the AI is connected, the tasks you give wait in the queue.
-
-The setup then asks about you (your skills, country, budget, time and goal),
-shows the Connections, and lets you start the money engine.
-
-You pay the AI provider for what the agents use. Set a daily spending limit in
-the setup window or in Settings: work pauses when it's reached and continues
-the next day. The top bar shows what was spent today.
+AI usage
+--------
+AI usage (A) shows, per model, the answers, tokens, writing speed and time,
+and what the same work would have cost with an online AI service ("saved").
 
 Other local AI apps
 -------------------
@@ -91,13 +134,14 @@ about you" (your skills, country, budget, time, platforms and goal) and click
 (opportunities, digital products, e-commerce, articles, social posts, designs,
 small tools, freelance clients, money tracking) and prepares finished work,
 and every morning Sage gives you a short to-do list. You publish and sell; the
-agents don't spend money or sign up for anything. It uses AI credits: the
-daily spending limit in Settings caps the cost. "Stop" ends it.
+agents don't spend money or sign up for anything. It runs on the local AI, so
+it's free per task. "Stop" ends it.
 
 Connections
 -----------
 "Connect" on the rail (or the K key, or Settings > Connections) shows
 everything the agents can use, each with a Test button:
+- Local AI: what the agents think with.
 - Web research: built-in, or a free Brave Search or Tavily key for better results.
 - Phone notifications: see below.
 - Publishing automation: make a Zapier, Make or n8n automation that starts with
@@ -106,7 +150,7 @@ everything the agents can use, each with a Test button:
   posts them to your accounts. Agent HQ never sees your passwords.
 - Work folder: a folder (for example in OneDrive) that gets a copy of every
   file the agents make, one folder per agent.
-- Your apps, Phone and iPad, the daily spending limit, and
+- Your apps, Phone and iPad, and
 - Start with Windows: one switch, the same as the "Start with Windows" launcher.
 
 Earnings
@@ -139,12 +183,12 @@ down: the agent remembers your feedback, and "Ask ... to redo it" sends it
 back with your notes. Recurring tasks keep their earlier results. Star a
 result to keep it forever; "Download all (.zip)" saves every result as files.
 Tasks that couldn't finish are under "Problems": once you fixed the cause (a
-key, the connection, the spending limit), "Try all again" restarts them all.
+model, the local AI, a link), "Try all again" restarts them all.
 
 Agents can ask you a question when they need your decision: a ! appears above
 them and a banner shows the question. They also share a team Library of
 documents (add your own facts there), and the rail has the Quest log of all
-tasks, Records (30 days of work and costs) and Trophies.
+tasks, Records (30 days of work and the AI's tokens) and Trophies.
 
 Phone notifications
 -------------------
@@ -152,8 +196,8 @@ Settings > Phone notifications: paste an ntfy.sh topic link (free ntfy app),
 a Discord or Slack webhook, or a Telegram bot link, and your phone gets a
 message when a task finishes, fails or an agent asks you something.
 Tick "Summary of the day" and pick a time to also get one message a day with
-what the team did, the results waiting for you, the money you recorded, your
-monthly goal and the day's AI cost.
+what the team did, the results waiting for you, the money you recorded and
+your monthly goal.
 
 Work hours
 ----------
@@ -186,14 +230,19 @@ Stop the PC from sleeping: Settings > System > Power > Screen and sleep > set sl
 
 PC requirements
 ---------------
-Minimum: Windows 10 or 11 (64-bit), 2-core processor, 4 GB RAM, 500 MB free disk,
-1280x720 screen, internet connection. No graphics card is needed: the AI runs online.
-Recommended: Windows 11, 4 cores, 8 GB RAM, 2 GB free disk, 1920x1080 screen.
-Settings > "Minimum PC requirements" checks this PC for you.
+The AI runs on this PC, so memory matters most.
+Minimum: Windows 10 or 11 (64-bit), 2-core processor, 8 GB RAM, 6 GB free disk
+(Agent HQ, Ollama and a small model), 1280x720 screen. No graphics card is
+needed: the processor can run the model. Internet only to download models and
+for web research.
+Recommended: Windows 11, 4 cores, 16 GB RAM or more, a graphics card with 8 GB+
+memory (many times faster), 20 GB free disk, 1920x1080 screen.
+Settings > "PC requirements" and the Local AI page check this PC for you.
 
 Your data
 ---------
-Tasks, settings, API keys and the files you give agents are stored in the "data"
-folder next to this file. Delete it to start fresh.
+Tasks, settings and the files you give agents are stored in the "data" folder
+next to this file. Delete it to start fresh. The models are kept by Ollama
+(in your user folder, .ollama), not in "data".
 To back up, use Settings > Backup > "Download backup". "Restore a backup" loads
 it again, also on another PC.

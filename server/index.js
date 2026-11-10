@@ -28,7 +28,7 @@ import { localType, typesAt } from '../public/js/localtypes.js';
 const guessType = (url, kind) => typesAt(url)[0]?.id || (kind === 'ollama' ? 'ollama' : 'custom');
 import { connectionStatus, setAutostart, testConnection as testOne } from './connections.js';
 import { STEPS, Upgrader } from './upgrade.js';
-import { costOf, levelOf } from '../public/js/models.js';
+import { levelOf } from '../public/js/models.js';
 import { cleanEarning, earningsCsv, earningsSummary, goalProgress } from '../public/js/earnings.js';
 import { missionById, missionSteps } from '../public/js/missions.js';
 import { journalOf } from '../public/js/journal.js';
@@ -73,7 +73,7 @@ function broadcast(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of clients) res.write(payload);
 }
-for (const event of ['agent', 'task', 'log', 'notes', 'budget', 'draft', 'achievement', 'library', 'earnings', 'hours', 'training']) runtime.on(event, (data) => broadcast(event, data));
+for (const event of ['agent', 'task', 'log', 'notes', 'draft', 'achievement', 'library', 'earnings', 'hours', 'training', 'growth']) runtime.on(event, (data) => broadcast(event, data));
 runtime.on('health', (data) => broadcast('health', { health: data }));
 // The local AI's state goes to the screens and, when it changes, to this window.
 const firstLine = (text) => String(text || '').split('\n').filter(Boolean).pop() || '';
@@ -120,7 +120,6 @@ function agentView(agent) {
     live: runtime.live[agent.id],
     brain: cfg,
     stats: store.stats[agent.id] || { done: 0, failed: 0, inputTokens: 0, outputTokens: 0 },
-    spentToday: store.agentSpentToday(agent.id),
     files: uploadCount(agent.id),
   };
 }
@@ -139,14 +138,13 @@ function snapshot() {
     tasks: [...store.tasks.values()].sort((a, b) => b.createdAt - a.createdAt).map((t) => store.summary(t)),
     settings: config.publicSettings(),
     paused: store.paused,
-    budget: runtime.budget(),
     achievements: store.achievements,
     libraryCount: library.list().length,
     health: runtime.health,
     host: host.status(), // the local AI: starting, loading, ready… (host.js)
     hours: runtime.hoursState(), // work hours: { on, from, to, open, next }
     feed: runtime.feed.slice(-80), // the team's latest steps (live activity feed)
-    // true once at least one agent has a working AI connection
+    // true once a model is chosen for the team (or for an agent)
     aiReady: AGENTS.some((a) => config.resolveBrain(a.id).ready),
   };
 }
@@ -300,60 +298,60 @@ function taskOptions(body) {
   return opts;
 }
 
-// The AI usage page: every model the team used (tokens, time, writing speed,
-// cost; for local models what the same work would have cost with a Claude
-// model online), 30 days of tokens on this PC and online, each agent's AI,
-// the models the local AI holds in memory and the speed tests.
-const REFERENCE_MODEL = 'claude-sonnet-5-5';
+// The AI usage page: every model the team used on this PC (answers, tokens,
+// time, writing speed, and what the same tokens would have cost with an
+// online AI service), 30 days of tokens, each agent's model, the models in
+// memory and the speed tests.
+// What online AI services charge, roughly, for a strong model: US dollars
+// per million tokens read and written. The "saved" number is worked out with it.
+const ONLINE_PRICE = { input: 3, output: 15 };
+const savedBy = (input = 0, output = 0) => (input * ONLINE_PRICE.input + output * ONLINE_PRICE.output) / 1e6;
 async function usageView() {
   const speed = (m) => (m.speedMs ? Math.round((m.speedTokens / (m.speedMs / 1000)) * 10) / 10 : 0);
-  const models = Object.entries(store.usage.models)
+  // (models of online services, used with earlier versions, aren't shown)
+  const ran = Object.entries(store.usage.models).filter(([, m]) => m.local !== false);
+  const models = ran
     .map(([id, m]) => ({
       id,
-      provider: m.provider || '',
-      local: Boolean(m.local),
       calls: m.calls || 0,
       input: m.input || 0,
       output: m.output || 0,
       ms: m.ms || 0,
-      cost: m.cost || 0,
       tps: speed(m),
-      saved: m.local ? costOf(REFERENCE_MODEL, { input_tokens: m.input, output_tokens: m.output }) : 0,
+      saved: savedBy(m.input, m.output),
       lastAt: m.lastAt || 0,
       bench: config.data.modelBench?.[id] || null,
     }))
     .sort((x, y) => y.lastAt - x.lastAt);
+  const mine = new Set(ran.map(([id]) => id));
   const days = [];
   for (let i = 29; i >= 0; i--) {
     const d = new Date();
     d.setDate(d.getDate() - i);
     const date = d.toLocaleDateString('sv');
-    const day = { date, local: 0, cloud: 0, cost: 0, calls: 0 };
+    const day = { date, input: 0, output: 0, calls: 0, ms: 0 };
     for (const [id, t] of Object.entries(store.usage.days[date] || {})) {
-      const tokens = (t.input || 0) + (t.output || 0);
-      if (store.usage.models[id]?.local) day.local += tokens;
-      else day.cloud += tokens;
-      day.cost += t.cost || 0;
+      if (!mine.has(id)) continue;
+      day.input += t.input || 0;
+      day.output += t.output || 0;
       day.calls += t.calls || 0;
+      day.ms += t.ms || 0;
     }
     days.push(day);
   }
   const agents = AGENTS.map((ag) => {
     const s = store.stats[ag.id] || {};
     const brain = config.resolveBrain(ag.id);
-    return { id: ag.id, provider: brain.provider, model: brain.model, tokens: (s.inputTokens || 0) + (s.outputTokens || 0), cost: s.costUSD || 0, done: s.done || 0 };
+    return { id: ag.id, model: brain.model, own: brain.own, tokens: (s.inputTokens || 0) + (s.outputTokens || 0), done: s.done || 0 };
   });
   const sum = (key) => models.reduce((n, m) => n + (m[key] || 0), 0);
-  const main = config.generalBrain();
   return {
     models,
     days,
     agents,
-    totals: { calls: sum('calls'), input: sum('input'), output: sum('output'), ms: sum('ms'), cost: sum('cost'), saved: sum('saved') },
-    reference: REFERENCE_MODEL,
-    local: main.provider === 'local' || AGENTS.some((ag) => config.resolveBrain(ag.id).provider === 'local')
-      ? { url: localBase(config.data.localUrl), loaded: await loadedModels(config.data.localUrl), bench: config.data.modelBench || {} }
-      : null,
+    totals: { calls: sum('calls'), input: sum('input'), output: sum('output'), ms: sum('ms'), saved: sum('saved') },
+    onlinePrice: ONLINE_PRICE,
+    local: { url: localBase(config.data.localUrl), loaded: await loadedModels(config.data.localUrl), bench: config.data.modelBench || {} },
   };
 }
 
@@ -363,11 +361,19 @@ function stats() {
     const d = new Date();
     d.setDate(d.getDate() - i);
     const date = d.toLocaleDateString('sv');
-    days.push({ date, ...{ cost: 0, done: 0, failed: 0 }, ...(store.daily[date] || {}) });
+    const used = Object.values(store.usage.days[date] || {});
+    days.push({
+      date,
+      done: store.daily[date]?.done || 0,
+      failed: store.daily[date]?.failed || 0,
+      // the AI's work that day: tokens read and written, and the time it took
+      tokens: used.reduce((n, t) => n + (t.input || 0) + (t.output || 0), 0),
+      minutes: Math.round(used.reduce((n, t) => n + (t.ms || 0), 0) / 60_000),
+    });
   }
   const agents = AGENTS.map((a) => {
     const s = store.stats[a.id] || {};
-    return { id: a.id, done: s.done || 0, failed: s.failed || 0, costUSD: s.costUSD || 0, tokens: (s.inputTokens || 0) + (s.outputTokens || 0), level: levelOf(s.done) };
+    return { id: a.id, done: s.done || 0, failed: s.failed || 0, tokens: (s.inputTokens || 0) + (s.outputTokens || 0), level: levelOf(s.done) };
   });
   const tasks = [...store.tasks.values()];
   return {
@@ -406,25 +412,15 @@ async function api(req, res, url) {
     return send(res, 200, { lan: true, urls: lanUrls(PORT, ACCESS_TOKEN).map((u) => ({ ...u, qr: qrSvg(u.url) })) });
   }
 
-  // First-run setup: checks the key with a free request, then saves it.
+  // The team's local AI and model, checked first (is it there, is the model
+  // downloaded?). The setup and the Local AI page save their choice with it.
   if (a === 'setup' && method === 'POST') {
     const body = await readJson(req);
-    const provider = ['local', 'anthropic', 'openai', 'compatible'].includes(body.provider) ? body.provider : 'anthropic';
-    const apiKey = provider === 'local' ? '' : String(body.apiKey || '').trim() || (provider === 'anthropic' ? config.anthropicKey() : provider === 'openai' ? config.openaiKey() : config.data.compatibleApiKey);
-    const baseUrl = provider === 'openai' ? config.data.openaiBaseUrl
-      : provider === 'compatible' ? String(body.baseUrl || '').trim()
-        : provider === 'local' ? localBase(body.baseUrl || config.data.localUrl) : '';
-    const model = String(body.model || '').trim() || { anthropic: 'claude-opus-5-5', openai: 'gpt-4.1', compatible: '', local: '' }[provider];
-    if (!apiKey && (provider === 'anthropic' || provider === 'openai')) return send(res, 400, { error: 'err.apiKey' });
-    const result = await testConnection({ provider, apiKey, baseUrl, model });
+    const baseUrl = localBase(body.baseUrl || config.data.localUrl);
+    const model = String(body.model || '').trim();
+    const result = await testConnection({ baseUrl, model, apiKey: config.localAiAt(baseUrl)?.apiKey || '' });
     if (!result.ok) return send(res, 400, { error: result.error, detail: result.detail });
-    const patch = { defaultProvider: provider, defaultModel: model };
-    if (provider === 'anthropic') patch.anthropicApiKey = apiKey;
-    if (provider === 'openai') patch.openaiApiKey = apiKey;
-    if (provider === 'compatible') Object.assign(patch, { compatibleBaseUrl: baseUrl, compatibleApiKey: apiKey });
-    if (provider === 'local') patch.localUrl = baseUrl;
-    if (body.dailyBudget !== undefined) patch.dailyBudget = body.dailyBudget;
-    config.update(patch);
+    config.update({ localUrl: baseUrl, defaultModel: model });
     host.ensure(); // the chosen model goes into memory
     broadcast('snapshot', snapshot());
     return send(res, 200, { ok: true, name: result.name });
@@ -563,16 +559,13 @@ async function api(req, res, url) {
   // the user added, each with whether it runs, its models and who uses it;
   // scanning this PC for more; and giving one to the team or to an agent.
   if (a === 'local' && ['ais', 'scan', 'probe', 'use'].includes(b)) {
-    const users = (url) => AGENTS.filter((ag) => {
-      const brain = config.resolveBrain(ag.id);
-      return brain.provider === 'local' && localBase(brain.baseUrl) === url;
-    }).map((ag) => ag.id);
+    const users = (url) => AGENTS.filter((ag) => localBase(config.resolveBrain(ag.id).baseUrl) === url).map((ag) => ag.id);
     const main = localBase(config.data.localUrl);
     const view = async () => {
       const main = localBase(config.data.localUrl); // it may have just changed
       const [mainProbe, ...rest] = await Promise.all([probeLocal(main, { apiKey: config.localAiAt(main)?.apiKey }), ...config.data.localAis.map((x) => probeLocal(x.url, { apiKey: x.apiKey }))]);
       return {
-        main: { ...mainProbe, type: config.localAiAt(main)?.type || guessType(main, mainProbe.kind), name: config.localAiAt(main)?.name || '', users: users(main), teamLocal: config.data.defaultProvider === 'local' },
+        main: { ...mainProbe, type: config.localAiAt(main)?.type || guessType(main, mainProbe.kind), name: config.localAiAt(main)?.name || '', users: users(main), teamLocal: true },
         list: config.data.localAis.filter((x) => x.url !== main).map(({ apiKey, ...x }) => ({ ...x, apiKeySet: Boolean(apiKey), ...rest[config.data.localAis.findIndex((y) => y.id === x.id)], users: users(x.url) })),
       };
     };
@@ -590,7 +583,7 @@ async function api(req, res, url) {
       const gone = config.data.localAis.find((x) => x.id === c);
       if (gone) {
         // agents that used it go back to the team's AI
-        for (const id of users(gone.url)) if (config.agent(id).baseUrl) config.updateAgent(id, { provider: 'default', baseUrl: '', model: '' });
+        for (const id of users(gone.url)) if (config.agent(id).baseUrl) config.updateAgent(id, { provider: 'default' });
         config.removeLocalAi(c);
         broadcast('snapshot', snapshot());
       }
@@ -608,12 +601,13 @@ async function api(req, res, url) {
       const body = await readJson(req);
       const url = localBase(body.url);
       const model = String(body.model || '').trim();
-      const result = await testConnection({ provider: 'local', baseUrl: url, model, apiKey: config.localAiAt(url)?.apiKey || '' });
+      const result = await testConnection({ baseUrl: url, model, apiKey: config.localAiAt(url)?.apiKey || '' });
       if (!result.ok) return send(res, 400, { error: result.error, detail: result.detail });
       if (AGENT_IDS.has(body.agentId)) {
-        config.updateAgent(body.agentId, { provider: 'local', baseUrl: url === main ? '' : url, model });
+        config.updateAgent(body.agentId, { baseUrl: url === main ? '' : url, model });
       } else {
-        config.update({ defaultProvider: 'local', localUrl: url, defaultModel: model });
+        config.update({ localUrl: url, defaultModel: model });
+        host.ensure(); // the host follows the team to its new local AI
         // the team's local AI so far stays in the list, to go back to
         if (url !== main && !config.localAiAt(main)) {
           try {
@@ -632,7 +626,7 @@ async function api(req, res, url) {
   // AI on this PC: what's running and installed, start Ollama, download a
   // model, or install Ollama (Windows). Downloads and installs report their
   // progress as "local" events.
-  // AI usage: tokens, time, speed and cost per model, day and agent.
+  // AI usage: tokens, time, speed and what it saved, per model, day and agent.
   if (a === 'usage' && method === 'GET') return send(res, 200, await usageView());
 
   // The Research Lab: projects (GET), or a new one (POST { question, depth, angles }).
@@ -667,6 +661,36 @@ async function api(req, res, url) {
       ...(mission.schedule ? { schedule: mission.schedule } : {}),
     });
     return send(res, 201, store.summary(task));
+  }
+
+  // Getting better over time (improve.js): reviews, playbooks, the exam and
+  // the tuning — what they found (GET), and running them now.
+  if (a === 'growth') {
+    if (!b && method === 'GET') return send(res, 200, runtime.growthView());
+    if (method === 'POST' && runtime.improving) return send(res, 409, { error: 'growth.busy' });
+    if (b === 'exam' && method === 'POST') {
+      const body = await readJson(req);
+      const model = String(body.model || '').trim() || config.generalBrain().model;
+      if (!model) return send(res, 400, { error: 'err.noModel' });
+      if (!/^[\w.:/-]{1,120}$/.test(model) || model.includes('..')) return send(res, 400, { error: 'local.badModel' });
+      runtime.runExam({ model, tune: body.tune === true }).catch((err) => console.warn(`Exam: ${err.message}`));
+      return send(res, 202, { started: true });
+    }
+    if (b === 'playbook' && c && method === 'POST') {
+      if (!AGENT_IDS.has(c)) return send(res, 404, { error: 'Unknown agent' });
+      runtime.writePlaybook(c).catch((err) => console.warn(`Playbook: ${err.message}`));
+      return send(res, 202, { started: true });
+    }
+    // the newest finished work that isn't reviewed yet, now
+    if (b === 'review' && method === 'POST') {
+      const body = await readJson(req);
+      const task = body.taskId ? store.tasks.get(String(body.taskId)) : null;
+      if (body.taskId && !task) return send(res, 404, { error: 'Task not found' });
+      const pick = task || [...store.tasks.values()].filter((t) => t.result && !t.parentId && !t.training && !t.study && (t.status === 'done' || t.lastDoneAt)).sort((x, y) => (y.lastDoneAt || y.finishedAt) - (x.lastDoneAt || x.finishedAt))[0];
+      if (!pick) return send(res, 400, { error: 'growth.nothingToReview' });
+      runtime.reviewTask(pick).catch((err) => console.warn(`Review: ${err.message}`));
+      return send(res, 202, { started: true, taskId: pick.id });
+    }
   }
 
   // Self-training: every agent's skills and trainings; "Train now".
@@ -764,7 +788,7 @@ async function api(req, res, url) {
   // The local AI's host: its state and this PC (GET), start, restart, load a
   // model into memory or take it out, remove a model, and the doctor.
   if (a === 'host') {
-    if (!b && method === 'GET') return send(res, 200, { state: host.status(), hardware: await host.hardware() });
+    if (!b && method === 'GET') return send(res, 200, await host.overview());
     if (b === 'doctor' && method === 'GET') return send(res, 200, await host.doctor({ test: url.searchParams.get('test') !== '0' }));
     if (method === 'POST') {
       const body = await readJson(req);
@@ -780,8 +804,15 @@ async function api(req, res, url) {
       }
       // the whole first-time setup in one go; its steps come as "host" events
       if (b === 'setup') {
-        host.setup();
+        if (model && !goodModel) return send(res, 400, { error: 'local.badModel' });
+        host.setup(model);
         return send(res, 202, host.status());
+      }
+      // a question to one model, answered at once
+      if (b === 'try') {
+        const prompt = clip(body.prompt, 4000);
+        if (!goodModel || !prompt) return send(res, 400, { error: goodModel ? 'Task text is required' : 'local.badModel' });
+        return send(res, 200, await host.ask(model, prompt));
       }
       // this model for the team (downloaded first when it isn't there)
       if (b === 'use') {
@@ -1104,11 +1135,6 @@ server.listen(PORT, HOST, async () => {
       for (const u of urls) console.log(`   ${u.url}   (${u.name})`);
       console.log('\n' + (await printQr(urls[0].url)));
     }
-  }
-  const brain = config.resolveBrain(AGENTS[0].id);
-  if (brain.provider !== 'local') {
-    if (brain.ready) console.log(`   AI: ${brain.provider} (${brain.model})`);
-    else console.log('   The AI isn\'t connected yet: follow the setup in the office.');
   }
 });
 

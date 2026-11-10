@@ -55,8 +55,9 @@ export class Upgrader extends EventEmitter {
     return startOllama(base, { force: true });
   }
 
+  // (every agent works on the AI on this PC)
   localAgents() {
-    return AGENTS.filter((a) => this.config.resolveBrain(a.id).provider === 'local');
+    return AGENTS;
   }
 
   // Agents on the team's main local AI (Ollama), not on another local app
@@ -126,7 +127,7 @@ export class Upgrader extends EventEmitter {
   // team default isn't local).
   teamModel() {
     const d = this.config.data;
-    if (d.defaultProvider === 'local' && d.defaultModel) return d.defaultModel;
+    if (d.defaultModel) return d.defaultModel;
     return this.usedModels()[0]?.id || '';
   }
 
@@ -253,10 +254,10 @@ export class Upgrader extends EventEmitter {
     const test = await testAi({ provider: 'local', baseUrl: localBase(this.config.data.localUrl), model: to });
     if (!test.ok) throw new Error(test.error || 'upgrade.failed');
     // the team default moves; agents with a model of their own keep it
-    if (this.config.data.defaultProvider === 'local' || this.config.data.defaultModel === from) this.config.update({ defaultModel: to });
+    this.config.update({ defaultModel: to });
     for (const a of AGENTS) {
       const own = this.config.agent(a.id);
-      if (own.provider === 'local' && own.model === from) this.config.updateAgent(a.id, { model: to });
+      if (own.model === from) this.config.updateAgent(a.id, { model: to });
     }
     this.emit('changed');
     this.set(step, 'done', 'upgrade.stronger.moved', { vars: { from, to } });

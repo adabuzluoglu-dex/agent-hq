@@ -196,6 +196,29 @@ jobs:
           Invoke-RestMethod -Method Post -Uri "$base/api/tasks/clear" -ContentType 'application/json' -Body '{}' | Out-Null
           Write-Host "Training, AI usage, journal, feed, missions and Research Lab: OK"
 
+          # The local AI host (CI has no Ollama): its state, this PC, the doctor, the growth loops,
+          # and nothing left of online AI providers.
+          $state = Invoke-RestMethod "$base/api/state"
+          if (-not $state.host.phase) { throw "No local AI state: $($state.host | ConvertTo-Json -Depth 3)" }
+          if ($state.host.phase -notin @('notInstalled', 'down', 'starting', 'checking')) { throw "Unexpected local AI phase without Ollama: $($state.host.phase)" }
+          if (-not $state.host.canInstall) { throw 'Windows should offer to install Ollama' }
+          if ($null -ne $state.budget) { throw 'The state still has a budget' }
+          $hq = Invoke-RestMethod "$base/api/host"
+          if (-not $hq.hardware -or $hq.hardware.ramGB -le 0 -or $hq.hardware.cores -le 0 -or -not $hq.hardware.suggested) { throw "Host hardware: $($hq.hardware | ConvertTo-Json -Depth 3)" }
+          Write-Host "Local AI: $($state.host.phase), $($hq.hardware.ramGB) GB RAM, $($hq.hardware.cores) cores, GPUs: $(@($hq.hardware.gpus).Count), suggested $($hq.hardware.suggested)"
+          $doc = Invoke-RestMethod "$base/api/host/doctor?test=0"
+          if ($doc.ok -or -not ($doc.checks | Where-Object { $_.id -eq 'engine' -and $_.fix })) { throw "Doctor without Ollama: $($doc | ConvertTo-Json -Depth 4)" }
+          $settings = $state.settings
+          foreach ($gone in @('defaultProvider', 'anthropicApiKey', 'openaiApiKey', 'dailyBudget')) {
+            if ($settings.PSObject.Properties.Name -contains $gone) { throw "Settings still have $gone" }
+          }
+          if (-not $settings.localAutoStart) { throw 'The local AI should start with Agent HQ' }
+          $growth = Invoke-RestMethod "$base/api/growth"
+          if ($growth.agents.Count -ne 10 -or $growth.questions.Count -ne 7 -or $null -eq $growth.team) { throw "Growth: $($growth | ConvertTo-Json -Depth 3)" }
+          & "$app\node\node.exe" "$app\scripts\doctor.js"
+          if ($LASTEXITCODE -ne 1) { throw "The doctor script should report the missing Ollama (exit 1), got $LASTEXITCODE" }
+          Write-Host 'Local AI host, doctor, growth and the doctor script: OK'
+
 
           Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Process cmd -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $launcher.Id } | Stop-Process -Force

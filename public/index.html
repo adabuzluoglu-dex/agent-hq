@@ -26,7 +26,6 @@
       <span class="stat" id="chip-queued"></span>
       <button type="button" class="stat" id="chip-done"></button>
       <button type="button" class="stat host" id="chip-host" hidden></button>
-      <span class="stat purse" id="chip-cost" hidden><span aria-hidden="true">🪙</span><span id="cost-text"></span><span class="meter" aria-hidden="true"><span id="cost-fill"></span></span></span>
       <span class="stat clock" id="clock"></span>
     </div>
     <div class="actions">
@@ -40,6 +39,7 @@
   <nav id="toolbar" class="frame" aria-label="Places">
     <div class="nav-group">
       <button data-tool="team" data-i18n-title="tool.team" aria-label="Team"><span class="ni" aria-hidden="true">🏠</span><span class="nl" data-i18n="nav.team">Team</span></button>
+      <button data-tool="localai" data-i18n-title="tool.localai" aria-label="Local AI"><span class="ni" aria-hidden="true">🖥️</span><span class="nl" data-i18n="nav.localai">Local AI</span><span class="count bad" id="count-host" hidden>!</span></button>
       <button data-tool="live" data-i18n-title="tool.live" aria-label="Live"><span class="ni" aria-hidden="true">📡</span><span class="nl" data-i18n="nav.live">Live</span><span class="count live" id="count-working" hidden></span></button>
       <button data-tool="results" data-i18n-title="tool.results" aria-label="Finished work"><span class="ni" aria-hidden="true">📬</span><span class="nl" data-i18n="nav.results">Results</span><span class="count new" id="count-new" hidden></span></button>
       <button data-tool="questlog" data-i18n-title="tool.questlog" aria-label="Quest log"><span class="ni" aria-hidden="true">📜</span><span class="nl" data-i18n="nav.quests">Quests</span><span class="count" id="count-active" hidden></span></button>

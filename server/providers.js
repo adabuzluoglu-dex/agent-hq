@@ -1,51 +1,20 @@
-import Anthropic from '@anthropic-ai/sdk';
 import { attachmentText } from './uploads.js';
 import { ProviderError, explainError, httpError } from './errors.js';
 import { DEFAULT_LOCAL_URL, kindOf, localBase, modelInfo } from './local.js';
 
-// Each provider runs one task to completion as a tool-use loop and returns
-// the agent's final answer. They all talk to the runtime through `ctx`:
+// The AI on this PC runs one task to completion as a tool-use loop and
+// returns the agent's final answer: Ollama by its own API (runOllama), any
+// other local server by the OpenAI protocol (runOpenAI: LM Studio, llama.cpp,
+// Jan, vLLM…). Both talk to the runtime through `ctx`:
 //   ctx.system, ctx.prompt, ctx.attachments, ctx.tools, ctx.maxSteps, ctx.signal
-//   ctx.webTools (false = no web search/fetch), ctx.effort
+//   ctx.webTools (false = no web search/fetch), ctx.effort ('low' = no thinking)
 //   ctx.callTool(name, input) -> { content, is_error? }
 //   ctx.log(kind, text), ctx.setStatus(status, activity)
 //   ctx.onDraft(text) while the answer is being written, ctx.onProgress(note)
-//   ctx.addUsage(model, usage) and ctx.checkBudget() (throws when today's limit is reached)
-//   ctx.local = { context, parallel } for AI that runs on this PC
+//   ctx.addUsage(model, usage), ctx.onStep({ step, max, tps })
+//   ctx.local = { context, parallel, webBoost, keepAlive, start(base) }
 // Failures are thrown as ProviderError (see errors.js).
 
-// Models that support the dynamic-filtering web tools.
-const NEW_WEB_TOOLS = /^claude-(fable-5(-1)?|opus-(5|5-5|4-[678])|sonnet-(5|5-5|4-6))$/;
-// Server-side refusal fallbacks ("default" routing); Haiku has none.
-const FALLBACK_MODELS = new Set(['claude-fable-5-1', 'claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5']);
-// Models that return their between-tool progress notes as thinking blocks;
-// display "updates" makes those notes readable (otherwise they come back empty).
-const UPDATES_MODELS = new Set(['claude-fable-5-1', 'claude-fable-5', 'claude-opus-5-5', 'claude-sonnet-5-5']);
-const NO_EFFORT = /claude-(3|haiku-4|sonnet-4-5|opus-4-[01])/;
-const MAX_TOKENS = 64000;
-const SMALL_MAX_TOKENS = 8192; // for older models behind a custom endpoint
-
-// Optional request features: after the API rejects one, it's switched off
-// for that model for a while, so the agents keep working if the API changes.
-const declined = new Map(); // model -> time optional features were declined
-const DECLINE_MS = 60 * 60_000;
-
-// The task message with the agent's files: PDFs and images as their own
-// blocks, text files inlined. The file blocks are marked for prompt caching,
-// since every step of the tool loop re-sends them.
-function anthropicTaskContent(ctx) {
-  const files = ctx.attachments || [];
-  const blocks = [];
-  for (const f of files) {
-    if (f.kind === 'pdf') blocks.push({ type: 'document', title: f.name, source: { type: 'base64', media_type: 'application/pdf', data: f.base64 } });
-    if (f.kind === 'image') blocks.push({ type: 'image', source: { type: 'base64', media_type: f.mime, data: f.base64 } });
-  }
-  if (blocks.length) blocks[blocks.length - 1].cache_control = { type: 'ephemeral' };
-  return [...blocks, { type: 'text', text: ctx.prompt + attachmentText(files) }];
-}
-
-// A tool call cut off by the length limit has incomplete input: never run it.
-const CUT_OFF = 'Your previous message was cut off by the length limit, so this tool call was not run. Continue in smaller steps.';
 // The last step of a task: no more tools, the answer with what the agent has,
 // instead of failing with nothing after all that work.
 const WRAP_UP = 'You have reached the step limit for this task. Do not use any more tools: write your complete final answer now from what you have found and made, and say briefly what is still unfinished, if anything.';
@@ -57,163 +26,12 @@ const lastStep = (ctx, n) => n > 0 && n === ctx.maxSteps - 1;
 const CONTINUE = 'Your answer was cut off by the length limit. Continue exactly where it stopped, without repeating anything.';
 const MAX_CARRIED = 400_000;
 const canContinue = (ctx, n, carried) => n < ctx.maxSteps - 1 && carried.length < MAX_CARRIED;
-// Tokens written per second (0 when unknown), one decimal.
 // Tokens a second; 0 when there's too little to measure (a few tokens, or an
 // answer that came back in no time), which would give a meaningless number.
 const speedOf = (tokens, ms) => (tokens >= 8 && ms >= 50 ? Math.round((tokens / (ms / 1000)) * 10) / 10 : 0);
 const wrapUpNote = (ctx) => ctx.log('info', `Used ${ctx.maxSteps} steps (the limit in Settings), so it wrote its answer with what it had`);
 
-function optionalFeatures(model, official) {
-  if (!official) return {};
-  const since = declined.get(model);
-  if (since && Date.now() - since < DECLINE_MS) return {};
-  const betas = ['context-management-2025-06-27'];
-  const extra = {
-    // the growing conversation is cached between the steps of the loop
-    cache_control: { type: 'ephemeral' },
-    // long research tasks shed old tool results instead of growing without end
-    context_management: { edits: [{ type: 'clear_tool_uses_20250919' }] },
-  };
-  if (UPDATES_MODELS.has(model)) {
-    betas.push('thinking-display-updates-2026-08-18');
-    extra.thinking = { type: 'adaptive', display: 'updates' };
-  }
-  // If the model declines, let the API retry on Anthropic's recommended fallback model.
-  if (FALLBACK_MODELS.has(model)) {
-    betas.push('server-side-fallback-2026-07-01');
-    extra.fallbacks = 'default';
-  }
-  return { betas, ...extra };
-}
-
-async function runAnthropic(ctx) {
-  const { model } = ctx.brain;
-  const official = !ctx.brain.baseUrl;
-  const client = new Anthropic({
-    ...(ctx.brain.apiKey ? { apiKey: ctx.brain.apiKey } : {}),
-    ...(official ? {} : { baseURL: ctx.brain.baseUrl }),
-  });
-  const newWeb = NEW_WEB_TOOLS.test(model);
-  const base = {
-    model,
-    max_tokens: MAX_TOKENS,
-    system: [{ type: 'text', text: ctx.system, cache_control: { type: 'ephemeral' } }],
-    tools: [
-      ...(ctx.webTools === false
-        ? []
-        : [
-            { type: newWeb ? 'web_search_20260209' : 'web_search_20250305', name: 'web_search', max_uses: 10 },
-            { type: newWeb ? 'web_fetch_20260209' : 'web_fetch_20250910', name: 'web_fetch', max_uses: 10 },
-          ]),
-      ...ctx.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.schema })),
-    ],
-    messages: [{ role: 'user', content: anthropicTaskContent(ctx) }],
-  };
-  if (!NO_EFFORT.test(model)) base.output_config = { effort: ctx.effort };
-  let extras = optionalFeatures(model, official);
-  const request = () => ({ ...base, ...extras });
-
-  let carried = ''; // the part of an answer written before it hit the length limit
-  // One step: stream the response so long answers don't time out and the
-  // writing can be watched live.
-  async function step() {
-    const stream = client.beta.messages.stream(request(), { signal: ctx.signal });
-    let written = '';
-    stream.on('text', (_delta, snapshot) => ctx.onDraft?.(carried + written + snapshot));
-    stream.on('contentBlock', (block) => {
-      if (block.type === 'text') written += block.text;
-    });
-    stream.on('thinking', (_delta, snapshot) => ctx.onProgress?.(snapshot));
-    return stream.finalMessage();
-  }
-
-  for (let n = 0; n < ctx.maxSteps; n++) {
-    ctx.checkBudget();
-    ctx.setStatus('thinking');
-    if (lastStep(ctx, n)) {
-      const last = base.messages.at(-1);
-      if (last.role === 'user' && Array.isArray(last.content)) last.content.push({ type: 'text', text: WRAP_UP });
-      else base.messages.push({ role: 'user', content: [{ type: 'text', text: WRAP_UP }] });
-      base.tool_choice = { type: 'none' };
-      wrapUpNote(ctx);
-    }
-    let res;
-    const started = Date.now();
-    for (let attempt = 0; ; attempt++) {
-      try {
-        res = await step();
-        break;
-      } catch (err) {
-        if (ctx.signal.aborted) throw err;
-        // A 400 that names one of the optional features: try once more without them.
-        const message = String(err?.error?.error?.message || err?.message || '');
-        if (attempt === 0 && err instanceof Anthropic.BadRequestError) {
-          if (Object.keys(extras).length && /beta|context_management|display|thinking|fallback|cache_control|clear_tool/i.test(message)) {
-            declined.set(model, Date.now());
-            extras = {};
-            ctx.log('info', `The AI service declined an optional feature (${message.slice(0, 160)}); continuing without it`);
-            continue;
-          }
-          if (/max_tokens/i.test(message) && base.max_tokens > SMALL_MAX_TOKENS) {
-            base.max_tokens = SMALL_MAX_TOKENS;
-            continue;
-          }
-        }
-        throw explainError(err);
-      }
-    }
-    const ms = Date.now() - started;
-    ctx.addUsage(res.model || model, { ...(res.usage || {}), ms });
-    ctx.onStep?.({ step: n + 1, max: ctx.maxSteps, tps: speedOf(res.usage?.output_tokens, ms) });
-
-    if (res.stop_reason === 'refusal') throw new ProviderError('err.refused', { detail: res.stop_details?.explanation || '' });
-    const raw = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-    const text = raw.trim();
-    const toolUses = res.content.filter((b) => b.type === 'tool_use');
-    for (const b of res.content) {
-      if (b.type === 'server_tool_use') {
-        const detail = b.input?.query || b.input?.url || '';
-        ctx.setStatus(b.name === 'web_search' ? 'searching' : 'browsing', detail);
-        ctx.log('tool', `${b.name}: ${detail}`);
-      }
-      // progress notes between tool calls (display "updates")
-      if (b.type === 'thinking' && b.thinking?.trim()) ctx.log('thought', b.thinking.trim());
-    }
-    // The conversation only ever grows (earlier turns are never edited), which
-    // keeps the prompt cache and the models' thinking blocks valid.
-    base.messages.push({ role: 'assistant', content: res.content });
-
-    if (res.stop_reason === 'pause_turn') {
-      if (text) ctx.log('thought', text);
-      continue; // server-side tool loop paused; re-send to let it resume
-    }
-    if (res.stop_reason !== 'tool_use' || !toolUses.length) {
-      if (res.stop_reason === 'max_tokens' && text && canContinue(ctx, n, carried)) {
-        carried += raw; // untrimmed: the next part may start mid-sentence
-        base.messages.push({ role: 'user', content: [{ type: 'text', text: CONTINUE }] });
-        ctx.log('info', 'The answer hit the length limit; it carries on writing');
-        continue;
-      }
-      if ((res.stop_reason === 'max_tokens' || res.stop_reason === 'model_context_window_exceeded') && !text && !carried) throw new ProviderError('err.cutOff');
-      return carried ? (carried + raw).trim() : text;
-    }
-    if (text) ctx.log('thought', text);
-    const cutOff = res.stop_reason === 'max_tokens';
-    const results = await Promise.all(
-      toolUses.map(async (u) => ({
-        type: 'tool_result',
-        tool_use_id: u.id,
-        ...(cutOff ? { content: CUT_OFF, is_error: true } : await ctx.callTool(u.name, u.input)),
-      })),
-    );
-    base.messages.push({ role: 'user', content: results });
-  }
-  throw new ProviderError('err.steps');
-}
-
-// OpenAI, OpenRouter, Groq, … — anything that speaks the
-// OpenAI chat-completions protocol with function calling.
-async function runOpenAICompatible(ctx) {
+async function runOpenAI(ctx) {
   const { model, apiKey } = ctx.brain;
   const baseUrl = (ctx.brain.baseUrl || '').replace(/\/+$/, '');
   if (!baseUrl) throw new ProviderError('err.noBaseUrl');
@@ -226,7 +44,7 @@ async function runOpenAICompatible(ctx) {
   const files = ctx.attachments || [];
   const images = files.filter((f) => f.kind === 'image');
   const text = ctx.prompt + attachmentText(files.filter((f) => f.kind !== 'pdf')) +
-    (files.some((f) => f.kind === 'pdf') ? `\n\n(The user also attached PDFs you can't open with this AI provider: ${files.filter((f) => f.kind === 'pdf').map((f) => f.name).join(', ')}.)` : '');
+    (files.some((f) => f.kind === 'pdf') ? `\n\n(The user also attached PDFs this local AI can't open: ${files.filter((f) => f.kind === 'pdf').map((f) => f.name).join(', ')}.)` : '');
   const messages = [
     { role: 'system', content: ctx.system },
     {
@@ -236,10 +54,9 @@ async function runOpenAICompatible(ctx) {
         : text,
     },
   ];
-  // A local server (LM Studio, llama.cpp…) whose model can't use tools: the
-  // web is searched for it before it starts, and its tools are left out.
-  const local = Boolean(ctx.slot);
-  let useTools = tools.length > 0 && !(local && NO_TOOLS.has(`${baseUrl} ${model}`));
+  // A server whose model can't use tools: the web is searched for it before
+  // it starts, and its tools are left out.
+  let useTools = tools.length > 0 && !NO_TOOLS.has(`${baseUrl} ${model}`);
   const addResearch = async () => {
     const notes = ctx.webTools && ctx.research ? await searchForTask(ctx) : '';
     if (!notes) return;
@@ -247,13 +64,12 @@ async function runOpenAICompatible(ctx) {
     if (typeof user.content === 'string') user.content += notes;
     else user.content[0].text += notes;
   };
-  if (local && (!useTools || ctx.local?.webBoost)) await addResearch();
+  if (!useTools || ctx.local?.webBoost) await addResearch();
   let carried = '';
   const names = new Set(ctx.tools.map((t) => t.name));
   const guard = loopGuard();
   let forceFinal = false;
   for (let step = 0; step < ctx.maxSteps; step++) {
-    ctx.checkBudget();
     ctx.setStatus('thinking');
     const final = lastStep(ctx, step) || forceFinal;
     if (final && messages.at(-1).role !== 'user') {
@@ -261,14 +77,12 @@ async function runOpenAICompatible(ctx) {
       if (forceFinal) ctx.log('info', 'It kept repeating the same steps, so it writes its answer now with what it has');
       else wrapUpNote(ctx);
     }
-    // a local server reads only so much at once (the setting): make room first
-    if (local) {
-      const shortened = fitContext(messages, Number(ctx.local?.context) || 16384);
-      if (shortened) ctx.log('info', `Made room in the AI's memory: shortened ${shortened} older part${shortened === 1 ? '' : 's'} of the work so the instructions and the task stay in view`);
-    }
+    // the server reads only so much at once (the setting): make room first
+    const shortened = fitContext(messages, Number(ctx.local?.context) || 16384);
+    if (shortened) ctx.log('info', `Made room in the AI's memory: shortened ${shortened} older part${shortened === 1 ? '' : 's'} of the work so the instructions and the task stay in view`);
     let data;
     let toolsRefused = false;
-    const release = ctx.slot ? await ctx.slot() : null;
+    const release = await localSlot(ctx.signal);
     const started = Date.now();
     try {
       const res = await fetch(`${baseUrl}/chat/completions`, {
@@ -278,19 +92,19 @@ async function runOpenAICompatible(ctx) {
           'Content-Type': 'application/json',
           ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
         },
-        body: JSON.stringify({ model, messages, ...(useTools ? { tools, ...(final ? { tool_choice: 'none' } : {}) } : {}) }),
+        body: JSON.stringify({ model, messages, ...(Number.isFinite(ctx.temperature) ? { temperature: ctx.temperature } : {}), ...(useTools ? { tools, ...(final ? { tool_choice: 'none' } : {}) } : {}) }),
       });
       if (!res.ok) {
         const body = await res.text();
-        // the local model or server can't take tools: carry on without them
-        if (local && useTools && step === 0 && res.status >= 400 && /tool|function/i.test(body)) toolsRefused = true;
+        // the model or the server can't take tools: carry on without them
+        if (useTools && step === 0 && res.status >= 400 && /tool|function/i.test(body)) toolsRefused = true;
         else throw httpError(res.status, body);
       } else data = await res.json();
     } catch (err) {
       if (ctx.signal.aborted) throw err;
-      throw ctx.slot ? localError(err) : explainError(err);
+      throw localError(err);
     } finally {
-      release?.();
+      release();
     }
     if (toolsRefused) {
       NO_TOOLS.add(`${baseUrl} ${model}`);
@@ -301,13 +115,13 @@ async function runOpenAICompatible(ctx) {
       continue;
     }
     const ms = Date.now() - started;
-    ctx.addUsage(model, { input_tokens: data.usage?.prompt_tokens || 0, output_tokens: data.usage?.completion_tokens || 0, ms, local });
+    ctx.addUsage(model, { input_tokens: data.usage?.prompt_tokens || 0, output_tokens: data.usage?.completion_tokens || 0, ms });
     ctx.onStep?.({ step: step + 1, max: ctx.maxSteps, tps: speedOf(data.usage?.completion_tokens, ms) });
     const msg = data.choices?.[0]?.message;
     if (!msg) throw new ProviderError('err.empty');
     let calls = msg.tool_calls || [];
-    // a local model that writes its tool call out as text: still a tool call
-    if (local && !calls.length && useTools && !final) {
+    // a model that writes its tool call out as text: still a tool call
+    if (!calls.length && useTools && !final) {
       const written = textToolCalls(msg.content, names);
       if (written.length) {
         calls = written.map((c, i) => ({ id: `text_call_${step}_${i}`, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } }));
@@ -337,7 +151,7 @@ async function runOpenAICompatible(ctx) {
       } catch {
         input = null;
       }
-      const repeated = input && local ? guard.check(call.function.name, input) : null;
+      const repeated = input ? guard.check(call.function.name, input) : null;
       const out = !input ? { content: 'Arguments were not valid JSON', is_error: true } : repeated || (await ctx.callTool(call.function.name, input));
       messages.push({ role: 'tool', tool_call_id: call.id, content: out.content });
     }
@@ -559,6 +373,7 @@ async function ollamaChat(base, body, ctx) {
   const calls = [];
   const usage = { input_tokens: 0, output_tokens: 0 };
   const timing = { totalMs: 0, evalMs: 0, promptMs: 0, loadMs: 0 };
+  let doneReason = '';
   const started = Date.now();
   let lastDraft = 0;
   let lastThought = 0;
@@ -579,6 +394,7 @@ async function ollamaChat(base, body, ctx) {
         if (m.thinking) thinking += m.thinking;
         if (m.tool_calls?.length) calls.push(...m.tool_calls);
         if (data.done) {
+          doneReason = data.done_reason || '';
           usage.input_tokens = data.prompt_eval_count || 0;
           usage.output_tokens = data.eval_count || 0;
           const ms = (ns) => Math.round((Number(ns) || 0) / 1e6);
@@ -601,7 +417,7 @@ async function ollamaChat(base, body, ctx) {
     throw localError(err);
   }
   timing.totalMs = Date.now() - started;
-  return { content, thinking, calls, usage, timing };
+  return { content, thinking, calls, usage, timing, doneReason };
 }
 
 // Web research before the task, for a local model that can't search by
@@ -675,7 +491,8 @@ async function runOllama(ctx, base) {
   const wanted = Number(ctx.local?.context) || 16384;
   const numCtx = info.contextLength ? Math.min(wanted, info.contextLength) : wanted;
   if (info.contextLength && info.contextLength < wanted) ctx.log('info', `${model} reads at most ${info.contextLength.toLocaleString('en-US')} tokens at once, so that's its memory for this task`);
-  const options = { num_ctx: numCtx };
+  // the model's own settings, found by the exam (improve.js), or the ones asked for
+  const options = { num_ctx: numCtx, ...(Number.isFinite(ctx.temperature) ? { temperature: ctx.temperature } : {}) };
   const research = ctx.webTools && ctx.research && (!useTools || ctx.local?.webBoost) ? await researchFirst(base, model, options, can?.includes('thinking'), ctx) : '';
   const messages = [
     { role: 'system', content: ctx.system },
@@ -684,8 +501,8 @@ async function runOllama(ctx, base) {
   const names = new Set(ctx.tools.map((t) => t.name));
   const guard = loopGuard();
   let forceFinal = false;
+  let carried = ''; // an answer cut off by the length limit, so far
   for (let step = 0; step < ctx.maxSteps; step++) {
-    ctx.checkBudget();
     ctx.setStatus('thinking');
     const final = lastStep(ctx, step) || forceFinal;
     if (final && messages.at(-1).role !== 'user') {
@@ -710,7 +527,9 @@ async function runOllama(ctx, base) {
     } finally {
       release();
     }
-    ctx.addUsage(model, { ...reply.usage, ms: reply.timing.totalMs, evalMs: reply.timing.evalMs, local: true });
+    ctx.addUsage(model, { ...reply.usage, ms: reply.timing.totalMs, evalMs: reply.timing.evalMs });
+    // the first answer after the model was loaded into memory: say how long that took
+    if (reply.timing.loadMs > 3000) ctx.log('info', `${model} was loaded into memory first (${(reply.timing.loadMs / 1000).toFixed(0)} s)`);
     ctx.onStep?.({ step: step + 1, max: ctx.maxSteps, tps: speedOf(reply.usage.output_tokens, reply.timing.evalMs || reply.timing.totalMs) });
     if (reply.thinking.trim()) ctx.log('thought', reply.thinking.trim().slice(0, 1500));
     let calls = reply.calls;
@@ -725,9 +544,17 @@ async function runOllama(ctx, base) {
     messages.push({ role: 'assistant', content: calls === reply.calls ? reply.content : '', ...(calls.length ? { tool_calls: calls } : {}) });
     if (!calls.length) {
       const answer = visible(reply.content);
-      if (!answer) throw new ProviderError('err.empty');
-      ctx.onDraft?.(answer);
-      return answer;
+      // a long answer that filled the model's memory or hit its length limit carries on in the next step
+      if (reply.doneReason === 'length' && answer && canContinue(ctx, step, carried)) {
+        carried += answer;
+        messages.push({ role: 'user', content: CONTINUE });
+        ctx.log('info', 'The answer hit the length limit; it carries on writing');
+        continue;
+      }
+      const whole = carried ? `${carried}${answer}`.trim() : answer;
+      if (!whole) throw new ProviderError('err.empty');
+      ctx.onDraft?.(whole);
+      return whole;
     }
     if (calls === reply.calls && visible(reply.content)) ctx.log('thought', visible(reply.content).slice(0, 1500));
     for (const call of calls) {
@@ -749,8 +576,9 @@ async function runOllama(ctx, base) {
   throw new ProviderError('err.steps');
 }
 
-// Ollama by its own API; LM Studio, llama.cpp, Jan… by the OpenAI protocol.
-async function runLocal(ctx) {
+// Runs a task on the AI on this PC: Ollama by its own API; LM Studio,
+// llama.cpp, Jan… by the OpenAI protocol.
+export async function runTask(ctx) {
   const base = localBase(ctx.brain.baseUrl || DEFAULT_LOCAL_URL);
   localLimit = Math.max(1, Math.min(10, Number(ctx.local?.parallel) || 2));
   const apiKey = ctx.brain.apiKey || '';
@@ -759,19 +587,5 @@ async function runLocal(ctx) {
   if (!kind && ctx.local?.start && (await ctx.local.start(base))) kind = await kindOf(base, { fresh: true, apiKey });
   if (!kind) throw new ProviderError('err.localDown', { transient: true });
   if (kind === 'ollama') return runOllama(ctx, base);
-  return runOpenAICompatible({ ...ctx, slot: () => localSlot(ctx.signal), brain: { ...ctx.brain, baseUrl: `${base}/v1`, apiKey } });
-}
-
-export function runWithProvider(ctx) {
-  switch (ctx.brain.provider) {
-    case 'local':
-      return runLocal(ctx);
-    case 'anthropic':
-      return runAnthropic(ctx);
-    case 'openai':
-    case 'compatible':
-      return runOpenAICompatible(ctx);
-    default:
-      throw new ProviderError('err.noProvider');
-  }
+  return runOpenAI({ ...ctx, brain: { ...ctx.brain, baseUrl: `${base}/v1`, apiKey } });
 }

@@ -1,10 +1,10 @@
-# 🏰 AI Agent HQ
+# 🏰 Agent HQ
 
-A 2.5D isometric dungeon guild hall where **10 AI agents** live, walk around and work on your tasks around the clock.
+**A local AI host and manager, with a guild hall to watch it work.** Agent HQ runs AI models on your own PC (with [Ollama](https://ollama.com), or LM Studio, llama.cpp, Jan…), keeps them running, and puts **10 AI agents** to work on your tasks around the clock: research, writing, plans, products to sell, code. There's no API key, nothing to pay per task, and what the agents read and write never leaves your PC (only their web searches go out, and **Offline mode** stops those too).
 
-Each agent has a stone chamber of their own, with a bed, a desk, a bookshelf, a chest and their banner. Around the chambers lie the **Great Hall** with its long feast table and fireplace, the **Tavern**, the **War Room** with its map table, the **Arcane Vault** with a glowing crystal fountain, the **Treasury**, the **Library** and the **Forge**. Torches flicker, the crystals glow, and day and night follow your clock.
+It's also a 2.5D isometric dungeon guild hall where the agents live. Each agent has a stone chamber of their own, with a bed, a desk, a bookshelf, a chest and their banner. Around the chambers lie the **Great Hall** with its long feast table and fireplace, the **Tavern**, the **War Room** with its map table, the **Arcane Vault** with the **AI core** (a great crystal that shows how the AI on your PC is doing), the **Treasury**, the **Library** and the **Forge**. The hall floats over a starry night sky; torches flicker and day and night follow your clock.
 
-When agents are idle they wander: they warm up by the fire, have an ale in the tavern, read in the library, or go to bed at night. When you give them a task they walk to their desk, their crystal ball lights up, and a bubble shows what they're doing (💭 thinking, 🔎 searching, 🌐 reading a page, 📝 writing…). They study in the library while using the team library, hammer at the forge while running your apps, gather in the War Room while waiting for teammates, and stand at the quest board with a ❗ when they need your answer.
+When agents are idle they wander: they warm up by the fire, have an ale in the tavern, read in the library, or go to bed at night. When you give them a task they walk to their desk, a stream of light runs from the AI core to them, and a label shows what they're doing (🔎 searching, 🌐 reading a page, 📝 writing…). They study in the library while using the team library, hammer at the forge while running your apps, gather in the War Room while waiting for teammates, and stand at the quest board with a ❗ when they need your answer.
 
 | Agent | Class | Role | | Agent | Class | Role |
 |---|---|---|---|---|---|---|
@@ -24,13 +24,13 @@ The screen is a command centre laid over the guild hall:
 - **Above every working agent on the map** a label says what it is doing right now ("🔎 etsy planner trends 2026", "📝 writing…"), with a thin bar for the steps it has used. 💬 in the map controls turns the labels off.
 - **The map controls** (above the minimap): follow an agent, zoom, the whole map, the activity labels, the minimap, sound, iPad and help.
 
-The interface comes in a dark glass look and a light one; it follows your system's setting (and claude.ai's theme switch in the web version).
+The interface comes in a dark glass look and a light one; it follows your system's setting.
 
 ## 📡 See what they're doing, and what they did
 
 - **📡 Live** (`W`): every agent at work with what it's doing, the step it's on out of its limit, how fast its AI writes (tokens a second), which AI it uses and for how long; below, every step of the team, newest first, for everyone or one agent.
 - **Each agent's card** on the team view shows the same while it works: its activity and a progress bar of its steps.
-- **A task** shows how it ran: steps, tokens read and written, writing speed, time and the model (🖥️ on this PC, ☁️ online), the **sources** it used (every web page, one click to open), and its steps as a **timeline** with an icon for each (🔎 searched, 🌐 read a page, 💾 saved a file, 📚 wrote to the library, 📨 handed a part to a teammate, ✅ finished…).
+- **A task** shows how it ran: steps, tokens read and written, writing speed, time and the model that ran it, the **sources** it used (every web page, one click to open), and its steps as a **timeline** with an icon for each (🔎 searched, 🌐 read a page, 💾 saved a file, 📚 wrote to the library, 📨 handed a part to a teammate, ✅ finished…).
 - **📓 Journal** (an agent's Journal tab): what the agent did over the last week, day by day: its results, searches, pages read and files saved, then every step with the task it belonged to.
 
 ## Quick start
@@ -40,9 +40,12 @@ The interface comes in a dark glass look and a light one; it follows your system
 1. Download the Windows package. Open this repository's **Actions** tab on GitHub, click the latest **Windows package** run, and download **AgentHQ-Windows-x64** under *Artifacts*. A tagged release has the same file as `AgentHQ-Windows-x64.zip`.
 2. Unzip it anywhere (right-click › **Extract All**), for example to your Documents folder.
 3. Double-click **Start Agent HQ**. The office opens in your browser.
+4. The setup window shows your PC and the model that suits it. Press **Install everything**: Agent HQ installs Ollama (no administrator needed), starts it, downloads the model and loads it. That's all; from then on the local AI starts whenever Agent HQ starts.
 
-The package includes Node.js, so nothing else is needed. If Windows shows "Windows protected your PC", click **More info › Run anyway**: the app isn't from the Microsoft Store. Keep the black window open while the agents work, and close it to stop them. The other launchers in the folder are:
+The package includes Node.js, so nothing else is needed. If Windows shows "Windows protected your PC", click **More info › Run anyway**: the app isn't from the Microsoft Store. Keep the black window open while the agents work, and close it to stop them (an Ollama that Agent HQ started stops with it and frees the memory). The other scripts in the folder:
 
+- **Check the local AI**: checks the local AI from end to end and fixes what it can (see [The doctor](#-the-doctor)).
+- **Improve the local AI**: the team's model takes its exam and is tuned by it, finished work is reviewed, and the agents rewrite their playbooks (see [Getting better](#-getting-better-over-time)).
 - **Start Agent HQ (iPad mode)**: also opens the office to an iPad or phone on your Wi-Fi.
 - **Start with Windows**: starts the agents automatically every time you sign in, so they keep working 24/7. Undo it with **Stop starting with Windows**.
 
@@ -50,54 +53,42 @@ To build the package yourself, run `npm run build:windows` (on any OS). It write
 
 ### PC requirements
 
+The AI runs on your PC, so memory matters most: the more it has, or the more memory its graphics card has, the bigger and better the model it can run.
+
 | | Minimum | Recommended |
 |---|---|---|
 | Operating system | Windows 10 (64-bit), macOS 12 or Linux | Windows 11 (64-bit) |
 | Processor | 2 cores (Intel Core i3 / AMD Ryzen 3, 2015 or newer) | 4 cores or more |
-| Memory | 4 GB | 8 GB |
-| Free disk space | 500 MB | 2 GB (more for many agent files) |
+| Memory | 8 GB | 16 GB or more |
+| Graphics | Not needed: the processor can run the model | A graphics card with 8 GB+ memory: many times faster |
+| Free disk space | 6 GB (Agent HQ, Ollama and a small model) | 20 GB or more, for bigger models |
 | Screen | 1280 × 720 | 1920 × 1080 |
-| Graphics | Any (built-in is fine) | Any |
-| Local AI (optional) | 8 GB RAM, for a small model like `qwen3:4b` | 16 GB RAM or more, or a graphics card with 8 GB+ memory |
 | Browser | Edge, Chrome or Firefox from 2023 or newer | Microsoft Edge |
-| Internet | Broadband | Always-on, for 24/7 work |
+| Internet | Only to download models and for web research | Broadband |
 
-With an online AI, no graphics card or powerful PC is needed. Running the AI on your own PC (see [Fully local](#-fully-local-the-ai-on-your-own-pc)) needs more memory, and a graphics card makes it much faster. **Settings › Minimum PC requirements** checks your PC against this table and says which local model fits.
+**Settings › PC requirements** and the **🖥️ Local AI** page check your PC (memory, graphics card, disk) and say which model fits.
 
 ### Any OS, from source
 
-Requires Node.js 20 or newer.
+Requires Node.js 20 or newer, and [Ollama](https://ollama.com/download) on macOS and Linux (Agent HQ installs it for you only on Windows).
 
 ```bash
 npm install
 npm start
 ```
 
-Open **http://localhost:3000**. The first time, a setup window asks where the AI should run: on this PC (free, see [Fully local](#-fully-local-the-ai-on-your-own-pc)) or online with an API key. Until one is connected, the tasks you give wait in the queue.
+Open **http://localhost:3000**. Agent HQ starts Ollama if it isn't running, and the setup window downloads and loads a model. Tasks you give before it's ready wait in the queue and start by themselves.
+
+The command-line tools work against a running Agent HQ:
+
+```bash
+npm run doctor            # check the local AI from end to end (add -- --fix to fix what it can)
+npm run improve           # the exam, the tuning, reviews and playbooks, now
+```
 
 ## Play on your iPad
 
-There are two ways. Pick the first if you don't want to keep a computer running.
-
-### Option 1: the web version on claude.ai (no computer, no API key)
-
-Open **https://claude.ai/artifact/EGjxRbD6uGBECqo1A9csr8** in Safari or the Claude app on the iPad, signed in to your Claude account. The first time an agent starts a task, Claude asks whether the page may use Claude. Choose **Allow**.
-
-The agents think with Claude through your own Claude account. Each task counts toward your Claude usage, like a chat message. Your tasks and results are saved to your account, so they're still there next time, on any device. Nobody else can see them.
-
-Compared with the full version below, the web version:
-
-- **can't browse the web.** Agents answer from what Claude already knows, and say when something may be out of date.
-- **only works while the page is open.** Tasks that are still waiting when you come back start when you tap **Start working**.
-- **can't repeat or schedule tasks.** Tap **Run again** on a task to repeat it.
-- **runs two agents at a time.** The others wait their turn.
-- **has no team projects, team library, questions, records, trophies, notifications, backups, downloads or spending limits.** Memory, replies, priorities, hand-off chains, templates, the quest log, resting, levels and ideas work the same.
-
-The web version is built from the same code as the full version, with `web/transport.js` in place of the server. To rebuild it after changing the game, run `npm run build:web`, which writes `web/dist/agent-hq.html`.
-
-### Option 2: run the full version on a computer and play on the iPad
-
-The agents run on a computer, so they can browse the web and work 24/7 even while the iPad is asleep. The iPad is the screen you play on.
+The agents and the AI run on your computer, so they can browse the web and work 24/7 even while the iPad is asleep. The iPad is the screen you play on.
 
 1. On the computer, start the HQ in iPad mode:
    ```bash
@@ -110,30 +101,33 @@ On iPad you drag with one finger to move around the office, pinch to zoom, and t
 
 The iPad link includes a private access code, created automatically and saved in `data/access-token`. Anyone on your Wi-Fi without the code can't control your team. Delete that file and restart to get a new code. This also signs out every device.
 
-**Away from home?** Install [Tailscale](https://tailscale.com) (free) on the computer and the iPad, then open `http://<computer-name>:3000/?token=<code>` from anywhere. **No computer to leave on?** Run the Docker image on a small cloud server (see *Running 24/7*) with `ACCESS_TOKEN` set, ideally behind HTTPS.
+**Away from home?** Install [Tailscale](https://tailscale.com) (free) on the computer and the iPad, then open `http://<computer-name>:3000/?token=<code>` from anywhere.
 
-## Give the agents a brain
+## 🖥️ The local AI
 
-The first time you open the office, a **setup window** walks you through four steps: **🧠 AI**, **💼 About you**, **🔌 Connections** and **✅ Ready**. In the first you pick a provider: **On this PC** (local AI, free and private, see below) or an online AI with an API key and a daily spending limit. **Test and connect** checks the key and model with a free request before saving them, and tells you clearly what's wrong if they don't work. Then you tell the agents about yourself, connect what else they can use (see [Connections](#-connections-everything-the-agents-can-use)), and start the Money engine. You can open it again from the banner, and change everything later in **⚙️ Settings**. You can give the whole team one brain, or give each agent its own (open an agent → **AI brain** tab).
+### It starts with Agent HQ and keeps running
 
-| Provider | What you need | Notes |
-|---|---|---|
-| **On this PC (local AI)** | [Ollama](https://ollama.com) (free), or LM Studio, llama.cpp or Jan | Nothing to pay per task, and nothing leaves your PC. Agent HQ finds it, starts it, can install Ollama on Windows, and downloads a model for you. |
-| **Anthropic Claude** | An API key from [console.anthropic.com](https://console.anthropic.com) | Default model `claude-opus-5-5`. Uses Anthropic's built-in web search and web fetch tools. |
-| **OpenAI** | An OpenAI API key | Set the model you want (default `gpt-4.1`). |
-| **OpenAI-compatible** | Base URL + key | OpenRouter, Groq, and other online APIs. |
+You don't start the AI yourself. From the moment Agent HQ opens, it:
 
-You can also set keys as environment variables: `ANTHROPIC_API_KEY=… npm start`.
+- **finds the local AI** at its address and **starts Ollama** when it's installed but not running (waiting as long as a cold start takes, up to a minute and a half);
+- **picks a model** when none was chosen yet and one is downloaded (the strongest that fits your PC);
+- **loads the team's model into memory**, so the first task starts at once;
+- **keeps watching**: if Ollama stops or crashes it's started again, and a task that was running at that moment starts again the moment it's back; a model downloaded or removed outside Agent HQ is noticed;
+- and **says at every moment where things stand**: in the black window, in a chip in the top bar (🖥️ the model, ⏳ starting or loading, ⚠️ a problem), and in a banner with the fix one click away (**Start it now**, **Download qwen3:8b**, **Use qwen3:4b** when a model doesn't fit in memory…).
 
-Keys are saved only on your computer in `data/config.json`.
+Tasks you give while the local AI is starting, loading or down don't fail: they wait in the queue and start by themselves when it's ready. When Agent HQ closes, the models leave memory and an Ollama it started stops; one you were already running is left alone.
 
-## 🖥️ Fully local: the AI on your own PC
+If Ollama won't start, its own words are shown (its log is kept in `data/ollama.log`). On Windows, when it isn't installed, **Set up the local AI** installs it (with winget, or the installer from ollama.com when winget can't), downloads the model for your PC and loads it, step by step.
 
-The agents can think with an AI model that runs on your computer instead of an online service. There's no API key, nothing to pay per task, and what the agents read and write never leaves your PC.
+### 🖥️ The Local AI page
 
-1. In the setup window (or **⚙️ Settings › Local AI on this PC › Set up local AI**), choose **On this PC**.
-2. If Ollama isn't installed: on Windows, press **Install Ollama** (it installs with winget, about 1 GB). Elsewhere, download it from [ollama.com](https://ollama.com/download), install it and press **Check again**. If Ollama is installed but not running, Agent HQ starts it for you, now and every time Agent HQ starts.
-3. Pick a model. The list shows the models you have (✅) and good ones to download (⬇️), with the one that fits your PC's memory marked ★. Press **Download and connect**: it downloads with a progress bar, checks the model and connects every agent to it.
+**🖥️ Local AI** on the rail (or `O`) is where you manage the AI on your PC:
+
+- **The engine**: whether it runs, its version, whether Agent HQ started it, the team's model and where it sits (on the graphics card, split, or on the processor), how long it took to load; **Start**, **Restart**, **Load now** / **Free the memory**.
+- **This PC**: memory (and how much is free), the graphics card and its memory, processor cores, and free disk space for models.
+- **Models on this PC**: each with its size, parameters, quantization, how much text it reads at once, and what it can do (🛠️ tools, 👁️ images, 💭 thinking), whether it's in memory, which agents use it and its speed test. Per model: **Use for the team**, **Load** / **Unload**, **⚡ Test speed**, **💬 Try it** (ask it anything, straight to the model, with its speed), **⬆️ Update** (download its newest version) and **🗑 Remove**.
+- **Get more models**: the recommended ones, each marked *fits this PC*, *tight* or *too big*, with ★ on the best one; or any model from [ollama.com](https://ollama.com/search) by its name. Downloads show their progress here and in a banner on every screen, and can be cancelled.
+- **How the local AI runs**: start it with Agent HQ, load the team's model at once, how long a model stays in memory after its last answer (5 minutes, 30 minutes, 2 hours or always), how much text it reads at once, and how many agents use it at the same time.
 
 | Model | Download | Your PC should have | |
 |---|---|---|---|
@@ -143,26 +137,42 @@ The agents can think with an AI model that runs on your computer instead of an o
 | `ornith-1.5:9b` | 6.6 GB | 16 GB RAM | Newer, also reads images |
 | `qwen3.8:27b` | 18 GB | 32 GB RAM, or a graphics card with 24 GB | Strongest; writes the best work |
 
-Any other Ollama model works too (choose **Other model** and type its name), but agents need a model with **tool** support to search the web, save files and work with teammates. A model without it still answers, from what it knows. LM Studio, llama.cpp and Jan also work: Agent HQ finds them at their usual addresses, or set the address under **Advanced**.
+Agents need a model with **tool** support to search the web, save files and work with teammates. A model without it still answers, and Agent HQ searches the web for it before each task.
 
-Good to know:
+### 🩺 The doctor
 
-- **Speed** depends on your PC. A graphics card makes models many times faster. **Settings › Local AI** sets how many agents use the model at the same time (2 by default; the others wait their turn) and how much text it reads at once (16K tokens; more needs more memory).
-- **Research still uses the internet** (web search and page reading) so the Money engine has current prices and trends. Turn on **Offline mode** in Settings and nothing leaves your PC: the agents then work from what the model knows.
-- **Files:** local models read text, Office documents and zips; photos only with a model that reads images; PDFs only by name.
-- You can mix: keep the team on the local model and give one agent an online AI (or the other way round) in its **AI brain** tab, or another local AI app (see below).
-- The web version on claude.ai always uses Claude online; local AI is for the full version.
+**Check everything** on the Local AI page (or **Check the local AI** on Windows, or `npm run doctor`) checks the local AI from end to end: Ollama installed and running, its version, the team's model downloaded, whether it can use tools, whether it fits in memory, a test answer and its speed, whether it runs on the graphics card or the processor, free disk space, and whether the agents use too many different models (they then take turns in memory, which is slow). Each problem comes with its fix one click away; `npm run doctor -- --fix` applies them from the command line.
+
+### 📈 Getting better over time
+
+The agents and the model improve by themselves, on your PC, while nothing else waits:
+
+- **🔍 Reviews.** After a task is finished, its agent reads its own result again and scores it 1–10 against the task: what was good, what would have made it better, and one lesson for next time. The lesson goes into its memory and it follows it in every task.
+- **📘 Playbooks.** Once an agent has gathered a few new lessons, it rewrites them with its best-rated work into a playbook: 5 to 8 rules that go into its instructions for every task (its **Skills** tab shows them).
+- **🎓 The exam.** Every week the team's model answers the same seven questions, checked automatically: a calculation with the calculator tool, exact JSON, a word limit, a reasoning trap, pulling facts out of text, Turkish, and a numbered plan. The same exam every time, so the score shows whether a new model, a setting or an update made the team better or worse.
+- **🎛️ Tuning.** The exam is taken with a careful and a creative setting (temperature 0.3 and 0.8), and the better one is used for all the model's work.
+- **🏋️ Training** (below): idle agents practise their skills and make reusable things for the team library.
+
+**🎓 Training** (`P`) shows it all: the team's review score, the last exam with each question ✅/❌ and the score the time before, each agent's score with its trend over 8 weeks and its latest lesson, and buttons to **Run the exam**, **Tune the model**, **Review now** or write an agent's playbook now. *What runs by itself* switches each loop on or off. `npm run improve` (or **Improve the local AI** on Windows) does a round of all of it at once and prints where every agent stands.
+
+### 🏋️ Training: agents practise their skills
+
+When an agent has had nothing to do for 20 minutes, it gives itself a **training task**: it looks at its recent results and your 👍/👎 feedback, picks one of its skills to improve (Nova: research, products, writing; Quill: writing, SEO, editing; Byte: coding, automation, research; and so on), practises it by making something reusable for the team (a checklist, a template, a short guide with good and bad examples, a brief of what works right now) and saves it to the 📚 library. It ends with 3 to 5 lessons, which go into its memory and guide all its later work.
+
+Every training grows that skill (+40 XP; a level every 100), and so do finished tasks and your 👍. **🎓 Training** shows each agent's skills, its last training, the lessons it keeps and whether it can train now; each agent's **Skills** tab has the same with its whole training history and its playbook.
+
+Rules: one training at a time for the team, never while real work waits, and at most one a day per agent (up to five in the Training page). **Train now** starts one for an agent at once; **Train everyone now** for all who can. Turn it off with the switch at the top. A trained agent's result appears in its tasks and in the Live feed, not as a new result for you.
 
 ### 🧩 Other local AI apps
 
-Besides Ollama, Agent HQ works with any AI app that runs on your PC or your home network. Open **🧩 Local AIs** (⚙️ Settings › Local AI, the AI card in 🔌 Connections, or *Use another local AI app* in the setup):
+Besides Ollama, Agent HQ works with any AI app that runs on your PC or your home network. Open **🧩 Local AIs** (the Local AI page, ⚙️ Settings, the AI card in 🔌 Connections, or *Use another local AI app* in the setup):
 
 - **Scan this PC** finds the AI apps running at their usual addresses; **Add** puts one in your list.
 - Or pick a kind and add it yourself: the address is filled in and the window says how to start it. A server started with an API key (vLLM, LocalAI) takes its key here; it stays on this PC.
 
 | App | Address | |
 |---|---|---|
-| Ollama | `:11434` | Agent HQ can install it and download models |
+| Ollama | `:11434` | Agent HQ starts it, can install it and downloads models |
 | LM Studio | `:1234` | Developer tab › start the server |
 | llama.cpp | `:8080` | `llama-server -m model.gguf --jinja` (`--jinja` lets the model use tools) |
 | Jan | `:1337` | Settings › Local API Server |
@@ -175,52 +185,48 @@ Besides Ollama, Agent HQ works with any AI app that runs on your PC or your home
 | Msty | `:10000` | its address is in Msty's settings |
 | Other | any | anything that speaks the OpenAI chat API or Ollama's |
 
-Each one in the list shows whether it runs, its models, and who uses it. Pick **the whole team** or one agent and a model, and press **Use it**: it's tested first. So the team can run on Ollama while Byte uses a coding model in LM Studio, for example (an agent's **AI brain** tab shows its local AI too). Removing one sends its agents back to the team's AI. When a model in one of these apps can't use tools, the agent carries on without them, and the web is searched for it before it starts.
+Each one in the list shows whether it runs, its models, and who uses it. Pick **the whole team** or one agent and a model, and press **Use it**: it's tested first. So the team can run on Ollama while Byte uses a coding model in LM Studio, for example (an agent's **AI brain** tab shows its local AI too). Removing one sends its agents back to the team's AI.
 
-### ⚡ One-click upgrade: the local AI improves itself
+### ⚡ One-click upgrade
 
-Press **⚡ Upgrade** on the rail (or `U`, or **⚙️ Settings › Local AI › Upgrade**, or the AI card in 🔌 Connections). The window shows what each step will do on your PC; untick any you don't want and press **Upgrade now**:
+Press **⚡ Upgrade** on the rail (or `U`). The window shows what each step will do on your PC; untick any you don't want and press **Upgrade now**:
 
 1. 🌐 **Connect to the internet.** Offline mode goes off, a real web search checks that it works, and local models start **searching the web before each task**, so even small models work with current information.
-2. 🖥️ **Update Ollama** when a newer version is out (on Windows it updates by itself with winget; elsewhere it tells you where to get it). If Ollama isn't installed or running, it's installed or started.
+2. 🖥️ **Update Ollama** when a newer version is out (on Windows it updates by itself; elsewhere it tells you where to get it). If Ollama isn't installed or running, it's installed or started.
 3. 🧠 **Update the models** the agents use to their newest version (only what changed is downloaded).
-4. ⬆️ **Stronger model.** If your PC has the memory for a stronger model (for example 16 GB for `qwen3:8b`, 32 GB for `qwen3.8:27b`), or the team's model can't use tools (no web search), it downloads the better one, checks it answers, and moves the team to it. Agents with a model of their own keep it.
-5. 🎓 **Agents study and improve.** Every agent on the local AI that has finished work reads its recent results and your 👍/👎 feedback, and writes lessons for itself ("In Etsy listings, always …"). The lessons go into its memory and it follows them in every task; its report appears in 📬 Finished work.
+4. ⬆️ **Stronger model.** If your PC has the memory for a stronger model (for example 16 GB for `qwen3:8b`, 32 GB for `qwen3.8:27b`), or the team's model can't use tools, it downloads the better one, checks it answers, and moves the team to it.
+5. 🎓 **Agents study and improve.** Every agent that has finished work reads its recent results and your 👍/👎 feedback, and writes lessons for itself.
 
-Tick **Upgrade by itself every week** and the same steps run once a week while no agent is busy. You can close the window while it runs; a message tells you when it's done.
-
-Models that can't use tools always get the web searched for them: the model writes a search query, Agent HQ searches and reads the top pages, and the findings go into the task. Turn on **Settings › Local AI › Search the web before each task** to do this for every local model.
+Tick **Upgrade by itself every week** and the same steps run once a week while no agent is busy.
 
 ### How the local AI runs
 
 Small models on a PC need some help to work as agents. Agent HQ:
 
 - **Uses each model's real memory.** It reads how much text the model was made for (from Ollama) and never asks it to hold more, which only costs memory and confuses it.
-- **Keeps the instructions in view.** When a long task outgrows the model's memory, older search results, long files the agent already saved and then the middle of the task are shortened, so the agent's instructions and the task are never pushed out (Ollama would otherwise drop the start of the conversation without a word).
+- **Keeps the instructions in view.** When a long task outgrows the model's memory, older search results, long files the agent already saved and then the middle of the task are shortened, so the agent's instructions and the task are never pushed out.
 - **Understands tool calls written as text.** Small models sometimes write a search or a file save out as text instead of making it; those are recognised and run.
 - **Stops repeat loops.** A call repeated with exactly the same words isn't run again, and after three repeats the agent writes its answer with what it has.
-- **Keeps the model loaded.** The team's model is loaded when Agent HQ starts and stays in memory between tasks, so answers start quickly.
-- **Measures speed.** Every answer's writing speed (tokens a second) is shown live and kept per model (see AI usage below).
+- **Carries long answers on.** An answer that hits the model's length limit is continued in the next step, so e-books and big guides arrive whole.
+- **Uses the tuned setting** the exam found best for the model, and its **thinking** (for models that think first) unless you choose *Answer straight away* in Settings.
+- **Measures speed.** Every answer's writing speed (tokens a second) is shown live and kept per model.
 
-### 🎓 Training: agents improve themselves
+Good to know:
 
-When an agent on the AI on this PC has had nothing to do for 20 minutes, it gives itself a **training task**: it looks at its recent results and your 👍/👎 feedback, picks one of its skills to improve (Nova: research, products, writing; Quill: writing, SEO, editing; Byte: coding, automation, research; and so on), practises it by making something reusable for the team (a checklist, a template, a short guide with good and bad examples, a brief of what works right now) and saves it to the 📚 library. It ends with 3 to 5 lessons, which go into its memory and guide all its later work.
-
-Every training grows that skill (+40 XP; a level every 100), and so do finished tasks and your 👍. **🎓 Training** (`P`) shows each agent's skills, its last training, the lessons it keeps and whether it can train now; each agent's **Skills** tab has the same with its whole training history.
-
-Rules: one training at a time for the team, never while real work waits, at most one a day per agent (up to five in the Training page), and only on the local AI, where it's free (tick **Agents on a paid AI train too** if you want those as well). **Train now** starts one for an agent at once; **Train everyone now** for all who can. Turn it off with the switch at the top. A trained agent's result appears in its tasks and in the Live feed, not as a new result for you.
+- **Speed** depends on your PC. A graphics card makes models many times faster. The Local AI page sets how many agents use the model at the same time (2 by default; the others wait their turn) and how much text it reads at once (16K tokens; more needs more memory).
+- **Research still uses the internet** (web search and page reading) so the Money engine has current prices and trends. Turn on **Offline mode** in Settings and nothing leaves your PC: the agents then work from what the model knows.
+- **Files:** models read text, Office documents and zips; photos only with a model that reads images; PDFs only by name.
+- **One model for everyone is fastest.** Agents can have a model of their own (**AI brain** tab), but different models take turns in the PC's memory.
 
 ### 📈 AI usage and speed tests
 
-**📈 AI usage** (`A`) shows every answer the agents got from an AI: per model the answers, tokens read and written, writing speed, the time it spent and the cost, and for models on this PC what the same work would have cost with Claude Sonnet online (**saved**). A 30-day chart shows tokens on this PC and online, the **In memory** row shows which models Ollama holds right now (with their memory and until when), and a table shows each agent's AI, tokens and cost.
+**📈 AI usage** (`A`) shows every answer the agents got from the AI on this PC: per model the answers, tokens read and written, writing speed and the time it spent, and what the same tokens would have cost with an online AI service (**saved**, at about $3 per million tokens read and $15 per million written). A 30-day chart shows the tokens read and written, the **In memory** row shows which models Ollama holds right now (with their memory and until when), and a table shows each agent's model and tokens.
 
-**⚡ Test speed** on a local model asks it a short question and a tool question: you see how fast it writes and reads, how long it takes to load, and whether it can use tools (agents need that to search, save files and work together). Use it to pick the best model for your PC.
+**⚡ Test speed** on a model asks it a short question and a tool question: you see how fast it writes and reads, how long it takes to load, and whether it can use tools. Use it to pick the best model for your PC.
 
 ### What it costs
 
-With local AI there's nothing to pay per task. With an online AI, you pay the provider for what the agents use. The top bar shows what the team has spent today, each task shows its own cost, and each agent's card shows its total. Set a **daily spending limit** (default $5; 0 means no limit) in the setup window or in Settings: when it's reached, work in progress stops and goes back into the queue, and the team continues when the limit allows (the next day, or after you raise it). Costs are estimated from the provider's token counts and list prices.
-
-If the AI provider is busy or the internet drops, the task waits and tries again by itself after 1, 5 and 15 minutes. Problems the agent can't fix by waiting (a wrong key, no credit, a model you don't have access to) stop the task with a message saying what to do.
+Nothing per task: the AI runs on your PC. The cost is your PC's electricity and memory while it works. If the local AI stops in the middle of a task, Agent HQ starts it again and the task goes on; a problem waiting won't fix (a model that doesn't fit in memory, one that isn't downloaded) stops the task with a message saying what to do.
 
 ## 💰 The Money engine: earn online with one click
 
@@ -251,14 +257,13 @@ The agents read it too: Ledger and Sage get the whole picture for the money repo
 
 **🎯 Monthly goal.** Set how much you want to earn this month (for example *10,000 TRY*). A bar shows how far you are and about how much a day is still needed; reaching it wins the *On Target* trophy. Every agent in the Money engine sees the goal and how far along you are, and favours work that brings money in soon.
 
-**⬇️ Download as CSV** (full version) saves the tracker for Excel, Google Sheets or your accountant, with the headings in your language. The web version copies the same table so you can paste it into a spreadsheet.
+**⬇️ Download as CSV** saves the tracker for Excel, Google Sheets or your accountant, with the headings in your language.
 
 What to expect:
 
 - **The agents prepare; you publish and get paid.** They write the products, listings, posts and proposals, but they don't spend your money, open accounts, or send anything in your name, except through the publishing automation or apps you connected for that. Nobody can promise income: what you earn depends on you publishing, selling and following up.
-- **With local AI it's free per task** (your PC does the work, see [Fully local](#-fully-local-the-ai-on-your-own-pc)). **With an online AI it costs credits.** The Money engine screen shows the runs per day and, once tasks have run, roughly what that costs at your average. The team's daily spending limit stops work for the day when it's reached.
+- **It's free per task**: the local AI on your PC does the work (see *The local AI* above). The Money engine screen shows the runs per day; if your PC is slow, untick a few sectors or use **🕘 Work hours** so the team works while you don't need the PC.
 - **Honest work only.** The agents are told to stay legal and within platform rules: no spam, fake reviews, copied content or misleading claims, and affiliate links are marked.
-- In the **web version**, one click runs one round of every sector while the page is open (it can't run on a timer). Tap **Start** again the next day.
 
 ## 🧩 Missions: ready-made jobs for anything
 
@@ -284,7 +289,7 @@ For example **Launch a digital product** asks for a topic and who it's for; Scou
 - **Standard**: three angles, each to its own agent: 📚 facts and evidence (Nova), 📰 what's new (Scout), 📈 market and numbers (Atlas).
 - **Deep**: five angles with more steps each, adding 💬 what people say (Echo) and 💰 costs and money (Ledger). You can also pick 🛠️ how it works (Byte) and 🗂️ how to act on it (Hermes).
 
-Each agent searches the web widely, reads the best sources and writes its findings with links; when every angle is done, Sage writes one report (a short answer, key findings with sources, where sources disagree, next steps, all the sources) and saves it to the 📚 library so the team can use it later. While it runs you see each angle's progress and the searches being made; afterwards, the report and every source. The full version only (it needs teammates working together).
+Each agent searches the web widely, reads the best sources and writes its findings with links; when every angle is done, Sage writes one report (a short answer, key findings with sources, where sources disagree, next steps, all the sources) and saves it to the 📚 library so the team can use it later. While it runs you see each angle's progress and the searches being made; afterwards, the report and every source.
 
 ## 🔌 Connections: everything the agents can use
 
@@ -292,7 +297,7 @@ Press **🔌 Connect** on the rail (or `K`, or **⚙️ Settings › Connections
 
 | Connection | What it does | How to connect |
 |---|---|---|
-| 🧠 **AI brain** | What the agents think with | Local AI or an online provider, see [Give the agents a brain](#give-the-agents-a-brain) |
+| 🧠 **Local AI** | What the agents think with | Ollama on this PC, started by Agent HQ, or another local AI app, see *The local AI* above |
 | 🔎 **Web research** | How agents search the internet | **Built-in** (free, no key), or more reliable results with a free [Brave Search API](https://brave.com/search/api/) or [Tavily](https://tavily.com) key. If a key stops working, the built-in search takes over. **Offline mode** turns research off. |
 | 🔔 **Phone notifications** | A message when work is done, fails or they need you | An ntfy.sh, Discord, Slack or Telegram link, see [Phone notifications](#phone-notifications) |
 | 📤 **Publishing automation** | Lets agents post to your accounts | A webhook from [Zapier](https://zapier.com), [Make](https://www.make.com) or [n8n](https://n8n.io), see below |
@@ -300,7 +305,6 @@ Press **🔌 Connect** on the rail (or `K`, or **⚙️ Settings › Connections
 | ⚒️ **Your apps** | Programs and scripts the agents may run | Opens an agent's Apps tab, see [Giving an agent your own apps](#giving-an-agent-your-own-apps) |
 | 📱 **Phone and iPad** | Run the HQ from your other devices | Shows the QR code, see [Play on your iPad](#play-on-your-ipad) |
 | 🚀 **Start with Windows** | Agents keep working after a restart | One switch (Windows package): Agent HQ starts minimized when you sign in |
-| 💸 **Spending limit** | The most the AI may cost in a day | A dollar amount (free with local AI) |
 
 **The publishing automation** is how the agents can publish without ever seeing your passwords. Make an automation that starts with a webhook ("Webhooks by Zapier › Catch Hook", Make's "Custom webhook" or n8n's "Webhook" node), paste its link in the card and press **Test**: your automation receives a test post. Then add the steps that post to your accounts (Instagram, X, LinkedIn, Pinterest, WordPress, Etsy, a Google Sheet…). Agents with the **📤 Publishing** ability then get a `publish` tool, and each post arrives as JSON:
 
@@ -325,35 +329,28 @@ Each agent works on one task at a time; all ten work in parallel. Results show u
 
 ### Giving an agent files
 
-Open an agent, go to the **Files** tab and tap **Add files**. Any file can be added. The agent reads all of its files with every task. For example, give Ledger your bank statement PDF, give Pixel photos of a room you want to redecorate, or give Byte a .zip of a project. An agent can have up to 20 files, of up to 100 MB each in the full version and 50 MB each in the web version.
+Open an agent, go to the **Files** tab and tap **Add files**. Any file can be added. The agent reads all of its files with every task. For example, give Ledger your bank statement PDF, give Pixel photos of a room you want to redecorate, or give Byte a .zip of a project. An agent can have up to 20 files, of up to 100 MB each.
 
 | File | What the agent gets |
 |---|---|
-| Photos (JPG, PNG, GIF, WebP) | The picture itself |
-| PDF | Full version: the document itself (Claude reads text, tables and pictures). Web version: its text |
+| Photos (JPG, PNG, GIF, WebP) | The picture itself, with a model that can see pictures (the Local AI page marks them 👁️). Other models get the file's name |
+| PDF | Its name only: local models can't open PDFs. Save it as .docx or .txt to give the agent its text |
 | Word, Excel, PowerPoint (.docx, .xlsx, .pptx) and OpenDocument | Their text. Excel sheets become tables |
 | Text and code (.txt, .csv, .json, .md, .py, …), and any other file that contains text | The text |
 | **.zip** | Its list of files, and every file inside it read as above (up to 500 files and 200 MB unpacked) |
-| Anything else (audio, video, programs, .rar, HEIC photos in the web version on Windows) | The file's name, size and what kind of file it is, so the agent knows it's there |
+| Anything else (audio, video, programs, .rar, HEIC photos) | The file's name, size and what kind of file it is, so the agent knows it's there |
 
-Zips are unpacked in memory only: nothing inside them is saved or run on your PC. Old Office formats (.doc, .xls, .ppt) and RAR/7-Zip archives can't be read: save them as .docx/.xlsx/.pptx or .zip. OpenAI-compatible providers can't read PDFs, so they get only the PDF's name.
+Zips are unpacked in memory only: nothing inside them is saved or run on your PC. Old Office formats (.doc, .xls, .ppt) and RAR/7-Zip archives can't be read: save them as .docx/.xlsx/.pptx or .zip.
 
-### Choosing how strong each agent's AI is
+### Choosing each agent's model
 
-In ⚙️ **Settings** pick the team's model and thinking effort. To override them for one agent, use that agent's **AI brain** tab.
+In ⚙️ **Settings** (or the **🖥️ Local AI** page) pick the team's model. To give one agent another model, or another local AI app, use that agent's **AI brain** tab: for example a bigger model for Sage's plans and a small, fast one for Scout's daily radar. The models list shows only what's downloaded on this PC, with its size; the Local AI page says which ones fit your memory.
 
-| Model | Best for |
-|---|---|
-| Claude Fable 5.1 | The hardest tasks. Most capable and slowest. |
-| Claude Opus 5.5 | Hard tasks that need careful work |
-| Claude Sonnet 5.5 | Most tasks. Fast and strong. |
-| Claude Haiku 5.5 | Simple, quick tasks |
-
-**Thinking effort** sets how long the agent thinks before answering. Higher effort gives better answers to hard tasks, but takes longer and costs more. In the web version, if your Claude plan doesn't include the model you picked, Claude answers with the closest model available, and the task's activity log says so.
+**Thinking** sets whether a model that can think first (like Qwen 3) does so: *Think before answering* gives better results on hard tasks, *Answer straight away* is faster. Models that can't think ignore it.
 
 ### What agents can do
 
-- 🔎 **Search the web** and 🌐 **read web pages** (Claude uses Anthropic's server-side tools; other providers use built-in DuckDuckGo/Bing search and a page reader)
+- 🔎 **Search the web** and 🌐 **read web pages** (built-in DuckDuckGo/Bing search and a page reader, or Brave/Tavily with a free key; **Offline mode** turns them off)
 - 🔔 **Watch a web page**: in a recurring task ("tell me when the price on this page drops"), the agent sees exactly which lines changed since the last check
 - 📝 **Save, read and list files** in their own workspace
 - 📚 **Read and write the team library**, documents the whole team shares (see below)
@@ -363,7 +360,7 @@ In ⚙️ **Settings** pick the team's model and thinking effort. To override th
 - ❓ **Ask you a question** when they can't decide alone (see below)
 - ⚙️ **Run your own apps** (`.bat`, `.exe`, …) that you added in their **Apps** tab
 
-Each agent's **AI brain** tab has an **Abilities** list: switch off what you don't want that agent to do, for example the web for an agent that should only work from your files. The same tab sets a **daily limit** for that agent alone, on top of the team's spending limit.
+Each agent's **AI brain** tab has an **Abilities** list: switch off what you don't want that agent to do, for example the web for an agent that should only work from your files.
 
 ### Questions for you
 
@@ -376,7 +373,7 @@ When an agent needs something only you know ("Which color should the logo be?"),
 ### Quest log, records and trophies
 
 - **📜 Quest log** lists every task of the whole team. Filter it (active, needs you, done, failed, recurring), pick one agent, or search all tasks and answers. Clear finished tasks there or in an agent's task list.
-- **📊 Records** shows the last 30 days: tasks done per day, AI cost per day, the success rate and each agent's totals, also as a table.
+- **📊 Records** shows the last 30 days: tasks done per day, the AI's tokens and time per day, the success rate and each agent's totals, also as a table.
 - **🏆 Trophies**: the guild wins 26 trophies along the way, like *First Quest*, *Chain Reaction*, *First Coin*, *On Target*, *Practice Makes Perfect*, *Deep Diver*, *Mission Complete* and *Living Legend*.
 
 ### Phone notifications
@@ -393,11 +390,11 @@ In ⚙️ **Settings › Phone notifications**, paste a link and your phone gets
 
 **Send a test** checks the link right away.
 
-**📊 Summary of the day**: tick it and pick a time (20:00 unless you change it), and once a day you get one message with what the team did: tasks done and failed, what finished today, results you haven't opened, questions waiting for you, the money you recorded today and this month, your monthly goal and the AI cost of the day. **Send it now** sends today's right away. If the PC was off at that time, it comes as soon as Agent HQ runs again that day.
+**📊 Summary of the day**: tick it and pick a time (20:00 unless you change it), and once a day you get one message with what the team did: tasks done and failed, what finished today, results you haven't opened, questions waiting for you, the money you recorded today and this month and your monthly goal. **Send it now** sends today's right away. If the PC was off at that time, it comes as soon as Agent HQ runs again that day.
 
 ### Backup and restore
 
-**⚙️ Settings › Backup › Download backup** saves everything in one `.zip`: tasks and results, settings, apps, templates, the agents' memories, the files they made and the library. Tick the boxes to also include the files you gave the agents, and the API keys. **Restore a backup** loads such a zip, here or on another PC. The agents stop for a moment, then carry on from the backup. API keys you've already set on this PC are kept.
+**⚙️ Settings › Backup › Download backup** saves everything in one `.zip`: tasks and results, settings, apps, templates, the agents' memories, the files they made and the library. Tick the boxes to also include the files you gave the agents, and your keys and links (web search keys, the notification and publishing links). **Restore a backup** loads such a zip, here or on another PC. The agents stop for a moment, then carry on from the backup. Keys and links you've already set on this PC are kept. The models themselves aren't in the backup: Ollama keeps them, and the setup downloads them again on a new PC.
 
 ### Sound and keyboard
 
@@ -422,7 +419,7 @@ In ⚙️ **Settings › Phone notifications**, paste a link and your phone gets
 
 When a task fails (or the result isn't what you wanted), open it and tap **🐞 Debug with AI**. The debugger reads the task, its activity log, the error, the result, the agent's AI settings and its apps, and explains **what happened**, **why** and **how to fix it**: a setting to change, a fix for your `.bat` file, or a better way to word the task. When rewording would help, it suggests new task text that you can edit and run with **Run again with this**.
 
-It always uses the team's general AI connection from ⚙️ Settings (the default provider, key and model), not the agent's own brain, so it still works when an agent's own key or model is the problem. A check usually costs a cent or two and counts toward the daily spending limit. The report is saved with the task. Not available in the web version.
+It uses the team's model from ⚙️ Settings, not the agent's own, so it still works when an agent's own model or local AI app is the problem. It also sees how the local AI is doing right now (running, loading, which models are downloaded). The report is saved with the task.
 
 ### Giving an agent your own apps
 
@@ -454,20 +451,20 @@ rem … your own code …
 echo Done: https://example.com/post/123
 ```
 
-Only add programs you trust: the agent runs them without asking each time, with input it chooses, also while you're away. For safety, command shells and script runners (cmd, PowerShell, Python, …) can't be added, apps can't be inside the `data` folder (agents can write there), and arguments for `.bat`/`.cmd` files can't contain `" % ! ^ & | < >` (cmd would treat them as commands); the agent is told to send such text as input instead. Apps aren't available in the web version.
+Only add programs you trust: the agent runs them without asking each time, with input it chooses, also while you're away. For safety, command shells and script runners (cmd, PowerShell, Python, …) can't be added, apps can't be inside the `data` folder (agents can write there), and arguments for `.bat`/`.cmd` files can't contain `" % ! ^ & | < >` (cmd would treat them as commands); the agent is told to send such text as input instead.
 
 ### Working together and remembering
 
 These ideas come from earlier multi-agent projects: Stanford's *Generative Agents* (memory), *AI Town* (agents chatting in a shared space), and *ChatDev*, *MetaGPT* and *CrewAI* (a team that splits a project into roles).
 
-- 👥 **Team projects** (full version). In **Quick task**, choose **Whole team**. Sage plans the project, hands parts to the right teammates (they work in parallel), waits for their results and combines everything into one deliverable.
+- 👥 **Team projects**. In **Quick task**, choose **Whole team**. Sage plans the project, hands parts to the right teammates (they work in parallel), waits for their results and combines everything into one deliverable.
 - 🧠 **Memory.** Each agent keeps a notebook: a line for every finished task, your 👍 / 👎 feedback, plus anything it decides to `remember` about you (preferences, goals, facts). The notebook goes into every task, so agents get better at working for you. When it gets full, old task lines go first and what you taught the agent stays. Read or edit it in the agent's **AI brain** tab.
 - ✍️ **Better answers.** Agents plan bigger tasks, check their work against the task before answering, and deliver it in the same shape every time: a title, a short summary, the deliverable, then the next steps and sources. If an agent uses up its steps (Settings › max steps), it writes the best answer it can with what it has instead of failing; a very long answer that hits the length limit carries on where it stopped.
 - 💬 **Replies.** Under every finished result, write a reply ("make it shorter", "turn it into a table") and the same agent continues from its earlier answer.
 - ⭐ **Levels.** Agents level up as they finish tasks; the level shows on their name tag and card.
 - 💡 **Ideas.** Each agent suggests example tasks that fit their role. Tap one to fill in the task box.
-- 📋 **Copy** any result, or **download** it as Markdown (full version).
-- 🔔 **Notifications** (full version). When a task finishes while the tab is in the background, your browser shows a notification (if you allow it).
+- 📋 **Copy** any result, or **download** it as Markdown.
+- 🔔 **Notifications**. When a task finishes while the tab is in the background, your browser shows a notification (if you allow it).
 - 🍺 Agents who meet in the tavern or the great hall chat for a moment.
 
 Agents can't run code (other than the apps you give them), spend money, send emails (only the notifications you set up, to you), or touch files outside their workspace and the team library. The page reader also refuses to open local or private-network addresses, so a malicious web page can't make an agent reach into your computer or home network. If you want more abilities, add tools in `server/tools.js`.
@@ -480,7 +477,7 @@ When an agent finishes, you see it right away:
 - a glowing 📜 scroll over the agent's head on the map, a 📬 badge on its card, and a counter on **📬 Results** on the rail, until you open the result;
 - **New results** at the top of the team list.
 
-**📬 Finished work** (📬 Results on the rail, the `D` key, or the *done* counter in the top bar) lists everything the team delivered, newest first and grouped by day. Each result is a card with its title, a short summary, the next steps and the files the agent made. Search them, filter by *New*, *All*, *⭐ Starred*, *Money engine* or *Problems* (tasks that couldn't finish), or by agent, and **Mark all as seen**. Fixed what stopped them (a key, the connection, the spending limit)? **↻ Try all again** under *Problems* sends every failed task back to work at once. Long lists show the newest first, with **Show more** for the rest. **Download all (.zip)** (full version) saves every result as a Markdown file, one folder per agent. The Money engine screen also shows each sector's latest result.
+**📬 Finished work** (📬 Results on the rail, the `D` key, or the *done* counter in the top bar) lists everything the team delivered, newest first and grouped by day. Each result is a card with its title, a short summary, the next steps and the files the agent made. Search them, filter by *New*, *All*, *⭐ Starred*, *Money engine* or *Problems* (tasks that couldn't finish), or by agent, and **Mark all as seen**. Fixed what stopped them (a model, the local AI, a link)? **↻ Try all again** under *Problems* sends every failed task back to work at once. Long lists show the newest first, with **Show more** for the rest. **Download all (.zip)** saves every result as a Markdown file, one folder per agent. The Money engine screen also shows each sector's latest result.
 
 Open a result and you get:
 
@@ -508,10 +505,12 @@ pm2 save && pm2 startup        # start again after reboots
 # or Docker
 docker build -t agent-hq .
 docker run -d --restart unless-stopped -p 127.0.0.1:3000:3000 -v agent-hq-data:/data \
-  -e ANTHROPIC_API_KEY=sk-ant-... agent-hq
+  --add-host=host.docker.internal:host-gateway agent-hq
 ```
 
-Use **⏸ Pause all** in the top bar to stop all work immediately. Work that's in progress goes back into the queue. Remember that recurring tasks use API credits every time they run.
+In Docker, run Ollama on the host (or in its own container) and set the local AI's address in ⚙️ Settings to `http://host.docker.internal:11434`.
+
+Use **⏸ Pause all** in the top bar to stop all work immediately. Work that's in progress goes back into the queue. Recurring tasks keep your PC busy every time they run, so give them sensible schedules.
 
 **🕘 Work hours** (⚙️ Settings › Work hours): let the team work only in the hours you choose, for example 09:00 to 18:00, or at night while you don't use the PC (22:00 to 07:00 works too). Outside them a 🌙 banner says the team is resting and when it starts again; new and scheduled tasks wait, work already running finishes, and **urgent** tasks still start right away (so do the parts of a team project that's already running).
 
@@ -523,7 +522,7 @@ Use **⏸ Pause all** in the top bar to stop all work immediately. Work that's i
 | `HOST` | `127.0.0.1` | Interface to listen on. `npm run ipad` uses `0.0.0.0` so other devices on your Wi-Fi can connect. |
 | `ACCESS_TOKEN` | auto | Access code required when `HOST` isn't localhost. If unset, one is generated and saved in `data/access-token`. |
 | `DATA_DIR` | `./data` | Where tasks, settings and agent files are stored |
-| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | — | Optional. Keys entered in Settings take precedence. |
+| `OLLAMA_MODELS` | Ollama's default | Where Ollama keeps its models, also used for the free disk space check |
 | `TRAIN_IDLE_MINUTES` | `20` | How long an agent has nothing to do before it trains itself |
 
 ## Languages
@@ -538,15 +537,19 @@ The interface ships in **English** and **Türkçe**. Agents answer in the select
 ```
 server/
   index.js      HTTP server, REST API, live updates (Server-Sent Events)
-  runtime.js    24/7 scheduler: runs each agent's queue, recurring tasks, retries, daily budget
-  providers.js  AI brains: Claude (Anthropic SDK), OpenAI and compatible APIs, and local AI
+  runtime.js    24/7 scheduler: runs each agent's queue, recurring tasks, retries, waiting for the
+                local AI, and the self-improvement loop (reviews, playbooks, the weekly exam)
+  host.js       The local AI host: starts Ollama with Agent HQ and keeps it running, setup,
+                downloads, loading models into memory, hardware, the doctor
+  providers.js  Talking to the local AI: Ollama's API and OpenAI-compatible local servers
   local.js      Local AI on this PC: finds Ollama/LM Studio, downloads models, starts and installs Ollama
+  improve.js    Getting better over time: review and playbook prompts, the exam and its scoring
                 (public/js/localtypes.js lists the kinds of local AI app it knows)
   connections.js  The Connections screen: what's connected, a real test of each, starting with Windows
   upgrade.js    The one-click upgrade: internet, Ollama and model updates, a stronger model, self-study
   training.js   Self-training: skills, XP, the practice brief, what a training taught
   research.js   The Research Lab: angles, the report brief, sources
-  errors.js     Clear messages for AI provider errors, and the free key test
+  errors.js     Clear messages for local AI errors, and the connection test
                 (the AI debugger lives in runtime.js: debugTask)
   tools.js      What agents can do: web search, page reader, files, delegation, memory,
                 the library, the calculator, page watching, questions for you, publishing
@@ -561,10 +564,10 @@ server/
   apps.js       Runs the user's own programs (.bat, .exe…) for the run_app tool
   agents.js     The 10 agents and their personalities
   config.js     Settings and per-agent brain overrides
-  store.js      Task persistence and spending (data/state.json)
+  store.js      Tasks, AI usage and the growth record (data/state.json)
   connect.js    iPad mode: access code, Wi-Fi addresses, QR codes
   uploads.js    Files given to agents: storage, and what each task gets
-  system.js     PC check for Settings, opening the browser
+  system.js     PC check: memory, graphics card and disk; opening the browser
 public/
   js/world.js   Floor plan: rooms, doors, furniture, hangout spots, pathfinding
   js/iso.js     Isometric geometry and drawing helpers
@@ -572,24 +575,26 @@ public/
   js/art-items.js  Furniture and props, still and animated (fire, crystals, forge)
   js/sprites.js    The agents as fantasy adventurers, and their portraits
   js/render.js  The renderer: cached sprites, depth sorting, light and shadow
+  js/atmosphere.js The sky, the hall's shadow, the AI core's rings and light streams, the vignette
   js/game.js    Agent movement and behaviour, chats, camera, minimap
-  js/ui.js      The interface: rail, panel views, live feed, missions, research, training, AI usage, settings
-  js/missions.js   The 35 ready-made missions (shared with the server and the web version)
+  js/ui.js      The interface: rail, panel views, the Local AI page, live feed, missions, research,
+                training and getting better, AI usage, settings
+  js/missions.js   The 35 ready-made missions (shared with the server)
   js/journal.js    An agent's journal of the last week (shared)
   js/markdown.js   Safe Markdown for agents' answers
   js/sound.js   Sound effects and ambience (Web Audio, no files)
   fonts/        Cinzel, the title font (SIL Open Font License)
-  js/models.js  Models, prices, file kinds, levels
+  js/models.js  Model names, file kinds, levels
   js/sectors.js The Money engine: each agent's sector, jobs, schedules and rules
-  js/transport.js  Connection to the server (swapped out in the web version)
+  js/transport.js  Connection to the server (REST and live updates)
   js/extract.js Reads any file: zips, Office documents, text detection
   locales/      Translations
   manifest.webmanifest, icons/   Home Screen app (iPad/iPhone/Android)
-web/
-  transport.js  In-page engine for the web version (Claude via your account, saved tasks)
 windows/        Double-click launchers and README for the Windows package
 scripts/
-  build-web.js      Bundles the web version into one HTML file (`npm run build:web`)
+  hq.js             Shared helpers for the scripts below: finds and talks to a running Agent HQ
+  doctor.js         Checks the local AI from the command line (`npm run doctor`, `--fix` repairs)
+  improve.js        Runs the exam and tunes the model now (`npm run improve`)
   build-windows.js  Builds the Windows package (`npm run build:windows`)
   check.js          Checks that every room and spot is reachable (`npm run check`)
 .github/workflows/windows.yml  Builds and tests the package on Windows for every push

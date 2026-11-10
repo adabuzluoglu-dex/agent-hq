@@ -1,5 +1,6 @@
 import { spots, deskSpots, bedSpots, questSpots, anvilSpots, findPath, roomOf, officeRoom, items, rooms } from './world.js';
 import { Renderer, worldBounds, drawLightShafts } from './render.js';
+import { drawCoreRings, drawStreams, drawVignette, softShadow } from './atmosphere.js';
 import { iso, screenToGrid, glow, roundRect, parse } from './iso.js';
 import { drawCharacter, skinOf } from './sprites.js';
 import { levelOf } from './models.js';
@@ -72,7 +73,7 @@ export class Game {
     this.followId = null;
     this.labels = {};
     this.chatLines = [];
-    this.world = { aiState: 'none', budgetLeft: 1 };
+    this.world = { aiState: 'none', loaded: false, hoard: 0.4, lightTheme: false };
     this.unread = {}; // agent id -> results the user hasn't opened yet
     this.cam = { x: 0, y: 0, zoom: 1 };
     this.camTarget = null;
@@ -112,7 +113,9 @@ export class Game {
     this.renderer.setLook({ office: (i) => look[i] || { color: '#888888', emoji: '⭐' } }, JSON.stringify(Object.entries(look).map(([k, v]) => [k, v.color, v.emoji])));
   }
 
-  // aiState: ok | none | busy; budgetLeft: 0..1 of today's limit left
+  // aiState: the local AI — ok (ready) | busy (starting, loading) | down | none (no model)
+  // loaded: the team's model is in memory; hoard: 0..1, the treasury's gold (today's work)
+  // lightTheme: the screens are in the light theme (the sky is a little lighter)
   setWorldState(state) {
     Object.assign(this.world, state);
   }
@@ -491,11 +494,8 @@ export class Game {
     const jumping = r.emote?.jump && r.emote.until > this.time;
     const bob = walking ? Math.abs(Math.sin(r.walk)) * 1.8 : jumping ? Math.abs(Math.sin(this.time * 9)) * 7 : 0;
     const [gx, gy] = iso(r.x, r.y, 0);
-    // shadow, and a magic circle under the selected agent
-    ctx.fillStyle = 'rgba(0,0,0,0.32)';
-    ctx.beginPath();
-    ctx.ellipse(gx, gy, 12, 6, 0, 0, Math.PI * 2);
-    ctx.fill();
+    // a soft shadow (smaller while jumping), and a magic circle under the selected agent
+    softShadow(ctx, gx, gy, jumping ? 10 : 13, jumping ? 5 : 6.5, jumping ? 0.3 : 0.42);
     if (this.selected === r.id) {
       const [cr, cg, cb] = parse(r.data.color);
       ctx.save();
@@ -793,8 +793,11 @@ export class Game {
     return {
       time: this.time, hour, minute, daylight, darkness: 0.7 - daylight * 0.22,
       workingOffices, workingCount, asking, forgeBusy,
-      aiState: this.world.aiState === 'ok' && workingCount ? 'busy' : this.world.aiState,
-      budgetLeft: this.world.budgetLeft,
+      aiState: this.world.aiState,
+      // the AI core: the local AI's state, how many agents it serves, and whether its model is loaded
+      ai: { state: this.world.aiState, working: workingCount, loaded: Boolean(this.world.loaded) },
+      hoard: this.world.hoard ?? 1,
+      lightTheme: Boolean(this.world.lightTheme),
       look: this.renderer.look,
     };
   }
@@ -896,7 +899,17 @@ export class Game {
     // after the lighting: daylight beams and glowing particles, in world space
     ctx.setTransform(this.cam.zoom * dpr, 0, 0, this.cam.zoom * dpr, this.cam.x * dpr, this.cam.y * dpr);
     drawLightShafts(ctx, scene);
+    // the AI core's rings, and its streams of light to every agent at work
+    drawCoreRings(ctx, scene.ai, this.time);
+    drawStreams(ctx, scene.ai, this.time, residents.filter((r) => this.atWork(r) && r.status !== 'waiting').map((r) => ({
+      point: iso(r.x, r.y, r.z + 40),
+      color: r.data.color,
+      tps: r.activity?.tps || 0,
+      seed: r.index * 0.37,
+    })));
     this.drawParticles(ctx);
+    // the edges of the screen fade into the night
+    drawVignette(ctx, this.canvas.width, this.canvas.height, scene.lightTheme ? 0.35 : 0.55);
     this.drawOverlays(ctx);
   }
 

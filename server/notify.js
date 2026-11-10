@@ -80,7 +80,7 @@ export function taskMessage(event, task, name) {
 const amount = (v, cur) => `${(Math.round(v * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${cur}`;
 
 // The summary of the day (Settings → notifications → daily summary).
-// day: { date, done, failed, cost, results: [{ title, name }], unread,
+// day: { date, done, failed, results: [{ title, name }], unread,
 // questions, earned: { CUR: { today, month } }, goal (goalProgress), paused }
 export function dailyMessage(day) {
   const lines = [`✅ ${day.done} task${day.done === 1 ? '' : 's'} done${day.failed ? ` · ⚠️ ${day.failed} failed` : ''}`];
@@ -96,7 +96,6 @@ export function dailyMessage(day) {
   }
   const g = day.goal;
   if (g) lines.push(g.reached ? `🎯 Monthly goal reached: ${amount(g.earned, g.currency)} of ${amount(g.amount, g.currency)}` : `🎯 Goal: ${amount(g.earned, g.currency)} of ${amount(g.amount, g.currency)} (${g.pct}%), about ${amount(g.perDay, g.currency)} a day to go`);
-  if (day.cost) lines.push(`🪙 AI cost today: $${day.cost.toFixed(2)}`);
   if (day.paused) lines.push('', '⏸️ The team is paused.');
   return { event: 'daily', title: `📊 Agent HQ: your day (${day.date})`, text: lines.join('\n'), task: null };
 }

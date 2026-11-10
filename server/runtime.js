@@ -1,11 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { AGENTS, getAgent } from './agents.js';
 import { fetchUrl, runTool, toolStatus, toolsFor, webSearch } from './tools.js';
-import { runWithProvider } from './providers.js';
+import { runTask } from './providers.js';
 import { loadAttachments } from './uploads.js';
 import { ProviderError, explainError } from './errors.js';
 import { keepAliveValue, localBase, startOllama } from './local.js';
-import { costOf } from '../public/js/models.js';
 import { isRecurring, nextOccurrence, nextRun } from './schedule.js';
 import { onTaskDone } from './achievements.js';
 import { dailyMessage, sendNotification, taskMessage } from './notify.js';
@@ -14,6 +13,7 @@ import { digest } from '../public/js/digest.js';
 import { EARNING_SOURCES, earningsSummary, earningsText, goalProgress, goalText } from '../public/js/earnings.js';
 import { inHours, nextStart } from '../public/js/hours.js';
 import { ANGLES, DEPTHS, LEAD, QUICK_AGENT, REPORT_STEPS, partBrief, partTitle, reportBrief, reportTitle, searchesOf, sourcesOf } from './research.js';
+import { EXAM, EXAM_EVERY_MS, PLAYBOOK_AFTER, PLAYBOOK_MS, TEMPERATURES, addExam, addReview, examText, growthOf, growthView, parsePlaybook, parseReview, playbookPrompt, reviewPrompt, reviewable, scoreExam } from './improve.js';
 import { AGENT_SKILLS, CHECK_MS, IDLE_MS, XP, addXp, countTraining, record, rememberTraining, skillView, trainedSkill, trainingBrief, trainingTitle, trainingTopic } from './training.js';
 
 const LANGUAGE_NAMES = { en: 'English', tr: 'Turkish (Türkçe)', es: 'Spanish (Español)', de: 'German (Deutsch)' };
@@ -26,7 +26,6 @@ const HISTORY = 30; // earlier results kept per task (recurring runs, retries)
 const FEED = 200; // steps kept for the live activity feed
 const HISTORY_CHARS = 40_000;
 
-class BudgetReached extends Error {}
 
 // Runs every agent's queue around the clock. Each agent works on one task at
 // a time; all ten work in parallel. Recurring tasks re-queue themselves.
@@ -34,7 +33,7 @@ class BudgetReached extends Error {}
 // once the daily spending limit is reached, leave their tasks waiting.
 //
 // Events: 'agent' (live status), 'task' (task changed), 'log' (new log line),
-// 'notes' (an agent's workspace changed), 'budget' (spending changed),
+// 'notes' (an agent's workspace changed),
 // 'draft' (the answer being written), 'achievement' (unlocked), 'library'.
 export class Runtime extends EventEmitter {
   constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir, host = null }) {
@@ -60,6 +59,9 @@ export class Runtime extends EventEmitter {
     // when each agent last worked (self-training starts after a quiet spell)
     this.idleSince = Object.fromEntries(AGENTS.map((a) => [a.id, Date.now()]));
     this.trainCheckAt = 0;
+    this.improveCheckAt = 0;
+    this.bootAt = Date.now(); // the first exam by itself waits until Agent HQ has run a while
+    this.improving = null; // { kind: 'review' | 'playbook' | 'exam', agentId, model, step, of } while one runs
   }
 
   start() {
@@ -81,23 +83,10 @@ export class Runtime extends EventEmitter {
     }
   }
 
-  budget() {
-    const limit = Number(this.config.data.dailyBudget) || 0;
-    const spentToday = this.store.spentToday();
-    return { spentToday, limit, over: limit > 0 && spentToday >= limit };
-  }
-
-  // An agent's own daily limit (0 = only the team limit applies).
-  agentBudgetOver(agentId) {
-    const limit = Number(this.config.agent(agentId).dailyBudget) || 0;
-    return limit > 0 && this.store.agentSpentToday(agentId) >= limit;
-  }
-
   // Why an agent can't start work right now, or null.
   agentProblem(agentId) {
     if (this.config.agent(agentId).paused) return 'resting';
-    if (!this.config.resolveBrain(agentId).ready) return 'no AI connected';
-    if (this.agentBudgetOver(agentId)) return 'its daily spending limit is reached';
+    if (!this.config.resolveBrain(agentId).ready) return 'no AI model chosen';
     return null;
   }
 
@@ -137,13 +126,203 @@ export class Runtime extends EventEmitter {
       this.hoursOpen = open;
     }
     this.maybeSendDaily();
-    if (this.store.paused || this.budget().over) return;
+    if (this.store.paused) return;
     for (const agent of AGENTS) {
       if (this.running.has(agent.id) || this.agentProblem(agent.id) || this.hostWait(agent.id)) continue;
       const task = this.store.nextDue(agent.id, open ? null : (t) => this.startsAnytime(t));
       if (task) this.run(agent, task).catch((err) => console.error(`${agent.id}: unexpected error while running a task:`, err));
     }
     if (open) this.maybeTrain();
+    if (open) this.maybeImprove();
+  }
+
+  // ---------- getting better over time (improve.js) ----------
+
+  // Every 20 seconds, when no real work waits: one improvement step — a
+  // review of finished work, a playbook, or the weekly exam.
+  maybeImprove(now = Date.now()) {
+    if (now - this.improveCheckAt < 20_000 || this.improving) return;
+    this.improveCheckAt = now;
+    const on = this.config.data.improve || {};
+    if (this.store.paused || this.running.size || this.trainingGoing()) return;
+    if (AGENTS.some((a) => this.store.nextDue(a.id))) return;
+    if (this.host && !this.host.isUp()) return;
+    const g = growthOf(this.store);
+    if (on.reviews) {
+      const done = new Set(g.reviews.map((r) => `${r.taskId}:${r.runs}`));
+      const next = [...this.store.tasks.values()]
+        .filter((t) => reviewable(t, done) && !this.agentProblem(t.agentId) && !this.hostWait(t.agentId))
+        .sort((a, b) => (b.lastDoneAt || b.finishedAt) - (a.lastDoneAt || a.finishedAt))[0];
+      if (next) return void this.reviewTask(next).catch((err) => console.warn(`Review: ${err.message}`));
+    }
+    if (on.playbooks) {
+      const agent = AGENTS.find((a) => (g.lessonsSince[a.id] || 0) >= PLAYBOOK_AFTER && now - (g.playbookAt[a.id] || 0) > PLAYBOOK_MS && !this.agentProblem(a.id) && !this.hostWait(a.id));
+      if (agent) return void this.writePlaybook(agent.id).catch((err) => console.warn(`Playbook: ${err.message}`));
+    }
+    if (on.exams) {
+      const model = this.config.generalBrain().model;
+      const last = g.exams.find((e) => e.model === model);
+      if (model && now - this.bootAt > 10 * 60_000 && !this.hostWait('') && (!last || now - last.at > EXAM_EVERY_MS)) return void this.runExam({ model, tune: on.tune }).catch((err) => console.warn(`Exam: ${err.message}`));
+    }
+  }
+
+  // One answer from a model, outside of any task (reviews, playbooks, exams).
+  async think({ agentId = '', model, prompt, system = '', tools = [], maxSteps = 2, temperature, signal }) {
+    const brain = { ...this.config.resolveBrain(agentId), ...(model ? { model } : {}) };
+    const ctx = {
+      brain,
+      effort: 'low', // a short, direct answer
+      local: this.localSettings(),
+      signal: signal || AbortSignal.timeout(10 * 60_000),
+      maxSteps,
+      tools,
+      webTools: false,
+      attachments: [],
+      temperature,
+      system: system || 'You are a careful assistant. Follow the instructions exactly.',
+      prompt,
+      taskText: prompt,
+      log: () => {},
+      setStatus: () => {},
+      calls: [],
+      callTool: async (name, input) => {
+        ctx.calls.push(name);
+        return runTool(name, input, { abilities: { calc: true } });
+      },
+      addUsage: (m, usage) => this.store.addUsage({ model: m, input: usage.input_tokens || 0, output: usage.output_tokens || 0, ms: usage.ms || 0, evalMs: usage.evalMs || 0 }),
+    };
+    const text = await runTask(ctx);
+    return { text, calls: ctx.calls };
+  }
+
+  setImproving(state) {
+    this.improving = state;
+    this.emit('growth', { running: state });
+  }
+
+  // An agent reads its own finished work again and scores it.
+  async reviewTask(task) {
+    const agentId = task.agentId;
+    const lang = LANGUAGE_NAMES[this.config.data.language] || 'English';
+    this.setImproving({ kind: 'review', agentId, taskId: task.id });
+    this.setLive(agentId, 'studying', `Reviewing: ${(task.digest?.title || task.prompt).slice(0, 80)}`);
+    try {
+      const { text } = await this.think({ agentId, prompt: reviewPrompt(task, lang), system: this.systemPrompt(getAgent(agentId), this.config.resolveBrain(agentId), { ...this.config.abilities(agentId), team: false, ask: false }) });
+      const review = parseReview(text);
+      const g = growthOf(this.store);
+      const entry = review
+        ? { at: Date.now(), taskId: task.id, runs: task.runs, agentId, model: this.config.resolveBrain(agentId).model, title: (task.digest?.title || task.prompt).slice(0, 120), ...review }
+        : { at: Date.now(), taskId: task.id, runs: task.runs, agentId, model: this.config.resolveBrain(agentId).model, title: (task.digest?.title || task.prompt).slice(0, 120), score: 0, failed: true };
+      if (review) {
+        addReview(this.store, entry);
+        if (review.lesson) this.memory.addLessons(agentId, [review.lesson]);
+        addXp(this.store, agentId, AGENT_SKILLS[agentId]?.[0], review.score >= 8 ? 6 : 3);
+        if (g.reviews.filter((r) => !r.failed).length >= 10) this.unlock('self_critic');
+      } else {
+        // an answer that isn't a review: not tried again for this run of the task
+        g.reviews.unshift(entry);
+        g.reviews.length = Math.min(g.reviews.length, 300);
+        this.store.save();
+      }
+      this.emit('growth', { reviewed: entry });
+      return entry;
+    } finally {
+      this.setLive(agentId, 'idle', '');
+      this.setImproving(null);
+    }
+  }
+
+  // An agent rewrites its lessons and its best work into a short playbook.
+  async writePlaybook(agentId) {
+    const g = growthOf(this.store);
+    const lang = LANGUAGE_NAMES[this.config.data.language] || 'English';
+    this.setImproving({ kind: 'playbook', agentId });
+    this.setLive(agentId, 'studying', 'Writing its playbook');
+    try {
+      const best = g.reviews.filter((r) => r.agentId === agentId && r.score >= 7).slice(0, 6).map((r) => ({
+        title: r.title,
+        score: r.score,
+        good: r.good,
+        liked: this.store.tasks.get(r.taskId)?.rating > 0,
+      }));
+      const { text } = await this.think({ agentId, prompt: playbookPrompt({ name: this.nameOf(agentId), lessons: this.memory.lessons(agentId), best, lang }) });
+      const rules = parsePlaybook(text);
+      g.playbookAt[agentId] = Date.now();
+      if (rules.length) {
+        this.memory.setPlaybook(agentId, rules);
+        g.lessonsSince[agentId] = 0;
+        addXp(this.store, agentId, AGENT_SKILLS[agentId]?.[0], 20);
+        this.unlock('playbook');
+      }
+      this.store.save();
+      this.emit('growth', { playbook: agentId, rules });
+      return rules;
+    } finally {
+      this.setLive(agentId, 'idle', '');
+      this.setImproving(null);
+    }
+  }
+
+  // The exam for a model: every question, checked by itself. With tune, it
+  // runs with each temperature and the best one is kept for the model.
+  async runExam({ model = this.config.generalBrain().model, tune = false } = {}) {
+    if (!model) throw new Error('err.noModel');
+    if (this.improving) throw new Error('growth.busy');
+    const temps = tune ? TEMPERATURES : [this.tuned(model)];
+    const calc = toolsFor({ abilities: { calc: true } }).filter((t) => t.name === 'calculate');
+    const runs = [];
+    let step = 0;
+    const of = temps.length * EXAM.length;
+    this.setImproving({ kind: 'exam', model, step, of, tune });
+    try {
+      for (const temperature of temps) {
+        const results = [];
+        for (const q of EXAM) {
+          this.setImproving({ kind: 'exam', model, step: ++step, of, tune, question: q.id });
+          const started = Date.now();
+          let answer = '';
+          let error = '';
+          let calls = [];
+          try {
+            ({ text: answer, calls } = await this.think({ model, prompt: examText(q), tools: q.tools ? calc : [], maxSteps: q.tools ? 3 : 1, temperature: Number.isFinite(temperature) ? temperature : undefined }));
+          } catch (err) {
+            error = String(err.key || err.message).slice(0, 120);
+          }
+          const ok = !error && q.check(answer) && (!q.tools || calls.includes('calculate'));
+          results.push({ id: q.id, skill: q.skill, ok, ms: Date.now() - started, answer: answer.slice(0, 300), error, usedTool: q.tools ? calls.includes('calculate') : undefined });
+        }
+        runs.push({ temperature, results, ...scoreExam(results) });
+      }
+      // the best run counts (ties: the careful temperature)
+      const best = runs.reduce((a, b) => (b.score > a.score ? b : a));
+      const g = growthOf(this.store);
+      const exam = { at: Date.now(), model, temperature: best.temperature ?? null, score: best.score, of: best.of, results: best.results, tried: runs.map((r) => ({ temperature: r.temperature, score: r.score })) };
+      addExam(this.store, exam);
+      if (exam.score === exam.of) this.unlock('top_marks');
+      if (tune && Number.isFinite(best.temperature)) {
+        g.tuning[model] = { temperature: best.temperature, score: best.score, of: best.of, at: Date.now(), tried: exam.tried };
+        this.store.save();
+      }
+      this.emit('growth', { exam });
+      return exam;
+    } finally {
+      this.setImproving(null);
+    }
+  }
+
+  // The temperature the exam found best for a model (undefined: the model's own).
+  tuned(model) {
+    const t = growthOf(this.store).tuning[model]?.temperature;
+    return Number.isFinite(t) ? t : undefined;
+  }
+
+  growthView() {
+    return {
+      ...growthView(this.store, { agents: AGENTS.map((a) => a.id), playbooks: Object.fromEntries(AGENTS.map((a) => [a.id, this.memory.playbook(a.id)])) }),
+      settings: this.config.data.improve,
+      running: this.improving,
+      model: this.config.generalBrain().model,
+    };
   }
 
   // ---------- self-training (training.js) ----------
@@ -155,7 +334,6 @@ export class Runtime extends EventEmitter {
     const problem = this.agentProblem(agentId);
     if (problem) return problem === 'resting' ? 'resting' : 'noAi';
     if (this.hostWait(agentId)) return 'noAi';
-    if (!manual && this.config.resolveBrain(agentId).provider !== 'local' && !t.cloud) return 'cloud';
     if (!manual && (record(this.store, agentId).count || 0) >= (t.perDay || 1)) return 'doneToday';
     return null;
   }
@@ -330,7 +508,7 @@ export class Runtime extends EventEmitter {
           lastAt: r.lastAt || 0,
           history: r.history || [],
           lessons: this.memory.lessons(a.id),
-          local: this.config.resolveBrain(a.id).provider === 'local',
+          model: this.config.resolveBrain(a.id).model,
           problem: this.trainingProblem(a.id),
           idleFor: this.running.has(a.id) ? 0 : Date.now() - (this.idleSince[a.id] || Date.now()),
         };
@@ -741,6 +919,7 @@ export class Runtime extends EventEmitter {
       .map((a) => `- ${a.id}: ${this.config.data.agents[a.id]?.name || a.name}, ${a.role}`)
       .join('\n');
     const memory = abilities.memory ? this.memory.read(agent.id).trim() : '';
+    const playbook = this.memory.playbook(agent.id);
     const docs = abilities.library ? this.library.list() : [];
     return [
       `You are ${name}, the ${agent.role} on the user's personal AI team. You live and work in a virtual guild hall with nine teammates.`,
@@ -770,6 +949,7 @@ export class Runtime extends EventEmitter {
       '',
       'Your teammates:',
       team,
+      playbook.length ? `\nYour playbook (rules you distilled from your own best work; follow them in every task):\n${playbook.map((r) => `- ${r}`).join('\n')}` : '',
       memory ? `\nYour memory (notes from earlier work, kept by you and the user; lines with "Lesson:" are rules you wrote for yourself from your past work, so follow them):\n${memory}` : '',
       docs.length ? `\nDocuments in the team library: ${docs.slice(0, 40).map((d) => d.name).join(', ')}${docs.length > 40 ? ` and ${docs.length - 40} more` : ''}` : '',
       abilities.publish && this.config.data.publishUrl ? '\nThe user connected a publishing automation: use publish to post finished content to their channels when a task calls for publishing or posting.' : '',
@@ -857,7 +1037,6 @@ export class Runtime extends EventEmitter {
     if (this.debugging.has(task.id)) throw new Error('debug.busy');
     const brain = this.config.generalBrain();
     if (!brain.ready) throw new Error('debug.noAi');
-    if (this.budget().over) throw new Error('budget.reachedShort');
     this.debugging.add(task.id);
     const agent = getAgent(task.agentId);
     const own = this.config.data.agents[agent.id] || {};
@@ -869,13 +1048,14 @@ export class Runtime extends EventEmitter {
     const report = [
       `# Task ${task.id}`,
       `Agent: ${own.name || agent.name} (${agent.id}, ${agent.role})${own.paused ? ' - resting (paused by the user)' : ''}`,
-      `Agent's AI: ${agentBrain.provider} / ${agentBrain.model || '(none)'}, effort ${agentBrain.effort}${agentBrain.problem ? `, NOT READY: ${agentBrain.problem}` : ''}`,
+      `Agent's AI: the model ${agentBrain.model || '(none chosen)'} on the local AI at ${agentBrain.baseUrl}${agentBrain.effort === 'low' ? ', thinking switched off' : ''}${agentBrain.problem ? `, NOT READY: ${agentBrain.problem}` : ''}`,
+      this.host ? `The local AI right now: ${this.host.state.phase}${this.host.state.error ? ` (${this.host.state.error.slice(0, 200)})` : ''}; models downloaded: ${this.host.state.models.join(', ') || 'none'}` : '',
       `Abilities switched off: ${Object.entries(abilities).filter(([, on]) => !on).map(([k]) => k).join(', ') || 'none'}`,
       own.instructions ? `Agent's extra instructions from the user:\n${own.instructions}` : '',
       this.apps(agent.id).length ? `Apps the agent may run with run_app:\n${this.apps(agent.id).map((a) => `- ${a.name}: ${a.path} (time limit ${a.timeoutMinutes} min)${a.description ? ` — ${a.description}` : ''}`).join('\n')}` : 'Apps: none',
       `Status: ${task.status}${task.lastOutcome ? ` (last outcome: ${task.lastOutcome})` : ''}, priority ${task.priority}, runs: ${task.runs}, retry attempts: ${task.attempts || 0}${task.repeatMinutes ? `, repeats every ${task.repeatMinutes} min` : ''}${task.schedule ? `, schedule ${JSON.stringify(task.schedule)}` : ''}${task.team ? ', team project' : ''}${task.parentId ? `, delegated by ${task.from}` : ''}${task.chainLength ? `, hand-off chain step ${task.chainStep}/${task.chainLength}` : ''}`,
       task.error ? `Error code shown to the user: ${task.error}` : '',
-      `Daily budget: spent $${this.budget().spentToday.toFixed(2)} of ${this.budget().limit ? `$${this.budget().limit}` : 'no limit'}; paused: ${this.store.paused}`,
+      `Text the model reads at once: ${this.config.data.localContext} tokens; all work paused by the user: ${this.store.paused}`,
       '',
       '## Task prompt',
       task.prompt,
@@ -889,10 +1069,9 @@ export class Runtime extends EventEmitter {
       '## Result',
       task.result ? task.result.slice(0, 15000) : '(no result)',
     ].filter((line) => line !== '').join('\n');
-    let spent = 0;
     const controller = new AbortController();
-    // a model on this PC can be much slower than an online one
-    const timer = setTimeout(() => controller.abort(), (brain.provider === 'local' ? 20 : 5) * 60_000);
+    // a model on a slow PC needs its time
+    const timer = setTimeout(() => controller.abort(), 20 * 60_000);
     const ctx = {
       brain,
       effort: brain.effort,
@@ -903,9 +1082,9 @@ export class Runtime extends EventEmitter {
       webTools: false,
       attachments: [],
       system: [
-        "You are the AI debugger of Agent HQ, an app where ten AI agents work on the user's tasks. Agents use web search, save notes, keep a team library, ask the user questions, delegate to teammates, remember things, calculate, watch pages for changes and run the user's own apps (.bat/.cmd/.exe/.ps1) with run_app. The user can switch abilities off per agent, send an agent to rest, and set daily spending limits.",
+        "You are the AI debugger of Agent HQ, an app where ten AI agents work on the user's tasks with an AI model that runs on the user's own PC (Ollama, or another local AI app). Agents use web search, save notes, keep a team library, ask the user questions, delegate to teammates, remember things, calculate, watch pages for changes and run the user's own apps (.bat/.cmd/.exe/.ps1) with run_app. The user can switch abilities off per agent, send an agent to rest, choose the model in the Local AI page (which also has a doctor that checks the local AI), and set how much text a model reads at once.",
         'You get one task: its prompt, settings, activity log, error and result. Work out what went wrong (or what could be better if it succeeded) and how the user can fix it.',
-        'Error codes: err.apiKey = key rejected; err.credit = no credit left; err.permission/err.model = no access to the model; err.rateLimit/err.overloaded/err.network = temporary, retried automatically; err.tooLarge = the request (often attached files) was too big; err.cutOff = answer hit the length limit; err.steps = the agent used up its steps (Settings > max steps); err.refused = the model declined. For apps: a non-zero exit code, a time limit stop, arguments refused for unsafe characters, or a missing file.',
+        'Error codes: err.localDown = the local AI was not running (Agent HQ starts it again and retries); err.localModel = the model is not downloaded; err.localMemory = the model does not fit in the memory of the PC (a smaller model, or less text read at once, fixes it); err.localSlow = no answer in time (a smaller model or a shorter task helps); err.overloaded = the process of the model stopped, retried automatically; err.tooLarge = the task and its files were too much text for the model; err.steps = the agent used up its steps (Settings > max steps); err.empty = the model returned nothing (small models do this with long or unclear tasks); err.request = the local AI rejected the request. For apps: a non-zero exit code, a time limit stop, arguments refused for unsafe characters, or a missing file.',
         `Write in ${lang}, in Markdown, short and concrete, with these sections: **What happened**, **Why**, **How to fix it** (numbered steps the user can do in the app, or changes to their .bat file or task text). If the task succeeded and nothing went wrong, say so in one sentence and give at most two tips.`,
         'If a reworded task would work better, end with the improved task text inside <retry>…</retry> (in the language the user wrote the task in). Do not invent log lines.',
       ].join('\n\n'),
@@ -913,20 +1092,12 @@ export class Runtime extends EventEmitter {
       log: () => {},
       setStatus: () => {},
       callTool: async () => ({ content: 'No tools are available.', is_error: true }),
-      checkBudget: () => {
-        if (this.budget().over) throw new ProviderError('budget.reachedShort');
-      },
-      addUsage: (model, usage) => {
-        const cost = costOf(model, usage);
-        this.store.addSpend(cost);
-        spent += cost;
-        this.emit('budget', this.budget());
-      },
+      addUsage: (model, usage) => this.store.addUsage({ model, input: usage.input_tokens || 0, output: usage.output_tokens || 0, ms: usage.ms || 0, evalMs: usage.evalMs || 0 }),
     };
     try {
-      const text = await runWithProvider(ctx);
+      const text = await runTask(ctx);
       const retry = text.match(/<retry>([\s\S]*?)<\/retry>/)?.[1]?.trim() || '';
-      task.debug = { text: text.replace(/<retry>[\s\S]*?<\/retry>/, '').trim(), retry, at: Date.now(), model: brain.model, costUSD: spent };
+      task.debug = { text: text.replace(/<retry>[\s\S]*?<\/retry>/, '').trim(), retry, at: Date.now(), model: brain.model };
       this.store.save();
       if (this.store.tasks.has(task.id)) this.emit('task', this.store.summary(task));
       this.unlock('debugger');
@@ -984,11 +1155,10 @@ export class Runtime extends EventEmitter {
     task.startedAt = Date.now();
     task.error = '';
     task.runs += 1;
-    const costBefore = task.costUSD || 0;
     const saved = new Set(); // files the agent saves in this run
-    Object.assign(this.live[agent.id], { taskId: task.id, step: 0, maxSteps: task.maxSteps || this.config.data.maxSteps, tps: 0, model: brain.model, local: brain.provider === 'local' });
-    task.perf = { steps: 0, input: 0, output: 0, ms: 0, tps: 0, model: brain.model, local: brain.provider === 'local' };
-    this.log(task, 'info', `Run #${task.runs} started with ${brain.provider} / ${brain.model}${task.team ? ' (team project)' : ''}${task.chainLength ? ` (step ${task.chainStep} of ${task.chainLength})` : ''}`);
+    Object.assign(this.live[agent.id], { taskId: task.id, step: 0, maxSteps: task.maxSteps || this.config.data.maxSteps, tps: 0, model: brain.model, local: true });
+    task.perf = { steps: 0, input: 0, output: 0, ms: 0, tps: 0, model: brain.model, local: true };
+    this.log(task, 'info', `Run #${task.runs} started with ${brain.model} on this PC${task.team ? ' (team project)' : ''}${task.chainLength ? ` (step ${task.chainStep} of ${task.chainLength})` : ''}`);
     this.emit('task', this.store.summary(task));
     this.setLive(agent.id, 'thinking', task.prompt);
     const attachments = abilities.files ? await loadAttachments(this.uploadsDir, agent.id).catch(() => []) : [];
@@ -1014,13 +1184,14 @@ export class Runtime extends EventEmitter {
       maxSteps: task.maxSteps || this.config.data.maxSteps,
       effort: brain.effort,
       local: this.localSettings(),
+      temperature: this.tuned(brain.model),
       attachments,
       webTools: abilities.web,
       askTimeoutHours: Number(this.config.data.askTimeoutHours) || 24,
       system: this.systemPrompt(agent, brain, abilities),
       taskText: task.prompt,
       prompt: this.taskPrompt(task),
-      tools: toolsFor(brain.provider, { delegated: Boolean(task.parentId), apps: this.apps(agent.id), abilities, publishing: Boolean(this.config.data.publishUrl) }),
+      tools: toolsFor({ delegated: Boolean(task.parentId), apps: this.apps(agent.id), abilities, publishing: Boolean(this.config.data.publishUrl) }),
       // the user's connections (Connections step of the setup)
       search: { provider: this.config.data.searchProvider, key: this.config.data.searchProvider === 'brave' ? this.config.data.braveApiKey : this.config.data.tavilyApiKey },
       publishing: this.config.data.publishUrl ? { url: this.config.data.publishUrl, mode: this.config.data.publishMode } : null,
@@ -1045,19 +1216,14 @@ export class Runtime extends EventEmitter {
         this.setLive(agent.id, this.live[agent.id].status, note);
       },
       addUsage: (model, usage) => {
-        const cost = costOf(model, usage);
-        const input = (usage.input_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0);
+        const input = usage.input_tokens || 0;
         this.store.bumpStat(agent.id, 'inputTokens', input);
         this.store.bumpStat(agent.id, 'outputTokens', usage.output_tokens || 0);
-        this.store.bumpStat(agent.id, 'costUSD', cost);
-        this.store.addSpend(cost, agent.id);
-        this.store.addUsage({ model, provider: brain.provider, input, output: usage.output_tokens || 0, ms: usage.ms || 0, evalMs: usage.evalMs || 0, cost, local: brain.provider === 'local' });
-        task.costUSD = (task.costUSD || 0) + cost;
+        this.store.addUsage({ model, input, output: usage.output_tokens || 0, ms: usage.ms || 0, evalMs: usage.evalMs || 0 });
         const perf = (task.perf ||= { steps: 0, input: 0, output: 0, ms: 0, tps: 0 });
         perf.input += input;
         perf.output += usage.output_tokens || 0;
         perf.ms += usage.ms || 0;
-        this.emit('budget', this.budget());
       },
       // each answer of the model: the step it's on and how fast it writes
       onStep: ({ step, max, tps }) => {
@@ -1066,9 +1232,6 @@ export class Runtime extends EventEmitter {
         if (tps) perf.tps = tps;
         Object.assign(this.live[agent.id], { step, maxSteps: max, ...(tps ? { tps } : {}) });
         this.setLive(agent.id, this.live[agent.id].status);
-      },
-      checkBudget: () => {
-        if (this.budget().over || this.agentBudgetOver(agent.id)) throw new BudgetReached();
       },
       delegate: (targetId, prompt) => this.addTask({ agentId: targetId, prompt, from: agent.id, parentId: task.id, priority: 'high' }),
       teammateProblem: (id) => this.agentProblem(id),
@@ -1096,7 +1259,7 @@ export class Runtime extends EventEmitter {
 
     let retryIn = 0;
     try {
-      const result = await runWithProvider(ctx);
+      const result = await runTask(ctx);
       this.archiveResult(task);
       task.result = result || '(no answer)';
       task.digest = digest(task.result, task.prompt);
@@ -1104,7 +1267,6 @@ export class Runtime extends EventEmitter {
       task.checked = [];
       task.rating = 0;
       task.feedback = '';
-      task.runCost = (task.costUSD || 0) - costBefore;
       // a new result to look at, unless it's a part for a teammate or the
       // middle step of a hand-off chain (their final result is what counts)
       // (a training is the agent's own: it shows on the Training page instead)
@@ -1114,7 +1276,7 @@ export class Runtime extends EventEmitter {
       task.lastDoneAt = Date.now();
       task.attempts = 0;
       this.setHealth(null);
-      this.log(task, 'result', `Finished${task.costUSD ? ` (cost so far $${task.costUSD.toFixed(3)})` : ''}`);
+      this.log(task, 'result', 'Finished');
       this.store.bumpStat(agent.id, 'done');
       this.store.countOutcome('done');
       if (task.study) this.learnFrom(task);
@@ -1131,13 +1293,7 @@ export class Runtime extends EventEmitter {
       for (const id of onTaskDone(task, this.store)) this.unlock(id);
       this.notifyUser('done', task);
     } catch (err) {
-      if (err instanceof BudgetReached) {
-        task.status = 'queued';
-        task.lastOutcome = 'paused';
-        task.requeue = true; // not a recurring re-schedule
-        this.log(task, 'info', 'Paused: the daily spending limit was reached. It continues when the limit allows.');
-        this.setLive(agent.id, 'idle', '');
-      } else if (controller.signal.aborted) {
+      if (controller.signal.aborted) {
         task.status = task.requeue ? 'queued' : 'cancelled';
         task.lastOutcome = task.requeue ? 'paused' : 'cancelled';
         this.log(task, 'info', task.requeue ? 'Paused' : 'Cancelled by you');
@@ -1202,7 +1358,6 @@ export class Runtime extends EventEmitter {
       result: task.result.slice(0, HISTORY_CHARS),
       digest: task.digest || digest(task.result, task.prompt),
       files: task.files || [],
-      costUSD: task.runCost || 0,
       rating: task.rating || 0,
     });
     task.history.length = Math.min(task.history.length, HISTORY);

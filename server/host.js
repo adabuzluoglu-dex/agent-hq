@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AGENTS } from './agents.js';
 import {
-  RECOMMENDED, detect, hasModel, installOllama, isLocalHost, isMemoryError, lastStartError, latestOllamaVersion, listModels, loadedModels, localBase, modelInfo,
+  RECOMMENDED, detect, hasModel, installOllama, isLocalHost, isMemoryError, keepAliveValue, lastStartError, latestOllamaVersion, listModels, loadedModels, localBase, modelInfo,
   olderVersion, ollamaBinary, ollamaMessage, ownEngine, pullModel, setStartDefaults, startOllama, stopOllama, suggestedModel, unloadModel, warmUp,
 } from './local.js';
 import { freeDiskGB, gpuInfo, memoryInfo } from './system.js';
@@ -331,14 +331,15 @@ export class LocalHost extends EventEmitter {
   // Everything a new user needs, in one go: Ollama installed (Windows) and
   // started, the model for this PC downloaded, and loaded into memory.
   // state.setup says which step it's at; a problem ends it with the reason.
-  setup() {
-    this.setupRun ||= this.runSetup().finally(() => {
+  //   model: the model the user chose ('' = the one that suits this PC)
+  setup(model = '') {
+    this.setupRun ||= this.runSetup(model).finally(() => {
       this.setupRun = null;
     });
     return this.setupRun;
   }
 
-  async runSetup() {
+  async runSetup(chosen = '') {
     const step = (s) => this.set({ setup: { detail: '', model: '', error: '', ...s, at: Date.now() } });
     try {
       step({ step: 'start' });
@@ -356,6 +357,13 @@ export class LocalHost extends EventEmitter {
       }
       if (!this.isUp()) throw Object.assign(new Error(this.state.phase === 'notInstalled' ? 'local.installFailed' : 'err.localDown'), { detail: this.state.error });
       if (this.state.phase === 'needsKey') throw new Error('err.localKey');
+      // the model the user chose becomes the team's (downloaded below when it isn't here)
+      if (chosen && !sameModel(chosen, this.teamModel())) {
+        this.config.update({ defaultModel: chosen });
+        this.failed = null;
+        await this.ensure({ force: true });
+        await this.settle();
+      }
       if (this.state.phase === 'noModel' || this.state.phase === 'modelMissing') {
         // the team's own missing model, or the one that suits this PC
         const model = this.state.phase === 'modelMissing' && this.state.model ? this.state.model : suggestedModel();
@@ -376,6 +384,44 @@ export class LocalHost extends EventEmitter {
     } catch (err) {
       step({ step: 'failed', error: /^(host|local|err)\./.test(err.message) ? err.message : 'host.failed', detail: String(err.detail || (/^(host|local|err)\./.test(err.message) ? '' : err.message)).slice(0, 400) });
       return false;
+    }
+  }
+
+  // A question to one model, straight away (the "Try it" box): { ok, text, tps, ms, loadMs, error }.
+  async ask(model, prompt) {
+    const s = this.state;
+    if (!this.isUp() || s.phase === 'needsKey') return { ok: false, error: 'err.localDown' };
+    const apiKey = this.config.localAiAt(s.url)?.apiKey || '';
+    const headers = { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) };
+    const started = Date.now();
+    try {
+      if (s.kind === 'ollama') {
+        const caps = (await modelInfo(s.url, model)).capabilities;
+        const res = await fetch(`${s.url}/api/chat`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ model, stream: false, keep_alive: keepAliveValue(this.config.data.localKeepAlive), ...(caps?.includes('thinking') ? { think: false } : {}), options: { num_predict: 600 }, messages: [{ role: 'user', content: prompt }] }),
+          signal: AbortSignal.timeout(300_000),
+        });
+        const text = await res.text();
+        if (!res.ok) return { ok: false, error: isMemoryError(text) ? 'host.noMemory' : 'host.failed', detail: ollamaMessage(new Error(text)), ms: Date.now() - started };
+        const data = JSON.parse(text);
+        const sec = (Number(data.eval_duration) || 0) / 1e9;
+        this.set({ loaded: await loadedModels(s.url) });
+        return {
+          ok: true,
+          text: String(data.message?.content || '').replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim(),
+          tps: data.eval_count >= 8 && sec > 0.05 ? Math.round((data.eval_count / sec) * 10) / 10 : 0,
+          loadMs: Math.round((Number(data.load_duration) || 0) / 1e6),
+          ms: Date.now() - started,
+        };
+      }
+      const res = await fetch(`${s.url}/v1/chat/completions`, { method: 'POST', headers, body: JSON.stringify({ model, max_tokens: 600, messages: [{ role: 'user', content: prompt }] }), signal: AbortSignal.timeout(300_000) });
+      const text = await res.text();
+      if (!res.ok) return { ok: false, error: 'host.failed', detail: ollamaMessage(new Error(text)), ms: Date.now() - started };
+      return { ok: true, text: String(JSON.parse(text).choices?.[0]?.message?.content || '').trim(), tps: 0, loadMs: 0, ms: Date.now() - started };
+    } catch (err) {
+      return { ok: false, error: err.name === 'TimeoutError' ? 'err.localSlow' : 'err.localDown', detail: String(err.cause?.code || err.message).slice(0, 200), ms: Date.now() - started };
     }
   }
 
@@ -439,6 +485,50 @@ export class LocalHost extends EventEmitter {
       // closing anyway
     }
     await stopOllama();
+  }
+
+  // ---------- the Local AI page ----------
+
+  // Everything the Local AI page shows: the host, this PC, and every model
+  // downloaded here with what it is, what it can do, whether it's in memory,
+  // who uses it and how fast it ran in its speed test.
+  async overview() {
+    const s = this.state;
+    const up = UP.has(s.phase) && s.phase !== 'needsKey';
+    const apiKey = this.config.localAiAt(s.url)?.apiKey || '';
+    const [hardware, list, loaded] = await Promise.all([
+      this.hardware(),
+      up ? listModels(s.url, s.kind, { apiKey }).catch(() => []) : [],
+      up && s.kind === 'ollama' ? loadedModels(s.url) : [],
+    ]);
+    const bench = this.config.data.modelBench || {};
+    const users = (id) => AGENTS.filter((a) => {
+      const b = this.config.resolveBrain(a.id);
+      return localBase(b.baseUrl) === s.url && sameModel(b.model, id);
+    }).map((a) => a.id);
+    const models = await Promise.all(list.map(async (m) => {
+      const info = s.kind === 'ollama' ? await modelInfo(s.url, m.id) : { capabilities: null, contextLength: 0, family: '', params: '', quantization: '' };
+      const inMemory = loaded.find((x) => sameModel(x.id, m.id)) || null;
+      return {
+        id: m.id,
+        size: m.size || 0,
+        params: info.params || m.params || '',
+        quantization: info.quantization || '',
+        family: info.family || '',
+        contextLength: info.contextLength || 0,
+        tools: info.capabilities ? info.capabilities.includes('tools') : null,
+        vision: info.capabilities ? info.capabilities.includes('vision') : null,
+        thinking: info.capabilities ? info.capabilities.includes('thinking') : null,
+        embedding: info.capabilities ? info.capabilities.includes('embedding') && !info.capabilities.includes('completion') : /embed/i.test(m.id),
+        loaded: inMemory,
+        team: sameModel(m.id, s.model),
+        users: users(m.id),
+        bench: bench[m.id] || bench[m.id.replace(/:latest$/, '')] || null,
+        recommended: RECOMMENDED.find((r) => sameModel(r.id, m.id)) || null,
+      };
+    }));
+    models.sort((a, b) => Number(b.team) - Number(a.team) || b.users.length - a.users.length || a.id.localeCompare(b.id));
+    return { state: this.status(), hardware, models, loaded };
   }
 
   // ---------- what this PC can run ----------

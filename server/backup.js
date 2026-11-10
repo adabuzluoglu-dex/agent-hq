@@ -91,11 +91,8 @@ export function restoreBackup({ dataDir, config }, { files }) {
     const incoming = JSON.parse(new TextDecoder().decode(files['config.json']));
     const current = config.exportData(true);
     // keys and links that are already set here stay, when the backup has none
-    for (const key of ['anthropicApiKey', 'openaiApiKey', 'compatibleApiKey', 'notifyUrl', 'braveApiKey', 'tavilyApiKey', 'publishUrl']) incoming[key] ||= current[key] || '';
+    for (const key of ['notifyUrl', 'braveApiKey', 'tavilyApiKey', 'publishUrl']) incoming[key] ||= current[key] || '';
     incoming.agents ||= {};
-    for (const [id, own] of Object.entries(current.agents || {})) {
-      if (own.apiKey && incoming.agents[id] && !incoming.agents[id].apiKey) incoming.agents[id].apiKey = own.apiKey;
-    }
     for (const ai of incoming.localAis || []) {
       ai.apiKey ||= (current.localAis || []).find((x) => x.url === ai.url)?.apiKey || '';
     }
