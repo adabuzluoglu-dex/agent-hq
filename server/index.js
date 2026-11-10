@@ -19,7 +19,8 @@ import { normalizeSchedule } from './schedule.js';
 import { sendNotification } from './notify.js';
 import { createBackup, readBackup, restoreBackup } from './backup.js';
 import { ACHIEVEMENTS } from './achievements.js';
-import { benchModel, installOllama, loadedModels, localBase, localStatus, ollamaBinary, probeLocal, pullModel, scanLocal, startOllama, warmUp } from './local.js';
+import { benchModel, deleteModel, installOllama, loadedModels, localBase, localStatus, ollamaBinary, probeLocal, pullModel, scanLocal, startOllama } from './local.js';
+import { LocalHost } from './host.js';
 import { localType, typesAt } from '../public/js/localtypes.js';
 
 // What kind of local AI app is at this address: by its usual port, or by the
@@ -56,12 +57,14 @@ const config = new Config(DATA_DIR);
 const store = new Store(DATA_DIR);
 const memory = new Memory(path.join(DATA_DIR, 'memory'));
 const library = new Library(path.join(DATA_DIR, 'library'));
+// The host of the AI on this PC: starts it with Agent HQ and keeps it running (host.js).
+const host = new LocalHost({ config, dataDir: DATA_DIR });
 const runtime = new Runtime({
-  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'),
+  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host,
 });
 
 // The one-click upgrade of the AI on this PC (upgrade.js).
-const upgrader = new Upgrader({ config, runtime });
+const upgrader = new Upgrader({ config, runtime, host });
 
 // ---------- live updates (Server-Sent Events) ----------
 
@@ -72,6 +75,34 @@ function broadcast(event, data) {
 }
 for (const event of ['agent', 'task', 'log', 'notes', 'budget', 'draft', 'achievement', 'library', 'earnings', 'hours', 'training']) runtime.on(event, (data) => broadcast(event, data));
 runtime.on('health', (data) => broadcast('health', { health: data }));
+// The local AI's state goes to the screens and, when it changes, to this window.
+const firstLine = (text) => String(text || '').split('\n').filter(Boolean).pop() || '';
+const HOST_LINES = {
+  starting: () => 'starting Ollama…',
+  loading: (s) => `loading ${s.model} into memory…`,
+  ready: (s) => `ready: ${s.model} on ${s.app}${s.version ? ` ${s.version}` : ''}${s.loadMs ? ` (loaded in ${(s.loadMs / 1000).toFixed(1)} s)` : ''}`,
+  notInstalled: () => "Ollama isn't installed on this PC. Open Agent HQ and click \"Set up the local AI\".",
+  down: (s) => `not running${s.error ? ` (${firstLine(s.error).slice(0, 200)})` : ''}. Agent HQ keeps trying.`,
+  needsKey: (s) => `the AI at ${s.url} wants an API key (add it in the Local AI page).`,
+  noModel: () => 'running, but no model is downloaded yet. Open Agent HQ to download one.',
+  modelMissing: (s) => (s.model ? `the model ${s.model} isn't downloaded. Open Agent HQ to download it or pick another.` : 'no model is chosen yet. Open Agent HQ to pick one.'),
+  loadFailed: (s) => `couldn't load ${s.model}: ${firstLine(s.error).slice(0, 200)}`,
+};
+host.on('state', (state, before) => {
+  broadcast('host', state);
+  if (state.phase !== before && HOST_LINES[state.phase] && listening) console.log(`   Local AI: ${HOST_LINES[state.phase](state)}`);
+  // back after it was gone: waiting tasks start at once
+  if (state.phase === 'ready' && before !== 'ready') runtime.localBack();
+});
+host.on('picked', () => broadcast('snapshot', snapshot()));
+// a download's progress, as the setup and the Local AI page show it
+let pullTold = 0;
+host.on('pull', (p) => {
+  if (!p.done && !p.error && !p.cancelled && Date.now() - pullTold < 300) return;
+  pullTold = Date.now();
+  broadcast('local', { phase: 'pull', ...p });
+});
+let listening = false;
 upgrader.on('upgrade', (data) => broadcast('upgrade', data));
 upgrader.on('changed', () => broadcast('snapshot', snapshot()));
 setInterval(() => {
@@ -112,6 +143,7 @@ function snapshot() {
     achievements: store.achievements,
     libraryCount: library.list().length,
     health: runtime.health,
+    host: host.status(), // the local AI: starting, loading, ready… (host.js)
     hours: runtime.hoursState(), // work hours: { on, from, to, open, next }
     feed: runtime.feed.slice(-80), // the team's latest steps (live activity feed)
     // true once at least one agent has a working AI connection
@@ -393,6 +425,7 @@ async function api(req, res, url) {
     if (provider === 'local') patch.localUrl = baseUrl;
     if (body.dailyBudget !== undefined) patch.dailyBudget = body.dailyBudget;
     config.update(patch);
+    host.ensure(); // the chosen model goes into memory
     broadcast('snapshot', snapshot());
     return send(res, 200, { ok: true, name: result.name });
   }
@@ -409,7 +442,10 @@ async function api(req, res, url) {
 
   if (a === 'settings' && method === 'PUT') {
     const body = await readJson(req);
+    const before = `${config.data.localUrl} ${host.teamModel()} ${config.data.localPreload} ${config.data.localAutoStart}`;
     config.update(body);
+    // another local AI address or model, or the host's switches: it follows
+    if (before !== `${config.data.localUrl} ${host.teamModel()} ${config.data.localPreload} ${config.data.localAutoStart}`) host.ensure();
     if (body.incomeGoal) {
       runtime.checkGoal();
       broadcast('earnings', {});
@@ -656,9 +692,14 @@ async function api(req, res, url) {
     // load a model now, so its first task doesn't wait
     if (b === 'warm' && method === 'POST') {
       const body = await readJson(req);
-      const model = String(body.model || config.generalBrain().model || '').trim();
+      const model = String(body.model || host.teamModel() || '').trim();
       if (!/^[\w.:/-]{1,120}$/.test(model)) return send(res, 400, { error: 'local.badModel' });
-      return send(res, 200, { warm: await warmUp(localBase(body.url || config.data.localUrl), model) });
+      try {
+        const done = await host.load(model);
+        return send(res, 200, { warm: true, ms: done.ms });
+      } catch (err) {
+        return send(res, 200, { warm: false, error: err.message, detail: err.detail || '' });
+      }
     }
     // a short speed and tool test of one model; the result comes as a 'local' event
     if (b === 'bench' && method === 'POST') {
@@ -678,7 +719,8 @@ async function api(req, res, url) {
     }
     if (b === 'start' && method === 'POST') {
       const base = localBase((await readJson(req)).url || config.data.localUrl);
-      const started = await startOllama(base);
+      // the team's own local AI is the host's to start
+      const started = base === host.url && host.enabled() ? (await host.ensure({ force: true }), host.isUp()) : await startOllama(base, { force: true });
       return send(res, 200, { started, ...(await localStatus(base)) });
     }
     if (b === 'pull' && method === 'POST') {
@@ -686,6 +728,11 @@ async function api(req, res, url) {
       const model = String(body.model || '').trim();
       if (!/^[\w.:/-]{1,120}$/.test(model) || model.includes('..')) return send(res, 400, { error: 'local.badModel' });
       const base = localBase(body.url || config.data.localUrl);
+      // the team's local AI: the host downloads it (and shows the progress everywhere)
+      if (base === host.url) {
+        const started = host.pull(model);
+        return send(res, started ? 202 : 200, { started });
+      }
       if (localJobs.has(`pull ${model}`)) return send(res, 200, { started: false });
       localJobs.add(`pull ${model}`);
       let last = 0;
@@ -702,15 +749,66 @@ async function api(req, res, url) {
     if (b === 'install' && method === 'POST') {
       if (localJobs.has('install')) return send(res, 200, { started: false });
       localJobs.add('install');
-      installOllama((line) => broadcast('local', { phase: 'install', line }))
+      installOllama((line) => broadcast('local', { phase: 'install', line }), { dir: DATA_DIR })
         .catch((err) => {
           if (!ollamaBinary()) throw err; // "already installed" counts as done
         })
-        .then(() => startOllama(config.data.localUrl))
+        .then(() => (host.enabled() ? host.ensure({ force: true }) : startOllama(config.data.localUrl, { force: true })))
         .then(() => broadcast('local', { phase: 'install', done: true }))
         .catch((err) => broadcast('local', { phase: 'install', error: err.message.startsWith('local.') ? err.message : 'local.installFailed' }))
         .finally(() => localJobs.delete('install'));
       return send(res, 202, { started: true });
+    }
+  }
+
+  // The local AI's host: its state and this PC (GET), start, restart, load a
+  // model into memory or take it out, remove a model, and the doctor.
+  if (a === 'host') {
+    if (!b && method === 'GET') return send(res, 200, { state: host.status(), hardware: await host.hardware() });
+    if (b === 'doctor' && method === 'GET') return send(res, 200, await host.doctor({ test: url.searchParams.get('test') !== '0' }));
+    if (method === 'POST') {
+      const body = await readJson(req);
+      const model = String(body.model || '').trim();
+      const goodModel = /^[\w.:/-]{1,120}$/.test(model) && !model.includes('..');
+      if (b === 'start') {
+        await host.ensure({ force: true });
+        return send(res, 200, host.status());
+      }
+      if (b === 'restart') {
+        await host.restart();
+        return send(res, 200, host.status());
+      }
+      // the whole first-time setup in one go; its steps come as "host" events
+      if (b === 'setup') {
+        host.setup();
+        return send(res, 202, host.status());
+      }
+      // this model for the team (downloaded first when it isn't there)
+      if (b === 'use') {
+        if (!goodModel) return send(res, 400, { error: 'local.badModel' });
+        await host.use(model);
+        broadcast('snapshot', snapshot());
+        return send(res, 200, host.status());
+      }
+      if (b === 'pull' || b === 'cancel') {
+        if (!goodModel) return send(res, 400, { error: 'local.badModel' });
+        if (b === 'pull') return send(res, 202, { started: host.pull(model) });
+        return send(res, 200, { cancelled: host.cancelPull(model) });
+      }
+      if (b === 'load' || b === 'unload' || b === 'remove') {
+        if (!goodModel) return send(res, 400, { error: 'local.badModel' });
+        try {
+          if (b === 'load') await host.load(model);
+          else if (b === 'unload') await host.unload(model);
+          else {
+            await deleteModel(host.url, model);
+            await host.ensure();
+          }
+          return send(res, 200, host.status());
+        } catch (err) {
+          return send(res, 400, { error: /^(host|local)\./.test(err.message) ? err.message : 'host.failed', detail: err.detail || err.message });
+        }
+      }
     }
   }
 
@@ -991,12 +1089,10 @@ server.on('error', async (err) => {
 });
 
 server.listen(PORT, HOST, async () => {
+  listening = true;
   runtime.start();
-  // the team's local model goes into memory now, so the first task doesn't wait for it
-  setTimeout(() => {
-    const main = config.generalBrain();
-    if (main.provider === 'local' && main.model) warmUp(main.baseUrl || config.data.localUrl, main.model);
-  }, 3000);
+  // the local AI comes up now: started if it isn't running, the team's model loaded into memory
+  host.start();
   setInterval(() => upgrader.maybeRunWeekly(), 15 * 60_000);
   console.log(`\n🏰 AI Agent HQ is open at ${localUrl}`);
   console.log('   Keep this window open: the agents work while it runs. Close it (or press Ctrl+C) to stop them.');
@@ -1010,19 +1106,26 @@ server.listen(PORT, HOST, async () => {
     }
   }
   const brain = config.resolveBrain(AGENTS[0].id);
-  // AI on this PC: start Ollama if it's installed but not running yet
-  if (AGENTS.some((a) => config.resolveBrain(a.id).provider === 'local')) startOllama(config.data.localUrl).catch(() => {});
-  if (brain.ready) console.log(`   AI: ${brain.provider === 'local' ? 'on this PC' : brain.provider} (${brain.model})`);
-  else console.log('   The AI isn\'t connected yet: follow the setup in the office to add your API key.');
+  if (brain.provider !== 'local') {
+    if (brain.ready) console.log(`   AI: ${brain.provider} (${brain.model})`);
+    else console.log('   The AI isn\'t connected yet: follow the setup in the office.');
+  }
 });
 
-function shutdown() {
+// Closing: work in progress goes back in the queue, the models leave memory
+// and an Ollama that Agent HQ started stops with it.
+let closing = false;
+async function shutdown() {
+  if (closing) return;
+  closing = true;
   runtime.stop();
   store.flush();
+  await Promise.race([host.shutdown(), new Promise((r) => setTimeout(r, 6000))]).catch(() => {});
   process.exit(0);
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+process.on('SIGHUP', shutdown); // the window was closed
 // The agents work around the clock: an unexpected error in the background is
 // logged, not allowed to stop everything.
 process.on('unhandledRejection', (err) => console.error('Unexpected error (Agent HQ keeps running):', err));

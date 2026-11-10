@@ -91,6 +91,7 @@ const state = {
   research: null, // the Research Lab's projects (loaded from the server)
   training: null, // every agent's skills and trainings
   usage: null, // the AI usage page
+  host: null, // the local AI's host: { phase, model, loaded, pulls, setup… } (server/host.js)
   earnings: null, // { list, summary } from the earnings tracker
   armed: new Map(), // two-tap confirmations: key -> timer
   minimap: true,
@@ -345,6 +346,7 @@ function renderTop() {
     cost.title = t('top.costTitle');
     cost.classList.toggle('over', Boolean(state.budget.over));
   }
+  renderHostChip();
   const pause = $('#btn-pause');
   pause.innerHTML = `<span aria-hidden="true">${state.paused ? '▶️' : '⏸️'}</span> <span class="label">${esc(t(state.paused ? 'top.resume' : 'top.pause'))}</span>`;
   pause.title = t(state.paused ? 'top.resume' : 'top.pause');
@@ -388,12 +390,15 @@ function renderTop() {
   if (features.workHours && hours?.on && !hours.open && !state.paused) {
     banners.push(`<div class="banner frame"><span>🌙 ${esc(t('hours.banner', { from: hours.from, to: hours.to }))}</span><button data-ui-action="settings">${esc(t('top.settings'))}</button></div>`);
   }
-  if (features.setup && !state.aiReady) {
+  const hostSays = hostBanners();
+  banners.push(...hostSays);
+  if (features.setup && !state.aiReady && !hostSays.length) {
     banners.push(`<div class="banner frame bad"><span>🔌 ${esc(t('setup.banner'))}</span><button class="primary" data-ui-action="setup">${esc(t('setup.open'))}</button></div>`);
   }
   // the AI isn't answering: say so, and that the work waits and tries again
+  // (the host's own banner already says it when the local AI is the reason)
   const h = state.health;
-  if (h && Date.now() - h.at < 30 * 60_000 && state.aiReady) {
+  if (h && Date.now() - h.at < 30 * 60_000 && state.aiReady && !(hostTrouble() && ['err.localDown', 'err.network', 'err.localModel'].includes(h.error))) {
     const fix = features.connections ? `<button data-ui-action="connections">🔌 ${esc(t('conn.title'))}</button>` : '';
     const problem = t(h.error);
     banners.push(`<div class="banner frame bad"><span>⚠️ ${esc(problem)}${/again|tekrar/i.test(problem) ? '' : ` ${esc(t('health.retry'))}`}</span>${fix}</div>`);
@@ -410,6 +415,112 @@ function renderTop() {
     banners.push(`<div class="banner frame${n.bad ? ' bad' : ''}"><span>${esc(t(n.key, n.vars))}</span>${button}</div>`);
   }
   $('#banners').innerHTML = banners.join('');
+}
+
+// ---------- the local AI's host: its chip and its banners ----------
+
+let hostChanged = null; // set by the Local AI page while it's open
+
+const HOST_BUSY = new Set(['checking', 'starting', 'loading']);
+const HOST_BAD = new Set(['notInstalled', 'down', 'needsKey', 'noModel', 'modelMissing', 'loadFailed']);
+const sameModel = (a, b) => a === b || `${a}:latest` === b || a === `${b}:latest`;
+// The host as the screens use it (null in the web version or while nobody is on the local AI).
+const hostState = () => (features.host && state.host?.enabled ? state.host : null);
+const hostTrouble = () => HOST_BAD.has(hostState()?.phase);
+// Is the team's model in memory right now?
+const hostLoaded = (h) => (h.loaded || []).some((m) => sameModel(m.id, h.model));
+
+function renderHostChip() {
+  const chip = $('#chip-host');
+  const h = hostState();
+  chip.hidden = !h;
+  if (!h) return;
+  const asleep = h.phase === 'ready' && h.kind === 'ollama' && !hostLoaded(h);
+  const key = asleep ? 'asleep' : h.phase;
+  const icon = HOST_BUSY.has(h.phase) ? '⏳' : h.phase === 'ready' ? '🖥️' : h.phase === 'needsKey' ? '🔑' : '⚠️';
+  chip.className = `stat host ${h.phase === 'ready' ? (asleep ? 'asleep' : 'ok') : HOST_BUSY.has(h.phase) ? 'busy' : 'bad'}`;
+  chip.innerHTML = `<span aria-hidden="true">${icon}</span><span>${esc(t(`host.chip.${key}`, { model: h.model || '', sec: h.waited || 0 }))}</span>`;
+  chip.title = t(`host.title.${key}`, { model: h.model || '', app: h.app || 'Ollama', version: h.version || '', url: h.url });
+}
+
+const gbOf = (bytes) => (bytes / 1e9).toFixed(1);
+function hostBanners() {
+  const h = hostState();
+  if (!h) return [];
+  const out = [];
+  const btn = (action, label, { primary = true, model = '' } = {}) => `<button${primary ? ' class="primary"' : ''} data-ui-action="${action}"${model ? ` data-model="${esc(model)}"` : ''}>${esc(label)}</button>`;
+  const banner = (text, buttons = '', cls = 'bad') => out.push(`<div class="banner frame ${cls}"><span>${text}</span>${buttons}</div>`);
+  // the one-click setup, step by step
+  const su = h.setup;
+  const settingUp = su && !['done', 'failed'].includes(su.step);
+  if (settingUp && su.step !== 'download') banner(`⏳ ${esc(t(`host.setup.${su.step}`, { model: su.model || '', detail: su.detail || '' }))}`, '', 'info');
+  // downloads, each with its progress
+  for (const p of h.pulls || []) {
+    const pct = p.total ? Math.round((p.completed / p.total) * 100) : 0;
+    const text = p.total ? t('host.banner.pull', { model: p.model, pct, done: gbOf(p.completed), total: gbOf(p.total) }) : t('host.banner.pullStart', { model: p.model });
+    banner(`⬇️ ${esc(text)}<span class="meter wide" aria-hidden="true"><span style="width:${pct}%"></span></span>`, btn('host-cancel', t('host.action.cancel'), { primary: false, model: p.model }), 'info');
+  }
+  if (h.pullError && !(h.pulls || []).some((p) => p.model === h.pullError.model)) {
+    banner(`⚠️ ${esc(t('host.banner.pullFailed', { model: h.pullError.model, error: h.pullError.error }))}`, btn('host-pull', t('host.action.retry'), { model: h.pullError.model }));
+  }
+  if (settingUp) return out;
+  if (su?.step === 'failed' && Date.now() - su.at < 10 * 60_000 && h.phase !== 'ready') {
+    banner(`⚠️ ${esc(t('host.setup.failed', { error: t(su.error) }))}${su.detail ? ` <small>${esc(su.detail.split('\n').pop().slice(0, 160))}</small>` : ''}`, btn('host-setup', t('host.action.retry')) + btn('localai', t('host.action.open'), { primary: false }));
+    return out;
+  }
+  const downloading = (model) => (h.pulls || []).some((p) => sameModel(p.model, model));
+  switch (h.phase) {
+    case 'starting':
+      banner(`⏳ ${esc(t('host.banner.starting', { sec: h.waited || 0 }))}`, '', 'info');
+      break;
+    case 'loading':
+      banner(`⏳ ${esc(t('host.banner.loading', { model: h.model }))}`, '', 'info');
+      break;
+    case 'notInstalled':
+      if (h.canInstall) banner(`🖥️ ${esc(t('host.banner.notInstalled'))}`, btn('host-setup', t('host.action.setup')));
+      else banner(`🖥️ ${esc(t('host.banner.notInstalledManual'))} <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">ollama.com/download</a>`, btn('localai', t('host.action.open'), { primary: false }));
+      break;
+    case 'down':
+      if (h.here && h.installed) banner(`⚠️ ${esc(t('host.banner.down'))}${h.error ? ` <small>${esc(h.error.split('\n').pop().slice(0, 160))}</small>` : ''}`, btn('host-start', t('host.action.start')) + btn('localai', t('host.action.doctor'), { primary: false }));
+      else banner(`⚠️ ${esc(t('host.banner.downRemote', { url: h.url }))}`, btn('localai', t('host.action.open'), { primary: false }));
+      break;
+    case 'needsKey':
+      banner(`🔑 ${esc(t('host.banner.needsKey', { url: h.url }))}`, btn('localai', t('host.action.open')));
+      break;
+    case 'noModel':
+      if (!downloading(h.suggested.id)) banner(`🧠 ${esc(t('host.banner.noModel', { model: h.suggested.id, size: h.suggested.size }))}`, btn('host-use', t('host.action.download', { model: h.suggested.id }), { model: h.suggested.id }) + btn('localai', t('host.action.pick'), { primary: false }));
+      break;
+    case 'modelMissing':
+      if (h.model && !downloading(h.model)) banner(`🧠 ${esc(t('host.banner.modelMissing', { model: h.model }))}`, btn('host-pull', t('host.action.download', { model: h.model }), { model: h.model }) + btn('localai', t('host.action.pick'), { primary: false }));
+      else if (!h.model) banner(`🧠 ${esc(t('host.banner.modelNone'))}`, btn('localai', t('host.action.pick')));
+      break;
+    case 'loadFailed':
+      if (h.memory) banner(`⚠️ ${esc(t('host.banner.noMemory', { model: h.model }))}`, (h.smaller && !downloading(h.smaller) ? btn('host-use', t('host.action.smaller', { model: h.smaller }), { model: h.smaller }) : '') + btn('localai', t('host.action.open'), { primary: false }));
+      else banner(`⚠️ ${esc(t('host.banner.loadFailed', { model: h.model, error: (h.error || '').split('\n').pop().slice(0, 160) }))}`, btn('host-start', t('host.action.retry')) + btn('localai', t('host.action.doctor'), { primary: false }));
+      break;
+    default:
+  }
+  return out;
+}
+
+// What a click on the host's banners (and its chip) does.
+async function hostAction(action, model = '') {
+  try {
+    if (action === 'localai') return openLocalAi();
+    if (action === 'host-setup') await api('/api/host/setup', { method: 'POST', body: {} });
+    if (action === 'host-start') state.host = await api('/api/host/start', { method: 'POST', body: {} });
+    if (action === 'host-pull') await api('/api/host/pull', { method: 'POST', body: { model } });
+    if (action === 'host-cancel') await api('/api/host/cancel', { method: 'POST', body: { model } });
+    if (action === 'host-use') state.host = await api('/api/host/use', { method: 'POST', body: { model } });
+    renderTop();
+  } catch (err) {
+    toast(t(err.message));
+  }
+}
+
+// The Local AI place (until it has its own page: the setup's AI step).
+function openLocalAi() {
+  if (features.setup) openSetup();
 }
 
 function updateClock() {
@@ -3288,12 +3399,14 @@ for (const bar of [$('#toolbar'), $('#mapdock')]) {
 }
 $('#btn-ipad').hidden = !features.ipad;
 $('#chip-done').addEventListener('click', openResults);
+$('#chip-host').addEventListener('click', () => openLocalAi());
 for (const [tool, flag] of [['engine', 'engine'], ['connections', 'connections'], ['upgrade', 'upgrade'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog'], ['research', 'research'], ['training', 'training'], ['usage', 'usage']]) {
   $(`#toolbar [data-tool="${tool}"]`).hidden = !features[flag];
 }
 
 $('#banners').addEventListener('click', async (e) => {
   const ui = e.target.closest('[data-ui-action]');
+  if (ui && /^(host-|localai$)/.test(ui.dataset.uiAction)) return hostAction(ui.dataset.uiAction, ui.dataset.model || '');
   if (ui?.dataset.uiAction === 'setup') return openSetup();
   if (ui?.dataset.uiAction === 'settings') return openSettings();
   if (ui?.dataset.uiAction === 'connections') return openSetup({ step: 'connect' });
@@ -4798,6 +4911,7 @@ function applySnapshot(snap) {
   state.achievements = snap.achievements || {};
   state.libraryCount = snap.libraryCount || 0;
   state.health = snap.health || null;
+  state.host = snap.host || null;
   state.hours = snap.hours || null;
   game.setAgents(state.agents);
   for (const a of state.agents) {
@@ -4931,6 +5045,12 @@ function connect() {
         renderTop();
         break;
       }
+      case 'host':
+        // the local AI: starting, loading, ready, a download's progress…
+        state.host = data;
+        renderTop();
+        if (state.view.name === 'localai') hostChanged?.();
+        break;
       case 'local':
         localListener?.(data);
         // a model's speed test finished: the AI usage page shows it

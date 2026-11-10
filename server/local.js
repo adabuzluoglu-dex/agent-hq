@@ -7,8 +7,8 @@ import { LOCAL_TYPES, localTypeUrl, typesAt } from '../public/js/localtypes.js';
 // AI that runs on this PC: Ollama (recommended), or any local server that
 // speaks the OpenAI protocol (LM Studio, llama.cpp, Jan). Nothing leaves the
 // computer and nothing is paid per task. This module finds the local AI,
-// lists and downloads models, starts Ollama when it's installed but not
-// running, and installs it on Windows.
+// lists, downloads, loads and removes models, starts and stops Ollama, and
+// installs it on Windows. host.js keeps it running for the team.
 
 export const DEFAULT_LOCAL_URL = 'http://127.0.0.1:11434';
 
@@ -158,16 +158,58 @@ export async function loadedModels(url) {
   }
 }
 
+// How long a model stays in memory after its last answer: Ollama's
+// keep_alive for the setting ('5m', '30m', '2h', or 'forever').
+export const KEEP_ALIVE = ['5m', '30m', '2h', 'forever'];
+export const keepAliveValue = (setting) => (setting === 'forever' ? -1 : KEEP_ALIVE.includes(setting) ? setting : '30m');
+
 // Loads a model into memory ahead of its first task (Ollama), so the first
-// answer doesn't wait for it. Quietly does nothing when that isn't possible.
-export async function warmUp(url, model, keepAlive = '30m') {
+// answer doesn't wait for it: { ok, ms, error }. A model that doesn't fit
+// in this PC's memory fails here, with Ollama's reason.
+export async function warmUp(url, model, keepAlive = '30m', { signal } = {}) {
+  const started = Date.now();
   try {
-    await getJson(`${localBase(url)}/api/generate`, { method: 'POST', body: { model, keep_alive: keepAlive }, timeout: 120_000 });
+    const timeout = AbortSignal.timeout(300_000);
+    await getJson(`${localBase(url)}/api/generate`, { method: 'POST', body: { model, keep_alive: keepAliveValue(keepAlive) }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    return { ok: true, ms: Date.now() - started, error: '' };
+  } catch (err) {
+    return { ok: false, ms: Date.now() - started, error: ollamaMessage(err) };
+  }
+}
+
+// Takes a model out of memory now (it loads again when it's next needed).
+export async function unloadModel(url, model) {
+  try {
+    await getJson(`${localBase(url)}/api/generate`, { method: 'POST', body: { model, keep_alive: 0 }, timeout: 15_000 });
     return true;
   } catch {
     return false;
   }
 }
+
+// Removes a downloaded model from this PC (Ollama).
+export async function deleteModel(url, model) {
+  const res = await fetch(`${localBase(url)}/api/delete`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) throw new Error(ollamaMessage(new Error(await res.text())) || `HTTP ${res.status}`);
+  forgetModelInfo(url, model);
+}
+
+// The text of an Ollama error: {"error":"..."} or the message as it is.
+export function ollamaMessage(err) {
+  const raw = String(err?.message || err || '');
+  try {
+    return String(JSON.parse(raw).error || raw).slice(0, 400);
+  } catch {
+    return raw.slice(0, 400);
+  }
+}
+// Ollama says a model needs more memory than this PC has free.
+export const isMemoryError = (text) => /requires more system memory|not enough memory|out of memory|insufficient memory|cudamalloc failed|failed to allocate/i.test(String(text || ''));
 
 // A short, fixed test of a local model: how fast it loads and writes, and
 // whether it can call a tool. { ok, loadMs, promptTps, tps, tools, error }
@@ -225,7 +267,11 @@ export function ollamaBinary() {
   const win = process.platform === 'win32';
   const names = win ? ['ollama.exe'] : ['ollama'];
   const dirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
-  if (win) dirs.push(path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Ollama'));
+  if (win) {
+    // the installer's own folder (for this user), and an install for all users
+    dirs.push(path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Ollama'));
+    dirs.push(path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Ollama'));
+  }
   else if (process.platform === 'darwin') dirs.push('/Applications/Ollama.app/Contents/Resources', '/opt/homebrew/bin', '/usr/local/bin');
   else dirs.push('/usr/local/bin', '/usr/bin');
   for (const dir of dirs) {
@@ -241,27 +287,141 @@ export function ollamaBinary() {
   return null;
 }
 
-const isLocalHost = (base) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(base);
+export const isLocalHost = (base) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(localBase(base));
 
-// Starts Ollama when it's installed but not running (at most once a minute).
-let lastStart = 0;
-export async function startOllama(url) {
+// The Ollama server Agent HQ started itself: { pid, url, at }, or null when
+// it was running already (the Ollama app, a service) or isn't running.
+let own = null;
+export const ownEngine = () => own;
+let startError = ''; // why the last start didn't work, in Ollama's words
+export const lastStartError = () => startError;
+
+// The last lines Ollama wrote while starting (its log in the data folder).
+function logTail(file, bytes = 3000) {
+  try {
+    const text = fs.readFileSync(file, 'utf8');
+    return text.slice(-bytes).split(/\r?\n/).filter(Boolean).slice(-8).join('\n');
+  } catch {
+    return '';
+  }
+}
+
+// Starts Ollama when it's installed but not running, and waits until it
+// answers (a cold start on a slow disk can take half a minute).
+//   logFile   Ollama's output goes here, so a failed start can be explained
+//   parallel  how many agents it serves at the same time (OLLAMA_NUM_PARALLEL)
+//   waitMs    how long to wait for it to answer
+//   onWait    called about once a second while waiting, with the seconds so far
+//   force     try even when a start failed a moment ago
+// The host sets what every start uses (the log file, how many agents at once).
+let startDefaults = () => ({});
+export function setStartDefaults(fn) {
+  startDefaults = fn;
+}
+let starting = null;
+let failedAt = 0;
+export function startOllama(url, options = {}) {
+  const opts = { ...startDefaults(), ...options };
+  // one start at a time: a second caller waits for the first
+  if (starting) return starting;
+  // a start that just failed isn't repeated by every task that comes along
+  if (!opts.force && Date.now() - failedAt < 20_000) return detect(localBase(url)).then(Boolean);
+  starting = startNow(url, opts)
+    .then((ok) => {
+      failedAt = ok ? 0 : Date.now();
+      return ok;
+    })
+    .finally(() => {
+      starting = null;
+    });
+  return starting;
+}
+
+async function startNow(url, { logFile = '', parallel = 0, waitMs = 60_000, onWait = null } = {}) {
   const base = localBase(url);
   if (await detect(base)) return true;
+  startError = '';
   const bin = ollamaBinary();
-  if (!bin || !isLocalHost(base) || Date.now() - lastStart < 60_000) return false;
-  lastStart = Date.now();
-  const host = new URL(base).host;
+  if (!bin || !isLocalHost(base)) return false;
+  let out = 'ignore';
   try {
-    const child = spawn(bin, ['serve'], { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, OLLAMA_HOST: host } });
-    child.on('error', () => {});
-    child.unref();
+    if (logFile) out = fs.openSync(logFile, 'w');
   } catch {
-    return false;
+    out = 'ignore';
   }
-  for (let i = 0; i < 20; i++) {
-    await new Promise((r) => setTimeout(r, 1000));
-    if (await detect(base)) return true;
+  let child;
+  let exited = null;
+  try {
+    const env = { ...process.env, OLLAMA_HOST: new URL(base).host };
+    if (parallel > 0 && !process.env.OLLAMA_NUM_PARALLEL) env.OLLAMA_NUM_PARALLEL = String(parallel);
+    child = spawn(bin, ['serve'], { detached: true, stdio: ['ignore', out, out], windowsHide: true, env });
+    child.on('error', (err) => {
+      exited = -1;
+      startError = err.message;
+    });
+    child.on('exit', (code) => {
+      exited = code ?? -1;
+    });
+    child.unref();
+  } catch (err) {
+    startError = err.message;
+    return false;
+  } finally {
+    if (typeof out === 'number') fs.closeSync(out); // Ollama keeps its own handle
+  }
+  const began = Date.now();
+  let told = 0;
+  while (Date.now() - began < waitMs) {
+    await new Promise((r) => setTimeout(r, 400));
+    if (await detect(base)) {
+      // ours, unless it stopped at once because another Ollama had the port
+      own = exited === null ? { pid: child.pid, url: base, at: Date.now() } : null;
+      return true;
+    }
+    // it stopped by itself: wait a little longer (another Ollama may be coming up), then give up
+    if (exited !== null && Date.now() - began > 6000) break;
+    const sec = Math.floor((Date.now() - began) / 1000);
+    if (onWait && sec > told) onWait((told = sec));
+  }
+  startError ||= logTail(logFile) || (exited !== null ? `Ollama stopped right after starting (code ${exited})` : `Ollama didn't answer within ${Math.round(waitMs / 1000)} seconds`);
+  // still there but not answering: it isn't left behind (the next try starts a new one)
+  if (exited === null) killTree(child.pid);
+  return false;
+}
+
+// Ends a process and the processes it started.
+function killTree(pid) {
+  return new Promise((resolve) => {
+    try {
+      if (process.platform === 'win32') {
+        const k = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+        k.on('error', resolve);
+        k.on('close', resolve);
+        return;
+      }
+      try {
+        process.kill(-pid, 'SIGTERM'); // its whole group (it was started detached)
+      } catch {
+        process.kill(pid, 'SIGTERM');
+      }
+    } catch {
+      // gone already
+    }
+    resolve();
+  });
+}
+
+// Stops the Ollama that Agent HQ started (with the model processes it runs).
+// One that was running already is left alone.
+export async function stopOllama() {
+  const mine = own;
+  own = null;
+  if (!mine) return false;
+  await killTree(mine.pid);
+  // gone when the address stops answering
+  for (let i = 0; i < 25; i++) {
+    if (!(await detect(mine.url))) return true;
+    await new Promise((r) => setTimeout(r, 200));
   }
   return false;
 }
@@ -335,7 +495,7 @@ export async function pullModel(url, model, onProgress, signal) {
     }
   }
   if (!ok) throw new Error('The download stopped before it finished.');
-  caps.clear();
+  infos.clear(); // a new or updated model: its details are read again
 }
 
 // The newest Ollama release ("0.31.2"), or '' when it can't be found out.
@@ -367,11 +527,66 @@ export function olderVersion(a, b) {
   return false;
 }
 
-// Installs Ollama with winget (Windows), then starts it. onLine(text) gets
-// winget's output as it runs. upgrade: update an installed Ollama instead.
-export function installOllama(onLine, { upgrade = false } = {}) {
+// Installs Ollama on Windows: with winget, and when winget isn't there or
+// can't, with the installer from ollama.com (downloaded and run silently;
+// it installs for this user, no administrator needed). onLine(text) gets the
+// progress. upgrade: update an installed Ollama instead.
+export async function installOllama(onLine, { upgrade = false, dir = os.tmpdir() } = {}) {
+  if (process.platform !== 'win32') throw new Error('local.installManual');
+  try {
+    await winget(onLine, upgrade);
+    return;
+  } catch (err) {
+    // "already installed" and "no newer version" count as done
+    if (!upgrade && ollamaBinary()) return;
+    onLine(err.message === 'local.noWinget' ? 'winget is not on this PC: getting the installer from ollama.com' : 'winget could not do it: getting the installer from ollama.com');
+  }
+  const file = path.join(dir, 'OllamaSetup.exe');
+  try {
+    let last = 0;
+    await downloadFile(OLLAMA_INSTALLER, file, ({ done, total }) => {
+      if (Date.now() - last < 1000) return;
+      last = Date.now();
+      onLine(total ? `Downloading Ollama: ${Math.round((done / total) * 100)}% of ${(total / 1e9).toFixed(1)} GB` : `Downloading Ollama: ${(done / 1e6).toFixed(0)} MB`);
+    });
+    onLine('Installing Ollama…');
+    await new Promise((resolve, reject) => {
+      // the installer is made with Inno Setup: these switches run it without questions
+      const child = spawn(file, ['/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES'], { stdio: 'ignore', windowsHide: true });
+      child.on('error', (err) => reject(new Error(err.message)));
+      child.on('close', (code) => (code === 0 || ollamaBinary() ? resolve() : reject(new Error('local.installFailed'))));
+    });
+  } catch (err) {
+    throw new Error(/^local\./.test(err.message) ? err.message : 'local.installFailed');
+  } finally {
+    fs.rm(file, { force: true }, () => {});
+  }
+}
+
+const OLLAMA_INSTALLER = 'https://ollama.com/download/OllamaSetup.exe';
+
+// Saves a file from the web; onProgress({ done, total }) as it comes in.
+export async function downloadFile(url, file, onProgress = () => {}, { timeoutMs = 45 * 60_000 } = {}) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { 'User-Agent': 'AgentHQ' } });
+  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+  const total = Number(res.headers.get('content-length')) || 0;
+  const out = fs.createWriteStream(file);
+  let done = 0;
+  try {
+    for await (const chunk of res.body) {
+      done += chunk.length;
+      if (!out.write(chunk)) await new Promise((r) => out.once('drain', r));
+      onProgress({ done, total });
+    }
+  } finally {
+    await new Promise((r) => out.end(r));
+  }
+  if (total && done < total) throw new Error('The download stopped before it finished.');
+  return done;
+}
+
+function winget(onLine, upgrade) {
   return new Promise((resolve, reject) => {
-    if (process.platform !== 'win32') return reject(new Error('local.installManual'));
     let child;
     try {
       child = spawn('winget', [upgrade ? 'upgrade' : 'install', '--id', 'Ollama.Ollama', '-e', '--silent', '--accept-package-agreements', '--accept-source-agreements'], { windowsHide: true });
@@ -380,7 +595,7 @@ export function installOllama(onLine, { upgrade = false } = {}) {
     }
     const lines = (buf) => {
       for (const line of buf.toString().split(/\r?\n|\r/)) {
-        const text = line.replace(/[^\x20-\x7e -￿]/g, '').trim();
+        const text = line.replace(/[^\x20-\x7e\u00a0-\uffff]/g, '').trim();
         if (text.length > 2) onLine(text.slice(0, 200));
       }
     };

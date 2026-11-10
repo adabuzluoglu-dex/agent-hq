@@ -1,7 +1,7 @@
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { cleanBusiness } from '../public/js/sectors.js';
-import { DEFAULT_LOCAL_URL, localBase } from './local.js';
+import { DEFAULT_LOCAL_URL, KEEP_ALIVE, localBase } from './local.js';
 import { LOCAL_TYPES } from '../public/js/localtypes.js';
 import { readJsonFile, writeJsonFile } from './safefile.js';
 import { DEFAULT_HOURS, cleanHours } from '../public/js/hours.js';
@@ -25,6 +25,12 @@ const DEFAULTS = {
   localUrl: DEFAULT_LOCAL_URL,
   localContext: 16384,
   localParallel: 2,
+  // the host (host.js): start the local AI with Agent HQ, load the team's
+  // model into memory at once, and how long a model stays there after its
+  // last answer ('5m' | '30m' | '2h' | 'forever')
+  localAutoStart: true,
+  localPreload: true,
+  localKeepAlive: '30m',
   // other local AI apps the user added (Local AIs window): [{ id, name, type, url, apiKey }]
   localAis: [],
   offline: false, // no internet for the agents: no web search or page reading
@@ -114,6 +120,7 @@ export class Config {
     this.data.workHours = cleanHours(this.data.workHours);
     this.data.training = cleanTraining(this.data.training);
     if (!this.data.modelBench || typeof this.data.modelBench !== 'object' || Array.isArray(this.data.modelBench)) this.data.modelBench = {};
+    if (!KEEP_ALIVE.includes(this.data.localKeepAlive)) this.data.localKeepAlive = DEFAULTS.localKeepAlive;
     this.data.incomeGoal = cleanGoal(this.data.incomeGoal);
     this.migrateOllama();
     this.dropDemoMode();
@@ -181,8 +188,10 @@ export class Config {
         if (['ask', 'auto'].includes(value)) this.data.publishMode = value;
       } else if (key === 'workFolder') {
         if (typeof value === 'string') this.data.workFolder = value.trim().replace(/^"(.*)"$/, '$1');
-      } else if (key === 'offline' || key === 'localWebBoost' || key === 'autoUpgrade') {
+      } else if (key === 'offline' || key === 'localWebBoost' || key === 'autoUpgrade' || key === 'localAutoStart' || key === 'localPreload') {
         this.data[key] = value === true || value === 'true' || value === 'on';
+      } else if (key === 'localKeepAlive') {
+        if (KEEP_ALIVE.includes(value)) this.data.localKeepAlive = value;
       } else if (key === 'upgradeOptions') {
         if (value && typeof value === 'object') for (const k of Object.keys(DEFAULTS.upgradeOptions)) if (k in value) this.data.upgradeOptions[k] = Boolean(value[k]);
       } else if (key === 'lastUpgrade' || key === 'lastDaily' || key === 'modelBench') {

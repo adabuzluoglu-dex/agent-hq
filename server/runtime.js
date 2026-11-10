@@ -4,6 +4,7 @@ import { fetchUrl, runTool, toolStatus, toolsFor, webSearch } from './tools.js';
 import { runWithProvider } from './providers.js';
 import { loadAttachments } from './uploads.js';
 import { ProviderError, explainError } from './errors.js';
+import { keepAliveValue, localBase, startOllama } from './local.js';
 import { costOf } from '../public/js/models.js';
 import { isRecurring, nextOccurrence, nextRun } from './schedule.js';
 import { onTaskDone } from './achievements.js';
@@ -36,8 +37,9 @@ class BudgetReached extends Error {}
 // 'notes' (an agent's workspace changed), 'budget' (spending changed),
 // 'draft' (the answer being written), 'achievement' (unlocked), 'library'.
 export class Runtime extends EventEmitter {
-  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir }) {
+  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir, host = null }) {
     super();
+    this.host = host; // the local AI's host (host.js)
     this.store = store;
     this.config = config;
     this.memory = memory;
@@ -99,6 +101,34 @@ export class Runtime extends EventEmitter {
     return null;
   }
 
+  // Why an agent's tasks wait for the local AI right now (the host's phase:
+  // 'starting', 'loading', 'down'…), or null. They stay in the queue and
+  // start by themselves once it's ready.
+  hostWait(agentId) {
+    return this.host ? this.host.blocks(this.config.resolveBrain(agentId)) : null;
+  }
+
+  // The local AI is up again: tasks that were waiting to try again start now.
+  localBack() {
+    const now = Date.now();
+    for (const task of this.store.tasks.values()) {
+      if (task.status !== 'queued' || task.lastOutcome !== 'retrying' || !['err.localDown', 'err.network'].includes(task.error) || !(task.nextRunAt > now)) continue;
+      task.nextRunAt = now;
+      this.log(task, 'info', 'The local AI is running again: trying now');
+      this.emit('task', this.store.summary(task));
+    }
+    if (this.health && ['err.localDown', 'err.network'].includes(this.health.error)) this.setHealth(null);
+  }
+
+  // Starts the local AI at an address for a task that found it gone.
+  async startLocal(base) {
+    if (this.host && localBase(base) === this.host.url) {
+      await this.host.ensure();
+      return this.host.isUp();
+    }
+    return startOllama(base);
+  }
+
   tick() {
     const open = inHours(this.config.data.workHours);
     if (open !== this.hoursOpen) {
@@ -109,7 +139,7 @@ export class Runtime extends EventEmitter {
     this.maybeSendDaily();
     if (this.store.paused || this.budget().over) return;
     for (const agent of AGENTS) {
-      if (this.running.has(agent.id) || this.agentProblem(agent.id)) continue;
+      if (this.running.has(agent.id) || this.agentProblem(agent.id) || this.hostWait(agent.id)) continue;
       const task = this.store.nextDue(agent.id, open ? null : (t) => this.startsAnytime(t));
       if (task) this.run(agent, task).catch((err) => console.error(`${agent.id}: unexpected error while running a task:`, err));
     }
@@ -124,6 +154,7 @@ export class Runtime extends EventEmitter {
     if (!manual && !t.on) return 'off';
     const problem = this.agentProblem(agentId);
     if (problem) return problem === 'resting' ? 'resting' : 'noAi';
+    if (this.hostWait(agentId)) return 'noAi';
     if (!manual && this.config.resolveBrain(agentId).provider !== 'local' && !t.cloud) return 'cloud';
     if (!manual && (record(this.store, agentId).count || 0) >= (t.perDay || 1)) return 'doneToday';
     return null;
@@ -453,7 +484,13 @@ export class Runtime extends EventEmitter {
   }
 
   localSettings() {
-    return { context: this.config.data.localContext, parallel: this.config.data.localParallel, webBoost: Boolean(this.config.data.localWebBoost) };
+    return {
+      context: this.config.data.localContext,
+      parallel: this.config.data.localParallel,
+      webBoost: Boolean(this.config.data.localWebBoost),
+      keepAlive: keepAliveValue(this.config.data.localKeepAlive),
+      start: (base) => this.startLocal(base),
+    };
   }
 
   // Web research done for an agent before it starts (local models that can't
@@ -1111,6 +1148,8 @@ export class Runtime extends EventEmitter {
         task.attempts = (task.attempts || 0) + 1;
         // the AI service or the local AI isn't answering: the user should know why nothing happens
         if (e.transient) this.setHealth(e.key, agent.id);
+        // the local AI went away under a task: the host looks at once (and starts it again)
+        if (e.key === 'err.localDown' && this.host) this.host.watch().catch(() => {});
         if (e.transient && task.attempts <= RETRY_MINUTES.length) {
           retryIn = RETRY_MINUTES[task.attempts - 1];
           task.status = 'queued';

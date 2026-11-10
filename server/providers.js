@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { attachmentText } from './uploads.js';
 import { ProviderError, explainError, httpError } from './errors.js';
-import { DEFAULT_LOCAL_URL, kindOf, localBase, modelInfo, startOllama } from './local.js';
+import { DEFAULT_LOCAL_URL, kindOf, localBase, modelInfo } from './local.js';
 
 // Each provider runs one task to completion as a tool-use loop and returns
 // the agent's final answer. They all talk to the runtime through `ctx`:
@@ -541,7 +541,7 @@ async function ollamaChat(base, body, ctx) {
     res = await fetch(`${base}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...body, stream: true, keep_alive: '30m' }),
+      body: JSON.stringify({ ...body, stream: true, keep_alive: ctx.local?.keepAlive ?? '30m' }),
       signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(STEP_MS)]),
     });
   } catch (err) {
@@ -755,7 +755,8 @@ async function runLocal(ctx) {
   localLimit = Math.max(1, Math.min(10, Number(ctx.local?.parallel) || 2));
   const apiKey = ctx.brain.apiKey || '';
   let kind = await kindOf(base, { apiKey });
-  if (!kind && (await startOllama(base))) kind = await kindOf(base, { fresh: true, apiKey });
+  // gone since the task was given out: the host starts it again
+  if (!kind && ctx.local?.start && (await ctx.local.start(base))) kind = await kindOf(base, { fresh: true, apiKey });
   if (!kind) throw new ProviderError('err.localDown', { transient: true });
   if (kind === 'ollama') return runOllama(ctx, base);
   return runOpenAICompatible({ ...ctx, slot: () => localSlot(ctx.signal), brain: { ...ctx.brain, baseUrl: `${base}/v1`, apiKey } });

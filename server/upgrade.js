@@ -34,15 +34,25 @@ function freeDiskGB() {
 }
 
 export class Upgrader extends EventEmitter {
-  constructor({ config, runtime }) {
+  constructor({ config, runtime, host = null }) {
     super();
     this.config = config;
     this.runtime = runtime;
+    this.host = host; // the local AI's host: it brings Ollama back up after an update
     this.steps = null; // the run in progress: [{ id, state, text, ... }]
   }
 
   get running() {
     return Boolean(this.steps);
+  }
+
+  // Ollama up again after an install or update (the host loads the model too).
+  async startLocal(base) {
+    if (this.host && this.host.enabled() && localBase(base) === this.host.url) {
+      await this.host.restartAfterUpdate();
+      return this.host.isUp();
+    }
+    return startOllama(base, { force: true });
   }
 
   localAgents() {
@@ -187,7 +197,7 @@ export class Upgrader extends EventEmitter {
       await installOllama((line) => this.set(step, 'running', 'upgrade.ollama.installing', { detail: line }));
     }
     if (!found) {
-      await startOllama(base);
+      await this.startLocal(base);
       found = await detect(base);
       if (!found) throw new Error('err.localDown');
     }
@@ -200,7 +210,7 @@ export class Upgrader extends EventEmitter {
     } catch {
       return this.set(step, 'done', 'upgrade.ollama.manual', { vars: { version: found.version, latest } });
     }
-    await startOllama(base);
+    await this.startLocal(base);
     const now = await detect(base);
     this.set(step, 'done', 'upgrade.ollama.updated', { vars: { version: now?.version || latest } });
   }

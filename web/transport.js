@@ -55,6 +55,7 @@ export const features = {
   research: false, // the Research Lab needs teammates working together (full version)
   training: false, // self-training runs on the AI on a PC (full version)
   usage: false, // per-model usage needs the full version
+  host: false, // no AI on the viewer's computer here
   hintKey: 'web.hint',
 };
 
