@@ -217,6 +217,7 @@ jobs:
           if ($growth.agents.Count -ne 10 -or $growth.questions.Count -ne 7 -or $null -eq $growth.team) { throw "Growth: $($growth | ConvertTo-Json -Depth 3)" }
           & "$app\node\node.exe" "$app\scripts\doctor.js"
           if ($LASTEXITCODE -ne 1) { throw "The doctor script should report the missing Ollama (exit 1), got $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0 # the expected 1 would otherwise become the step's exit code
           Write-Host 'Local AI host, doctor, growth and the doctor script: OK'
 
 
