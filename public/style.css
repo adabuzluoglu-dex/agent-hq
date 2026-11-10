@@ -1390,3 +1390,15 @@ button.rx-angle:hover { background: var(--surface-2); }
   .gx-agent { grid-template-columns: 30px minmax(0, 1fr) auto auto; }
   .gx-agent .gx-spark { display: none; }
 }
+
+/* ---------- Debug with AI for a screen ---------- */
+.debug-btn { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-soft); white-space: nowrap; }
+.debug-btn:hover { color: var(--ink); }
+.topnav .row .debug-btn span { display: none; } /* next to the agent's icon buttons: the icon is enough */
+.head-row { justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.head-row h2 { margin: 0; min-width: 0; }
+#debugger .dbg-old { opacity: 0.55; }
+#debugger .dbg-fixes { margin-top: 8px; gap: 6px; flex-wrap: wrap; justify-content: flex-start; }
+#debugger .debug-report { margin-top: 4px; }
+#debugger .gx-running { margin: 10px 0 0; }
+@media (max-width: 520px) { .debug-btn span { display: none; } }

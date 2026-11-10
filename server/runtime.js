@@ -138,6 +138,16 @@ export class Runtime extends EventEmitter {
 
   // ---------- getting better over time (improve.js) ----------
 
+  // Is there work an agent could start right now? (A resting agent's queue,
+  // or one waiting for the local AI, doesn't keep the others from practising.)
+  workWaiting() {
+    return AGENTS.some((a) => !this.agentProblem(a.id) && !this.hostWait(a.id) && this.store.nextDue(a.id));
+  }
+
+  languageName() {
+    return LANGUAGE_NAMES[this.config.data.language] || 'English';
+  }
+
   // Every 20 seconds, when no real work waits: one improvement step — a
   // review of finished work, a playbook, or the weekly exam.
   maybeImprove(now = Date.now()) {
@@ -145,7 +155,7 @@ export class Runtime extends EventEmitter {
     this.improveCheckAt = now;
     const on = this.config.data.improve || {};
     if (this.store.paused || this.running.size || this.trainingGoing()) return;
-    if (AGENTS.some((a) => this.store.nextDue(a.id))) return;
+    if (this.workWaiting()) return;
     if (this.host && !this.host.isUp()) return;
     const g = growthOf(this.store);
     if (on.reviews) {
@@ -195,6 +205,14 @@ export class Runtime extends EventEmitter {
     return { text, calls: ctx.calls };
   }
 
+  // An agent studies (activity) or stops studying (null), unless it's busy
+  // with a real task: then its live status stays the task's.
+  studying(agentId, activity) {
+    if (this.running.has(agentId)) return;
+    if (activity) this.setLive(agentId, 'studying', activity);
+    else if (this.live[agentId]?.status === 'studying') this.setLive(agentId, 'idle', '');
+  }
+
   setImproving(state) {
     this.improving = state;
     this.emit('growth', { running: state });
@@ -205,7 +223,7 @@ export class Runtime extends EventEmitter {
     const agentId = task.agentId;
     const lang = LANGUAGE_NAMES[this.config.data.language] || 'English';
     this.setImproving({ kind: 'review', agentId, taskId: task.id });
-    this.setLive(agentId, 'studying', `Reviewing: ${(task.digest?.title || task.prompt).slice(0, 80)}`);
+    this.studying(agentId, `Reviewing: ${(task.digest?.title || task.prompt).slice(0, 80)}`);
     try {
       const { text } = await this.think({ agentId, prompt: reviewPrompt(task, lang), system: this.systemPrompt(getAgent(agentId), this.config.resolveBrain(agentId), { ...this.config.abilities(agentId), team: false, ask: false }) });
       const review = parseReview(text);
@@ -227,7 +245,7 @@ export class Runtime extends EventEmitter {
       this.emit('growth', { reviewed: entry });
       return entry;
     } finally {
-      this.setLive(agentId, 'idle', '');
+      this.studying(agentId, null);
       this.setImproving(null);
     }
   }
@@ -237,7 +255,7 @@ export class Runtime extends EventEmitter {
     const g = growthOf(this.store);
     const lang = LANGUAGE_NAMES[this.config.data.language] || 'English';
     this.setImproving({ kind: 'playbook', agentId });
-    this.setLive(agentId, 'studying', 'Writing its playbook');
+    this.studying(agentId, 'Writing its playbook');
     try {
       const best = g.reviews.filter((r) => r.agentId === agentId && r.score >= 7).slice(0, 6).map((r) => ({
         title: r.title,
@@ -258,7 +276,7 @@ export class Runtime extends EventEmitter {
       this.emit('growth', { playbook: agentId, rules });
       return rules;
     } finally {
-      this.setLive(agentId, 'idle', '');
+      this.studying(agentId, null);
       this.setImproving(null);
     }
   }
@@ -345,7 +363,7 @@ export class Runtime extends EventEmitter {
     if (now - this.trainCheckAt < CHECK_MS) return;
     this.trainCheckAt = now;
     if (!this.config.data.training?.on || this.trainingGoing()) return;
-    if (AGENTS.some((a) => this.store.nextDue(a.id))) return;
+    if (this.workWaiting()) return;
     for (const agent of AGENTS) {
       if (this.running.has(agent.id) || now - (this.idleSince[agent.id] || now) < IDLE_MS) continue;
       if (this.trainingProblem(agent.id)) continue;

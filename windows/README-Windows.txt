@@ -97,6 +97,17 @@ its AI writes, and every step of the team. A task shows its steps as a
 timeline, the web pages it used and its speed. An agent's Journal tab shows
 what it did over the last week, day by day.
 
+Debug with AI
+-------------
+Most screens have a "Debug with AI" button at the top (the Local AI page, the
+team, each agent, Live, Finished work, the Quest log, the Money engine,
+Missions, the Research Lab, Training, AI usage, the Library, Records,
+Connections, Settings and the Upgrade). Agent HQ first checks the screen
+itself and shows each problem with its fix one click away (for example "Wake
+Echo up", "Try failed tasks again", "Download qwen3:8b"); then the AI on this
+PC reads it all and explains what's happening, what's wrong and how to fix it.
+A failed task has its own "Debug with AI" button too.
+
 Missions and the Research Lab
 -----------------------------
 Missions has 35 ready-made jobs (make money, research, use AI, learn, create

@@ -35,6 +35,7 @@ export class Store {
     this.usage = { models: {}, days: {} };
     this.skills = {}; // agentId -> { skill: xp } from self-training (training.js)
     this.growth = {}; // self-review, exams, tuning, playbooks (improve.js)
+    this.debugReports = {}; // the latest "Debug with AI" report of each screen (debugger.js)
     const saved = readJsonFile(this.file);
     if (!saved) return; // first run
     try {
@@ -58,6 +59,7 @@ export class Store {
       if (raw.usage?.models && raw.usage?.days) this.usage = raw.usage;
       if (raw.skills && typeof raw.skills === 'object') this.skills = raw.skills;
       if (raw.growth && typeof raw.growth === 'object') this.growth = raw.growth;
+      if (raw.debugReports && typeof raw.debugReports === 'object') this.debugReports = raw.debugReports;
       this.compact();
     } catch (err) {
       console.error(`Some saved tasks couldn't be read: ${err.message}`);
@@ -84,6 +86,7 @@ export class Store {
       usage: this.usage,
       skills: this.skills,
       growth: this.growth,
+      debugReports: this.debugReports,
     });
     // a copy of the last good version is kept every hour (safefile.js)
     writeJsonFile(this.file, body, { keepCopyMs: 3600_000 });

@@ -33,6 +33,7 @@ import { cleanEarning, earningsCsv, earningsSummary, goalProgress } from '../pub
 import { missionById, missionSteps } from '../public/js/missions.js';
 import { journalOf } from '../public/js/journal.js';
 import { ANGLES, DEPTHS } from './research.js';
+import { SECTIONS, SectionDebugger } from './debugger.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -66,6 +67,15 @@ const runtime = new Runtime({
 // The one-click upgrade of the AI on this PC (upgrade.js).
 const upgrader = new Upgrader({ config, runtime, host });
 
+// "Debug with AI" for the screens (debugger.js).
+const debuggers = new SectionDebugger({
+  runtime, config, store, host, upgrader, library, dataDir: DATA_DIR,
+  usage: () => usageView(),
+  stats: () => stats(),
+  connections: () => connectionStatus({ config, root: ROOT, lan: !LOOPBACK }),
+  earnings: () => ({ summary: earningsSummary(store.earnings), goal: goalProgress(config.data.incomeGoal, store.earnings) }),
+});
+
 // ---------- live updates (Server-Sent Events) ----------
 
 const clients = new Set();
@@ -75,6 +85,7 @@ function broadcast(event, data) {
 }
 for (const event of ['agent', 'task', 'log', 'notes', 'draft', 'achievement', 'library', 'earnings', 'hours', 'training', 'growth']) runtime.on(event, (data) => broadcast(event, data));
 runtime.on('health', (data) => broadcast('health', { health: data }));
+debuggers.on('debug', (data) => broadcast('debug', data));
 // The local AI's state goes to the screens and, when it changes, to this window.
 const firstLine = (text) => String(text || '').split('\n').filter(Boolean).pop() || '';
 const HOST_LINES = {
@@ -845,6 +856,25 @@ async function api(req, res, url) {
 
   // The one-click upgrade: what it would do (GET), or start it (POST, with the
   // steps to run; they're remembered for next time and the weekly upgrade).
+  // Debug with AI for a screen: GET the latest reports (and what's running),
+  // POST /api/debug/<screen> { agentId, ai } to start one (the report comes as a "debug" event).
+  if (a === 'debug') {
+    if (!b && method === 'GET') return send(res, 200, debuggers.view());
+    if (b && method === 'GET') {
+      const key = b === 'agent' ? `agent:${url.searchParams.get('agent') || ''}` : b;
+      return send(res, 200, { report: debuggers.reports[key] || null, running: debuggers.running.get(key) || null });
+    }
+    if (b && method === 'POST') {
+      if (!SECTIONS.includes(b)) return send(res, 404, { error: 'debug.unknown' });
+      const body = await readJson(req);
+      try {
+        return send(res, 202, debuggers.start(b, { agentId: String(body.agentId || ''), ai: body.ai !== false }));
+      } catch (err) {
+        return send(res, 400, { error: err.message });
+      }
+    }
+  }
+
   if (a === 'upgrade') {
     if (method === 'GET') return send(res, 200, await upgrader.plan());
     if (method === 'POST') {

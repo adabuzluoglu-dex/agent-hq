@@ -315,6 +315,24 @@ jobs:
           $global:LASTEXITCODE = 0 # the expected 1 would otherwise become the step's exit code
           Write-Host 'Local AI host, doctor, growth and the doctor script: OK'
 
+          # Debug with AI for the screens: the built-in checks (CI has no AI, so it says why the AI part is missing).
+          foreach ($screen in 'localai', 'team', 'settings', 'connections') {
+            $r = Invoke-RestMethod -Method Post -Uri "$base/api/debug/$screen" -ContentType 'application/json' -Body '{}'
+            if (-not $r.key) { throw "Debug $screen did not start: $($r | ConvertTo-Json)" }
+            $rep = $null
+            foreach ($i in 1..40) {
+              $got = Invoke-RestMethod "$base/api/debug/$screen"
+              if ($got.report -and -not $got.running) { $rep = $got.report; break }
+              Start-Sleep -Milliseconds 500
+            }
+            if (-not $rep -or -not $rep.checks.Count) { throw "Debug $screen gave no report" }
+            if ($rep.aiError -notin @('debug.aiDown', 'debug.noAi')) { throw "Debug $screen without an AI: $($rep.aiError)" }
+            Write-Host "Debug ${screen}: $(@($rep.checks | ForEach-Object { $_.text }) -join ', ') ($($rep.aiError))"
+          }
+          $lai = (Invoke-RestMethod "$base/api/debug/localai").report
+          if (-not ($lai.checks | Where-Object { $_.text -eq 'doctor.notInstalled' -and $_.fix -eq 'install' })) { throw 'The Local AI debug should offer to install Ollama' }
+          Write-Host 'Debug with AI (built-in checks): OK'
+
 
           Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Process cmd -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $launcher.Id } | Stop-Process -Force

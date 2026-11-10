@@ -425,6 +425,15 @@ When a task fails (or the result isn't what you wanted), open it and tap **🐞 
 
 It uses the team's model from ⚙️ Settings, not the agent's own, so it still works when an agent's own model or local AI app is the problem. It also sees how the local AI is doing right now (running, loading, which models are downloaded). The report is saved with the task.
 
+#### 🐞 Debug with AI on every screen
+
+Most screens have a **🐞 Debug with AI** button at the top: the Local AI page, the team, each agent, Live, Finished work, the Quest log, the Money engine, Missions, the Research Lab, Training, AI usage, the Library, Records, Connections, Settings and the Upgrade. Press it and:
+
+1. **Agent HQ checks the screen itself** first, in a second: for example a resting agent with tasks waiting, failed tasks and what they failed with, the local AI not running or its model missing, Offline mode blocking research, an empty *Tell the agents about you*, a model that reads more text than it can, an exam question the model gets wrong, an app file that isn't there any more. Each problem has its fix one click away (*Wake Echo up*, *Try failed tasks again*, *Download qwen3:8b*, *Switch Offline mode off*, *Start the Money engine*, *Run the exam*, *Open the Local AI*…).
+2. **Then the AI on this PC reads it all** (what the screen shows, the checks, recent errors, and for the Local AI the end of Ollama's log) and explains **what's happening**, **the problems** (also ones the checks missed) and **how to fix them**, step by step, in your language, with fix buttons of its own.
+
+The checks work even when the local AI doesn't: then the window says why the AI part is missing. One debug runs at a time (the model has one thing to think about); the last report of each screen is kept, so it's still there when you come back.
+
 ### Giving an agent your own apps
 
 Agents can run programs you made, like a `.bat` file that posts to social media or exports a report. Open the agent (for example Echo, the marketer), go to the **Apps** tab and tap **Add app**:
@@ -554,7 +563,10 @@ server/
   training.js   Self-training: skills, XP, the practice brief, what a training taught
   research.js   The Research Lab: angles, the report brief, sources
   errors.js     Clear messages for local AI errors, and the connection test
-                (the AI debugger lives in runtime.js: debugTask)
+                (the AI debugger of a task lives in runtime.js: debugTask)
+  debugger.js   Debug with AI for every screen: each screen's own checks with one-click fixes,
+                and the team's model explaining what's wrong and how to fix it
+  shortcut.js   Start with Windows: the startup shortcut, written by Agent HQ itself
   tools.js      What agents can do: web search, page reader, files, delegation, memory,
                 the library, the calculator, page watching, questions for you, publishing
   memory.js     Each agent's notebook (data/memory/<agent>.md)

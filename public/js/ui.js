@@ -686,7 +686,7 @@ async function assignTeamTask(body) {
 
 function renderTeam() {
   panel.innerHTML = `
-    <h2>${esc(t('team.title'))}</h2>
+    <div class="row head-row"><h2>${esc(t('team.title'))}</h2>${debugBtn('team')}</div>
     <p class="hint">${esc(t(features.hintKey))}</p>
     <div id="today"></div>
     <div id="new-results"></div>
@@ -818,7 +818,7 @@ function renderEngine() {
         <label for="biz-${key}">${esc(t(`biz.${key}`))}</label>
         <input id="biz-${key}" name="${key}" maxlength="600" value="${esc(business[key] || '')}" placeholder="${esc(t(`biz.${key}.ph`))}" />`).join('');
   panel.innerHTML = `
-    <div class="topnav"><button class="ghost" data-action="team">${esc(t('agent.back'))}</button></div>
+    <div class="topnav"><button class="ghost" data-action="team">${esc(t('agent.back'))}</button>${debugBtn('engine')}</div>
     <h2 style="margin-top:8px">💰 ${esc(t('engine.title'))}</h2>
     <p class="hint">${esc(t(features.schedule ? 'engine.hint' : 'engine.hintWeb'))}</p>
     <div id="engine-live"></div>
@@ -1074,6 +1074,7 @@ function renderAgent() {
         <button class="ghost" data-action="locate" title="${esc(t('agent.locate'))}">📍</button>
         <button class="ghost${game.followId === a.id ? ' on' : ''}" data-action="follow" title="${esc(t('tool.follow'))}">🎯</button>
         ${features.rest ? `<button class="ghost" data-action="rest" title="${esc(t(a.brain?.paused ? 'rest.wake' : 'rest.sleep'))}">${a.brain?.paused ? '☀️' : '💤'}</button>` : ''}
+        ${debugBtn('agent', a.id)}
       </div>
     </div>
     <div class="agent-head" style="--hue:${esc(a.color)}">
@@ -1850,7 +1851,7 @@ function renderQuestLog() {
   const q = state.quest;
   const filters = ['all', 'active', 'needs', 'done', 'failed', ...(features.repeat ? ['recurring'] : [])];
   panel.innerHTML = `
-    <div class="topnav"><button class="ghost" data-action="team">${esc(t('agent.back'))}</button></div>
+    <div class="topnav"><button class="ghost" data-action="team">${esc(t('agent.back'))}</button>${debugBtn('questlog')}</div>
     <h2 style="margin-top:8px">📜 ${esc(t('quest.title'))}</h2>
     <p class="hint">${esc(t('quest.hint'))}</p>
     <div class="row">
@@ -2004,7 +2005,7 @@ function renderResults() {
   const r = state.results;
   const unread = unreadCount();
   panel.innerHTML = `
-    <div class="topnav"><button class="ghost" data-action="team">${esc(t('agent.back'))}</button></div>
+    <div class="topnav"><button class="ghost" data-action="team">${esc(t('agent.back'))}</button>${debugBtn('results')}</div>
     <h2 style="margin-top:8px">📬 ${esc(t('results.title'))}</h2>
     <p class="hint">${esc(t('results.hint'))}</p>
     <div class="row">
@@ -2201,8 +2202,8 @@ function toggleBubbles() {
 }
 
 // The header of a place in the panel.
-function viewHead(icon, title, hint) {
-  return `<div class="topnav"><button class="ghost" data-action="team">${esc(t('agent.back'))}</button></div>
+function viewHead(icon, title, hint, debug = '') {
+  return `<div class="topnav"><button class="ghost" data-action="team">${esc(t('agent.back'))}</button>${debug ? debugBtn(debug) : ''}</div>
     <div class="view-head"><h2><span class="vh-icon" aria-hidden="true">${icon}</span>${esc(title)}</h2>${hint ? `<p class="hint" style="margin:0">${esc(hint)}</p>` : ''}</div>`;
 }
 
@@ -2221,7 +2222,7 @@ function openLive() {
 }
 
 function renderLive() {
-  panel.innerHTML = `${viewHead('📡', t('live.title'), t('live.hint'))}
+  panel.innerHTML = `${viewHead('📡', t('live.title'), t('live.hint'), 'live')}
     <h3>${esc(t('live.now'))}</h3>
     <div id="now-list" class="now-list"></div>
     <h3>${esc(t('live.steps'))}</h3>
@@ -2359,7 +2360,7 @@ function renderMissions() {
   const m = state.mission && missionById(state.mission);
   if (m) return renderMissionForm(m);
   const cat = state.missionCat;
-  panel.innerHTML = `${viewHead('🧩', t('missions.title'), t('missions.hint'))}
+  panel.innerHTML = `${viewHead('🧩', t('missions.title'), t('missions.hint'), 'missions')}
     <div class="cat-tabs" role="tablist">${MISSION_CATS.map((c) => `<button type="button" role="tab" aria-selected="${c.id === cat}" class="${c.id === cat ? 'on' : ''}" data-cat="${c.id}">${c.icon} ${esc(c[L()] || c.en)}</button>`).join('')}</div>
     <div class="mission-grid">${MISSIONS.filter((x) => x.cat === cat && (!x.lab || features.research)).map((x) => `
       <button type="button" class="mission-card" data-mission="${x.id}">
@@ -2458,7 +2459,7 @@ function openResearch() {
 }
 
 function renderResearch() {
-  panel.innerHTML = `${viewHead('🔬', t('research.title'), t('research.hint'))}
+  panel.innerHTML = `${viewHead('🔬', t('research.title'), t('research.hint'), 'research')}
     <form id="research-form" class="box composer" autocomplete="off">
       <label for="rx-question" style="margin-top:0">${esc(t('research.question'))}</label>
       <textarea id="rx-question" name="question" rows="3" required maxlength="2000" placeholder="${esc(t('research.questionPh'))}"></textarea>
@@ -2567,7 +2568,7 @@ async function loadTraining({ render = true } = {}) {
 
 function renderTraining() {
   const s = state.training?.settings || state.settings.training || { on: true, perDay: 1 };
-  panel.innerHTML = `${viewHead('🎓', t('training.title'), t('training.hint'))}
+  panel.innerHTML = `${viewHead('🎓', t('training.title'), t('training.hint'), 'training')}
     <form id="train-settings" class="box">
       <label class="ability" style="margin:0"><input type="checkbox" name="on" ${s.on ? 'checked' : ''} /><span>${esc(t('training.on'))}<small>${esc(t('training.onHint'))}</small></span></label>
       <div class="row" style="margin-top:8px;flex-wrap:wrap">
@@ -2760,6 +2761,205 @@ function renderAgentGrowth(agentId) {
   </div>`);
 }
 
+// ---------- Debug with AI for a screen (server/debugger.js) ----------
+
+state.debug = {}; // key ('results', 'agent:nova'…) -> { report, running }
+let debugOpen = null; // the screen the debug window is about: { section, agentId, key }
+let debugPoll = null;
+const DEBUG_TITLES = {
+  localai: 'localai.title', team: 'team.title', live: 'live.title', results: 'results.title', questlog: 'quest.title', engine: 'engine.title',
+  missions: 'missions.title', research: 'research.title', training: 'training.title', usage: 'usage.title', library: 'library.title',
+  records: 'records.title', connections: 'conn.title', settings: 'settings.title', upgrade: 'upgrade.title',
+};
+const debugKey = (section, agentId) => (section === 'agent' ? `agent:${agentId}` : section);
+
+// The "Debug with AI" button of a screen.
+function debugBtn(section, agentId = '') {
+  if (!features.debugger) return '';
+  return `<button type="button" class="ghost debug-btn" data-debug="${section}"${agentId ? ` data-agent-id="${esc(agentId)}"` : ''} title="${esc(t('dbg.button.hint'))}">🐞 <span>${esc(t('debug.button'))}</span></button>`;
+}
+
+function debugTitle(section, agentId) {
+  return section === 'agent' ? t('dbg.agentTitle', { name: agentById(agentId)?.name || agentId }) : t(DEBUG_TITLES[section] || section);
+}
+
+// Opens the debug window of a screen: the last report at once, and a new look.
+async function openDebug(section, agentId = '') {
+  const key = debugKey(section, agentId);
+  debugOpen = { section, agentId, key };
+  const dlg = $('#debugger');
+  try {
+    const r = await api(`/api/debug/${section}${section === 'agent' ? `?agent=${encodeURIComponent(agentId)}` : ''}`);
+    state.debug[key] = { report: r.report, running: r.running };
+  } catch {
+    // shown when the new one comes
+  }
+  renderDebug();
+  if (!dlg.open) dlg.showModal();
+  startDebug();
+}
+
+async function startDebug() {
+  if (!debugOpen) return;
+  const { section, agentId, key } = debugOpen;
+  try {
+    await api(`/api/debug/${section}`, { method: 'POST', body: { agentId } });
+    state.debug[key] = { ...(state.debug[key] || {}), running: state.debug[key]?.running || { at: Date.now(), step: 'checks' } };
+  } catch (err) {
+    toast(t(err.message));
+  }
+  renderDebug();
+  // in case a live update gets lost: a look every few seconds while it runs
+  clearInterval(debugPoll);
+  debugPoll = setInterval(async () => {
+    const open = $('#debugger').open && debugOpen?.key === key;
+    if (!open || !state.debug[key]?.running) return clearInterval(debugPoll);
+    try {
+      const r = await api(`/api/debug/${section}${section === 'agent' ? `?agent=${encodeURIComponent(agentId)}` : ''}`);
+      state.debug[key] = { report: r.report || state.debug[key].report, running: r.running };
+      renderDebug();
+    } catch {
+      // the next look
+    }
+  }, 4000);
+}
+
+// A "debug" event: a screen's checks are in, the AI thinks, or its report is done.
+function debugEvent(data) {
+  const cur = state.debug[data.key] || {};
+  state.debug[data.key] = { report: data.report !== undefined ? data.report : cur.report, running: 'running' in data ? data.running : cur.running };
+  if ($('#debugger').open && debugOpen?.key === data.key) renderDebug();
+  else if (data.report && !data.running && !data.report.pending && cur.running) toast(`🐞 ${esc(t('dbg.ready', { place: debugTitle(data.report.section, data.report.agentId) }))}`, { html: true });
+}
+
+// A check's values, readable: error codes and the local AI's state in words.
+function debugVars(vars = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(vars)) {
+    if (typeof v === 'string' && /^(err|local|host|upgrade|conn|debug|doctor)\./.test(v)) out[k] = t(v);
+    else if (k === 'phase') out[k] = t(`dbg.phase.${v}`);
+    else if (k === 'why') out[k] = t(/^[a-z]+$/.test(v) && ['resting', 'noModel', 'paused', 'hours', 'waiting'].includes(v) ? `dbg.why.${v}` : `dbg.phase.${v}`);
+    else out[k] = v;
+  }
+  return out;
+}
+
+function fixLabel(fix) {
+  const i = fix.indexOf(':');
+  const kind = i < 0 ? fix : fix.slice(0, i);
+  const arg = i < 0 ? '' : fix.slice(i + 1);
+  if (kind === 'pull') return t('localai.getAndUse', { model: arg });
+  if (kind === 'use') return t('localai.useModel', { model: arg });
+  if (kind === 'wake') return t('dbg.fix.wake', { name: agentById(arg)?.name || arg });
+  if (kind === 'train') return t('dbg.fix.train', { name: agentById(arg)?.name || arg });
+  if (kind === 'open') return t('dbg.fix.open', { place: t(DEBUG_TITLES[arg] || arg) });
+  return { install: t('host.action.setup'), start: t('host.action.start'), update: t('upgrade.open'), settings: t('top.settings'), key: t('localais.title') }[kind] || t(`dbg.fix.${kind}`);
+}
+
+function fixButton(fix) {
+  if (!fix) return '';
+  if (fix === 'download') return '<a class="button-link" href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">ollama.com/download</a>';
+  return `<button type="button" data-dbg="fix" data-fix="${esc(fix)}">${esc(fixLabel(fix))}</button>`;
+}
+
+function renderDebug() {
+  const dlg = $('#debugger');
+  if (!debugOpen) return;
+  const { section, agentId, key } = debugOpen;
+  const { report, running } = state.debug[key] || {};
+  const sec = running ? Math.max(0, Math.round((Date.now() - running.at) / 1000)) : 0;
+  const status = running ? t(running.step === 'ai' ? 'dbg.thinking' : running.step === 'queued' ? 'dbg.queued' : 'dbg.checking', { sec }) : '';
+  const checks = report?.checks || [];
+  const fresh = report && !(running && !report.pending); // not the last report while a new look runs
+  // the AI's fix buttons that the checks don't show already
+  const aiFixes = (report?.fixes || []).filter((f) => !checks.some((c) => c.level !== 'ok' && c.fix === f));
+  const aiPart = report?.text
+    ? `<div class="box md debug-report">${markdown(report.text)}</div>
+       ${aiFixes.length ? `<div class="row dbg-fixes"><span class="note" style="margin:0">${esc(t('dbg.aiFixes'))}</span>${aiFixes.map(fixButton).join('')}</div>` : ''}
+       <small class="note">${esc(t('dbg.byModel', { model: modelName(report.model || ''), sec: Math.round((report.aiMs || 0) / 1000) }))}</small>`
+    : report?.aiError
+      ? `<p class="note">⚠️ ${esc(t(report.aiError))}${report.aiDetail ? ` <small>${esc(report.aiDetail)}</small>` : ''}</p>`
+      : report?.pending || running ? `<p class="note">⏳ ${esc(status || t('dbg.queued', { sec }))}</p>` : `<p class="note">${esc(t('dbg.noReport'))}</p>`;
+  setHtml(dlg, `<div class="dialog-body">
+      <h2>🐞 ${esc(t('dbg.title', { place: debugTitle(section, agentId) }))}</h2>
+      <p class="hint" style="margin-top:6px">${esc(t('dbg.hint'))}</p>
+      ${running ? `<div class="gx-running">⏳ ${esc(status)}</div>` : ''}
+      <div class="${fresh ? '' : 'dbg-old'}">
+        <h3>🔎 ${esc(t('dbg.checks'))}</h3>
+        ${checks.length ? `<ul class="checks">${checks.map((c) => `<li class="lvl-${c.level}"><span aria-hidden="true">${DOCTOR_ICON[c.level] || 'ℹ️'}</span><div style="min-width:0">${esc(t(c.text, debugVars(c.vars)))}${c.detail ? `<small>${esc(String(c.detail).split('\n').pop().slice(0, 220))}</small>` : ''}</div>${c.level === 'ok' ? '' : fixButton(c.fix)}</li>`).join('')}</ul>` : `<p class="note">${esc(running ? status : t('dbg.noReport'))}</p>`}
+        <h3>🤖 ${esc(t('dbg.aiTitle'))}</h3>
+        ${aiPart}
+        ${report?.at ? `<small class="note" style="display:block;margin-top:8px">${esc(t('dbg.at', { time: relTime(report.at) }))}</small>` : ''}
+      </div>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" data-dbg="again" ${running ? 'disabled' : ''}>↻ ${esc(t('dbg.again'))}</button>
+      <button type="button" class="primary" data-dbg="close">${esc(t('settings.close'))}</button>
+    </div>`);
+}
+
+function openPlace(place) {
+  const go = {
+    localai: openLocalAi, settings: openSettings, connections: () => openSetup({ step: 'connect' }), engine: openEngine, training: openTraining,
+    library: openLibrary, results: openResults, questlog: openQuestLog, upgrade: openUpgrade, records: openRecords, usage: openUsage,
+    research: openResearch, missions: openMissions, live: openLive, team: () => openView('team'),
+  }[place];
+  if (go) go();
+}
+
+async function runFix(target) {
+  const fix = target.dataset.fix;
+  const i = fix.indexOf(':');
+  const kind = i < 0 ? fix : fix.slice(0, i);
+  const arg = i < 0 ? '' : fix.slice(i + 1);
+  const post = (path, body = {}) => api(path, { method: 'POST', body });
+  const leave = (fn) => {
+    $('#debugger').close();
+    fn();
+  };
+  if (kind === 'open') return leave(() => openPlace(arg));
+  if (kind === 'settings') return leave(openSettings);
+  if (kind === 'update') return leave(openUpgrade);
+  if (kind === 'key') return leave(openLocalAis);
+  target.disabled = true;
+  try {
+    if (kind === 'install') await post('/api/host/setup', {});
+    if (kind === 'start') state.host = await post('/api/host/restart');
+    if (kind === 'pull' || kind === 'use') state.host = await post('/api/host/use', { model: arg });
+    if (kind === 'resume') await post('/api/pause', { paused: false });
+    if (kind === 'retry-failed') await post('/api/tasks/retry-failed');
+    if (kind === 'online') state.settings = await api('/api/settings', { method: 'PUT', body: { offline: false } });
+    if (kind === 'exam') await post('/api/growth/exam', { tune: false });
+    if (kind === 'review') await post('/api/growth/review');
+    if (kind === 'engine-start') await post('/api/engine/start');
+    if (kind === 'wake') await saveAgentConfig(arg, { paused: false }, { quiet: true });
+    if (kind === 'train') await post(`/api/training/${arg}`);
+    toast(t('dbg.fixed', { what: fixLabel(fix) }), { gold: true });
+    target.textContent = `✓ ${fixLabel(fix)}`;
+    renderTop();
+  } catch (err) {
+    toast(`${t(err.message)}${err.detail ? ` (${String(err.detail).slice(0, 140)})` : ''}`);
+    target.disabled = false;
+  }
+}
+
+// The debug buttons are on screens in the panel and in windows.
+document.addEventListener('click', (e) => {
+  const open = e.target.closest('[data-debug]');
+  if (open) {
+    e.preventDefault();
+    return void openDebug(open.dataset.debug, open.dataset.agentId || '');
+  }
+  const act = e.target.closest('#debugger [data-dbg]');
+  if (!act) return;
+  if (act.dataset.dbg === 'close') {
+    $('#debugger').close();
+    clearInterval(debugPoll);
+  }
+  if (act.dataset.dbg === 'again') startDebug();
+  if (act.dataset.dbg === 'fix') runFix(act);
+});
+
 // ---------- AI usage ----------
 
 function openUsage() {
@@ -2768,7 +2968,7 @@ function openUsage() {
 }
 
 function renderUsage() {
-  panel.innerHTML = `${viewHead('📈', t('usage.title'), t('usage.hint'))}
+  panel.innerHTML = `${viewHead('📈', t('usage.title'), t('usage.hint'), 'usage')}
     <div id="usage-body"><p class="empty">${esc(t('local.checking'))}</p></div>`;
   if (state.usage) renderUsageBody();
   loadUsage();
@@ -2866,7 +3066,7 @@ function openLocalAi() {
 }
 
 function renderLocalAi() {
-  panel.innerHTML = `${viewHead('🖥️', t('localai.title'), t('localai.hint'))}
+  panel.innerHTML = `${viewHead('🖥️', t('localai.title'), t('localai.hint'), 'localai')}
     <div id="lai-engine"></div>
     <div id="lai-doctor"></div>
     <h3>💻 ${esc(t('localai.pc'))}</h3>
@@ -3214,7 +3414,7 @@ function openLibrary() {
 
 async function renderLibrary() {
   panel.innerHTML = `
-    <div class="topnav"><button class="ghost" data-action="team">${esc(t('agent.back'))}</button></div>
+    <div class="topnav"><button class="ghost" data-action="team">${esc(t('agent.back'))}</button>${debugBtn('library')}</div>
     <h2 style="margin-top:8px">📚 ${esc(t('library.title'))}</h2>
     <p class="hint">${esc(t('library.hint'))}</p>
     <div id="library-list"><p class="empty">…</p></div>
@@ -3366,7 +3566,7 @@ async function openRecords() {
   const agents = [...s.agents].sort((a, b) => b.done - a.done);
   dlg.innerHTML = `
     <div class="dialog-body">
-      <h2>📊 ${esc(t('records.title'))}</h2>
+      <div class="row head-row"><h2>📊 ${esc(t('records.title'))}</h2>${debugBtn('records')}</div>
       <p class="hint" style="margin-top:6px">${esc(t('records.hint'))}</p>
       <div class="stat-grid">
         <div class="stat-tile"><b>${done30}</b><span>${esc(t('records.done30'))}</span></div>
@@ -3929,7 +4129,7 @@ function openSettings() {
   dlg.innerHTML = `
     <form method="dialog" id="settings-form">
       <div class="dialog-body">
-        <h2>⚙️ ${esc(t('settings.title'))}</h2>
+        <div class="row head-row"><h2>⚙️ ${esc(t('settings.title'))}</h2>${debugBtn('settings')}</div>
         ${features.connections ? `<div class="box row" style="margin-top:12px"><span class="note" style="margin:0">${esc(t('settings.connectionsHint'))}</span><button type="button" data-settings-action="connections">🔌 ${esc(t('conn.title'))}</button></div>` : ''}
         ${localSettings(s)}
         ${features.workHours ? workHoursSettings(s) : ''}
@@ -4090,7 +4290,7 @@ function setupStepConnect(dlg) {
   dlg.innerHTML = `
     <div class="dialog-body">
       ${stepper('connect')}
-      <h2>🔌 ${esc(t('conn.title'))}</h2>
+      <div class="row head-row"><h2>🔌 ${esc(t('conn.title'))}</h2>${debugBtn('connections')}</div>
       <p class="hint" style="margin-top:6px">${esc(t('conn.intro'))}</p>
       <div id="conn-list" class="conn-list"><p class="empty">${esc(t('local.checking'))}</p></div>
     </div>
@@ -4950,7 +5150,7 @@ async function openUpgrade() {
   const dlg = $('#modal');
   dlg.innerHTML = `
     <div class="dialog-body">
-      <h2>⚡ ${esc(t('upgrade.title'))}</h2>
+      <div class="row head-row"><h2>⚡ ${esc(t('upgrade.title'))}</h2>${debugBtn('upgrade')}</div>
       <p class="hint" style="margin-top:6px">${esc(t('upgrade.intro'))}</p>
       <div id="upgrade-body"><p class="empty">${esc(t('local.checking'))}</p></div>
     </div>
@@ -5393,6 +5593,9 @@ function connect() {
       }
       case 'growth':
         growthChanged(data);
+        break;
+      case 'debug':
+        debugEvent(data);
         break;
       case 'host':
         // the local AI: starting, loading, ready, a download's progress…
