@@ -40,9 +40,13 @@ The interface comes in a dark glass look and a light one; it follows your system
 1. Download the Windows package. Open this repository's **Actions** tab on GitHub, click the latest **Windows package** run, and download **AgentHQ-Windows-x64** under *Artifacts*. A tagged release has the same file as `AgentHQ-Windows-x64.zip`.
 2. Unzip it anywhere (right-click › **Extract All**), for example to your Documents folder.
 3. Double-click **Start Agent HQ**. The office opens in your browser.
-4. The setup window shows your PC and the model that suits it. Press **Install everything**: Agent HQ installs Ollama (no administrator needed), starts it, downloads the model and loads it. That's all; from then on the local AI starts whenever Agent HQ starts.
+4. The setup window shows your PC and the model that suits it. Press **Install everything**: Agent HQ installs Ollama with winget, Windows' own app installer (no administrator needed), starts it, downloads the model and loads it. That's all; from then on the local AI starts whenever Agent HQ starts. On a PC without winget, the setup shows a **Download Ollama** button instead: run the installer it downloads, and the setup carries on by itself.
 
-The package includes Node.js, so nothing else is needed. If Windows shows "Windows protected your PC", click **More info › Run anyway**: the app isn't from the Microsoft Store. Keep the black window open while the agents work, and close it to stop them (an Ollama that Agent HQ started stops with it and frees the memory). The other scripts in the folder:
+The package includes Node.js, so nothing else is needed. If Windows shows "Windows protected your PC", click **More info › Run anyway**: the app isn't from the Microsoft Store. Keep the black window open while the agents work, and close it to stop them (an Ollama that Agent HQ started stops with it and frees the memory).
+
+If Windows says *Access to the Compressed (zipped) Folder is denied*, or files are missing after you extract it, your antivirus blocked the package. Every package is scanned with Microsoft Defender before it's published, so it's a false alarm: in **Windows Security › Virus & threat protection › Protection history**, open the blocked item and choose **Allow**, then download the zip again and extract it with **Extract All**.
+
+The other scripts in the folder:
 
 - **Check the local AI**: checks the local AI from end to end and fixes what it can (see [The doctor](#-the-doctor)).
 - **Improve the local AI**: the team's model takes its exam and is tuned by it, finished work is reviewed, and the agents rewrite their playbooks (see [Getting better](#-getting-better-over-time)).
@@ -117,7 +121,7 @@ You don't start the AI yourself. From the moment Agent HQ opens, it:
 
 Tasks you give while the local AI is starting, loading or down don't fail: they wait in the queue and start by themselves when it's ready. When Agent HQ closes, the models leave memory and an Ollama it started stops; one you were already running is left alone.
 
-If Ollama won't start, its own words are shown (its log is kept in `data/ollama.log`). On Windows, when it isn't installed, **Set up the local AI** installs it (with winget, or the installer from ollama.com when winget can't), downloads the model for your PC and loads it, step by step.
+If Ollama won't start, its own words are shown (its log is kept in `data/ollama.log`). On Windows, when it isn't installed, **Set up the local AI** installs it with winget (or, when winget isn't there, waits while you run the installer from ollama.com), downloads the model for your PC and loads it, step by step. Agent HQ never downloads and runs programs by itself.
 
 ### 🖥️ The Local AI page
 

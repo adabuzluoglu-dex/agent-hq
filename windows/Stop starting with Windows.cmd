@@ -1,5 +1,8 @@
 @echo off
 rem Undoes "Start with Windows". Agent HQ keeps working if it's open now.
-del "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Agent HQ.lnk" 2>nul
-echo Agent HQ will no longer start by itself when you sign in to Windows.
+setlocal
+cd /d "%~dp0"
+set "NODE=%~dp0node\node.exe"
+if not exist "%NODE%" set "NODE=node"
+"%NODE%" scripts\autostart.js off
 pause

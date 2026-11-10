@@ -636,7 +636,7 @@
   "local.downloadConnect": "İndir ve bağla",
   "local.pullingPct": "{model} indiriliyor: %{pct} ({total} içinden {done})",
   "local.badModel": "Bu geçerli bir model adı değil.",
-  "local.noWinget": "Windows uygulama yükleyicisi (winget) kullanılamıyor. Bunun yerine Ollama'yı ollama.com'dan indir.",
+  "local.noWinget": "Windows'un uygulama yükleyicisi (winget) bu bilgisayarda yok. Ollama'yı ollama.com/download adresinden indirip yükleyiciyi çalıştır; Agent HQ yüklendiğinde onu bulur.",
   "local.installFailed": "Ollama otomatik olarak kurulamadı. Bunun yerine ollama.com'dan indir.",
   "local.installManual": "Ollama'yı ollama.com'dan indirip kur.",
   "local.settingsHint": "Modelleri indir, bellekte ne olduğunu gör, test et ve sorunları Yerel yapay zekâ sayfasında çöz.",
@@ -1472,5 +1472,9 @@
   "ach.playbook": "Kitabına Uygun",
   "ach.playbook.desc": "Bir ajan ilk oyun kitabını yazdı",
   "ach.top_marks": "Tam Not",
-  "ach.top_marks.desc": "Ekibin modeli tüm sınav sorularını doğru yaptı"
+  "ach.top_marks.desc": "Ekibin modeli tüm sınav sorularını doğru yaptı",
+  "host.setup.byHand": "Ollama bu bilgisayarda kendiliğinden yüklenemiyor. Ollama'yı indirip yükleyicisini (OllamaSetup.exe) çalıştır: kurulum, yüklendiği anda kendiliğinden devam eder.",
+  "setup.busy.byHand": "Ollama'nın yüklenmesi bekleniyor…",
+  "host.action.getOllama": "Ollama'yı indir",
+  "local.installByHand": "Ollama kendiliğinden yüklenemedi. ollama.com/download adresinden indirip yükleyiciyi çalıştır; Agent HQ yüklendiğinde onu bulur."
 }

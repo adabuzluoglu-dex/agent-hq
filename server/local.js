@@ -527,63 +527,23 @@ export function olderVersion(a, b) {
   return false;
 }
 
-// Installs Ollama on Windows: with winget, and when winget isn't there or
-// can't, with the installer from ollama.com (downloaded and run silently;
-// it installs for this user, no administrator needed). onLine(text) gets the
-// progress. upgrade: update an installed Ollama instead.
-export async function installOllama(onLine, { upgrade = false, dir = os.tmpdir() } = {}) {
+// Installs Ollama on Windows with winget, Windows' own app installer (it
+// installs for this user, no administrator needed). onLine(text) gets the
+// progress. upgrade: update an installed Ollama instead. When winget isn't on
+// this PC or can't do it, this throws local.noWinget / local.installByHand:
+// the user then runs the installer from ollama.com (OLLAMA_DOWNLOAD).
+export async function installOllama(onLine, { upgrade = false } = {}) {
   if (process.platform !== 'win32') throw new Error('local.installManual');
   try {
     await winget(onLine, upgrade);
-    return;
   } catch (err) {
-    // "already installed" and "no newer version" count as done
+    // "already installed" counts as done
     if (!upgrade && ollamaBinary()) return;
-    onLine(err.message === 'local.noWinget' ? 'winget is not on this PC: getting the installer from ollama.com' : 'winget could not do it: getting the installer from ollama.com');
-  }
-  const file = path.join(dir, 'OllamaSetup.exe');
-  try {
-    let last = 0;
-    await downloadFile(OLLAMA_INSTALLER, file, ({ done, total }) => {
-      if (Date.now() - last < 1000) return;
-      last = Date.now();
-      onLine(total ? `Downloading Ollama: ${Math.round((done / total) * 100)}% of ${(total / 1e9).toFixed(1)} GB` : `Downloading Ollama: ${(done / 1e6).toFixed(0)} MB`);
-    });
-    onLine('Installing Ollama…');
-    await new Promise((resolve, reject) => {
-      // the installer is made with Inno Setup: these switches run it without questions
-      const child = spawn(file, ['/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES'], { stdio: 'ignore', windowsHide: true });
-      child.on('error', (err) => reject(new Error(err.message)));
-      child.on('close', (code) => (code === 0 || ollamaBinary() ? resolve() : reject(new Error('local.installFailed'))));
-    });
-  } catch (err) {
-    throw new Error(/^local\./.test(err.message) ? err.message : 'local.installFailed');
-  } finally {
-    fs.rm(file, { force: true }, () => {});
+    throw new Error(err.message === 'local.noWinget' ? 'local.noWinget' : 'local.installByHand');
   }
 }
 
-const OLLAMA_INSTALLER = 'https://ollama.com/download/OllamaSetup.exe';
-
-// Saves a file from the web; onProgress({ done, total }) as it comes in.
-export async function downloadFile(url, file, onProgress = () => {}, { timeoutMs = 45 * 60_000 } = {}) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { 'User-Agent': 'AgentHQ' } });
-  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
-  const total = Number(res.headers.get('content-length')) || 0;
-  const out = fs.createWriteStream(file);
-  let done = 0;
-  try {
-    for await (const chunk of res.body) {
-      done += chunk.length;
-      if (!out.write(chunk)) await new Promise((r) => out.once('drain', r));
-      onProgress({ done, total });
-    }
-  } finally {
-    await new Promise((r) => out.end(r));
-  }
-  if (total && done < total) throw new Error('The download stopped before it finished.');
-  return done;
-}
+export const OLLAMA_DOWNLOAD = 'https://ollama.com/download/windows';
 
 function winget(onLine, upgrade) {
   return new Promise((resolve, reject) => {

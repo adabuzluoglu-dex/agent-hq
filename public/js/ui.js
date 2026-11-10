@@ -439,7 +439,7 @@ function hostBanners() {
   // the one-click setup, step by step
   const su = h.setup;
   const settingUp = su && !['done', 'failed'].includes(su.step);
-  if (settingUp && su.step !== 'download') banner(`⏳ ${esc(t(`host.setup.${su.step}`, { model: su.model || '', detail: su.detail || '' }))}`, '', 'info');
+  if (settingUp && su.step !== 'download') banner(`⏳ ${esc(t(`host.setup.${su.step}`, { model: su.model || '', detail: su.detail || '' }))}`, su.step === 'byHand' ? `<a class="button-link" href="${esc(su.url || 'https://ollama.com/download/windows')}" target="_blank" rel="noopener noreferrer">⬇️ ${esc(t('host.action.getOllama'))}</a>` : '', 'info');
   // downloads, each with its progress
   for (const p of h.pulls || []) {
     const pct = p.total ? Math.round((p.completed / p.total) * 100) : 0;
@@ -2970,7 +2970,8 @@ function renderLaiEngine() {
   const where = mem ? (mem.vramGB >= mem.sizeGB * 0.95 ? t('localai.onGpu', { gb: mem.vramGB }) : mem.vramGB > 0.1 ? t('localai.split', { pct: Math.round((mem.vramGB / mem.sizeGB) * 100), gb: mem.sizeGB }) : t('localai.onCpu', { gb: mem.sizeGB })) : '';
   const su = h.setup && !['done', 'failed'].includes(h.setup.step) ? h.setup : null;
   const buttons = [];
-  if (h.phase === 'notInstalled' && h.canInstall) buttons.push(`<button class="primary" data-lai="setup">⬇️ ${esc(t('host.action.setup'))}</button>`);
+  if (su?.step === 'byHand') buttons.push(`<a class="button-link" href="${esc(su.url || 'https://ollama.com/download/windows')}" target="_blank" rel="noopener noreferrer">⬇️ ${esc(t('host.action.getOllama'))}</a>`);
+  if (h.phase === 'notInstalled' && h.canInstall && !su) buttons.push(`<button class="primary" data-lai="setup">⬇️ ${esc(t('host.action.setup'))}</button>`);
   if (h.phase === 'notInstalled' && !h.canInstall) buttons.push(`<a class="button-link" href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">⬇️ ollama.com/download</a>`);
   if (['down', 'loadFailed'].includes(h.phase) && h.installed) buttons.push(`<button class="primary" data-lai="start">▶ ${esc(t('host.action.start'))}</button>`);
   if (['noModel', 'modelMissing'].includes(h.phase)) buttons.push(`<button class="primary" data-lai="setup">⬇️ ${esc(t('localai.setupModel'))}</button>`);
@@ -4386,7 +4387,7 @@ function setupStepAI(dlg) {
         <select id="setup-local-model" name="localModel"></select>
         <input id="setup-local-custom" name="localCustom" placeholder="qwen3:8b" aria-label="${esc(t('model.custom'))}" style="margin-top:6px" hidden />
         <p class="note" id="setup-model-note"></p>
-        <div id="local-pull" class="pull" hidden><div class="meter"><span></span></div><small></small></div>
+        <div id="local-pull" class="pull" hidden><div class="meter"><span></span></div><small></small><a id="local-byhand" class="button-link" href="https://ollama.com/download/windows" target="_blank" rel="noopener noreferrer" hidden>⬇️ ${esc(t('host.action.getOllama'))}</a></div>
         <details class="more" style="margin-top:8px"><summary>${esc(t('local.advanced'))}</summary>
           <label for="setup-local-url">${esc(t('local.url'))}</label>
           <input id="setup-local-url" name="localUrl" value="${esc(s.localUrl || 'http://127.0.0.1:11434')}" spellcheck="false" />
@@ -4482,6 +4483,10 @@ function setupStepAI(dlg) {
     box.querySelector('small').textContent = su.step === 'download' && p?.total
       ? t('local.pullingPct', { model: p.model, pct, done: gb(p.completed), total: gb(p.total) })
       : t(`host.setup.${su.step}`, { model: su.model || '', detail: su.detail || '', error: t(su.error || '') });
+    // no winget on this PC: the user runs Ollama's installer, the setup waits for it
+    const byHand = box.querySelector('#local-byhand');
+    byHand.hidden = su.step !== 'byHand';
+    if (su.url) byHand.href = su.url;
     submit.textContent = t(`setup.busy.${su.step}`, { model: su.model || '' });
   };
 

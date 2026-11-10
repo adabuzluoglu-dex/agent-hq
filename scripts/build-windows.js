@@ -76,8 +76,8 @@ async function main() {
   fs.mkdirSync(STAGE, { recursive: true });
 
   for (const rel of ['server', 'public', 'package.json', 'package-lock.json', 'README.md']) copy(rel);
-  // the command-line tools the Windows scripts run ("Check the local AI", "Improve the local AI")
-  for (const rel of ['scripts/hq.js', 'scripts/doctor.js', 'scripts/improve.js']) copy(rel);
+  // the command-line tools the Windows scripts run ("Check the local AI", "Improve the local AI", "Start with Windows")
+  for (const rel of ['scripts/hq.js', 'scripts/doctor.js', 'scripts/improve.js', 'scripts/autostart.js']) copy(rel);
   for (const name of fs.readdirSync(path.join(ROOT, 'windows'))) copyCrlf(`windows/${name}`, name);
 
   console.log('Installing dependencies');

@@ -1,38 +1,13 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { BUSINESS_FIELDS } from '../public/js/sectors.js';
 import { postToAutomation, webSearch } from './tools.js';
+import { autostartInfo } from './shortcut.js';
+
+export { setAutostart } from './shortcut.js';
 
 // The setup's Connections step: what the agents are connected to, a test for
-// each connection, and starting Agent HQ with Windows.
-
-const startupShortcut = () => path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'Agent HQ.lnk');
-
-// Only the Windows package has the launcher a startup shortcut opens.
-export function autostartInfo(root) {
-  const launcher = path.join(root, 'Start Agent HQ.cmd');
-  if (process.platform !== 'win32') return { supported: false, enabled: false, reason: 'notWindows' };
-  if (!fs.existsSync(launcher)) return { supported: false, enabled: false, reason: 'notPackage' };
-  return { supported: true, enabled: fs.existsSync(startupShortcut()), reason: '' };
-}
-
-// Same shortcut as "Start with Windows.cmd": minimized, without opening the browser.
-export function setAutostart(root, on) {
-  if (!autostartInfo(root).supported) return Promise.reject(new Error('conn.autostartUnsupported'));
-  if (!on) {
-    fs.rmSync(startupShortcut(), { force: true });
-    return Promise.resolve();
-  }
-  const q = (s) => s.replace(/'/g, "''");
-  const script = `$s = (New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Startup') + '\\Agent HQ.lnk'); $s.TargetPath = '${q(path.join(root, 'Start Agent HQ.cmd'))}'; $s.Arguments = '--background'; $s.WorkingDirectory = '${q(root)}'; $s.WindowStyle = 7; $s.Save()`;
-  return new Promise((resolve, reject) => {
-    const child = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true });
-    child.on('error', () => reject(new Error('conn.autostartFailed')));
-    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error('conn.autostartFailed'))));
-  });
-}
+// each connection, and starting Agent HQ with Windows (shortcut.js).
 
 // Can the agents' files be copied into this folder?
 export function folderStatus(dir) {

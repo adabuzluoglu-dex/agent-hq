@@ -61,11 +61,9 @@ export async function gpuInfo({ fresh = false } = {}) {
   if (!list.length) {
     if (names) list = names;
     else if (process.platform === 'win32') {
-      // other cards: Windows knows the name (its memory figure stops at 4 GB, so it's only a lower limit)
-      const out = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name + '|' + $_.AdapterRAM }"], 8000);
-      for (const line of out.split(/\r?\n/)) {
-        const [name, ram] = line.split('|').map((x) => x.trim());
-        if (name && !/basic (display|render)|remote|virtual|mirror/i.test(name)) list.push({ name, vramGB: Number(ram) > 0 ? round1(Number(ram) / 1024 ** 3) : 0, usedGB: 0, atLeast: Number(ram) >= 4 * 1024 ** 3 - 1024 ** 2 });
+      // other cards: Windows keeps each display adapter's name and memory in the registry
+      for (const gpu of await windowsAdapters()) {
+        if (!/basic (display|render)|remote|virtual|mirror/i.test(gpu.name)) list.push({ name: gpu.name, vramGB: round1(gpu.bytes / 1024 ** 3), usedGB: 0 });
       }
     } else if (process.platform === 'darwin' && process.arch === 'arm64') {
       // Apple chips share the computer's memory with the graphics
@@ -76,6 +74,27 @@ export async function gpuInfo({ fresh = false } = {}) {
   return list;
 }
 const round1 = (n) => Math.round(n * 10) / 10;
+
+// Windows' display adapters, read from their driver keys: [{ name, bytes }].
+const ADAPTERS = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}';
+async function windowsAdapters() {
+  const out = [];
+  for (let i = 0; i < 8; i++) {
+    const text = await run('reg', ['query', `${ADAPTERS}\\${String(i).padStart(4, '0')}`]);
+    if (!text) break;
+    const value = (name) => text.match(new RegExp(`^\\s*${name.replace(/\./g, '\\.')}\\s+REG_\\w+\\s+(.+)$`, 'mi'))?.[1].trim() || '';
+    const name = value('DriverDesc');
+    // the exact size (a 64-bit number); older drivers only have the 32-bit one
+    const qw = value('HardwareInformation.qwMemorySize');
+    const dw = value('HardwareInformation.MemorySize');
+    let bytes = 0;
+    if (/^0x[0-9a-f]+$/i.test(qw)) bytes = Number(BigInt(qw));
+    else if (/^0x[0-9a-f]+$/i.test(dw)) bytes = Number(dw);
+    else if (/^[0-9a-f]{8}$/i.test(dw)) bytes = Buffer.from(dw, 'hex').readUInt32LE(); // REG_BINARY, little-endian
+    if (name) out.push({ name, bytes });
+  }
+  return out;
+}
 
 // Memory and processor of this PC, for the local AI: what a model can use.
 export function memoryInfo() {

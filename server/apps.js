@@ -132,7 +132,7 @@ function command(app, args) {
     return { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], verbatim: true };
   }
   if (kind === 'ps1') {
-    return { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', app.path, ...args], verbatim: false };
+    return { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', app.path, ...args], verbatim: false };
   }
   return { file: app.path, args, verbatim: false };
 }

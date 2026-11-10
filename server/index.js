@@ -547,7 +547,7 @@ async function api(req, res, url) {
     if (b === 'test' && method === 'POST') return send(res, 200, await testOne(String((await readJson(req)).kind || ''), { config }));
     if (b === 'autostart' && method === 'POST') {
       try {
-        await setAutostart(ROOT, Boolean((await readJson(req)).enabled));
+        setAutostart(ROOT, Boolean((await readJson(req)).enabled));
       } catch (err) {
         return send(res, 400, { error: err.message });
       }
@@ -773,7 +773,7 @@ async function api(req, res, url) {
     if (b === 'install' && method === 'POST') {
       if (localJobs.has('install')) return send(res, 200, { started: false });
       localJobs.add('install');
-      installOllama((line) => broadcast('local', { phase: 'install', line }), { dir: DATA_DIR })
+      installOllama((line) => broadcast('local', { phase: 'install', line }))
         .catch((err) => {
           if (!ollamaBinary()) throw err; // "already installed" counts as done
         })

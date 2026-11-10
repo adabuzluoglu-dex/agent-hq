@@ -636,7 +636,7 @@
   "local.downloadConnect": "Download and connect",
   "local.pullingPct": "Downloading {model}: {pct}% ({done} of {total})",
   "local.badModel": "That isn't a valid model name.",
-  "local.noWinget": "Windows' app installer (winget) isn't available. Download Ollama from ollama.com instead.",
+  "local.noWinget": "Windows' app installer (winget) isn't on this PC. Download Ollama from ollama.com/download and run the installer; Agent HQ finds it once it's installed.",
   "local.installFailed": "Ollama couldn't be installed automatically. Download it from ollama.com instead.",
   "local.installManual": "Download Ollama from ollama.com and install it.",
   "local.settingsHint": "Download models, see what's in memory, test them and fix problems on the Local AI page.",
@@ -1472,5 +1472,9 @@
   "ach.playbook": "By the Book",
   "ach.playbook.desc": "An agent wrote its first playbook",
   "ach.top_marks": "Top Marks",
-  "ach.top_marks.desc": "The team's model got every exam question right"
+  "ach.top_marks.desc": "The team's model got every exam question right",
+  "host.setup.byHand": "Ollama can't be installed by itself on this PC. Download Ollama and run its installer (OllamaSetup.exe): the setup carries on by itself once it's installed.",
+  "setup.busy.byHand": "Waiting for Ollama to be installed…",
+  "host.action.getOllama": "Download Ollama",
+  "local.installByHand": "Ollama couldn't be installed by itself. Download it from ollama.com/download and run the installer; Agent HQ finds it once it's installed."
 }

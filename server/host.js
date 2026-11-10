@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AGENTS } from './agents.js';
 import {
-  RECOMMENDED, detect, hasModel, installOllama, isLocalHost, isMemoryError, keepAliveValue, lastStartError, latestOllamaVersion, listModels, loadedModels, localBase, modelInfo,
+  OLLAMA_DOWNLOAD, RECOMMENDED, detect, hasModel, installOllama, isLocalHost, isMemoryError, keepAliveValue, lastStartError, latestOllamaVersion, listModels, loadedModels, localBase, modelInfo,
   olderVersion, ollamaBinary, ollamaMessage, ownEngine, pullModel, setStartDefaults, startOllama, stopOllama, suggestedModel, unloadModel, warmUp,
 } from './local.js';
 import { freeDiskGB, gpuInfo, memoryInfo } from './system.js';
@@ -349,7 +349,15 @@ export class LocalHost extends EventEmitter {
       if (this.state.phase === 'notInstalled') {
         if (process.platform !== 'win32') throw new Error('local.installManual');
         step({ step: 'install' });
-        await installOllama((line) => step({ step: 'install', detail: line }), { dir: this.dataDir });
+        try {
+          await installOllama((line) => step({ step: 'install', detail: line }));
+        } catch (err) {
+          if (!/^local\.(noWinget|installByHand)$/.test(err.message)) throw err;
+          // winget isn't on this PC or couldn't: the user runs the installer
+          // from ollama.com, and the setup goes on by itself once it's there
+          step({ step: 'byHand', url: OLLAMA_DOWNLOAD, error: err.message });
+          if (!(await this.waitForInstall())) throw new Error('local.installByHand');
+        }
         this.set({ installed: Boolean(ollamaBinary()) });
         step({ step: 'start' });
         await this.ensure({ force: true });
@@ -385,6 +393,17 @@ export class LocalHost extends EventEmitter {
       step({ step: 'failed', error: /^(host|local|err)\./.test(err.message) ? err.message : 'host.failed', detail: String(err.detail || (/^(host|local|err)\./.test(err.message) ? '' : err.message)).slice(0, 400) });
       return false;
     }
+  }
+
+  // While the user installs Ollama by hand: true once it's on this PC (or
+  // already running: its installer starts it), false after `ms`.
+  async waitForInstall(ms = 30 * 60_000) {
+    const until = Date.now() + ms;
+    while (Date.now() < until && !this.closing) {
+      if (ollamaBinary() || (await detect(localBase(this.config.data.localUrl)))) return true;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    return false;
   }
 
   // A question to one model, straight away (the "Try it" box): { ok, text, tps, ms, loadMs, error }.
@@ -475,6 +494,7 @@ export class LocalHost extends EventEmitter {
 
   // Agent HQ is closing: the models leave memory, and an Ollama it started stops.
   async shutdown() {
+    this.closing = true;
     clearInterval(this.timer);
     this.timer = null;
     if (!ownEngine()) return;

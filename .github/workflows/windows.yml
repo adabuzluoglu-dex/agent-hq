@@ -148,8 +148,10 @@ jobs:
           $lnk = Join-Path ([Environment]::GetFolderPath('Startup')) 'Agent HQ.lnk'
           Invoke-RestMethod -Method Post -Uri "$base/api/connections/autostart" -ContentType 'application/json' -Body '{"enabled":true}' | Out-Null
           if (-not (Test-Path $lnk)) { throw 'The startup shortcut was not made' }
-          $target = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath
-          if ($target -notlike '*Start Agent HQ.cmd') { throw "The startup shortcut opens $target" }
+          $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+          if ($sc.TargetPath -ne "$app\Start Agent HQ.cmd" -or $sc.Arguments -ne '--background' -or $sc.WorkingDirectory -ne "$app" -or $sc.WindowStyle -ne 7) {
+            throw "The startup shortcut: $($sc.TargetPath) $($sc.Arguments) in $($sc.WorkingDirectory), window $($sc.WindowStyle)"
+          }
           $conn = Invoke-RestMethod -Method Post -Uri "$base/api/connections/autostart" -ContentType 'application/json' -Body '{"enabled":false}'
           if ((Test-Path $lnk) -or $conn.autostart.enabled) { throw 'The startup shortcut was not removed' }
           $folder = Join-Path $env:RUNNER_TEMP 'AgentHQ work'
@@ -157,6 +159,33 @@ jobs:
           $test = Invoke-RestMethod -Method Post -Uri "$base/api/connections/test" -ContentType 'application/json' -Body '{"kind":"folder"}'
           if (-not $test.ok -or -not (Test-Path (Join-Path $folder 'About this folder (Agent HQ).txt'))) { throw "Work folder test: $($test | ConvertTo-Json)" }
           Write-Host 'Connections (Start with Windows on and off, work folder): OK'
+
+          # The shortcut Agent HQ writes itself (no PowerShell in the package): Windows reads it
+          # and opens it, also in a folder with a space and Turkish letters.
+          $dir = Join-Path $env:RUNNER_TEMP 'Kısayol deneme'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Set-Content -Path "$dir\mark.cmd" -Value @('@echo off', 'echo %~1> "%~dp0marked.txt"') -Encoding ascii
+          $mjs = Join-Path $env:RUNNER_TEMP 'lnk-test.mjs'
+          Set-Content -Path $mjs -Encoding utf8 -Value @(
+            "import fs from 'node:fs';",
+            "import { pathToFileURL } from 'node:url';",
+            "const [lib, target, out, dir] = process.argv.slice(2);",
+            "const { shortcutBytes } = await import(pathToFileURL(lib).href);",
+            "fs.writeFileSync(out, shortcutBytes({ target, args: 'hello', workingDir: dir }));"
+          )
+          & "$app\node\node.exe" $mjs "$app\server\shortcut.js" "$dir\mark.cmd" "$dir\test.lnk" $dir
+          if ($LASTEXITCODE -ne 0) { throw 'Could not write the test shortcut' }
+          $sc = (New-Object -ComObject WScript.Shell).CreateShortcut("$dir\test.lnk")
+          if ($sc.TargetPath -ne "$dir\mark.cmd" -or $sc.Arguments -ne 'hello' -or $sc.WorkingDirectory -ne $dir) { throw "Test shortcut reads as $($sc.TargetPath) $($sc.Arguments) in $($sc.WorkingDirectory)" }
+          Start-Process -FilePath "$dir\test.lnk"
+          foreach ($i in 1..40) { if (Test-Path "$dir\marked.txt") { break }; Start-Sleep -Milliseconds 250 }
+          if (-not (Test-Path "$dir\marked.txt") -or (Get-Content "$dir\marked.txt").Trim() -ne 'hello') { throw 'Opening the shortcut did not run its target' }
+          # the "Start with Windows" launchers' script
+          & "$app\node\node.exe" "$app\scripts\autostart.js" on
+          if ($LASTEXITCODE -ne 0 -or (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath -ne "$app\Start Agent HQ.cmd") { throw 'scripts/autostart.js on' }
+          & "$app\node\node.exe" "$app\scripts\autostart.js" off
+          if ($LASTEXITCODE -ne 0 -or (Test-Path $lnk)) { throw 'scripts/autostart.js off' }
+          Write-Host 'Shortcuts written by Agent HQ open on Windows; the Start with Windows script: OK'
 
           # Finished work: "mark all as seen" answers.
           $seen = Invoke-RestMethod -Method Post -Uri "$base/api/tasks/seen" -ContentType 'application/json' -Body '{}'
@@ -226,7 +255,8 @@ jobs:
           if ($null -ne $state.budget) { throw 'The state still has a budget' }
           $hq = Invoke-RestMethod "$base/api/host"
           if (-not $hq.hardware -or $hq.hardware.ramGB -le 0 -or $hq.hardware.cores -le 0 -or -not $hq.hardware.suggested) { throw "Host hardware: $($hq.hardware | ConvertTo-Json -Depth 3)" }
-          Write-Host "Local AI: $($state.host.phase), $($hq.hardware.ramGB) GB RAM, $($hq.hardware.cores) cores, GPUs: $(@($hq.hardware.gpus).Count), suggested $($hq.hardware.suggested)"
+          Write-Host "Local AI: $($state.host.phase), $($hq.hardware.ramGB) GB RAM, $($hq.hardware.cores) cores, GPUs: $(@($hq.hardware.gpus) | ForEach-Object { "$($_.name) $($_.vramGB) GB" }), suggested $($hq.hardware.suggested)"
+          if (@($hq.hardware.gpus).Count -lt 1) { throw 'The graphics adapter was not found in the registry' }
           $doc = Invoke-RestMethod "$base/api/host/doctor?test=0"
           if ($doc.ok -or -not ($doc.checks | Where-Object { $_.id -eq 'engine' -and $_.fix })) { throw "Doctor without Ollama: $($doc | ConvertTo-Json -Depth 4)" }
           $settings = $state.settings

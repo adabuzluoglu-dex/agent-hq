@@ -20,8 +20,10 @@ Set up the local AI (the first time)
 ------------------------------------
 The setup window shows this PC (memory, graphics card, disk) and the model
 that suits it. Click "Install everything": Agent HQ installs Ollama (a free
-app, no administrator needed), starts it, downloads the model and loads it
-into memory, step by step. That's all.
+app, no administrator needed) with winget, Windows' own app installer, starts
+it, downloads the model and loads it into memory, step by step. That's all.
+On a PC without winget, click "Download Ollama", run the installer, and the
+setup carries on by itself.
 
 From then on the local AI starts by itself whenever Agent HQ starts: Agent HQ
 starts Ollama, loads the team's model so the first task starts at once, and
