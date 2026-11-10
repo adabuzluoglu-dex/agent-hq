@@ -63,10 +63,10 @@ const stringData = (s) => {
 
 // The bytes of a .lnk that opens `target` (a full path to a file on a local
 // drive) with `args`, starting in `workingDir`. Windows reads the target from
-// the path string (as in a shortcut to "%USERPROFILE%\..."); the LinkInfo has
-// it too, for finding it again when it moves.
-// The second argument says which of the two to write (the tests compare them).
-export function shortcutBytes({ target, args = '', workingDir = '', description = '', showCommand = SHOW_NORMAL }, { linkInfo: withLinkInfo = true, env = true } = {}) {
+// its path string (as in a shortcut to "%USERPROFILE%\..."). A LinkInfo can
+// hold it too, but Windows trusts it only with the real volume's serial
+// number, so it's left out; the second argument can add it (the tests compare).
+export function shortcutBytes({ target, args = '', workingDir = '', description = '', showCommand = SHOW_NORMAL }, { linkInfo: withLinkInfo = false, env = true } = {}) {
   if (!path.win32.isAbsolute(target)) throw new Error('The shortcut target must be a full path');
   if (target.length >= 260) throw new Error('The shortcut target is too long');
   for (const s of [args, workingDir, description]) if (s.length > 0x7fff) throw new Error('Too long for a shortcut');

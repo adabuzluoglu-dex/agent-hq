@@ -153,8 +153,9 @@ jobs:
             "import { pathToFileURL } from 'node:url';",
             "const [lib, target, dir] = process.argv.slice(2);",
             "const { shortcutBytes } = await import(pathToFileURL(lib).href);",
-            "const kinds = { both: undefined, env: { linkInfo: false }, linkinfo: { env: false } };",
-            "for (const [name, parts] of Object.entries(kinds)) fs.writeFileSync(dir + '\\' + name + '.lnk', shortcutBytes({ target, args: name, workingDir: dir }, parts));"
+            "const kinds = { env: undefined, both: { linkInfo: true }, linkinfo: { linkInfo: true, env: false } };",
+            "const [, , , out = dir, extra = ''] = process.argv.slice(2);",
+            "for (const [name, parts] of Object.entries(kinds)) fs.writeFileSync(out + '\\' + extra + name + '.lnk', shortcutBytes({ target, args: name, workingDir: dir, description: extra && 'Agent HQ', showCommand: extra ? 7 : 1 }, parts));"
           )
           foreach ($folder in 'Shortcut test', 'Kısayol deneme') {
             $dir = Join-Path $env:RUNNER_TEMP $folder
@@ -162,17 +163,32 @@ jobs:
             Set-Content -Path "$dir\mark.cmd" -Value @('@echo off', 'chcp 65001 >nul', 'echo %~1^|%CD%> "%~dp0marked-%~1.txt"') -Encoding ascii
             & "$app\node\node.exe" $mjs "$app\server\shortcut.js" "$dir\mark.cmd" $dir
             if ($LASTEXITCODE -ne 0) { throw 'Could not write the test shortcuts' }
-            foreach ($name in 'both', 'env', 'linkinfo') {
+            foreach ($name in 'env', 'both', 'linkinfo') {
               try { Start-Process -FilePath "$dir\$name.lnk" } catch { Write-Host "  '$name' could not be opened: $($_.Exception.Message)" }
               foreach ($i in 1..30) { if (Test-Path "$dir\marked-$name.txt") { break }; Start-Sleep -Milliseconds 250 }
               $got = if (Test-Path "$dir\marked-$name.txt") { (Get-Content "$dir\marked-$name.txt" -Encoding utf8 -Raw).Trim() } else { '' }
               $sc = (New-Object -ComObject WScript.Shell).CreateShortcut("$dir\$name.lnk")
               Write-Host "Shortcut '$name' in '$folder': opened with '$got'; reads as target '$($sc.TargetPath)', arguments '$($sc.Arguments)', folder '$($sc.WorkingDirectory)'"
-              if ($name -eq 'both') {
-                if ($got -ne "both|$dir") { throw "The shortcut in '$folder' did not open its target with its arguments in its folder" }
-                if ($folder -eq 'Shortcut test' -and ($sc.TargetPath -ne "$dir\mark.cmd" -or $sc.Arguments -ne 'both' -or $sc.WorkingDirectory -ne $dir)) { throw "The shortcut in '$folder' reads back wrong" }
+              if ($name -eq 'env') {
+                if ($got -ne "env|$dir") { throw "The shortcut in '$folder' did not open its target with its arguments in its folder" }
+                if ($folder -eq 'Shortcut test' -and ($sc.TargetPath -ne "$dir\mark.cmd" -or $sc.Arguments -ne 'env' -or $sc.WorkingDirectory -ne $dir)) { throw "The shortcut in '$folder' reads back wrong" }
               }
             }
+          }
+          # like the startup shortcut: in the Startup folder (another drive than the target), minimized, with a name
+          $dir = Join-Path $env:RUNNER_TEMP 'Shortcut test'
+          $startup = [Environment]::GetFolderPath('Startup')
+          & "$app\node\node.exe" $mjs "$app\server\shortcut.js" "$dir\mark.cmd" $dir $startup 'AgentHQ-test-'
+          foreach ($name in 'env', 'both', 'linkinfo') {
+            Remove-Item "$dir\marked-$name.txt" -ErrorAction SilentlyContinue
+            $file = Join-Path $startup "AgentHQ-test-$name.lnk"
+            try { Start-Process -FilePath $file } catch { Write-Host "  '$name' could not be opened: $($_.Exception.Message)" }
+            foreach ($i in 1..30) { if (Test-Path "$dir\marked-$name.txt") { break }; Start-Sleep -Milliseconds 250 }
+            $got = if (Test-Path "$dir\marked-$name.txt") { (Get-Content "$dir\marked-$name.txt" -Encoding utf8 -Raw).Trim() } else { '' }
+            $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($file)
+            Write-Host "Startup-folder shortcut '$name': opened with '$got'; reads as target '$($sc.TargetPath)', arguments '$($sc.Arguments)', folder '$($sc.WorkingDirectory)', window $($sc.WindowStyle)"
+            if ($name -eq 'env' -and ($got -ne "env|$dir" -or $sc.TargetPath -ne "$dir\mark.cmd" -or $sc.WindowStyle -ne 7)) { throw 'A shortcut in the Startup folder does not work' }
+            Remove-Item $file
           }
           Write-Host 'Shortcuts written by Agent HQ open on Windows: OK'
 
