@@ -52,6 +52,18 @@ jobs:
         shell: pwsh
         run: |
           $app = Resolve-Path build/AgentHQ
+          # The target Agent HQ wrote into a shortcut (Windows Script Host only sees it once
+          # Windows has opened the shortcut and saved its own record of the target in it)
+          # (the Unicode target of its EnvironmentVariableDataBlock: size 0x314, signature 0xA0000001)
+          function Get-LnkTarget($file) {
+            $b = [IO.File]::ReadAllBytes($file)
+            for ($i = 76; $i -le $b.Length - 0x314; $i++) {
+              if ($b[$i] -eq 0x14 -and $b[$i+1] -eq 3 -and $b[$i+2] -eq 0 -and $b[$i+3] -eq 0 -and $b[$i+4] -eq 1 -and $b[$i+5] -eq 0 -and $b[$i+6] -eq 0 -and $b[$i+7] -eq 0xA0) {
+                return [Text.Encoding]::Unicode.GetString($b, $i + 268, 520).Split([char]0)[0]
+              }
+            }
+            return ''
+          }
           $launcher = Start-Process -FilePath "$app\Start Agent HQ.cmd" -ArgumentList '--background' -WorkingDirectory $app -PassThru
           $state = $null
           foreach ($i in 1..30) {
@@ -164,11 +176,12 @@ jobs:
             & "$app\node\node.exe" $mjs "$app\server\shortcut.js" "$dir\mark.cmd" $dir
             if ($LASTEXITCODE -ne 0) { throw 'Could not write the test shortcuts' }
             foreach ($name in 'env', 'both', 'linkinfo') {
+              $before = (New-Object -ComObject WScript.Shell).CreateShortcut("$dir\$name.lnk").TargetPath
               try { Start-Process -FilePath "$dir\$name.lnk" } catch { Write-Host "  '$name' could not be opened: $($_.Exception.Message)" }
               foreach ($i in 1..30) { if (Test-Path "$dir\marked-$name.txt") { break }; Start-Sleep -Milliseconds 250 }
               $got = if (Test-Path "$dir\marked-$name.txt") { (Get-Content "$dir\marked-$name.txt" -Encoding utf8 -Raw).Trim() } else { '' }
               $sc = (New-Object -ComObject WScript.Shell).CreateShortcut("$dir\$name.lnk")
-              Write-Host "Shortcut '$name' in '$folder': opened with '$got'; reads as target '$($sc.TargetPath)', arguments '$($sc.Arguments)', folder '$($sc.WorkingDirectory)'"
+              Write-Host "Shortcut '$name' in '$folder': opened with '$got'; reads as target '$($sc.TargetPath)' (before opening '$before'), arguments '$($sc.Arguments)', folder '$($sc.WorkingDirectory)'"
               if ($name -eq 'env') {
                 if ($got -ne "env|$dir") { throw "The shortcut in '$folder' did not open its target with its arguments in its folder" }
                 if ($folder -eq 'Shortcut test' -and ($sc.TargetPath -ne "$dir\mark.cmd" -or $sc.Arguments -ne 'env' -or $sc.WorkingDirectory -ne $dir)) { throw "The shortcut in '$folder' reads back wrong" }
@@ -199,8 +212,9 @@ jobs:
           Invoke-RestMethod -Method Post -Uri "$base/api/connections/autostart" -ContentType 'application/json' -Body '{"enabled":true}' | Out-Null
           if (-not (Test-Path $lnk)) { throw 'The startup shortcut was not made' }
           $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
-          if ($sc.TargetPath -ne "$app\Start Agent HQ.cmd" -or $sc.Arguments -ne '--background' -or $sc.WorkingDirectory -ne "$app" -or $sc.WindowStyle -ne 7) {
-            throw "The startup shortcut: $($sc.TargetPath) $($sc.Arguments) in $($sc.WorkingDirectory), window $($sc.WindowStyle)"
+          $written = Get-LnkTarget $lnk
+          if ($written -ne "$app\Start Agent HQ.cmd" -or $sc.Arguments -ne '--background' -or $sc.WorkingDirectory -ne "$app" -or $sc.WindowStyle -ne 7) {
+            throw "The startup shortcut: $written $($sc.Arguments) in $($sc.WorkingDirectory), window $($sc.WindowStyle)"
           }
           $conn = Invoke-RestMethod -Method Post -Uri "$base/api/connections/autostart" -ContentType 'application/json' -Body '{"enabled":false}'
           if ((Test-Path $lnk) -or $conn.autostart.enabled) { throw 'The startup shortcut was not removed' }
@@ -212,7 +226,7 @@ jobs:
 
           # the "Start with Windows" launchers' script
           & "$app\node\node.exe" "$app\scripts\autostart.js" on
-          if ($LASTEXITCODE -ne 0 -or (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath -ne "$app\Start Agent HQ.cmd") { throw 'scripts/autostart.js on' }
+          if ($LASTEXITCODE -ne 0 -or (Get-LnkTarget $lnk) -ne "$app\Start Agent HQ.cmd") { throw "scripts/autostart.js on: $(Get-LnkTarget $lnk)" }
           & "$app\node\node.exe" "$app\scripts\autostart.js" off
           if ($LASTEXITCODE -ne 0 -or (Test-Path $lnk)) { throw 'scripts/autostart.js off' }
           Write-Host 'The Start with Windows script: OK'
