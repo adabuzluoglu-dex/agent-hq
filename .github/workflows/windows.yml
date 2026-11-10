@@ -27,6 +27,27 @@ jobs:
       - run: npm run check
       - run: npm run build:windows
 
+      # The same antivirus as on a Windows PC: a package it flags is blocked
+      # ("Access to the Compressed (zipped) Folder is denied") or loses files.
+      - name: Virus scan (Microsoft Defender)
+        shell: pwsh
+        run: |
+          $mp = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
+          if (-not (Test-Path $mp)) { Write-Host '::warning::Microsoft Defender is not on this runner'; exit 0 }
+          & $mp -SignatureUpdate | Out-Host
+          $found = @()
+          foreach ($target in @("$pwd\build\AgentHQ", "$pwd\dist\AgentHQ-Windows-x64.zip")) {
+            $global:LASTEXITCODE = 0
+            $out = & $mp -Scan -ScanType 3 -File $target -DisableRemediation 2>&1 | Out-String
+            Write-Host "== $target (exit $LASTEXITCODE)"
+            Write-Host $out
+            if ($LASTEXITCODE -eq 2) { $found += $target }
+            elseif ($LASTEXITCODE -ne 0) { Write-Host "::warning::The Defender scan of $target did not run (exit $LASTEXITCODE)" }
+          }
+          try { Get-MpThreatDetection | Format-List ThreatID, Resources, InitialDetectionTime | Out-Host } catch {}
+          if ($found.Count) { throw "Microsoft Defender flagged: $($found -join ', ')" }
+          $global:LASTEXITCODE = 0
+
       - name: Smoke test (starts the real launcher)
         shell: pwsh
         run: |
