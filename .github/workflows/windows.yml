@@ -142,6 +142,35 @@ jobs:
           if ($null -eq $local.running -or -not $local.suggested) { throw "Local AI status: $($local | ConvertTo-Json -Depth 3)" }
           Write-Host "Local AI: running=$($local.running), Ollama installed=$($local.ollamaInstalled), suggested model=$($local.suggested)"
 
+          # The shortcut Agent HQ writes itself (no PowerShell in the package): Windows reads it
+          # and opens it, also in a folder with a space and Turkish letters. The two ways a
+          # shortcut can hold its target are also tried one by one (shown, not required).
+          $dir = Join-Path $env:RUNNER_TEMP 'Kısayol deneme'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Set-Content -Path "$dir\mark.cmd" -Value @('@echo off', 'echo %~1> "%~dp0marked-%~1.txt"') -Encoding ascii
+          $mjs = Join-Path $env:RUNNER_TEMP 'lnk-test.mjs'
+          Set-Content -Path $mjs -Encoding utf8 -Value @(
+            "import fs from 'node:fs';",
+            "import { pathToFileURL } from 'node:url';",
+            "const [lib, target, dir] = process.argv.slice(2);",
+            "const { shortcutBytes } = await import(pathToFileURL(lib).href);",
+            "const kinds = { both: undefined, env: { linkInfo: false }, linkinfo: { env: false } };",
+            "for (const [name, parts] of Object.entries(kinds)) fs.writeFileSync(dir + '\\' + name + '.lnk', shortcutBytes({ target, args: name, workingDir: dir }, parts));"
+          )
+          & "$app\node\node.exe" $mjs "$app\server\shortcut.js" "$dir\mark.cmd" $dir
+          if ($LASTEXITCODE -ne 0) { throw 'Could not write the test shortcuts' }
+          $works = @{}
+          foreach ($name in 'both', 'env', 'linkinfo') {
+            $sc = (New-Object -ComObject WScript.Shell).CreateShortcut("$dir\$name.lnk")
+            try { Start-Process -FilePath "$dir\$name.lnk" } catch { Write-Host "  '$name' could not be opened: $_" }
+            foreach ($i in 1..30) { if (Test-Path "$dir\marked-$name.txt") { break }; Start-Sleep -Milliseconds 250 }
+            $ran = (Test-Path "$dir\marked-$name.txt") -and (Get-Content "$dir\marked-$name.txt").Trim() -eq $name
+            $works[$name] = $ran -and $sc.TargetPath -eq "$dir\mark.cmd" -and $sc.Arguments -eq $name -and $sc.WorkingDirectory -eq $dir
+            Write-Host "Shortcut '$name': target '$($sc.TargetPath)', arguments '$($sc.Arguments)', folder '$($sc.WorkingDirectory)', opens: $ran"
+          }
+          if (-not $works['both']) { throw 'A shortcut written by Agent HQ does not work on Windows' }
+          Write-Host 'Shortcuts written by Agent HQ open on Windows: OK'
+
           # Connections: Start with Windows on and off, and the work folder test.
           $conn = Invoke-RestMethod "$base/api/connections"
           if (-not $conn.autostart.supported) { throw "Start with Windows not offered: $($conn.autostart | ConvertTo-Json)" }
@@ -160,32 +189,12 @@ jobs:
           if (-not $test.ok -or -not (Test-Path (Join-Path $folder 'About this folder (Agent HQ).txt'))) { throw "Work folder test: $($test | ConvertTo-Json)" }
           Write-Host 'Connections (Start with Windows on and off, work folder): OK'
 
-          # The shortcut Agent HQ writes itself (no PowerShell in the package): Windows reads it
-          # and opens it, also in a folder with a space and Turkish letters.
-          $dir = Join-Path $env:RUNNER_TEMP 'Kısayol deneme'
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          Set-Content -Path "$dir\mark.cmd" -Value @('@echo off', 'echo %~1> "%~dp0marked.txt"') -Encoding ascii
-          $mjs = Join-Path $env:RUNNER_TEMP 'lnk-test.mjs'
-          Set-Content -Path $mjs -Encoding utf8 -Value @(
-            "import fs from 'node:fs';",
-            "import { pathToFileURL } from 'node:url';",
-            "const [lib, target, out, dir] = process.argv.slice(2);",
-            "const { shortcutBytes } = await import(pathToFileURL(lib).href);",
-            "fs.writeFileSync(out, shortcutBytes({ target, args: 'hello', workingDir: dir }));"
-          )
-          & "$app\node\node.exe" $mjs "$app\server\shortcut.js" "$dir\mark.cmd" "$dir\test.lnk" $dir
-          if ($LASTEXITCODE -ne 0) { throw 'Could not write the test shortcut' }
-          $sc = (New-Object -ComObject WScript.Shell).CreateShortcut("$dir\test.lnk")
-          if ($sc.TargetPath -ne "$dir\mark.cmd" -or $sc.Arguments -ne 'hello' -or $sc.WorkingDirectory -ne $dir) { throw "Test shortcut reads as $($sc.TargetPath) $($sc.Arguments) in $($sc.WorkingDirectory)" }
-          Start-Process -FilePath "$dir\test.lnk"
-          foreach ($i in 1..40) { if (Test-Path "$dir\marked.txt") { break }; Start-Sleep -Milliseconds 250 }
-          if (-not (Test-Path "$dir\marked.txt") -or (Get-Content "$dir\marked.txt").Trim() -ne 'hello') { throw 'Opening the shortcut did not run its target' }
           # the "Start with Windows" launchers' script
           & "$app\node\node.exe" "$app\scripts\autostart.js" on
           if ($LASTEXITCODE -ne 0 -or (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath -ne "$app\Start Agent HQ.cmd") { throw 'scripts/autostart.js on' }
           & "$app\node\node.exe" "$app\scripts\autostart.js" off
           if ($LASTEXITCODE -ne 0 -or (Test-Path $lnk)) { throw 'scripts/autostart.js off' }
-          Write-Host 'Shortcuts written by Agent HQ open on Windows; the Start with Windows script: OK'
+          Write-Host 'The Start with Windows script: OK'
 
           # Finished work: "mark all as seen" answers.
           $seen = Invoke-RestMethod -Method Post -Uri "$base/api/tasks/seen" -ContentType 'application/json' -Body '{}'

@@ -44,6 +44,7 @@ const HAS_NAME = 0x4;
 const HAS_WORKING_DIR = 0x10;
 const HAS_ARGUMENTS = 0x20;
 const IS_UNICODE = 0x80;
+const HAS_EXP_STRING = 0x200; // an EnvironmentVariableDataBlock: the target as a path string
 const FILE_ATTRIBUTE_ARCHIVE = 0x20;
 const DRIVE_FIXED = 3;
 
@@ -61,11 +62,17 @@ const stringData = (s) => {
 };
 
 // The bytes of a .lnk that opens `target` (a full path to a file on a local
-// drive) with `args`, starting in `workingDir`.
-export function shortcutBytes({ target, args = '', workingDir = '', description = '', showCommand = SHOW_NORMAL }) {
+// drive) with `args`, starting in `workingDir`. Windows reads the target from
+// the path string (as in a shortcut to "%USERPROFILE%\..."); the LinkInfo has
+// it too, for finding it again when it moves.
+// The second argument says which of the two to write (the tests compare them).
+export function shortcutBytes({ target, args = '', workingDir = '', description = '', showCommand = SHOW_NORMAL }, { linkInfo: withLinkInfo = true, env = true } = {}) {
   if (!path.win32.isAbsolute(target)) throw new Error('The shortcut target must be a full path');
-  for (const s of [target, args, workingDir, description]) if (s.length > 0x7fff) throw new Error('Too long for a shortcut');
-  let flags = HAS_LINK_INFO | IS_UNICODE;
+  if (target.length >= 260) throw new Error('The shortcut target is too long');
+  for (const s of [args, workingDir, description]) if (s.length > 0x7fff) throw new Error('Too long for a shortcut');
+  let flags = IS_UNICODE;
+  if (withLinkInfo) flags |= HAS_LINK_INFO;
+  if (env) flags |= HAS_EXP_STRING;
   if (description) flags |= HAS_NAME;
   if (workingDir) flags |= HAS_WORKING_DIR;
   if (args) flags |= HAS_ARGUMENTS;
@@ -113,5 +120,12 @@ export function shortcutBytes({ target, args = '', workingDir = '', description 
   if (workingDir) strings.push(stringData(workingDir));
   if (args) strings.push(stringData(args));
 
-  return Buffer.concat([header, linkInfo, ...strings, u32(0) /* TerminalBlock */]);
+  // EnvironmentVariableDataBlock: the target in ANSI (260 bytes) and Unicode (520 bytes)
+  const envBlock = Buffer.alloc(0x314);
+  envBlock.writeUInt32LE(0x314, 0);
+  envBlock.writeUInt32LE(0xa0000001, 4);
+  Buffer.from(target.replace(/[^\x20-\x7e]/g, '?'), 'latin1').copy(envBlock, 8);
+  utf16(target).copy(envBlock, 8 + 260);
+
+  return Buffer.concat([header, ...(withLinkInfo ? [linkInfo] : []), ...strings, ...(env ? [envBlock] : []), u32(0) /* TerminalBlock */]);
 }
