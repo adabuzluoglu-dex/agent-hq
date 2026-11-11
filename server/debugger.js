@@ -18,7 +18,7 @@ import { growthOf } from './improve.js';
 // A fix is something the screens can do with one click:
 //   install | download | start | update | key | settings     the local AI (as in the doctor)
 //   pull:<model> | use:<model>                                download / use a model
-//   resume | retry-failed | online | exam | review | engine-start
+//   resume | retry-failed | online | exam | review | engine-start | tune (the speed tuning)
 //   wake:<agent> | train:<agent>
 //   open:<place>                                              localai, settings, connections, engine, training, library,
 //                                                             results, questlog, upgrade, records, usage, research, missions, live, team
@@ -31,7 +31,7 @@ const MODEL_RE = /^[\w.:/-]{1,120}$/;
 // Is this a fix the screens know how to do?
 export function goodFix(fix) {
   const s = String(fix || '');
-  if (['install', 'download', 'start', 'update', 'key', 'settings', 'resume', 'retry-failed', 'online', 'exam', 'review', 'engine-start'].includes(s)) return true;
+  if (['install', 'download', 'start', 'update', 'key', 'settings', 'resume', 'retry-failed', 'online', 'exam', 'review', 'engine-start', 'tune'].includes(s)) return true;
   const [kind, arg = ''] = [s.slice(0, s.indexOf(':')), s.slice(s.indexOf(':') + 1)];
   if (!s.includes(':')) return false;
   if (kind === 'pull' || kind === 'use') return MODEL_RE.test(arg) && !arg.includes('..');
@@ -54,6 +54,7 @@ const FIX_TEXT = {
   exam: "runs the team's exam now",
   review: 'reviews the newest finished work now',
   'engine-start': 'starts the Money engine',
+  tune: "measures how the team's model runs fastest on this PC and keeps it that way (speed tuning)",
 };
 const fixText = (fix) => FIX_TEXT[fix]
   || (fix.startsWith('pull:') ? `downloads the model ${fix.slice(5)}`
@@ -187,6 +188,8 @@ export class SectionDebugger extends EventEmitter {
     if (!brain.ready || !brain.model) return 'debug.noAi';
     if (host && !host.isUp()) return 'debug.aiDown';
     if (host && host.blocks(brain)) return 'debug.aiDown';
+    // the model's speed is being measured: nothing else uses it meanwhile
+    if (this.hq.runtime.improving?.kind === 'speed') return 'debug.tuning';
     return '';
   }
 
@@ -462,6 +465,22 @@ export class SectionDebugger extends EventEmitter {
       '', '## Exams', ...gv.exams.slice(0, 4).map((e) => `- ${e.model}: ${e.score}/${e.of} ${ago(e.at)}${e.temperature != null ? `, temperature ${e.temperature}` : ''}; wrong: ${e.results.filter((r) => !r.ok).map((r) => `${r.id}${r.error ? ` (${r.error})` : ''}`).join(', ') || 'none'}`),
       '', '## Each agent', ...gv.agents.map((x) => `- ${this.name(x.id)}: score ${x.reviews ? x.score : '-'} from ${x.reviews} reviews, trend ${x.trend || 0}, playbook rules ${x.playbook.length}${x.latest[0]?.lesson ? `, latest lesson: ${clip(x.latest[0].lesson, 120)}` : ''}`),
     );
+    // the speed of the team's model on this PC
+    const sp = gv.speed;
+    if (sp?.can) {
+      const p = sp.profile;
+      facts.push('', `## Speed of ${gv.model} on this PC`,
+        p?.tps ? `Tuned ${ago(p.at)}: ${p.tps} tokens/s, reads ${p.ctx} tokens at once (the setting is ${sp.context}), ${p.gpuPct ?? '?'}% of it on the graphics card${p.threads ? `, ${p.threads} threads` : ''}${p.kv ? `, context memory ${p.kv}` : ''}; before tuning: ${p.before?.ok ? `${p.before.tps} tokens/s, ${p.before.gpuPct ?? '?'}% on the card` : `it didn't load (${clip(p.before?.error, 120)})`}` : p?.provisional ? `Not measured yet; it only fits in memory reading ${p.ctx} tokens at once (the setting is ${p.fittedFrom || sp.context})` : 'Not tuned yet',
+        `Real speed in the agents' latest work: ${sp.recent || 'too few answers to say'} tokens/s; thinking setting: ${sp.effort}${sp.thinking ? `; the exam with thinking: ${sp.thinking.score}/${sp.thinking.of}, ${sp.thinking.plainMs ? (sp.thinking.ms / sp.thinking.plainMs).toFixed(1) : '?'}x the time (${sp.thinking.helps})` : ''}`,
+        `Tried: ${(p?.tried || []).map((x) => `${x.ctx}${x.threads ? `/${x.threads} threads` : ''}: ${x.ok ? `${x.tps} tokens/s at ${x.gpuPct ?? '?'}% on the card` : 'did not fit'}`).join('; ') || '-'}`);
+      if (!p?.tps && sp.ready) add('warn', p?.provisional ? 'doctor.fitted' : 'doctor.notTuned', { model: gv.model, ctx: p?.ctx || 0, from: p?.fittedFrom || 0 }, 'tune');
+      else if (p?.tps && p.gpuPct !== null && p.gpuPct > 0 && p.gpuPct < 99) add('warn', 'doctor.partGpu', { model: gv.model, pct: p.gpuPct, tps: p.tps }, 'open:localai');
+      else if (p?.tps && sp.recent && sp.recent < p.tps * 0.5) add('warn', 'dbg.slower', { model: gv.model, tps: sp.recent, was: p.tps }, 'tune');
+      if (on.speed === false) add('info', 'dbg.loopOff.speed');
+      if (sp.effort === 'medium' && sp.thinking && sp.thinking.helps !== 'yes') add('info', 'dbg.thinkCost', { model: gv.model, x: sp.thinking.plainMs ? (sp.thinking.ms / sp.thinking.plainMs).toFixed(1) : '?' }, 'settings');
+    }
+    for (const a of tv.agents.filter((x) => x.failed)) add('warn', 'dbg.trainingFailed', { name: this.name(a.id), error: a.failed.error || 'err.unknown' }, `train:${a.id}`);
+    if (tv.next?.why && !['off', 'doneToday', 'going'].includes(tv.next.why)) facts.push(`Nobody trains by itself right now: ${tv.next.why}`);
     if (!tv.settings?.on) add('info', 'dbg.trainingOff');
     for (const k of ['reviews', 'playbooks', 'exams', 'tune']) if (on[k] === false) add('info', `dbg.loopOff.${k}`);
     const exam = gv.exams.find((e) => e.model === gv.model);

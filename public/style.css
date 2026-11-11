@@ -1402,3 +1402,21 @@ button.rx-angle:hover { background: var(--surface-2); }
 #debugger .debug-report { margin-top: 4px; }
 #debugger .gx-running { margin: 10px 0 0; }
 @media (max-width: 520px) { .debug-btn span { display: none; } }
+
+/* ---------- the speed of the team's model (Training page) ---------- */
+.speedbox { margin-bottom: 10px; border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.speedbox.untuned { border-style: dashed; }
+.speedbox .note, .speedbox .sp-gain { margin: 0; }
+.speedbox .gx-team { max-width: 130px; }
+.sp-facts { display: flex; flex-wrap: wrap; gap: 6px; }
+.sp-facts span { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--surface-2, var(--surface)); border: 1px solid var(--line); }
+.sp-gain { font-weight: 700; font-size: 13.5px; }
+.sp-chart { display: flex; align-items: flex-end; gap: 3px; height: 54px; margin-top: 4px; padding-bottom: 1px; border-bottom: 1px solid var(--line); }
+.sp-bar { flex: 1 1 0; height: 100%; display: flex; align-items: flex-end; min-width: 4px; }
+.sp-bar i { display: block; width: 100%; background: var(--accent); border-radius: 4px 4px 0 0; opacity: 0.85; }
+.sp-bar.none i { background: var(--line); border-radius: 2px; }
+.sp-bar:hover i { opacity: 1; }
+.sp-chart-note { display: block; margin-top: -6px; }
+.gx-running small { display: block; font-weight: 400; opacity: 0.8; margin-top: 2px; }
+.train-next { margin: 8px 0 0; }
+.tc-failed { color: var(--bad, #e2685c); }

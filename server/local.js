@@ -23,6 +23,7 @@ export const RECOMMENDED = [
   { id: 'bonsai-2:9b', size: 3.2, ram: 8, vision: true },
   { id: 'qwen3:8b', size: 5.2, ram: 16 },
   { id: 'ornith-1.5:9b', size: 6.6, ram: 16, vision: true },
+  { id: 'gemma4:12b', size: 8.0, ram: 16, vision: true },
   { id: 'qwen3.8:27b', size: 18, ram: 32, vision: true },
 ];
 
@@ -135,6 +136,20 @@ export async function modelInfo(url, model) {
   infos.set(key, info);
   return info;
 }
+// How a model is loaded, for every request to it: how much text it reads at
+// once (the setting, or less when the speed tuning found that faster on this
+// PC, and never more than the model was made for) and the processor threads
+// the tuning chose. One answer for everyone, so Ollama loads the model once.
+//   context  the "text read at once" setting
+//   speed    the model's speed profile (speed.js), or null
+export async function runOptions(url, model, { context = 16384, speed = null } = {}) {
+  const info = await modelInfo(url, model);
+  let ctx = Math.max(2048, Number(context) || 16384);
+  if (speed?.ctx && speed.ctx < ctx) ctx = speed.ctx;
+  if (info.contextLength) ctx = Math.min(ctx, info.contextLength);
+  return { num_ctx: ctx, ...(speed?.threads ? { num_thread: speed.threads } : {}) };
+}
+
 export async function capabilities(url, model) {
   return (await modelInfo(url, model)).capabilities;
 }
@@ -151,6 +166,8 @@ export async function loadedModels(url) {
       id: m.name || m.model,
       sizeGB: Math.round(((m.size || 0) / 1024 ** 3) * 10) / 10,
       vramGB: Math.round(((m.size_vram || 0) / 1024 ** 3) * 10) / 10,
+      gpuPct: m.size ? Math.round(((m.size_vram || 0) / m.size) * 100) : 0,
+      ctx: Number(m.context_length) || 0, // the context it's loaded with (newer Ollama says)
       until: Date.parse(m.expires_at) || 0,
     }));
   } catch {
@@ -166,11 +183,14 @@ export const keepAliveValue = (setting) => (setting === 'forever' ? -1 : KEEP_AL
 // Loads a model into memory ahead of its first task (Ollama), so the first
 // answer doesn't wait for it: { ok, ms, error }. A model that doesn't fit
 // in this PC's memory fails here, with Ollama's reason.
-export async function warmUp(url, model, keepAlive = '30m', { signal } = {}) {
+// options: how it's loaded (runOptions): the same as every request that follows,
+// or Ollama loads it twice (and a model with a huge context of its own, like
+// gemma4's 256K, doesn't fit in memory at all without one).
+export async function warmUp(url, model, keepAlive = '30m', { signal, options = null } = {}) {
   const started = Date.now();
   try {
     const timeout = AbortSignal.timeout(300_000);
-    await getJson(`${localBase(url)}/api/generate`, { method: 'POST', body: { model, keep_alive: keepAliveValue(keepAlive) }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    await getJson(`${localBase(url)}/api/generate`, { method: 'POST', body: { model, keep_alive: keepAliveValue(keepAlive), ...(options ? { options } : {}) }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     return { ok: true, ms: Date.now() - started, error: '' };
   } catch (err) {
     return { ok: false, ms: Date.now() - started, error: ollamaMessage(err) };
@@ -213,7 +233,7 @@ export const isMemoryError = (text) => /requires more system memory|not enough m
 
 // A short, fixed test of a local model: how fast it loads and writes, and
 // whether it can call a tool. { ok, loadMs, promptTps, tps, tools, error }
-export async function benchModel(url, model, { signal } = {}) {
+export async function benchModel(url, model, { signal, options = {} } = {}) {
   const base = localBase(url);
   const timeout = AbortSignal.timeout(180_000);
   const sig = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -227,7 +247,7 @@ export async function benchModel(url, model, { signal } = {}) {
         model,
         stream: false,
         keep_alive: '30m',
-        options: { num_predict: 160, temperature: 0.2 },
+        options: { ...options, num_predict: 160, temperature: 0.2 },
         ...noThink,
         messages: [{ role: 'user', content: 'Write five short, practical tips for selling a printable planner online. One line each.' }],
       },
@@ -246,7 +266,7 @@ export async function benchModel(url, model, { signal } = {}) {
             model,
             stream: false,
             keep_alive: '30m',
-            options: { num_predict: 200, temperature: 0 },
+            options: { ...options, num_predict: 200, temperature: 0 },
             ...noThink,
             tools: [{ type: 'function', function: { name: 'web_search', description: 'Search the web', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } }],
             messages: [{ role: 'user', content: 'Use the web_search tool to look up the current price of gold.' }],
@@ -337,7 +357,7 @@ export function startOllama(url, options = {}) {
   return starting;
 }
 
-async function startNow(url, { logFile = '', parallel = 0, waitMs = 60_000, onWait = null } = {}) {
+async function startNow(url, { logFile = '', parallel = 0, waitMs = 60_000, onWait = null, flash = true, kvCache = '' } = {}) {
   const base = localBase(url);
   if (await detect(base)) return true;
   startError = '';
@@ -354,6 +374,9 @@ async function startNow(url, { logFile = '', parallel = 0, waitMs = 60_000, onWa
   try {
     const env = { ...process.env, OLLAMA_HOST: new URL(base).host };
     if (parallel > 0 && !process.env.OLLAMA_NUM_PARALLEL) env.OLLAMA_NUM_PARALLEL = String(parallel);
+    // less memory for the text a model reads, so more of the model fits on the graphics card
+    if (flash && !process.env.OLLAMA_FLASH_ATTENTION) env.OLLAMA_FLASH_ATTENTION = '1';
+    if (flash && kvCache && !process.env.OLLAMA_KV_CACHE_TYPE) env.OLLAMA_KV_CACHE_TYPE = kvCache;
     child = spawn(bin, ['serve'], { detached: true, stdio: ['ignore', out, out], windowsHide: true, env });
     child.on('error', (err) => {
       exited = -1;

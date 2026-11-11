@@ -28,7 +28,8 @@ const EXAMS_MAX = 60;
 export const PLAYBOOK_AFTER = 5; // new lessons before an agent rewrites its playbook
 export const PLAYBOOK_MS = 20 * 3600_000; // at most about once a day per agent
 export const EXAM_EVERY_MS = 7 * 86400_000; // the exam by itself: weekly
-export const TEMPERATURES = [0.3, 0.8];
+// what the tuning tries: the model's own settings (null), a careful and a creative temperature
+export const TEMPERATURES = [null, 0.3, 0.8];
 
 export function growthOf(store) {
   const g = (store.growth ||= {});

@@ -34,6 +34,7 @@ export const ACHIEVEMENTS = [
   { id: 'self_critic', icon: '🔍' }, // the agents reviewed 10 pieces of their own work
   { id: 'playbook', icon: '📘' }, // an agent wrote its first playbook
   { id: 'top_marks', icon: '🥇' }, // the team's model got every exam question right
+  { id: 'tuned_up', icon: '🏎️' }, // the team's model was tuned for speed on this PC
 ];
 
 const IDS = new Set(ACHIEVEMENTS.map((a) => a.id));

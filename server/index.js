@@ -19,7 +19,7 @@ import { normalizeSchedule } from './schedule.js';
 import { sendNotification } from './notify.js';
 import { createBackup, readBackup, restoreBackup } from './backup.js';
 import { ACHIEVEMENTS } from './achievements.js';
-import { benchModel, deleteModel, installOllama, loadedModels, localBase, localStatus, ollamaBinary, probeLocal, pullModel, scanLocal, startOllama } from './local.js';
+import { benchModel, deleteModel, installOllama, loadedModels, localBase, localStatus, ollamaBinary, probeLocal, pullModel, runOptions, scanLocal, startOllama } from './local.js';
 import { LocalHost } from './host.js';
 import { localType, typesAt } from '../public/js/localtypes.js';
 
@@ -34,6 +34,7 @@ import { missionById, missionSteps } from '../public/js/missions.js';
 import { journalOf } from '../public/js/journal.js';
 import { ANGLES, DEPTHS } from './research.js';
 import { SECTIONS, SectionDebugger } from './debugger.js';
+import { SpeedTuner } from './speed.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -60,8 +61,10 @@ const memory = new Memory(path.join(DATA_DIR, 'memory'));
 const library = new Library(path.join(DATA_DIR, 'library'));
 // The host of the AI on this PC: starts it with Agent HQ and keeps it running (host.js).
 const host = new LocalHost({ config, dataDir: DATA_DIR });
+// Measures how each model runs fastest on this PC and keeps it loaded that way (speed.js).
+const speed = new SpeedTuner({ config, host });
 const runtime = new Runtime({
-  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host,
+  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed,
 });
 
 // The one-click upgrade of the AI on this PC (upgrade.js).
@@ -106,6 +109,7 @@ host.on('state', (state, before) => {
   if (state.phase === 'ready' && before !== 'ready') runtime.localBack();
 });
 host.on('picked', () => broadcast('snapshot', snapshot()));
+host.on('fitted', ({ model, ctx, from }) => console.log(`  Local AI: ${model} doesn't fit in memory reading ${from.toLocaleString('en-US')} tokens at once, so it reads ${ctx.toLocaleString('en-US')}`));
 // a download's progress, as the setup and the Local AI page show it
 let pullTold = 0;
 host.on('pull', (p) => {
@@ -152,6 +156,7 @@ function snapshot() {
     achievements: store.achievements,
     libraryCount: library.list().length,
     health: runtime.health,
+    improving: runtime.improving, // a self-improvement step that runs now (speed tuning holds tasks back)
     host: host.status(), // the local AI: starting, loading, ready… (host.js)
     hours: runtime.hoursState(), // work hours: { on, from, to, open, next }
     feed: runtime.feed.slice(-80), // the team's latest steps (live activity feed)
@@ -449,10 +454,10 @@ async function api(req, res, url) {
 
   if (a === 'settings' && method === 'PUT') {
     const body = await readJson(req);
-    const before = `${config.data.localUrl} ${host.teamModel()} ${config.data.localPreload} ${config.data.localAutoStart}`;
+    const before = `${config.data.localUrl} ${host.teamModel()} ${config.data.localPreload} ${config.data.localAutoStart} ${config.data.localContext}`;
     config.update(body);
     // another local AI address or model, or the host's switches: it follows
-    if (before !== `${config.data.localUrl} ${host.teamModel()} ${config.data.localPreload} ${config.data.localAutoStart}`) host.ensure();
+    if (before !== `${config.data.localUrl} ${host.teamModel()} ${config.data.localPreload} ${config.data.localAutoStart} ${config.data.localContext}`) host.ensure();
     if (body.incomeGoal) {
       runtime.checkGoal();
       broadcast('earnings', {});
@@ -687,6 +692,13 @@ async function api(req, res, url) {
       runtime.runExam({ model, tune: body.tune === true }).catch((err) => console.warn(`Exam: ${err.message}`));
       return send(res, 202, { started: true });
     }
+    // measure how the team's model runs fastest on this PC, and keep it that way
+    if (b === 'speed' && method === 'POST') {
+      if (host.state.kind !== 'ollama' || host.state.phase !== 'ready') return send(res, 409, { error: 'speed.notOllama' });
+      if (runtime.running.size) return send(res, 409, { error: 'speed.busyTasks' });
+      runtime.tuneSpeed(host.state.model, 'manual').catch((err) => console.warn(`Speed tuning: ${err.message}${err.detail ? ` (${err.detail})` : ''}`));
+      return send(res, 202, { started: true, model: host.state.model });
+    }
     if (b === 'playbook' && c && method === 'POST') {
       if (!AGENT_IDS.has(c)) return send(res, 404, { error: 'Unknown agent' });
       runtime.writePlaybook(c).catch((err) => console.warn(`Playbook: ${err.message}`));
@@ -708,8 +720,10 @@ async function api(req, res, url) {
   if (a === 'training') {
     if (!b && method === 'GET') return send(res, 200, runtime.trainingView());
     if (b && method === 'POST') {
-      const ids = b === 'all' ? AGENTS.map((ag) => ag.id).filter((id) => !runtime.trainingProblem(id)) : AGENT_IDS.has(b) ? [b] : null;
+      const training = new Set(runtime.trainingView().going.map((g) => g.agentId));
+      const ids = b === 'all' ? AGENTS.map((ag) => ag.id).filter((id) => !training.has(id)) : AGENT_IDS.has(b) ? [b] : null;
       if (!ids) return send(res, 404, { error: 'Unknown agent' });
+      if (b !== 'all' && training.has(b)) return send(res, 409, { error: 'training.going' });
       const started = [];
       for (const id of ids) {
         const problem = runtime.trainingProblem(id, { manual: true });
@@ -744,7 +758,9 @@ async function api(req, res, url) {
       if (localJobs.has(`bench ${model}`)) return send(res, 200, { started: false });
       localJobs.add(`bench ${model}`);
       broadcast('local', { phase: 'bench', model, running: true });
-      benchModel(localBase(body.url || config.data.localUrl), model)
+      const benchBase = localBase(body.url || config.data.localUrl);
+      runOptions(benchBase, model, config.loadSettings(model))
+        .then((options) => benchModel(benchBase, model, { options }))
         .then((result) => {
           config.setBench(model, result);
           broadcast('local', { phase: 'bench', model, result });

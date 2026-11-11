@@ -333,6 +333,20 @@ jobs:
           if (-not ($lai.checks | Where-Object { $_.text -eq 'doctor.notInstalled' -and $_.fix -eq 'install' })) { throw 'The Local AI debug should offer to install Ollama' }
           Write-Host 'Debug with AI (built-in checks): OK'
 
+          # Speed tuning and the Training page (CI has no model): the views answer, the tuning says why it can't run,
+          # "Train everyone" doesn't depend on the switch, and thinking plans first by default.
+          $growth = Invoke-RestMethod "$base/api/growth"
+          if ($null -eq $growth.speed -or $growth.speed.days.Count -ne 30 -or $growth.speed.can) { throw "Speed view: $($growth.speed | ConvertTo-Json -Depth 3)" }
+          try {
+            Invoke-RestMethod -Method Post -Uri "$base/api/growth/speed" -ContentType 'application/json' -Body '{}' | Out-Null
+            throw 'The speed tuning started without a model'
+          } catch { if ($_.ErrorDetails.Message -notlike '*speed.notOllama*') { throw } }
+          $train = Invoke-RestMethod "$base/api/training"
+          if (-not $train.next -or $train.next.why -ne 'noAi' -or $train.agents[0].cant -ne 'noAi') { throw "Training view: $($train.next | ConvertTo-Json) $($train.agents[0].cant)" }
+          $state = Invoke-RestMethod "$base/api/state"
+          if ($state.settings.effort -ne 'auto' -or -not $state.settings.improve.speed) { throw "Settings: effort $($state.settings.effort), improve $($state.settings.improve | ConvertTo-Json)" }
+          Write-Host 'Speed tuning, training status and thinking setting: OK'
+
 
           Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Process cmd -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $launcher.Id } | Stop-Process -Force

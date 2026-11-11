@@ -11,7 +11,10 @@ import { cleanGoal } from '../public/js/earnings.js';
 // Local AI page. Every agent works with the AI on this PC.
 const DEFAULTS = {
   defaultModel: '', // the team's model (the host picks one when it's empty and a model is downloaded)
-  effort: 'medium', // 'low': models that can think first answer without thinking (faster)
+  // models that can think before they answer: 'auto' = think to plan at the start of a
+  // task, then work (and at every step only when the exam shows it helps the model);
+  // 'medium' = think at every step; 'low' = never (fastest)
+  effort: 'auto',
   maxSteps: 25,
   // AI on this PC (local.js): where it listens, how much text a model reads
   // at once (tokens), and how many agents use it at the same time
@@ -24,6 +27,12 @@ const DEFAULTS = {
   localAutoStart: true,
   localPreload: true,
   localKeepAlive: '30m',
+  // an Ollama that Agent HQ starts itself: flash attention, and the memory type of the
+  // context ('' = Ollama's own, 'q8_0' = half the memory; the speed tuning sets it)
+  localFlash: true,
+  localKvCache: '',
+  // each model's speed profile on this PC, measured by the speed tuning (speed.js)
+  modelSpeed: {},
   // other local AI apps the user added (Local AIs window): [{ id, name, type, url, apiKey }]
   localAis: [],
   offline: false, // no internet for the agents: no web search or page reading
@@ -40,7 +49,8 @@ const DEFAULTS = {
   training: { on: true, perDay: 1 },
   // self-improvement (improve.js): agents review their finished work, write
   // playbooks, and the team's model takes an exam weekly and is tuned by it
-  improve: { reviews: true, playbooks: true, exams: true, tune: true },
+  // speed: the team's model is tuned for speed on this PC (speed.js)
+  improve: { speed: true, reviews: true, playbooks: true, exams: true, tune: true },
   // Connections (the setup's Connections step):
   searchProvider: 'builtin', // builtin (DuckDuckGo/Bing) | brave | tavily
   braveApiKey: '',
@@ -68,7 +78,7 @@ const DEFAULTS = {
   agents: {},
 };
 
-export const EFFORTS = ['low', 'medium'];
+export const EFFORTS = ['low', 'auto', 'medium'];
 const SECRET_KEYS = ['notifyUrl', 'braveApiKey', 'tavilyApiKey', 'publishUrl'];
 // Settings of the versions that also worked with online AI services: dropped when read.
 const GONE = ['defaultProvider', 'anthropicApiKey', 'openaiApiKey', 'openaiBaseUrl', 'compatibleBaseUrl', 'compatibleApiKey', 'dailyBudget'];
@@ -89,7 +99,7 @@ function cleanTraining(raw) {
 function cleanImprove(raw) {
   const t = raw && typeof raw === 'object' ? raw : {};
   const on = (k) => !(k in t) || t[k] === true || t[k] === 'true' || t[k] === 'on';
-  return { reviews: on('reviews'), playbooks: on('playbooks'), exams: on('exams'), tune: on('tune') };
+  return { speed: on('speed'), reviews: on('reviews'), playbooks: on('playbooks'), exams: on('exams'), tune: on('tune') };
 }
 
 const clampNumber = (value, min, max, fallback) => {
@@ -116,9 +126,16 @@ export class Config {
     this.data.training = cleanTraining(this.data.training);
     this.data.improve = cleanImprove(this.data.improve);
     if (!this.data.modelBench || typeof this.data.modelBench !== 'object' || Array.isArray(this.data.modelBench)) this.data.modelBench = {};
+    if (!this.data.modelSpeed || typeof this.data.modelSpeed !== 'object' || Array.isArray(this.data.modelSpeed)) this.data.modelSpeed = {};
+    if (!['', 'q8_0', 'q4_0', 'f16'].includes(this.data.localKvCache)) this.data.localKvCache = '';
     if (!KEEP_ALIVE.includes(this.data.localKeepAlive)) this.data.localKeepAlive = DEFAULTS.localKeepAlive;
     this.data.incomeGoal = cleanGoal(this.data.incomeGoal);
-    if (!EFFORTS.includes(this.data.effort)) this.data.effort = this.data.effort === 'low' ? 'low' : 'medium';
+    if (!EFFORTS.includes(this.data.effort)) this.data.effort = this.data.effort === 'low' ? 'low' : 'auto';
+    // "think at every step" was the only choice next to "never" before; the new default plans first, then works
+    if (saved?.data && !saved.data.effortChoice) {
+      if (this.data.effort === 'medium') this.data.effort = 'auto';
+    }
+    this.data.effortChoice = true;
     this.localOnly();
   }
 
@@ -180,13 +197,15 @@ export class Config {
         if (['ask', 'auto'].includes(value)) this.data.publishMode = value;
       } else if (key === 'workFolder') {
         if (typeof value === 'string') this.data.workFolder = value.trim().replace(/^"(.*)"$/, '$1');
-      } else if (key === 'offline' || key === 'localWebBoost' || key === 'autoUpgrade' || key === 'localAutoStart' || key === 'localPreload') {
+      } else if (key === 'offline' || key === 'localWebBoost' || key === 'autoUpgrade' || key === 'localAutoStart' || key === 'localPreload' || key === 'localFlash') {
         this.data[key] = value === true || value === 'true' || value === 'on';
       } else if (key === 'localKeepAlive') {
         if (KEEP_ALIVE.includes(value)) this.data.localKeepAlive = value;
       } else if (key === 'upgradeOptions') {
         if (value && typeof value === 'object') for (const k of Object.keys(DEFAULTS.upgradeOptions)) if (k in value) this.data.upgradeOptions[k] = Boolean(value[k]);
-      } else if (key === 'lastUpgrade' || key === 'lastDaily' || key === 'modelBench') {
+      } else if (key === 'localKvCache') {
+        if (['', 'q8_0', 'q4_0', 'f16'].includes(value)) this.data.localKvCache = value;
+      } else if (key === 'lastUpgrade' || key === 'lastDaily' || key === 'modelBench' || key === 'modelSpeed' || key === 'effortChoice') {
         // written by the server itself, not from Settings
       } else if (key === 'improve') {
         if (value && typeof value === 'object') this.data.improve = cleanImprove({ ...this.data.improve, ...value });
@@ -261,6 +280,26 @@ export class Config {
     const all = { ...this.data.modelBench, [model]: result };
     this.data.modelBench = Object.fromEntries(Object.entries(all).sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0)).slice(0, 40));
     this.save();
+  }
+
+  // A model's speed profile on this PC (speed.js), or null.
+  speedOf(model) {
+    const all = this.data.modelSpeed || {};
+    return all[model] || all[String(model).replace(/:latest$/, '')] || all[`${model}:latest`] || null;
+  }
+
+  // null removes it; the 20 newest are kept
+  setSpeed(model, profile) {
+    const all = { ...this.data.modelSpeed };
+    if (profile) all[model] = profile;
+    else delete all[model];
+    this.data.modelSpeed = Object.fromEntries(Object.entries(all).sort((a, b) => (b[1]?.at || b[1]?.failedAt || 0) - (a[1]?.at || a[1]?.failedAt || 0)).slice(0, 20));
+    this.save();
+  }
+
+  // How a model is loaded (local.js: runOptions): the settings and its speed profile.
+  loadSettings(model) {
+    return { context: this.data.localContext, speed: this.speedOf(model) };
   }
 
   // ---------- local AI apps the user added ----------

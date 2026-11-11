@@ -4,7 +4,7 @@ import { fetchUrl, runTool, toolStatus, toolsFor, webSearch } from './tools.js';
 import { runTask } from './providers.js';
 import { loadAttachments } from './uploads.js';
 import { ProviderError, explainError } from './errors.js';
-import { keepAliveValue, localBase, startOllama } from './local.js';
+import { keepAliveValue, localBase, modelInfo, startOllama } from './local.js';
 import { isRecurring, nextOccurrence, nextRun } from './schedule.js';
 import { onTaskDone } from './achievements.js';
 import { dailyMessage, sendNotification, taskMessage } from './notify.js';
@@ -14,7 +14,7 @@ import { EARNING_SOURCES, earningsSummary, earningsText, goalProgress, goalText 
 import { inHours, nextStart } from '../public/js/hours.js';
 import { ANGLES, DEPTHS, LEAD, QUICK_AGENT, REPORT_STEPS, partBrief, partTitle, reportBrief, reportTitle, searchesOf, sourcesOf } from './research.js';
 import { EXAM, EXAM_EVERY_MS, PLAYBOOK_AFTER, PLAYBOOK_MS, TEMPERATURES, addExam, addReview, examText, growthOf, growthView, parsePlaybook, parseReview, playbookPrompt, reviewPrompt, reviewable, scoreExam } from './improve.js';
-import { AGENT_SKILLS, CHECK_MS, IDLE_MS, XP, addXp, countTraining, record, rememberTraining, skillView, trainedSkill, trainingBrief, trainingTitle, trainingTopic } from './training.js';
+import { AGENT_SKILLS, CHECK_MS, IDLE_MS, XP, addXp, countTraining, record, rememberTraining, skillView, trainedSkill, trainingBrief, trainingTitle, trainingTopic, uncountTraining } from './training.js';
 
 const LANGUAGE_NAMES = { en: 'English', tr: 'Turkish (Türkçe)', es: 'Spanish (Español)', de: 'German (Deutsch)' };
 // When the AI is busy or unreachable, try again after 1, 5 and 15 minutes.
@@ -36,9 +36,11 @@ const HISTORY_CHARS = 40_000;
 // 'notes' (an agent's workspace changed),
 // 'draft' (the answer being written), 'achievement' (unlocked), 'library'.
 export class Runtime extends EventEmitter {
-  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir, host = null }) {
+  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir, host = null, speed = null }) {
     super();
     this.host = host; // the local AI's host (host.js)
+    this.speed = speed; // the speed tuner (speed.js)
+    this.recentSpeed = {}; // model -> the tokens a second of its latest answers in real work
     this.store = store;
     this.config = config;
     this.memory = memory;
@@ -61,7 +63,7 @@ export class Runtime extends EventEmitter {
     this.trainCheckAt = 0;
     this.improveCheckAt = 0;
     this.bootAt = Date.now(); // the first exam by itself waits until Agent HQ has run a while
-    this.improving = null; // { kind: 'review' | 'playbook' | 'exam', agentId, model, step, of } while one runs
+    this.improving = null; // { kind: 'speed' | 'review' | 'playbook' | 'exam', agentId, model, step, of } while one runs
   }
 
   start() {
@@ -127,6 +129,8 @@ export class Runtime extends EventEmitter {
     }
     this.maybeSendDaily();
     if (this.store.paused) return;
+    // while the model's speed is being measured it's loaded in different ways: tasks start right after
+    if (this.improving?.kind === 'speed') return;
     for (const agent of AGENTS) {
       if (this.running.has(agent.id) || this.agentProblem(agent.id) || this.hostWait(agent.id)) continue;
       const task = this.store.nextDue(agent.id, open ? null : (t) => this.startsAnytime(t));
@@ -158,6 +162,30 @@ export class Runtime extends EventEmitter {
     if (this.workWaiting()) return;
     if (this.host && !this.host.isUp()) return;
     const g = growthOf(this.store);
+    // first of all: is the team's model loaded the fastest way for this PC?
+    // (whether it's time to measure is asked on the side; the answer is used at the next look)
+    if (on.speed !== false && this.speed && this.host?.state.phase === 'ready' && this.host.state.kind === 'ollama') {
+      const model = this.host.state.model;
+      const known = this.speedWhy?.model === model ? this.speedWhy : null;
+      if (known?.why) {
+        this.speedWhy = null;
+        return void this.tuneSpeed(model, known.why).catch((err) => console.warn(`Speed tuning: ${err.message}${err.detail ? ` (${err.detail})` : ''}`));
+      }
+      if (!this.speedAsking && (!known || now - known.at > 60_000)) {
+        this.speedAsking = this.speed.due(model, { recentTps: this.recentTps(model) })
+          .then((why) => {
+            this.speedWhy = { model, why, at: Date.now() };
+            if (why) this.improveCheckAt = 0; // start right away
+          })
+          .catch(() => {
+            this.speedWhy = { model, why: '', at: Date.now() };
+          })
+          .finally(() => {
+            this.speedAsking = null;
+          });
+        if (!known) return; // known in a moment
+      }
+    }
     if (on.reviews) {
       const done = new Set(g.reviews.map((r) => `${r.taskId}:${r.runs}`));
       const next = [...this.store.tasks.values()]
@@ -177,11 +205,12 @@ export class Runtime extends EventEmitter {
   }
 
   // One answer from a model, outside of any task (reviews, playbooks, exams).
-  async think({ agentId = '', model, prompt, system = '', tools = [], maxSteps = 2, temperature, signal }) {
+  async think({ agentId = '', model, prompt, system = '', tools = [], maxSteps = 2, temperature, signal, effort = 'low', maxTokens = 1536 }) {
     const brain = { ...this.config.resolveBrain(agentId), ...(model ? { model } : {}) };
     const ctx = {
       brain,
-      effort: 'low', // a short, direct answer
+      effort, // 'low': a short, direct answer
+      maxTokens,
       local: this.localSettings(),
       signal: signal || AbortSignal.timeout(10 * 60_000),
       maxSteps,
@@ -199,10 +228,55 @@ export class Runtime extends EventEmitter {
         ctx.calls.push(name);
         return runTool(name, input, { abilities: { calc: true } });
       },
-      addUsage: (m, usage) => this.store.addUsage({ model: m, input: usage.input_tokens || 0, output: usage.output_tokens || 0, ms: usage.ms || 0, evalMs: usage.evalMs || 0 }),
+      addUsage: (m, usage) => {
+        ctx.usage.output += usage.output_tokens || 0;
+        ctx.usage.ms += usage.ms || 0;
+        this.store.addUsage({ model: m, input: usage.input_tokens || 0, output: usage.output_tokens || 0, ms: usage.ms || 0, evalMs: usage.evalMs || 0 });
+      },
+      usage: { output: 0, ms: 0 },
     };
     const text = await runTask(ctx);
-    return { text, calls: ctx.calls };
+    return { text, calls: ctx.calls, usage: ctx.usage };
+  }
+
+  // ---------- speed tuning (speed.js) ----------
+
+  // The middle of the model's latest speeds in real work (0: too few to say).
+  recentTps(model) {
+    const list = (this.recentSpeed[model] || []).filter((x) => Date.now() - x.at < 6 * 3600_000).map((x) => x.tps).sort((a, b) => a - b);
+    return list.length >= 5 ? list[Math.floor(list.length / 2)] : 0;
+  }
+
+  // Measures how the model runs fastest on this PC and keeps it that way.
+  // Tasks wait meanwhile (tick), and start right after.
+  async tuneSpeed(model = this.host?.state.model, why = 'manual') {
+    if (!this.speed || !model) throw new Error('speed.notOllama');
+    if (this.improving) throw new Error('growth.busy');
+    if (this.running.size) throw new Error('speed.busyTasks');
+    const before = this.speed.profile(model);
+    this.setImproving({ kind: 'speed', model, why, step: 'start' });
+    try {
+      const profile = await this.speed.tune(model, { onStep: (s) => this.setImproving({ kind: 'speed', model, why, ...s }) });
+      const g = growthOf(this.store);
+      const entry = {
+        at: profile.at, model, why, ctx: profile.ctx, threads: profile.threads, tps: profile.tps, gpuPct: profile.gpuPct, kv: profile.kv, parallel: profile.parallel,
+        // what it was: the last tuning's result, or (the first time) how it ran with the settings alone
+        from: before && !before.provisional && before.tps ? { ctx: before.ctx, tps: before.tps, gpuPct: before.gpuPct } : profile.before,
+      };
+      g.speed = [entry, ...(g.speed || [])].slice(0, 40);
+      this.recentSpeed[model] = [];
+      this.store.save();
+      this.unlock('tuned_up');
+      this.emit('growth', { speed: entry });
+      return profile;
+    } catch (err) {
+      // not tried again every few seconds (speed.js: due)
+      this.config.setSpeed(model, { ...(this.config.speedOf(model) || {}), failedAt: Date.now() });
+      this.emit('growth', { speedFailed: { model, error: /^(speed|err|growth)\./.test(err.message) ? err.message : 'speed.failed', detail: String(err.detail || '').slice(0, 200) } });
+      throw err;
+    } finally {
+      this.setImproving(null);
+    }
   }
 
   // An agent studies (activity) or stops studying (null), unless it's busy
@@ -286,39 +360,51 @@ export class Runtime extends EventEmitter {
   async runExam({ model = this.config.generalBrain().model, tune = false } = {}) {
     if (!model) throw new Error('err.noModel');
     if (this.improving) throw new Error('growth.busy');
-    const temps = tune ? TEMPERATURES : [this.tuned(model)];
+    // with tune: the model's own settings (null), a careful and a creative temperature
+    const temps = tune ? TEMPERATURES : [this.tuned(model) ?? null];
     const calc = toolsFor({ abilities: { calc: true } }).filter((t) => t.name === 'calculate');
+    const brain = { ...this.config.generalBrain(), model };
+    const canThink = tune && Boolean((await modelInfo(localBase(brain.baseUrl), model)).capabilities?.includes('thinking'));
     const runs = [];
     let step = 0;
-    const of = temps.length * EXAM.length;
+    const of = (temps.length + (canThink ? 1 : 0)) * EXAM.length;
     this.setImproving({ kind: 'exam', model, step, of, tune });
-    try {
-      for (const temperature of temps) {
-        const results = [];
-        for (const q of EXAM) {
-          this.setImproving({ kind: 'exam', model, step: ++step, of, tune, question: q.id });
-          const started = Date.now();
-          let answer = '';
-          let error = '';
-          let calls = [];
-          try {
-            ({ text: answer, calls } = await this.think({ model, prompt: examText(q), tools: q.tools ? calc : [], maxSteps: q.tools ? 3 : 1, temperature: Number.isFinite(temperature) ? temperature : undefined }));
-          } catch (err) {
-            error = String(err.key || err.message).slice(0, 120);
-          }
-          const ok = !error && q.check(answer) && (!q.tools || calls.includes('calculate'));
-          results.push({ id: q.id, skill: q.skill, ok, ms: Date.now() - started, answer: answer.slice(0, 300), error, usedTool: q.tools ? calls.includes('calculate') : undefined });
+    // the exam once, with one way of answering
+    const sit = async (temperature, effort) => {
+      const results = [];
+      for (const q of EXAM) {
+        this.setImproving({ kind: 'exam', model, step: ++step, of, tune, question: q.id, thinking: effort !== 'low' });
+        const started = Date.now();
+        let answer = '';
+        let error = '';
+        let calls = [];
+        try {
+          ({ text: answer, calls } = await this.think({ model, prompt: examText(q), tools: q.tools ? calc : [], maxSteps: q.tools ? 3 : 1, temperature: Number.isFinite(temperature) ? temperature : undefined, effort, maxTokens: effort === 'low' ? 1024 : 3072 }));
+        } catch (err) {
+          error = String(err.key || err.message).slice(0, 120);
         }
-        runs.push({ temperature, results, ...scoreExam(results) });
+        const ok = !error && q.check(answer) && (!q.tools || calls.includes('calculate'));
+        results.push({ id: q.id, skill: q.skill, ok, ms: Date.now() - started, answer: answer.slice(0, 300), error, usedTool: q.tools ? calls.includes('calculate') : undefined });
       }
-      // the best run counts (ties: the careful temperature)
+      const ms = Math.round(results.reduce((n, r) => n + r.ms, 0) / results.length);
+      return { temperature: Number.isFinite(temperature) ? temperature : null, results, ms, ...scoreExam(results) };
+    };
+    try {
+      for (const temperature of temps) runs.push(await sit(temperature, 'low'));
+      // the best run counts (ties: the model's own settings, then the careful temperature)
       const best = runs.reduce((a, b) => (b.score > a.score ? b : a));
       const g = growthOf(this.store);
-      const exam = { at: Date.now(), model, temperature: best.temperature ?? null, score: best.score, of: best.of, results: best.results, tried: runs.map((r) => ({ temperature: r.temperature, score: r.score })) };
+      // does thinking first make this model better, and what does it cost? (auto thinking goes by it)
+      let thinking = null;
+      if (canThink) {
+        const withIt = await sit(best.temperature, 'medium');
+        thinking = { score: withIt.score, of: withIt.of, ms: withIt.ms, plainMs: best.ms, helps: withIt.score > best.score ? 'yes' : withIt.score < best.score ? 'worse' : 'same' };
+      }
+      const exam = { at: Date.now(), model, temperature: best.temperature, score: best.score, of: best.of, ms: best.ms, results: best.results, tried: runs.map((r) => ({ temperature: r.temperature, score: r.score })), ...(thinking ? { thinking } : {}) };
       addExam(this.store, exam);
       if (exam.score === exam.of) this.unlock('top_marks');
-      if (tune && Number.isFinite(best.temperature)) {
-        g.tuning[model] = { temperature: best.temperature, score: best.score, of: best.of, at: Date.now(), tried: exam.tried };
+      if (tune) {
+        g.tuning[model] = { temperature: best.temperature, score: best.score, of: best.of, at: Date.now(), tried: exam.tried, ...(thinking ? { thinking } : g.tuning[model]?.thinking ? { thinking: g.tuning[model].thinking } : {}) };
         this.store.save();
       }
       this.emit('growth', { exam });
@@ -335,11 +421,36 @@ export class Runtime extends EventEmitter {
   }
 
   growthView() {
+    const model = this.config.generalBrain().model;
+    const g = growthOf(this.store);
+    // the model's real speed in the agents' work, day by day
+    const days = [];
+    for (let i = 29; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      const date = d.toLocaleDateString('sv');
+      const u = this.store.usage.days[date]?.[model];
+      days.push({ date, tps: u?.speedMs >= 2000 ? Math.round((u.speedTokens / (u.speedMs / 1000)) * 10) / 10 : null, answers: u?.calls || 0 });
+    }
+    const s = this.host?.state;
     return {
       ...growthView(this.store, { agents: AGENTS.map((a) => a.id), playbooks: Object.fromEntries(AGENTS.map((a) => [a.id, this.memory.playbook(a.id)])) }),
       settings: this.config.data.improve,
       running: this.improving,
-      model: this.config.generalBrain().model,
+      model,
+      speed: {
+        can: Boolean(this.speed && s?.kind === 'ollama'),
+        ready: s?.phase === 'ready',
+        ours: Boolean(s?.ours),
+        profile: model ? this.config.speedOf(model) : null,
+        history: (g.speed || []).filter((x) => x.model === model).slice(0, 12),
+        days,
+        recent: this.recentTps(model),
+        loaded: (s?.loaded || []).find((m) => m.id === model || m.id === `${model}:latest`) || null,
+        context: this.config.data.localContext,
+        effort: this.config.data.effort,
+        thinking: g.tuning[model]?.thinking || null,
+      },
     };
   }
 
@@ -375,6 +486,20 @@ export class Runtime extends EventEmitter {
 
   trainingGoing() {
     return [...this.store.tasks.values()].some((t) => t.training && (t.status === 'queued' || t.status === 'running'));
+  }
+
+  // When the next agent trains by itself, for the Training page:
+  // { agentId, inMs } | { why: 'off' | 'paused' | 'hours' | 'busy' | 'going' | 'noAi' | 'doneToday' }
+  trainingNext(now = Date.now()) {
+    if (!this.config.data.training?.on) return { why: 'off' };
+    if (this.store.paused) return { why: 'paused' };
+    if (!inHours(this.config.data.workHours)) return { why: 'hours' };
+    if (this.trainingGoing()) return { why: 'going' };
+    if (this.workWaiting() || this.running.size) return { why: 'busy' };
+    const free = AGENTS.filter((a) => !this.trainingProblem(a.id) && ![...this.store.tasks.values()].some((t) => t.agentId === a.id && t.status === 'queued'));
+    if (!free.length) return { why: AGENTS.every((a) => ['noAi', 'resting'].includes(this.trainingProblem(a.id))) ? 'noAi' : 'doneToday' };
+    const next = free.map((a) => ({ agentId: a.id, inMs: Math.max(0, IDLE_MS - (now - (this.idleSince[a.id] || now))) })).sort((a, b) => a.inMs - b.inMs)[0];
+    return next;
   }
 
   // A training task for one agent (by itself, or "Train now" from the user).
@@ -425,6 +550,7 @@ export class Runtime extends EventEmitter {
       this.log(task, 'info', `Saved ${Math.min(5, lessons.length)} new lessons to its memory`);
       this.unlock('self_taught');
     }
+    record(this.store, task.agentId).failed = null;
     const skill = trainedSkill(task.result, task.agentId);
     const gain = addXp(this.store, task.agentId, skill, XP.training);
     const title = trainingTopic(task.result) || task.digest?.title || '';
@@ -433,6 +559,35 @@ export class Runtime extends EventEmitter {
     const total = Object.values(this.store.skills).reduce((n, r) => n + (r.history?.length || 0), 0);
     if (total >= 10) this.unlock('diligent');
     this.emit('training', { agentId: task.agentId, skill: gain?.skill, levelUp: Boolean(gain?.levelUp) });
+  }
+
+  // A training that didn't finish doesn't count as today's training, and the
+  // Training page says why it stopped.
+  failedTraining(task) {
+    uncountTraining(this.store, task.agentId, { taskId: task.id, error: task.error || '', at: Date.now(), cancelled: task.status === 'cancelled' });
+    this.emit('training', { agentId: task.agentId, failed: true });
+  }
+
+  // Fewer tools, chosen for the task. A local model reads its tools again with
+  // every step (time), and a small one picks wrongly or gets stuck when it has
+  // many to choose from. What a task clearly has no use for is left out: the
+  // team (unless it's a team job, the lead's, or names a teammate), the
+  // library (unless there's something in it, or the task is about it), page
+  // watching (unless it repeats or is about changes), and recording earnings
+  // (unless it's about money coming in). Every tool still works when asked for.
+  focusFor(task, agent, abilities) {
+    if (this.config.data.localLeanTools === false) return abilities;
+    const earlier = task.followUpOf && this.store.tasks.get(task.followUpOf);
+    const text = `${task.prompt}\n${earlier?.prompt || ''}`.slice(0, 6000);
+    const has = (re) => re.test(text);
+    const mate = AGENTS.some((a) => a.id !== agent.id && new RegExp(`\\b${this.nameOf(a.id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text));
+    return {
+      ...abilities,
+      library: abilities.library && (Boolean(task.training) || this.library.list().length > 0 || has(/librar|kütüphane|checklist|template|guide|şablon|rehber/i)),
+      team: abilities.team && (Boolean(task.team) || agent.id === LEAD || mate || has(/\bteam\b|teammate|delegate|hand (it )?(over|off)|together with|ekip|takım|arkadaş/i)),
+      earnings: abilities.earnings && (Boolean(task.engine) || agent.id === 'ledger' || has(/\bsold\b|\bsale|earn|income|\bpaid\b|payment|revenue|invoice|satt|satış|kazan|gelir|ödeme|fatura/i)),
+      watch: abilities.watch && (Boolean(task.repeatMinutes || task.schedule) || has(/watch|monitor|track|chang|price|alert|notify me|let me know when|izle|takip|değiş|fiyat|haber ver/i)),
+    };
   }
 
   // ---------- the Research Lab (research.js) ----------
@@ -517,6 +672,8 @@ export class Runtime extends EventEmitter {
     return {
       settings: this.config.data.training,
       going: [...this.store.tasks.values()].filter((t) => t.training && (t.status === 'queued' || t.status === 'running')).map((t) => ({ id: t.id, agentId: t.agentId, status: t.status })),
+      next: this.trainingNext(), // who trains next by itself and when, or why nobody does
+      idleMinutes: Math.round(IDLE_MS / 60_000),
       agents: AGENTS.map((a) => {
         const r = record(this.store, a.id);
         return {
@@ -528,6 +685,8 @@ export class Runtime extends EventEmitter {
           lessons: this.memory.lessons(a.id),
           model: this.config.resolveBrain(a.id).model,
           problem: this.trainingProblem(a.id),
+          cant: this.trainingProblem(a.id, { manual: true }), // why "Train now" can't start it, or null
+          failed: r.failed || null, // its last training stopped: { taskId, error, at }
           idleFor: this.running.has(a.id) ? 0 : Date.now() - (this.idleSince[a.id] || Date.now()),
         };
       }),
@@ -666,7 +825,10 @@ export class Runtime extends EventEmitter {
     if (!task) return null;
     const run = this.running.get(task.agentId);
     if (run?.task === task) run.controller.abort();
-    else if (task.status === 'queued') task.status = 'cancelled';
+    else if (task.status === 'queued') {
+      task.status = 'cancelled';
+      if (task.training) this.failedTraining(task);
+    }
     task.repeatMinutes = 0;
     task.schedule = null;
     task.then = [];
@@ -682,6 +844,7 @@ export class Runtime extends EventEmitter {
   localSettings() {
     return {
       context: this.config.data.localContext,
+      speed: (model) => this.config.speedOf(model), // how the model is loaded on this PC (speed.js)
       parallel: this.config.data.localParallel,
       webBoost: Boolean(this.config.data.localWebBoost),
       keepAlive: keepAliveValue(this.config.data.localKeepAlive),
@@ -1053,6 +1216,7 @@ export class Runtime extends EventEmitter {
   // kept on the task (task.debug).
   async debugTask(task) {
     if (this.debugging.has(task.id)) throw new Error('debug.busy');
+    if (this.improving?.kind === 'speed') throw new Error('debug.tuning');
     const brain = this.config.generalBrain();
     if (!brain.ready) throw new Error('debug.noAi');
     this.debugging.add(task.id);
@@ -1169,6 +1333,7 @@ export class Runtime extends EventEmitter {
     this.running.set(agent.id, { task, controller });
     const brain = this.config.resolveBrain(agent.id);
     const abilities = this.config.abilities(agent.id);
+    const focus = this.focusFor(task, agent, abilities); // the tools this task is offered
     task.status = 'running';
     task.startedAt = Date.now();
     task.error = '';
@@ -1201,15 +1366,16 @@ export class Runtime extends EventEmitter {
       signal: controller.signal,
       maxSteps: task.maxSteps || this.config.data.maxSteps,
       effort: brain.effort,
+      thinkHelps: growthOf(this.store).tuning[brain.model]?.thinking?.helps || '',
       local: this.localSettings(),
       temperature: this.tuned(brain.model),
       attachments,
       webTools: abilities.web,
       askTimeoutHours: Number(this.config.data.askTimeoutHours) || 24,
-      system: this.systemPrompt(agent, brain, abilities),
+      system: this.systemPrompt(agent, brain, focus),
       taskText: task.prompt,
       prompt: this.taskPrompt(task),
-      tools: toolsFor({ delegated: Boolean(task.parentId), apps: this.apps(agent.id), abilities, publishing: Boolean(this.config.data.publishUrl) }),
+      tools: toolsFor({ delegated: Boolean(task.parentId), apps: this.apps(agent.id), abilities: focus, publishing: Boolean(this.config.data.publishUrl) }),
       // the user's connections (Connections step of the setup)
       search: { provider: this.config.data.searchProvider, key: this.config.data.searchProvider === 'brave' ? this.config.data.braveApiKey : this.config.data.tavilyApiKey },
       publishing: this.config.data.publishUrl ? { url: this.config.data.publishUrl, mode: this.config.data.publishMode } : null,
@@ -1248,6 +1414,8 @@ export class Runtime extends EventEmitter {
         const perf = (task.perf ||= { steps: 0, input: 0, output: 0, ms: 0, tps: 0 });
         perf.steps = step;
         if (tps) perf.tps = tps;
+        // the model's real speed, alone on the PC (the speed tuning looks at it)
+        if (tps && this.running.size === 1) this.recentSpeed[brain.model] = [...(this.recentSpeed[brain.model] || []), { tps, at: Date.now() }].slice(-12);
         Object.assign(this.live[agent.id], { step, maxSteps: max, ...(tps ? { tps } : {}) });
         this.setLive(agent.id, this.live[agent.id].status);
       },
@@ -1315,6 +1483,7 @@ export class Runtime extends EventEmitter {
         task.status = task.requeue ? 'queued' : 'cancelled';
         task.lastOutcome = task.requeue ? 'paused' : 'cancelled';
         this.log(task, 'info', task.requeue ? 'Paused' : 'Cancelled by you');
+        if (task.training && !task.requeue) this.failedTraining(task);
       } else {
         const e = explainError(err);
         task.error = e.key;
@@ -1335,7 +1504,8 @@ export class Runtime extends EventEmitter {
           task.status = 'failed';
           task.lastOutcome = 'failed';
           task.attempts = 0;
-          task.unread = !task.parentId;
+          task.unread = !task.parentId && !task.training;
+          if (task.training) this.failedTraining(task);
           this.store.bumpStat(agent.id, 'failed');
           this.store.countOutcome('failed');
           this.setLive(agent.id, 'error', e.key);

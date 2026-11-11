@@ -139,6 +139,7 @@ If Ollama won't start, its own words are shown (its log is kept in `data/ollama.
 | `bonsai-2:9b` | 3.2 GB | 8 GB RAM | Small and also reads images |
 | `qwen3:8b` | 5.2 GB | 16 GB RAM | Good balance |
 | `ornith-1.5:9b` | 6.6 GB | 16 GB RAM | Newer, also reads images |
+| `gemma4:12b` | 8.0 GB | 16 GB RAM, best with a 12 GB graphics card | Reads images, uses tools, thinks first; tuned for speed by Agent HQ (see below) |
 | `qwen3.8:27b` | 18 GB | 32 GB RAM, or a graphics card with 24 GB | Strongest; writes the best work |
 
 Agents need a model with **tool** support to search the web, save files and work with teammates. A model without it still answers, and Agent HQ searches the web for it before each task.
@@ -151,15 +152,18 @@ Agents need a model with **tool** support to search the web, save files and work
 
 The agents and the model improve by themselves, on your PC, while nothing else waits:
 
+- **⚡ Speed tuning.** How fast a model writes depends on how it's loaded on *your* PC. The text it reads at once needs memory next to the model itself, and when the two don't fit on the graphics card together, part of the model runs on the processor at a fraction of the speed. (`gemma4:12b` comes with room for 256,000 tokens: loaded like that it doesn't fit on any home graphics card, and on a 16 GB PC it doesn't load at all.) So Agent HQ **measures**: it loads the team's model reading as much as your settings say and then less, lets it write the same short text each time, and reads how much of it ran on the graphics card and how many tokens a second it wrote. It keeps the largest size that is (nearly) as fast as the fastest, tries the processor's thread counts when the processor is involved, and for an Ollama it started itself also a setting that keeps the reading memory in half the space, and serving one agent at a time at full speed. The result is the model's **speed profile**, and *every* request to the model is made with it, so it's loaded once and stays loaded (asking for a model in two different ways makes Ollama load it twice, which takes seconds to minutes each time). It measures by itself the first time the team is idle (tasks you give meanwhile wait a moment and start right after), again when something changes (the settings, Ollama, your hardware), when the model's real speed in the agents' work drops, and every week.
 - **🔍 Reviews.** After a task is finished, its agent reads its own result again and scores it 1–10 against the task: what was good, what would have made it better, and one lesson for next time. The lesson goes into its memory and it follows it in every task.
 - **📘 Playbooks.** Once an agent has gathered a few new lessons, it rewrites them with its best-rated work into a playbook: 5 to 8 rules that go into its instructions for every task (its **Skills** tab shows them).
 - **🎓 The exam.** Every week the team's model answers the same seven questions, checked automatically: a calculation with the calculator tool, exact JSON, a word limit, a reasoning trap, pulling facts out of text, Turkish, and a numbered plan. The same exam every time, so the score shows whether a new model, a setting or an update made the team better or worse.
-- **🎛️ Tuning.** The exam is taken with a careful and a creative setting (temperature 0.3 and 0.8), and the better one is used for all the model's work.
+- **🎛️ Tuning.** The exam is taken with the model's own settings, a careful and a creative one (temperature 0.3 and 0.8), and the best is used for all the model's work. A model that can think before it answers takes it once more with thinking, which shows whether thinking makes *this* model better and how much longer it takes.
 - **🏋️ Training** (below): idle agents practise their skills and make reusable things for the team library.
 
-**🎓 Training** (`P`) shows it all: the team's review score, the last exam with each question ✅/❌ and the score the time before, each agent's score with its trend over 8 weeks and its latest lesson, and buttons to **Run the exam**, **Tune the model**, **Review now** or write an agent's playbook now. *What runs by itself* switches each loop on or off. `npm run improve` (or **Improve the local AI** on Windows) does a round of all of it at once and prints where every agent stands.
+**🎓 Training** (`P`) shows it all: the model's speed on this PC (tokens a second, how much it reads at once, how much of it runs on the graphics card, how much faster it is than before the tuning, and its real speed in the agents' work over the last 14 days) with **Tune for speed now**, the team's review score, the last exam with each question ✅/❌ and the score the time before, each agent's score with its trend over 8 weeks and its latest lesson, and buttons to **Run the exam**, **Tune the model**, **Review now** or write an agent's playbook now. *What runs by itself* switches each loop on or off. `npm run improve` (or **Improve the local AI** on Windows) does a round of all of it at once and prints where every agent stands.
 
 ### 🏋️ Training: agents practise their skills
+
+The Training page says who trains next and when, or why nobody does (training switched off, the team is busy, outside work hours, everyone trained today). **Train now** and **Train everyone now** always work, also when training by itself is off or an agent already trained today; a training that fails doesn't use up the day's training, and its card says what stopped it.
 
 When an agent has had nothing to do for 20 minutes, it gives itself a **training task**: it looks at its recent results and your 👍/👎 feedback, picks one of its skills to improve (Nova: research, products, writing; Quill: writing, SEO, editing; Byte: coding, automation, research; and so on), practises it by making something reusable for the team (a checklist, a template, a short guide with good and bad examples, a brief of what works right now) and saves it to the 📚 library. It ends with 3 to 5 lessons, which go into its memory and guide all its later work.
 
@@ -207,12 +211,15 @@ Tick **Upgrade by itself every week** and the same steps run once a week while n
 
 Small models on a PC need some help to work as agents. Agent HQ:
 
-- **Uses each model's real memory.** It reads how much text the model was made for (from Ollama) and never asks it to hold more, which only costs memory and confuses it.
+- **Loads each model once, the fastest way.** Every request (loading it at start, tasks, reviews, the exam, speed tests, *Try it*, the doctor) asks for the model with the same reading size and threads: the ones the speed tuning measured as fastest on this PC, never more than your setting, and never more than the model was made for. A model that doesn't fit in memory with your setting is loaded reading less instead of not at all.
+- **Offers each task only the tools it needs.** A model reads its tools again with every step, and a small one picks wrongly or gets stuck when it has many. The team tools, the library, page watching and earnings are left out when a task clearly has no use for them (a plain task gets 8 tools instead of 16); every tool still works when the agent asks for it.
+- **Stops a model that got stuck.** A reply that turns into the same sentence written again and again is stopped after a few repeats and asked for again (with a penalty for repeating, then without tools), instead of filling the model's memory for minutes. One step writes at most about 3,000 words; a longer answer carries on in the next step.
+- **Thinks where it helps.** For models that can think before they answer, *Plan first, then work* (the default) thinks at the start of a task to plan it and answers the following steps straight away; when the exam shows that thinking makes the model better, it thinks at every step, and when it makes it worse, never. *Think before every step* and *Answer straight away* in ⚙️ Settings set it yourself.
 - **Keeps the instructions in view.** When a long task outgrows the model's memory, older search results, long files the agent already saved and then the middle of the task are shortened, so the agent's instructions and the task are never pushed out.
 - **Understands tool calls written as text.** Small models sometimes write a search or a file save out as text instead of making it; those are recognised and run.
 - **Stops repeat loops.** A call repeated with exactly the same words isn't run again, and after three repeats the agent writes its answer with what it has.
 - **Carries long answers on.** An answer that hits the model's length limit is continued in the next step, so e-books and big guides arrive whole.
-- **Uses the tuned setting** the exam found best for the model, and its **thinking** (for models that think first) unless you choose *Answer straight away* in Settings.
+- **Uses the tuned setting** the exam found best for the model.
 - **Measures speed.** Every answer's writing speed (tokens a second) is shown live and kept per model.
 
 Good to know:
@@ -350,7 +357,7 @@ Zips are unpacked in memory only: nothing inside them is saved or run on your PC
 
 In ⚙️ **Settings** (or the **🖥️ Local AI** page) pick the team's model. To give one agent another model, or another local AI app, use that agent's **AI brain** tab: for example a bigger model for Sage's plans and a small, fast one for Scout's daily radar. The models list shows only what's downloaded on this PC, with its size; the Local AI page says which ones fit your memory.
 
-**Thinking** sets whether a model that can think first (like Qwen 3) does so: *Think before answering* gives better results on hard tasks, *Answer straight away* is faster. Models that can't think ignore it.
+**Thinking** sets when a model that can think first (like Qwen 3 or Gemma 4) does so: *Plan first, then work* (the default) thinks at the start of a task and answers the steps after it straight away; *Think before every step* is the most careful and the slowest; *Answer straight away* is the fastest. Models that can't think ignore it.
 
 ### What agents can do
 
@@ -557,6 +564,7 @@ server/
   providers.js  Talking to the local AI: Ollama's API and OpenAI-compatible local servers
   local.js      Local AI on this PC: finds Ollama/LM Studio, downloads models, starts and installs Ollama
   improve.js    Getting better over time: review and playbook prompts, the exam and its scoring
+  speed.js      Speed tuning: measures how a model runs fastest on this PC and keeps its speed profile
                 (public/js/localtypes.js lists the kinds of local AI app it knows)
   connections.js  The Connections screen: what's connected, a real test of each, starting with Windows
   upgrade.js    The one-click upgrade: internet, Ollama and model updates, a stronger model, self-study

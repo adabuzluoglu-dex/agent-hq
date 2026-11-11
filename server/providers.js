@@ -1,18 +1,22 @@
 import { attachmentText } from './uploads.js';
 import { ProviderError, explainError, httpError } from './errors.js';
-import { DEFAULT_LOCAL_URL, kindOf, localBase, modelInfo } from './local.js';
+import { DEFAULT_LOCAL_URL, kindOf, localBase, modelInfo, runOptions } from './local.js';
 
 // The AI on this PC runs one task to completion as a tool-use loop and
 // returns the agent's final answer: Ollama by its own API (runOllama), any
 // other local server by the OpenAI protocol (runOpenAI: LM Studio, llama.cpp,
 // Jan, vLLM…). Both talk to the runtime through `ctx`:
 //   ctx.system, ctx.prompt, ctx.attachments, ctx.tools, ctx.maxSteps, ctx.signal
-//   ctx.webTools (false = no web search/fetch), ctx.effort ('low' = no thinking)
+//   ctx.webTools (false = no web search/fetch)
+//   ctx.effort: when a model that can think first does so: 'low' never, 'medium' at every
+//     step, 'auto' to plan at the start of a task (and by ctx.thinkHelps, what the exam
+//     found for this model: 'yes' = at every step, 'worse' = never)
 //   ctx.callTool(name, input) -> { content, is_error? }
 //   ctx.log(kind, text), ctx.setStatus(status, activity)
 //   ctx.onDraft(text) while the answer is being written, ctx.onProgress(note)
 //   ctx.addUsage(model, usage), ctx.onStep({ step, max, tps })
-//   ctx.local = { context, parallel, webBoost, keepAlive, start(base) }
+//   ctx.local = { context, parallel, webBoost, keepAlive, start(base), speed(model) }
+//     speed(model): the model's speed profile (speed.js): how it's loaded on this PC
 // Failures are thrown as ProviderError (see errors.js).
 
 // The last step of a task: no more tools, the answer with what the agent has,
@@ -197,6 +201,37 @@ function localSlot(signal) {
 }
 
 const STEP_MS = 20 * 60_000; // one reply from a slow PC
+// The most a model writes in one step (its thinking included). A longer answer
+// carries on in the next step; a model that lost its way doesn't write for an hour.
+const STEP_TOKENS = 4096;
+
+// A model that is stuck writes the same piece again and again until its memory
+// is full (small models do this, mostly with many tools to choose from). The
+// length of the piece when the text ends in one piece of 8 to 300 characters
+// written over and over (6 times in a row, 10 for a short piece), else 0.
+// Lines of a form or an empty table repeat by design: a piece without words
+// doesn't count.
+export function repeatedTail(text) {
+  const tail = text.length > 3000 ? text.slice(-3000) : text;
+  if (tail.length < 96) return 0;
+  for (let p = 8; p <= 300; p++) {
+    const need = p < 30 ? 10 : 6;
+    if (p * need > tail.length) break;
+    const unit = tail.slice(-p);
+    if ((unit.match(/[\p{L}\p{N}]/gu) || []).length < 4) continue;
+    let n = 1;
+    while (n < need && tail.slice(-(n + 1) * p, -n * p) === unit) n++;
+    if (n >= need) return p;
+  }
+  return 0;
+}
+// The text without the repeats at its end (one copy stays).
+function withoutRepeats(text, p) {
+  const unit = text.slice(-p);
+  let out = text;
+  while (out.length >= 2 * p && out.slice(-2 * p, -p) === unit) out = out.slice(0, -p);
+  return out;
+}
 const NO_TOOLS = new Set(); // local models that turned out not to support tools
 
 // The local AI isn't running: wait and retry (and try to start Ollama).
@@ -351,12 +386,13 @@ export function loopGuard() {
 // its OpenAI-style API ignores).
 async function ollamaChat(base, body, ctx) {
   let res;
+  const stop = new AbortController(); // ends a reply that repeats itself
   try {
     res = await fetch(`${base}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...body, stream: true, keep_alive: ctx.local?.keepAlive ?? '30m' }),
-      signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(STEP_MS)]),
+      signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(STEP_MS), stop.signal]),
     });
   } catch (err) {
     if (ctx.signal.aborted) throw err;
@@ -377,6 +413,8 @@ async function ollamaChat(base, body, ctx) {
   const started = Date.now();
   let lastDraft = 0;
   let lastThought = 0;
+  let looped = false;
+  let checkedAt = 0;
   const decoder = new TextDecoder();
   let buffer = '';
   try {
@@ -400,6 +438,19 @@ async function ollamaChat(base, body, ctx) {
           const ms = (ns) => Math.round((Number(ns) || 0) / 1e6);
           Object.assign(timing, { evalMs: ms(data.eval_duration), promptMs: ms(data.prompt_eval_duration), loadMs: ms(data.load_duration) });
         }
+        // stuck writing the same piece again and again? (looked at every few hundred characters)
+        if (content.length + thinking.length - checkedAt > 300) {
+          checkedAt = content.length + thinking.length;
+          const p = repeatedTail(content) || 0;
+          const q = p ? 0 : repeatedTail(thinking);
+          if (p || q) {
+            looped = true;
+            if (p) content = withoutRepeats(content, p);
+            else thinking = withoutRepeats(thinking, q);
+            stop.abort();
+            break;
+          }
+        }
         // what a thinking model is working out, as it thinks (shown as its activity)
         if (m.thinking && Date.now() - lastThought > 700) {
           lastThought = Date.now();
@@ -411,13 +462,14 @@ async function ollamaChat(base, body, ctx) {
           ctx.onDraft?.(visible(content));
         }
       }
+      if (looped) break;
     }
   } catch (err) {
     if (ctx.signal.aborted) throw err;
-    throw localError(err);
+    if (!looped) throw localError(err);
   }
   timing.totalMs = Date.now() - started;
-  return { content, thinking, calls, usage, timing, doneReason };
+  return { content, thinking, calls: looped ? [] : calls, usage, timing, doneReason, looped };
 }
 
 // Web research before the task, for a local model that can't search by
@@ -477,7 +529,19 @@ async function runOllama(ctx, base) {
   const can = info.capabilities; // null: unknown, try everything
   let useTools = ctx.tools.length > 0 && (!can || can.includes('tools')) && !NO_TOOLS.has(model);
   const vision = !can || can.includes('vision');
-  const think = can?.includes('thinking') ? ctx.effort !== 'low' : undefined;
+  // a model that can think before it answers: at every step ('medium'), never ('low'),
+  // or to plan at the start of the task and then work ('auto'; at every step when the
+  // exam showed that thinking makes this model better, never when it made it worse)
+  const canThink = Boolean(can?.includes('thinking'));
+  let thinkOff = false;
+  const thinkAt = (step) => {
+    if (!canThink) return undefined;
+    if (thinkOff || ctx.effort === 'low') return false;
+    if (ctx.effort === 'medium') return true;
+    if (ctx.thinkHelps === 'yes') return true;
+    if (ctx.thinkHelps === 'worse') return false;
+    return step === 0;
+  };
   const noToolsNote = () => ctx.log('info', `${model} can't use tools, so it works without files or teammates${ctx.webTools ? ' (Agent HQ searches the web for it before it starts)' : ' or web search'}. Pick a model with tool support (for example qwen3), or run ⚡ Upgrade, for the full agent.`);
   if (ctx.tools.length && !useTools) noToolsNote();
   const tools = ctx.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } }));
@@ -488,12 +552,15 @@ async function runOllama(ctx, base) {
     (unread.length ? `\n\n(The user also attached files this local model can't open: ${unread.join(', ')}.)` : '');
   // How much the model reads at once: the setting, but never more than the
   // model was made for (more only costs memory and confuses it).
+  // (and the same for every request, with what the speed tuning chose for
+  // this PC: a model asked for in another way is loaded again)
   const wanted = Number(ctx.local?.context) || 16384;
-  const numCtx = info.contextLength ? Math.min(wanted, info.contextLength) : wanted;
+  const load = await runOptions(base, model, { context: wanted, speed: ctx.local?.speed?.(model) || null });
+  const numCtx = load.num_ctx;
   if (info.contextLength && info.contextLength < wanted) ctx.log('info', `${model} reads at most ${info.contextLength.toLocaleString('en-US')} tokens at once, so that's its memory for this task`);
   // the model's own settings, found by the exam (improve.js), or the ones asked for
-  const options = { num_ctx: numCtx, ...(Number.isFinite(ctx.temperature) ? { temperature: ctx.temperature } : {}) };
-  const research = ctx.webTools && ctx.research && (!useTools || ctx.local?.webBoost) ? await researchFirst(base, model, options, can?.includes('thinking'), ctx) : '';
+  const options = { ...load, num_predict: ctx.maxTokens || STEP_TOKENS, ...(Number.isFinite(ctx.temperature) ? { temperature: ctx.temperature } : {}) };
+  const research = ctx.webTools && ctx.research && (!useTools || ctx.local?.webBoost) ? await researchFirst(base, model, options, canThink, ctx) : '';
   const messages = [
     { role: 'system', content: ctx.system },
     { role: 'user', content: text + research, ...(images.length ? { images: images.map((f) => f.base64) } : {}) },
@@ -502,6 +569,7 @@ async function runOllama(ctx, base) {
   const guard = loopGuard();
   let forceFinal = false;
   let carried = ''; // an answer cut off by the length limit, so far
+  let loops = 0; // replies that were stopped because they repeated themselves
   for (let step = 0; step < ctx.maxSteps; step++) {
     ctx.setStatus('thinking');
     const final = lastStep(ctx, step) || forceFinal;
@@ -515,6 +583,7 @@ async function runOllama(ctx, base) {
     const release = await localSlot(ctx.signal);
     let reply;
     try {
+      const think = thinkAt(step);
       reply = await ollamaChat(base, { model, messages, options, ...(useTools && !final ? { tools } : {}), ...(think === undefined ? {} : { think }) }, ctx);
     } catch (err) {
       if (!err.noTools) throw err;
@@ -526,6 +595,24 @@ async function runOllama(ctx, base) {
       continue;
     } finally {
       release();
+    }
+    if (reply.looped) {
+      // stuck repeating itself: asked again with a penalty for repeats, then without
+      // tools, and in the end what it wrote before the loop is its answer
+      loops++;
+      const sofar = visible(reply.content);
+      if (loops >= 3 || (final && loops >= 2)) {
+        const whole = `${carried}${sofar}`.trim();
+        if (whole.length < 200) throw new ProviderError('err.loop');
+        ctx.log('info', `${model} got stuck repeating itself again; its answer ends where the repeats began`);
+        ctx.onDraft?.(whole);
+        return whole;
+      }
+      ctx.log('info', loops === 1 ? `${model} got stuck repeating itself, so it was stopped and asked again` : `${model} got stuck again: it writes its answer now, without tools`);
+      options.repeat_penalty = 1.2;
+      thinkOff = true;
+      if (loops >= 2) forceFinal = true;
+      continue;
     }
     ctx.addUsage(model, { ...reply.usage, ms: reply.timing.totalMs, evalMs: reply.timing.evalMs });
     // the first answer after the model was loaded into memory: say how long that took
@@ -544,6 +631,13 @@ async function runOllama(ctx, base) {
     messages.push({ role: 'assistant', content: calls === reply.calls ? reply.content : '', ...(calls.length ? { tool_calls: calls } : {}) });
     if (!calls.length) {
       const answer = visible(reply.content);
+      // all of the step went into thinking: once more, without
+      if (!answer && reply.doneReason === 'length' && canThink && !thinkOff && step < ctx.maxSteps - 1) {
+        thinkOff = true;
+        messages.pop();
+        ctx.log('info', `${model} used the whole step to think, so it answers this one straight away`);
+        continue;
+      }
       // a long answer that filled the model's memory or hit its length limit carries on in the next step
       if (reply.doneReason === 'length' && answer && canContinue(ctx, step, carried)) {
         carried += answer;

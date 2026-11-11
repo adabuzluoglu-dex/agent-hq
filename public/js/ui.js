@@ -15,7 +15,7 @@ const CLOCK_SCHEDULES = ['daily', 'weekdays', 'weekly'];
 const PRIORITIES = ['normal', 'high', 'urgent'];
 const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running', 'studying', 'asking']);
 // How a model answers: it thinks first (medium), or answers straight away (low, faster).
-const EFFORTS = ['medium', 'low'];
+const EFFORTS = ['auto', 'medium', 'low'];
 const ABILITIES = [
   ['web', '🌐'], ['watch', '🔔'], ['files', '📎'], ['library', '📚'], ['team', '🤝'], ['memory', '🧠'], ['calc', '🧮'], ['ask', '❓'], ['apps', '⚒️'], ['publish', '📤'], ['earnings', '💵'],
 ];
@@ -436,6 +436,8 @@ function hostBanners() {
   const out = [];
   const btn = (action, label, { primary = true, model = '' } = {}) => `<button${primary ? ' class="primary"' : ''} data-ui-action="${action}"${model ? ` data-model="${esc(model)}"` : ''}>${esc(label)}</button>`;
   const banner = (text, buttons = '', cls = 'bad') => out.push(`<div class="banner frame ${cls}"><span>${text}</span>${buttons}</div>`);
+  // the model's speed is being measured: tasks start right after
+  if (state.improving?.kind === 'speed') banner(`⏱️ ${esc(t('speed.banner', { model: modelName(state.improving.model || h.model || '') }))}`, btn('training', t('speed.open'), { primary: false }), 'info');
   // the one-click setup, step by step
   const su = h.setup;
   const settingUp = su && !['done', 'failed'].includes(su.step);
@@ -1144,7 +1146,7 @@ function taskRow(task, { who = false } = {}) {
 function renderBrain(a) {
   const b = a.brain;
   const using = t('brain.using', { model: b.effective.model ? modelName(b.effective.model) : t('model.none') }) +
-    (b.effective.effort === 'low' ? ` · ${t('effort.low')}` : '');
+    (b.effective.effort && b.effective.effort !== 'auto' ? ` · ${t(`effort.${b.effective.effort}`)}` : '');
   const abilities = features.abilities ? `
       <h3>${esc(t('abilities.title'))}</h3>
       <p class="note" style="margin:0 0 8px">${esc(t('abilities.hint', { name: a.name }))}</p>
@@ -1252,7 +1254,7 @@ function brainFields(a) {
         <option value="">⭐ ${esc(t('localais.teamOne'))}</option>
         ${others.map((x) => `<option value="${esc(x.url)}" ${b.baseUrl === x.url ? 'selected' : ''}>${esc(localType(x.type).icon)} ${esc(x.name)} · ${esc(x.url)}</option>`).join('')}
       </select><button type="button" data-action="local-ais" title="${esc(t('localais.title'))}">🧩</button></div>` : ''}
-      ${effortPicker('effort', b.effort, t('effort.teamDefault', { effort: t(`effort.${state.settings.effort || 'medium'}`) }))}
+      ${effortPicker('effort', b.effort, t('effort.teamDefault', { effort: t(`effort.${state.settings.effort || 'auto'}`) }))}
       <p class="note" style="margin-top:4px">${esc(t('brain.modelNote'))}</p>`;
 }
 
@@ -2576,6 +2578,7 @@ function renderTraining() {
       </div>
     </form>
     <div class="row" style="margin-top:10px"><span class="note" style="margin:0">${esc(t('training.allHint'))}</span><button class="primary" data-action="train-all">🏋️ ${esc(t('training.all'))}</button></div>
+    <p id="train-next" class="note train-next"></p>
     <div id="growth-box" style="margin-top:12px"><p class="empty">${esc(t('local.checking'))}</p></div>
     <h3>${esc(t('training.agents'))}</h3>
     <div id="train-list" class="train-grid"><p class="empty">${esc(t('local.checking'))}</p></div>`;
@@ -2596,7 +2599,7 @@ function renderTraining() {
     const f = e.target.closest('#growth-settings');
     if (!f) return;
     try {
-      state.settings = await api('/api/settings', { method: 'PUT', body: { improve: Object.fromEntries(['reviews', 'playbooks', 'exams', 'tune'].map((k) => [k, f[k].checked])) } });
+      state.settings = await api('/api/settings', { method: 'PUT', body: { improve: Object.fromEntries(['speed', 'reviews', 'playbooks', 'exams', 'tune'].map((k) => [k, f[k].checked])) } });
       toast(t('settings.saved'));
     } catch (err) {
       toast(t(err.message));
@@ -2615,22 +2618,38 @@ function trainState(me) {
   return `<span class="badge">${esc(t('training.ready'))}</span>`;
 }
 
+// Who trains next by itself, and when; or why nobody does.
+function trainNextText() {
+  const n = state.training?.next;
+  if (!n) return '';
+  if (n.agentId) {
+    const name = agentById(n.agentId)?.name || n.agentId;
+    const min = Math.ceil(n.inMs / 60_000);
+    return `⏭️ ${t(min <= 0 ? 'training.next.now' : 'training.next.in', { name, min })}`;
+  }
+  return `⏸️ ${t(`training.next.${n.why}`, { min: state.training.idleMinutes || 20 })}`;
+}
+
 function trainCard(a, me, { full = false } = {}) {
   const last = me.history?.[0];
   const going = state.training?.going?.some((g) => g.agentId === me.id);
+  const failed = me.failed && !going ? `<div class="tc-last tc-failed">⚠️ ${esc(t('training.failed', { error: t(me.failed.error || 'err.unknown') }))} · ${esc(relTime(me.failed.at))}${me.failed.taskId && state.tasks.has(me.failed.taskId) ? ` · <button class="link" data-task="${esc(me.failed.taskId)}">${esc(t('results.open'))}</button>` : ''}</div>` : '';
   return `<div class="train-card${going ? ' going' : ''}" style="--hue:${esc(a.color)}">
     <div class="tc-head">${avatar(a)}<div style="min-width:0"><b>${esc(a.name)}</b><small>${esc(modelName(me.model || '') || t('training.local'))} · ${esc(t('training.today', { n: me.trainedToday }))}</small></div>${trainState(me)}</div>
     <div class="skills">${me.skills.map((sk) => `<div class="skill"><b>${esc(t(`skill.${sk.id}`))}</b><span class="lvl">${esc(t('level.short', { n: sk.level }))}</span><div class="skill-bar" title="${esc(t('training.xp', { xp: sk.xp }))}"><span style="width:${Math.max(2, sk.pct)}%"></span></div></div>`).join('')}</div>
+    ${failed}
     ${last ? `<div class="tc-last">🏋️ <b>${esc(last.title || t(`skill.${last.skill}`))}</b> · ${esc(relTime(last.at))}${last.taskId && state.tasks.has(last.taskId) ? ` · <button class="link" data-task="${esc(last.taskId)}">${esc(t('results.open'))}</button>` : ''}</div>` : `<div class="tc-last">${esc(t('training.never'))}</div>`}
     ${me.lessons?.length ? (full ? `<h3 style="margin:6px 0 2px">${esc(t('training.lessons'))}</h3><ul class="lessons">${me.lessons.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : `<details class="more"><summary>${esc(t('training.lessonsN', { n: me.lessons.length }))}</summary><ul class="lessons" style="margin-top:6px">${me.lessons.slice(0, 6).map((l) => `<li>${esc(l)}</li>`).join('')}</ul></details>`) : ''}
     ${full && me.history?.length > 1 ? `<h3 style="margin:6px 0 2px">${esc(t('training.history'))}</h3><div class="journal">${me.history.slice(0, 10).map((h) => `<button type="button" class="jr" ${h.taskId ? `data-task="${esc(h.taskId)}"` : ''}><time>${esc(fmtDate(h.at, { day: 'numeric', month: 'short' }))}</time><span class="jr-icon">🎓</span><span class="jr-text">${esc(h.title || '')}<small>${esc(t(`skill.${h.skill}`))}</small></span></button>`).join('')}</div>` : ''}
-    <div class="row"><span></span><button data-action="train-now" data-agent-id="${a.id}" ${going || me.problem === 'resting' || me.problem === 'noAi' ? 'disabled' : ''}>🏋️ ${esc(t('training.trainNow'))}</button></div>
+    <div class="row"><span></span><button data-action="train-now" data-agent-id="${a.id}" ${going || me.cant ? 'disabled' : ''} ${me.cant ? `title="${esc(t(`training.problem.${me.cant}`))}"` : ''}>🏋️ ${esc(t('training.trainNow'))}</button></div>
   </div>`;
 }
 
 function renderTrainingList() {
   const box = $('#train-list');
   if (!box || !state.training) return;
+  const next = $('#train-next');
+  if (next) next.textContent = trainNextText();
   setHtml(box, state.training.agents.map((me) => {
     const a = agentById(me.id);
     return a ? trainCard(a, me) : '';
@@ -2667,6 +2686,18 @@ async function loadGrowth() {
 function growthChanged(data) {
   if (data?.exam) toast(`🎓 <b>${esc(t('growth.examDone', { model: modelName(data.exam.model), score: data.exam.score, of: data.exam.of }))}</b>`, { gold: data.exam.score === data.exam.of, html: true });
   if (data?.playbook && data.rules?.length) toast(t('growth.playbookDone', { name: agentById(data.playbook)?.name || data.playbook }));
+  if (data?.speed) {
+    const s = data.speed;
+    const faster = s.from?.tps && s.tps > s.from.tps * 1.05;
+    toast(`⚡ <b>${esc(faster ? t('speed.doneFaster', { model: modelName(s.model), from: s.from.tps, to: s.tps }) : t('speed.done', { model: modelName(s.model), tps: s.tps }))}</b>`, { gold: faster, html: true });
+  }
+  if (data?.speedFailed) toast(`⚠️ ${esc(t(data.speedFailed.error))}${data.speedFailed.detail ? ` (${esc(data.speedFailed.detail.slice(0, 120))})` : ''}`, { html: true });
+  if ('running' in (data || {})) {
+    const was = state.improving?.kind;
+    state.improving = data.running;
+    // the banner of the speed tuning comes and goes
+    if ((was === 'speed') !== (data.running?.kind === 'speed')) renderTop();
+  }
   if (state.growth && 'running' in (data || {})) state.growth.running = data.running;
   clearTimeout(growthTimer);
   growthTimer = setTimeout(() => {
@@ -2697,9 +2728,9 @@ function renderGrowth() {
   const exam = e ? `<div class="gx-exam">
       <div class="gx-score"><b>${e.score}<small>/${e.of}</small></b><span>${esc(t('growth.examOf', { model: modelName(e.model) }))}</span>${prev ? `<span class="${e.score > prev.score ? 'up' : e.score < prev.score ? 'down' : ''}">${esc(t('growth.lastTime', { score: prev.score, of: prev.of }))}</span>` : ''}</div>
       <div class="gx-questions">${e.results.map((r) => `<span class="gq ${r.ok ? 'ok' : 'no'}" title="${esc(r.ok ? '' : (r.error || r.answer || '').slice(0, 160))}">${r.ok ? '✅' : '❌'} ${esc(t(`growth.q.${r.id}`))}</span>`).join('')}</div>
-      <small class="note">${esc([relTime(e.at), tuned ? t('growth.tuned', { temperature: tuned.temperature }) : ''].filter(Boolean).join(' · '))}</small>
+      <small class="note">${esc([relTime(e.at), tuned ? (tuned.temperature === null || tuned.temperature === undefined ? t('growth.tunedOwn') : t('growth.tuned', { temperature: tuned.temperature })) : '', e.ms ? t('growth.perAnswer', { sec: (e.ms / 1000).toFixed(1) }) : ''].filter(Boolean).join(' · '))}</small>
     </div>` : `<p class="note" style="margin:0">${esc(t('growth.noExam'))}</p>`;
-  const progress = run ? `<div class="gx-running">⏳ ${esc(run.kind === 'exam' ? t('growth.examRunning', { step: run.step || 0, of: run.of || 0, model: modelName(run.model) }) : run.kind === 'review' ? t('growth.reviewing', { name: agentById(run.agentId)?.name || '' }) : t('growth.writingPlaybook', { name: agentById(run.agentId)?.name || '' }))}${run.kind === 'exam' && run.of ? `<span class="meter wide"><span style="width:${Math.round(((run.step || 0) / run.of) * 100)}%"></span></span>` : ''}</div>` : '';
+  const progress = run && run.kind !== 'speed' ? `<div class="gx-running">⏳ ${esc(run.kind === 'exam' ? t('growth.examRunning', { step: run.step || 0, of: run.of || 0, model: modelName(run.model) }) : run.kind === 'review' ? t('growth.reviewing', { name: agentById(run.agentId)?.name || '' }) : t('growth.writingPlaybook', { name: agentById(run.agentId)?.name || '' }))}${run.kind === 'exam' && run.of ? `<span class="meter wide"><span style="width:${Math.round(((run.step || 0) / run.of) * 100)}%"></span></span>` : ''}</div>` : '';
   const rows = g.agents.map((x) => {
     const a = agentById(x.id);
     if (!a) return '';
@@ -2715,7 +2746,7 @@ function renderGrowth() {
     </div>`;
   }).join('');
   const on = g.settings || {};
-  setHtml(box, `<div class="box growth">
+  setHtml(box, `${speedBox(g)}<div class="box growth">
     <div class="gx-top"><div><b>📈 ${esc(t('growth.title'))}</b><small>${esc(t('growth.hint'))}</small></div>
       <div class="gx-team"><b>${g.team.reviews ? g.team.score : '–'}</b><small>${esc(t('growth.teamScore', { n: g.team.reviews }))}</small></div></div>
     ${progress}
@@ -2729,16 +2760,62 @@ function renderGrowth() {
     <div class="gx-agents">${rows}</div>
     <details class="more"><summary>${esc(t('growth.settings'))}</summary>
       <form id="growth-settings" class="gx-settings">
-        ${['reviews', 'playbooks', 'exams', 'tune'].map((k) => `<label class="ability"><input type="checkbox" name="${k}" ${on[k] !== false ? 'checked' : ''} /><span>${esc(t(`growth.on.${k}`))}<small>${esc(t(`growth.on.${k}.hint`))}</small></span></label>`).join('')}
+        ${['speed', 'reviews', 'playbooks', 'exams', 'tune'].map((k) => `<label class="ability"><input type="checkbox" name="${k}" ${on[k] !== false ? 'checked' : ''} /><span>${esc(t(`growth.on.${k}`))}<small>${esc(t(`growth.on.${k}.hint`))}</small></span></label>`).join('')}
       </form>
     </details>
   </div>`);
+}
+
+// The speed of the team's model on this PC, and the tuning that keeps it fast
+// (server/speed.js): what it is now, what it was, how it changed over the days.
+function speedBox(g) {
+  const sp = g.speed;
+  if (!sp || !sp.can) return '';
+  const run = g.running?.kind === 'speed' ? g.running : null;
+  const p = sp.profile && !sp.profile.provisional && sp.profile.tps ? sp.profile : null;
+  const from = sp.history?.[0]?.from || p?.before || null;
+  const gain = p && from?.tps && p.tps > from.tps * 1.05 ? Math.round((p.tps / from.tps - 1) * 100) : 0;
+  const where = (pct) => (pct === null || pct === undefined ? '' : pct >= 99 ? t('speed.onGpu') : pct > 0 ? t('speed.partGpu', { pct }) : t('speed.onCpu'));
+  const k = (n) => `${Math.round(n / 1024)}K`;
+  const progress = run ? `<div class="gx-running">⏱️ ${esc(
+    run.step === 'context' ? t('speed.step.context', { ctx: k(run.ctx), n: run.n || 1, of: run.of || 1 })
+      : run.step === 'threads' ? t('speed.step.threads', { threads: run.threads })
+        : run.step === 'server' ? t('speed.step.server')
+          : run.step === 'load' ? t('speed.step.load', { model: modelName(run.model) })
+            : t('speed.step.start', { model: modelName(run.model) }))}${run.tps ? ` · ${esc(t('speed.tps', { tps: run.tps }))}` : ''}<small>${esc(t('speed.wait'))}</small></div>` : '';
+  // the model's real speed in the agents' work, day by day
+  const days = (sp.days || []).slice(-14);
+  const top = Math.max(1, p?.tps || 0, ...days.map((d) => d.tps || 0));
+  const chart = days.some((d) => d.tps) ? `<div class="sp-chart" role="img" aria-label="${esc(t('speed.chart'))}">${days.map((d) => `<span class="sp-bar${d.tps ? '' : ' none'}" title="${esc(d.tps ? t('speed.day', { date: fmtDate(new Date(`${d.date}T12:00:00`).getTime(), { day: 'numeric', month: 'short' }), tps: d.tps, n: d.answers }) : fmtDate(new Date(`${d.date}T12:00:00`).getTime(), { day: 'numeric', month: 'short' }))}"><i style="height:${d.tps ? Math.max(6, Math.round((d.tps / top) * 100)) : 2}%"></i></span>`).join('')}</div><small class="note sp-chart-note">${esc(t('speed.chart'))}</small>` : '';
+  const facts = p ? [
+    t('speed.reads', { ctx: p.ctx.toLocaleString() }) + (p.ctx < sp.context ? ` (${t('speed.readsLess', { wanted: sp.context.toLocaleString() })})` : ''),
+    where(p.gpuPct),
+    p.threads ? t('speed.threads', { n: p.threads }) : '',
+    p.kv ? t('speed.kv') : '',
+    p.parallel === 1 && sp.ours ? t('speed.oneAtOnce') : '',
+  ].filter(Boolean) : [];
+  const think = sp.thinking ? `<p class="note sp-think">💭 ${esc(t(`speed.think.${sp.thinking.helps}`, { score: sp.thinking.score, of: sp.thinking.of, x: sp.thinking.plainMs ? (sp.thinking.ms / sp.thinking.plainMs).toFixed(1) : '?' }))} ${esc(t(`speed.effort.${sp.effort || 'auto'}`))}</p>` : '';
+  const fitted = sp.profile?.provisional ? `<p class="note">⚠️ ${esc(t('speed.fitted', { ctx: sp.profile.ctx.toLocaleString(), from: (sp.profile.fittedFrom || sp.context).toLocaleString() }))}</p>` : '';
+  return `<div class="box growth speedbox${p ? '' : ' untuned'}">
+    <div class="gx-top"><div><b>⚡ ${esc(t('speed.title', { model: modelName(g.model) }))}</b><small>${esc(t('speed.hint'))}</small></div>
+      <div class="gx-team"><b>${p ? p.tps : sp.recent || '–'}</b><small>${esc(t('speed.unit'))}</small></div></div>
+    ${progress}
+    ${p ? `<div class="sp-facts">${facts.map((x) => `<span>${esc(x)}</span>`).join('')}</div>
+      ${gain ? `<p class="sp-gain up">▲ ${esc(t('speed.gain', { pct: gain, from: from.tps, to: p.tps }))}${from.gpuPct !== null && from.gpuPct < 99 && p.gpuPct >= 99 ? ` ${esc(t('speed.gainGpu', { pct: from.gpuPct }))}` : ''}</p>` : from && !from.ok && from.error ? `<p class="sp-gain up">▲ ${esc(t('speed.gainFit'))}</p>` : `<p class="note">${esc(t('speed.best'))}</p>`}
+      <small class="note">${esc(t('speed.tunedAt', { time: relTime(p.at) }))} · ${esc(t('speed.again'))}</small>`
+    : `${fitted}<p class="note">${esc(sp.ready ? t('speed.notYet') : t('speed.notReady'))}</p>`}
+    ${chart}
+    ${think}
+    ${!sp.ours && p && p.gpuPct !== null && p.gpuPct > 0 && p.gpuPct < 99 ? `<p class="note">💡 ${esc(t('speed.oursTip'))}</p>` : ''}
+    <div class="row gx-actions"><button type="button" class="primary" data-growth="speed" ${g.running || !sp.ready ? 'disabled' : ''}>⏱️ ${esc(run ? t('speed.busy') : t('speed.tune'))}</button></div>
+  </div>`;
 }
 
 async function growthClick(target) {
   const what = target.dataset.growth;
   try {
     if (what === 'exam' || what === 'tune') await api('/api/growth/exam', { method: 'POST', body: { tune: what === 'tune' } });
+    if (what === 'speed') await api('/api/growth/speed', { method: 'POST', body: {} });
     if (what === 'review') await api('/api/growth/review', { method: 'POST', body: {} });
     if (what === 'playbook') await api(`/api/growth/playbook/${target.dataset.agentId}`, { method: 'POST', body: {} });
     toast(t(`growth.started.${what}`));
@@ -2853,7 +2930,7 @@ function fixLabel(fix) {
   if (kind === 'wake') return t('dbg.fix.wake', { name: agentById(arg)?.name || arg });
   if (kind === 'train') return t('dbg.fix.train', { name: agentById(arg)?.name || arg });
   if (kind === 'open') return t('dbg.fix.open', { place: t(DEBUG_TITLES[arg] || arg) });
-  return { install: t('host.action.setup'), start: t('host.action.start'), update: t('upgrade.open'), settings: t('top.settings'), key: t('localais.title') }[kind] || t(`dbg.fix.${kind}`);
+  return { install: t('host.action.setup'), start: t('host.action.start'), update: t('upgrade.open'), settings: t('top.settings'), key: t('localais.title'), tune: t('speed.tune') }[kind] || t(`dbg.fix.${kind}`);
 }
 
 function fixButton(fix) {
@@ -2930,6 +3007,7 @@ async function runFix(target) {
     if (kind === 'retry-failed') await post('/api/tasks/retry-failed');
     if (kind === 'online') state.settings = await api('/api/settings', { method: 'PUT', body: { offline: false } });
     if (kind === 'exam') await post('/api/growth/exam', { tune: false });
+    if (kind === 'tune') await post('/api/growth/speed');
     if (kind === 'review') await post('/api/growth/review');
     if (kind === 'engine-start') await post('/api/engine/start');
     if (kind === 'wake') await saveAgentConfig(arg, { paused: false }, { quiet: true });
@@ -3228,6 +3306,7 @@ function laiModelCard(m) {
     <div class="lm-facts">${esc(facts)}</div>
     ${caps ? `<div class="lm-caps">${caps}</div>` : ''}
     ${users.length ? `<div class="lm-users">${users.length === state.agents.length ? `<span>👥 ${esc(t('localai.everyone'))}</span>` : `${users.map((a) => `<img src="${portraitOf(a)}" alt="${esc(a.name)}" title="${esc(a.name)}" />`).join('')}`}</div>` : ''}
+    ${m.speed?.tps ? `<div class="note" style="margin:0">🏎️ ${esc(t('speed.card', { tps: m.speed.tps, ctx: m.speed.ctx.toLocaleString() }))}${m.speed.gpuPct !== null && m.speed.gpuPct !== undefined ? ` · ${esc(m.speed.gpuPct >= 99 ? t('speed.onGpu') : m.speed.gpuPct > 0 ? t('speed.partGpu', { pct: m.speed.gpuPct }) : t('speed.onCpu'))}` : ''}</div>` : m.speed?.provisional ? `<div class="note" style="margin:0">⚠️ ${esc(t('speed.fitted', { ctx: m.speed.ctx.toLocaleString(), from: (m.speed.fittedFrom || 0).toLocaleString() }))}</div>` : ''}
     ${m.bench ? `<div class="note" style="margin:0">⚡ ${esc(benchText(m.bench))} · ${esc(relTime(m.bench.at))}</div>` : ''}
     <div class="lm-actions">
       ${!m.team && !m.embedding ? `<button type="button" class="primary" data-lai="use" data-model="${esc(m.id)}">⭐ ${esc(t('localai.useTeam'))}</button>` : ''}
@@ -3300,7 +3379,7 @@ function doctorFix(fix) {
   if (!fix) return '';
   const [what, model = ''] = fix.split(':');
   if (what === 'download') return '<a class="button-link" href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">ollama.com/download</a>';
-  const label = { install: t('host.action.setup'), start: t('host.action.start'), update: t('upgrade.open'), pull: t('localai.getAndUse', { model }), use: t('localai.useModel', { model }), settings: t('top.settings'), key: t('localais.title') }[what] || what;
+  const label = { install: t('host.action.setup'), start: t('host.action.start'), update: t('upgrade.open'), pull: t('localai.getAndUse', { model }), use: t('localai.useModel', { model }), settings: t('top.settings'), key: t('localais.title'), tune: t('speed.tune') }[what] || what;
   return `<button type="button" data-lai="fix" data-fix="${esc(fix)}">${esc(label)}</button>`;
 }
 
@@ -3373,6 +3452,10 @@ async function laiClick(target) {
       if (kind === 'update') return openUpgrade();
       if (kind === 'settings') return openSettings();
       if (kind === 'key') return openLocalAis();
+      if (kind === 'tune') {
+        await post('/api/growth/speed');
+        return openTraining();
+      }
       if (kind === 'pull' || kind === 'use') {
         state.host = await post('/api/host/use', { model: m });
         toast(t('localai.used', { model: m }), { gold: true });
@@ -4050,6 +4133,7 @@ $('#banners').addEventListener('click', async (e) => {
   if (ui && /^(host-|localai$)/.test(ui.dataset.uiAction)) return hostAction(ui.dataset.uiAction, ui.dataset.model || '');
   if (ui?.dataset.uiAction === 'setup') return openSetup();
   if (ui?.dataset.uiAction === 'settings') return openSettings();
+  if (ui?.dataset.uiAction === 'training') return openTraining();
   if (ui?.dataset.uiAction === 'connections') return openSetup({ step: 'connect' });
   if (ui?.dataset.uiAction === 'answer') return openTask(ui.dataset.taskId);
   const action = e.target.closest('[data-notice-action]')?.dataset.noticeAction;
@@ -5458,6 +5542,7 @@ function applySnapshot(snap) {
   state.libraryCount = snap.libraryCount || 0;
   state.health = snap.health || null;
   state.host = snap.host || null;
+  state.improving = snap.improving || null;
   state.hours = snap.hours || null;
   game.setAgents(state.agents);
   for (const a of state.agents) {

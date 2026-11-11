@@ -66,18 +66,30 @@ and fixes what it can.
 Getting better over time
 ------------------------
 The agents and the model improve by themselves while nothing else waits:
+- Speed tuning: Agent HQ measures how the team's model runs fastest on this
+  PC (how much text it reads at once, so that all of it fits on the graphics
+  card) and always loads it that way, so it's loaded once and stays fast.
+  gemma4:12b, for example, comes with room for 256,000 tokens and doesn't
+  fit on a home graphics card like that. It measures the first time the team
+  is idle (tasks wait a moment), when something changes, and every week.
+  The Training page shows the speed before and after.
 - Reviews: after a task, its agent scores its own result 1-10, says what
   would have made it better and keeps one lesson for next time.
 - Playbooks: after a few lessons, an agent writes 5 to 8 rules from them and
   its best work, and follows them in every task (its Skills tab shows them).
 - The weekly exam: the team's model answers the same seven questions every
   week, checked automatically, so you see whether the team got better.
-- Tuning: the exam is taken with a careful and a creative setting, and the
-  better one is used for all the model's work.
+- Tuning: the exam is taken with the model's own settings, a careful and a
+  creative one, and once with thinking; the best is used for all its work.
 - Training: an agent with nothing to do for 20 minutes practises one of its
   skills and saves something useful to the team library.
-The Training page (P) shows it all, with buttons to run the exam, tune the
-model or review now. Double-click "Improve the local AI" to do a round of all
+The Training page (P) shows it all, says who trains next and when, and has
+buttons to tune for speed, run the exam, tune the model or review now. "Train
+now" and "Train everyone now" always work, also when training by itself is
+switched off.
+Settings > Thinking: "Plan first, then work" (the default) lets a model that
+can think do so at the start of a task and answer the steps after it straight
+away, which is much faster than thinking before every step. Double-click "Improve the local AI" to do a round of all
 of it at once (Agent HQ must be running).
 
 Getting around

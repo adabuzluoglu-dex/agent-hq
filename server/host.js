@@ -4,8 +4,9 @@ import path from 'node:path';
 import { AGENTS } from './agents.js';
 import {
   OLLAMA_DOWNLOAD, RECOMMENDED, detect, hasModel, installOllama, isLocalHost, isMemoryError, keepAliveValue, lastStartError, latestOllamaVersion, listModels, loadedModels, localBase, modelInfo,
-  olderVersion, ollamaBinary, ollamaMessage, ownEngine, pullModel, setStartDefaults, startOllama, stopOllama, suggestedModel, unloadModel, warmUp,
+  olderVersion, ollamaBinary, ollamaMessage, ownEngine, pullModel, runOptions, setStartDefaults, startOllama, stopOllama, suggestedModel, unloadModel, warmUp,
 } from './local.js';
+import { contextSteps } from './speed.js';
 import { freeDiskGB, gpuInfo, memoryInfo } from './system.js';
 import { typesAt } from '../public/js/localtypes.js';
 
@@ -56,7 +57,7 @@ export class LocalHost extends EventEmitter {
     this.failed = null; // { model, at }: a load that didn't work isn't repeated every few seconds
     this.warmed = ''; // the model that was loaded into memory at least once
     // whoever starts Ollama (the host, the setup, the upgrade) starts it the same way
-    setStartDefaults(() => ({ logFile: this.logFile, parallel: Number(config.data.localParallel) || 0, waitMs: START_WAIT_MS }));
+    setStartDefaults(() => ({ logFile: this.logFile, parallel: Number(config.data.localParallel) || 0, waitMs: START_WAIT_MS, flash: config.data.localFlash !== false, kvCache: config.data.localKvCache || '' }));
     this.state = {
       phase: 'checking',
       url: this.url,
@@ -206,12 +207,18 @@ export class LocalHost extends EventEmitter {
     let loaded = await loadedModels(base);
     const wanted = load && d.localPreload !== false;
     const failedLately = this.failed && this.failed.model === model && Date.now() - this.failed.at < RELOAD_AFTER_FAIL_MS && !force;
-    if (wanted && !isLoaded(loaded, model)) {
+    // in memory, but loaded another way than Agent HQ uses it (by another program, or before a
+    // setting changed)? Then it's loaded our way now, and not in the middle of the first task.
+    const mine = loaded.find((m) => sameModel(m.id, model));
+    const ours = wanted && mine?.ctx ? await this.optionsFor(model, base) : null;
+    const refit = ours && mine.ctx !== ours.num_ctx && this.refitted !== `${model} ${mine.ctx}` ? `${model} ${mine.ctx}` : '';
+    if (refit) this.refitted = refit;
+    if (wanted && (!mine || refit)) {
       if (failedLately) return this.set({ ...common, phase: 'loadFailed', model, models: ids, loaded, error: this.failed.error, memory: this.failed.memory });
       // (a model that was loaded and left memory by itself after a quiet spell loads again with its next task)
-      if (this.state.phase === 'ready' && this.warmed === model && !force) return this.set({ ...common, phase: 'ready', model, models: ids, loaded });
+      if (!refit && this.state.phase === 'ready' && this.warmed === model && !force) return this.set({ ...common, phase: 'ready', model, models: ids, loaded });
       this.set({ ...common, phase: 'loading', model, models: ids, loaded });
-      const res = await warmUp(base, model, d.localKeepAlive);
+      const res = await this.loadFitting(base, model);
       if (!res.ok) {
         // gone while loading? then it's down, and the next look starts it again
         if (!(await detect(base, { apiKey }))) return this.set({ ...common, phase: 'down', kind: null, models: [], loaded: [], error: res.error });
@@ -228,6 +235,33 @@ export class LocalHost extends EventEmitter {
       this.warmed = model;
     }
     return this.set({ ...common, phase: 'ready', model, models: ids, loaded });
+  }
+
+  // The options every request to a model is made with (local.js: runOptions).
+  optionsFor(model, base = this.url) {
+    return runOptions(base, model, this.config.loadSettings(model));
+  }
+
+  // Loads a model into memory the way it's used. When it doesn't fit with
+  // the context of the settings, smaller contexts are tried: a model that
+  // reads less at once is better than one that doesn't run. What fits is
+  // kept as its (provisional) speed profile until the speed tuning measures.
+  async loadFitting(base, model) {
+    const keep = this.config.data.localKeepAlive;
+    const options = await this.optionsFor(model, base);
+    let res = await warmUp(base, model, keep, { options });
+    if (res.ok || !isMemoryError(res.error)) return res;
+    for (const ctx of [...contextSteps(options.num_ctx).slice(1), 4096].filter((c) => c < options.num_ctx)) {
+      const smaller = await warmUp(base, model, keep, { options: { ...options, num_ctx: ctx } });
+      if (smaller.ok) {
+        this.config.setSpeed(model, { ...(this.config.speedOf(model) || {}), ctx, provisional: true, at: Date.now(), wanted: this.config.data.localContext, fittedFrom: options.num_ctx });
+        this.emit('fitted', { model, ctx, from: options.num_ctx });
+        return smaller;
+      }
+      if (!isMemoryError(smaller.error)) break;
+      res = smaller;
+    }
+    return res;
   }
 
   // Every few seconds: is it still there, and is the picture still right?
@@ -419,7 +453,7 @@ export class LocalHost extends EventEmitter {
         const res = await fetch(`${s.url}/api/chat`, {
           method: 'POST',
           headers,
-          body: JSON.stringify({ model, stream: false, keep_alive: keepAliveValue(this.config.data.localKeepAlive), ...(caps?.includes('thinking') ? { think: false } : {}), options: { num_predict: 600 }, messages: [{ role: 'user', content: prompt }] }),
+          body: JSON.stringify({ model, stream: false, keep_alive: keepAliveValue(this.config.data.localKeepAlive), ...(caps?.includes('thinking') ? { think: false } : {}), options: { ...(await this.optionsFor(model, s.url)), num_predict: 600 }, messages: [{ role: 'user', content: prompt }] }),
           signal: AbortSignal.timeout(300_000),
         });
         const text = await res.text();
@@ -456,14 +490,16 @@ export class LocalHost extends EventEmitter {
   }
 
   // Stops and starts the local AI (only one Agent HQ started itself).
-  async restart() {
+  //   load: false leaves the model out of memory (the speed tuning loads it its own way)
+  async restart({ load = true } = {}) {
     if (this.busy) await this.busy.catch(() => {});
     if (ownEngine()) {
       this.set({ phase: 'starting', loaded: [], waited: 0, error: '' });
       await stopOllama();
     }
     this.failed = null;
-    return this.ensure({ force: true });
+    await this.ensure({ force: true, load });
+    return this.settle();
   }
 
   // Ollama was installed or updated: start it and load the model again.
@@ -477,7 +513,9 @@ export class LocalHost extends EventEmitter {
 
   // Loads a model into memory now, or takes it out.
   async load(model) {
-    const res = await warmUp(this.url, model, this.config.data.localKeepAlive);
+    const res = sameModel(model, this.state.model)
+      ? await this.loadFitting(this.url, model)
+      : await warmUp(this.url, model, this.config.data.localKeepAlive, { options: await this.optionsFor(model) });
     if (sameModel(model, this.state.model)) this.failed = res.ok ? null : { model, at: Date.now(), error: res.error, memory: isMemoryError(res.error) };
     if (res.ok && sameModel(model, this.state.model)) this.warmed = this.state.model;
     this.set({ loaded: await loadedModels(this.url) });
@@ -544,6 +582,7 @@ export class LocalHost extends EventEmitter {
         team: sameModel(m.id, s.model),
         users: users(m.id),
         bench: bench[m.id] || bench[m.id.replace(/:latest$/, '')] || null,
+        speed: this.config.speedOf(m.id),
         recommended: RECOMMENDED.find((r) => sameModel(r.id, m.id)) || null,
       };
     }));
@@ -633,7 +672,7 @@ export class LocalHost extends EventEmitter {
 
     // 6. does it answer, and how fast?
     if (test && (s.phase === 'ready' || s.phase === 'loading')) {
-      const res = await quickAnswer(s.url, s.kind, s.model, this.config.localAiAt(s.url)?.apiKey || '');
+      const res = await quickAnswer(s.url, s.kind, s.model, this.config.localAiAt(s.url)?.apiKey || '', s.kind === 'ollama' ? await this.optionsFor(s.model, s.url) : {});
       const alt = smaller(s.model, hw);
       if (!res.ok && isMemoryError(res.error)) add('answer', 'bad', alt ? 'doctor.noMemory' : 'doctor.noMemorySmallest', { model: s.model, need: '', ram: hw.ramGB, better: alt }, { fix: alt ? `pull:${alt}` : 'settings', detail: res.error });
       else if (!res.ok) add('answer', 'bad', 'doctor.noAnswer', { model: s.model }, { fix: 'start', detail: res.error });
@@ -650,6 +689,14 @@ export class LocalHost extends EventEmitter {
         else if (pct > 5) add('gpu', 'info', 'doctor.gpuPart', { pct, gpu: hw.gpus[0]?.name || 'GPU' });
         else add('gpu', 'info', hw.gpus.length ? 'doctor.cpuWithCard' : 'doctor.cpuOnly', { gpu: hw.gpus[0]?.name || '' });
       }
+    }
+
+    // 7b. tuned for speed on this PC?
+    if (up && s.kind === 'ollama' && s.model && s.phase === 'ready') {
+      const sp = this.config.speedOf(s.model);
+      if (!sp || sp.provisional) add('speed', 'info', sp?.provisional ? 'doctor.fitted' : 'doctor.notTuned', { model: s.model, ctx: sp?.ctx || 0, from: sp?.fittedFrom || 0 }, { fix: 'tune' });
+      else if (sp.gpuPct !== null && sp.gpuPct > 0 && sp.gpuPct < 99) add('speed', 'warn', 'doctor.partGpu', { model: s.model, pct: sp.gpuPct, tps: sp.tps }, { fix: 'tune' });
+      else add('speed', 'ok', 'doctor.tuned', { model: s.model, tps: sp.tps, ctx: sp.ctx });
     }
 
     // 8. room on the disk for more models
@@ -709,7 +756,7 @@ async function pickModel(base, kind, models) {
 }
 
 // One very short answer from the model: { ok, tps, ms, error }.
-async function quickAnswer(base, kind, model, apiKey) {
+async function quickAnswer(base, kind, model, apiKey, options = {}) {
   const started = Date.now();
   const headers = { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) };
   try {
@@ -717,13 +764,13 @@ async function quickAnswer(base, kind, model, apiKey) {
       const res = await fetch(`${base}/api/generate`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ model, prompt: 'Answer with the single word: ready', stream: false, think: false, options: { num_predict: 24, temperature: 0 } }),
+        body: JSON.stringify({ model, prompt: 'Answer with the single word: ready', stream: false, think: false, options: { ...options, num_predict: 24, temperature: 0 } }),
         signal: AbortSignal.timeout(240_000),
       });
       const text = await res.text();
       if (!res.ok) {
         // an older Ollama doesn't know "think": once more without it
-        if (/think/i.test(text)) return quickAnswerPlain(base, model, headers, started);
+        if (/think/i.test(text) && !isMemoryError(text)) return quickAnswerPlain(base, model, headers, started, options);
         return { ok: false, error: ollamaMessage(new Error(text)), ms: Date.now() - started };
       }
       const data = JSON.parse(text);
@@ -744,9 +791,9 @@ async function quickAnswer(base, kind, model, apiKey) {
   }
 }
 
-async function quickAnswerPlain(base, model, headers, started) {
+async function quickAnswerPlain(base, model, headers, started, options = {}) {
   try {
-    const res = await fetch(`${base}/api/generate`, { method: 'POST', headers, body: JSON.stringify({ model, prompt: 'Answer with the single word: ready', stream: false, options: { num_predict: 24, temperature: 0 } }), signal: AbortSignal.timeout(240_000) });
+    const res = await fetch(`${base}/api/generate`, { method: 'POST', headers, body: JSON.stringify({ model, prompt: 'Answer with the single word: ready', stream: false, options: { ...options, num_predict: 24, temperature: 0 } }), signal: AbortSignal.timeout(240_000) });
     const text = await res.text();
     if (!res.ok) return { ok: false, error: ollamaMessage(new Error(text)), ms: Date.now() - started };
     const data = JSON.parse(text);

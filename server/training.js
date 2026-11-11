@@ -126,3 +126,12 @@ export function countTraining(store, agentId) {
   r.lastAt = Date.now();
   store.save();
 }
+
+// A training that failed or was cancelled doesn't use up the day's training;
+// what went wrong is kept for the Training page: { taskId, error, at, cancelled }.
+export function uncountTraining(store, agentId, failure) {
+  const r = record(store, agentId);
+  r.count = Math.max(0, (r.count || 0) - 1);
+  r.failed = failure.cancelled ? null : failure;
+  store.save();
+}
