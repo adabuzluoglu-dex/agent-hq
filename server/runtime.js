@@ -14,6 +14,7 @@ import { EARNING_SOURCES, earningsSummary, earningsText, goalProgress, goalText 
 import { inHours, nextStart } from '../public/js/hours.js';
 import { ANGLES, DEPTHS, LEAD, QUICK_AGENT, REPORT_STEPS, partBrief, partTitle, reportBrief, reportTitle, searchesOf, sourcesOf } from './research.js';
 import { EXAM, EXAM_EVERY_MS, PLAYBOOK_AFTER, PLAYBOOK_MS, TEMPERATURES, addExam, addReview, examText, growthOf, growthView, parsePlaybook, parseReview, playbookPrompt, reviewPrompt, reviewable, scoreExam } from './improve.js';
+import { CoachError, REDO_BELOW, checkRequest, checkable, checkupRequest, cleanCheck, cleanCheckup, cleanRules, playbookRequest, redoBrief, redoable } from './coach.js';
 import { AGENT_SKILLS, CHECK_MS, IDLE_MS, XP, addXp, countTraining, record, rememberTraining, skillView, trainedSkill, trainingBrief, trainingTitle, trainingTopic, uncountTraining } from './training.js';
 
 const LANGUAGE_NAMES = { en: 'English', tr: 'Turkish (Türkçe)', es: 'Spanish (Español)', de: 'German (Deutsch)' };
@@ -36,8 +37,14 @@ const HISTORY_CHARS = 40_000;
 // 'notes' (an agent's workspace changed),
 // 'draft' (the answer being written), 'achievement' (unlocked), 'library'.
 export class Runtime extends EventEmitter {
-  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir, host = null, speed = null }) {
+  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir, host = null, speed = null, coach = null }) {
     super();
+    // Brain 1 (coach.js): Agent HQ's own brain on Claude or Gemini, which
+    // checks the local AI's work and makes it better (never does a task)
+    this.coach = coach;
+    this.coaching = null; // { kind: 'review' | 'playbook' | 'checkup', agentId, taskId } while Brain 1 works in the background
+    this.coachCheckAt = 0;
+    this.coachMissed = {}; // background jobs Brain 1 couldn't do: key -> when (tried again later)
     this.host = host; // the local AI's host (host.js)
     this.speed = speed; // the speed tuner (speed.js)
     this.recentSpeed = {}; // model -> the tokens a second of its latest answers in real work
@@ -138,6 +145,7 @@ export class Runtime extends EventEmitter {
     }
     if (open) this.maybeTrain();
     if (open) this.maybeImprove();
+    this.maybeCoach();
   }
 
   // ---------- getting better over time (improve.js) ----------
@@ -186,14 +194,15 @@ export class Runtime extends EventEmitter {
         if (!known) return; // known in a moment
       }
     }
-    if (on.reviews) {
+    // (with Brain 1 connected, it checks the work and writes the playbooks: maybeCoach)
+    if (on.reviews && !this.coach?.can('reviews')) {
       const done = new Set(g.reviews.map((r) => `${r.taskId}:${r.runs}`));
       const next = [...this.store.tasks.values()]
         .filter((t) => reviewable(t, done) && !this.agentProblem(t.agentId) && !this.hostWait(t.agentId))
         .sort((a, b) => (b.lastDoneAt || b.finishedAt) - (a.lastDoneAt || a.finishedAt))[0];
       if (next) return void this.reviewTask(next).catch((err) => console.warn(`Review: ${err.message}`));
     }
-    if (on.playbooks) {
+    if (on.playbooks && !this.coach?.can('playbooks')) {
       const agent = AGENTS.find((a) => (g.lessonsSince[a.id] || 0) >= PLAYBOOK_AFTER && now - (g.playbookAt[a.id] || 0) > PLAYBOOK_MS && !this.agentProblem(a.id) && !this.hostWait(a.id));
       if (agent) return void this.writePlaybook(agent.id).catch((err) => console.warn(`Playbook: ${err.message}`));
     }
@@ -237,6 +246,262 @@ export class Runtime extends EventEmitter {
     };
     const text = await runTask(ctx);
     return { text, calls: ctx.calls, usage: ctx.usage };
+  }
+
+  // ---------- Brain 1 (coach.js) ----------
+
+  // Every half minute: what Brain 1 does in the background. Finished work no
+  // one checked yet (it finished while Brain 1 was away), a playbook that is
+  // due, and the weekly check-up of the local model. None of it uses the
+  // local AI, so it doesn't wait for the team to be idle.
+  maybeCoach(now = Date.now()) {
+    if (!this.coach || this.coaching || now - this.coachCheckAt < 30_000) return;
+    this.coachCheckAt = now;
+    if (this.coach.problem()) return;
+    const missed = (key) => now - (this.coachMissed[key] || 0) < 30 * 60_000;
+    const g = growthOf(this.store);
+    if (this.coach.can('reviews')) {
+      // (only work finished since Brain 1 was connected, in the last 6 hours: connecting
+      // doesn't spend questions on old work, which the local AI reviewed already)
+      const since = Math.max(this.coach.state().connectedAt || 0, now - 6 * 3600_000);
+      const done = new Set(g.reviews.map((r) => `${r.taskId}:${r.runs}`));
+      const next = [...this.store.tasks.values()]
+        .filter((t) => (t.lastDoneAt || t.finishedAt || 0) > since && reviewable(t, done) && checkable(t) && t.status !== 'running' && !missed(`review:${t.id}:${t.runs}`))
+        .sort((a, b) => (b.lastDoneAt || b.finishedAt) - (a.lastDoneAt || a.finishedAt))[0];
+      if (next) return void this.reviewTask(next).catch((err) => this.coachMissedJob(`review:${next.id}:${next.runs}`, err));
+    }
+    if (this.coach.can('playbooks')) {
+      const agent = AGENTS.find((a) => (g.lessonsSince[a.id] || 0) >= PLAYBOOK_AFTER && now - (g.playbookAt[a.id] || 0) > PLAYBOOK_MS && !missed(`playbook:${a.id}`));
+      if (agent) return void this.writePlaybook(agent.id).catch((err) => this.coachMissedJob(`playbook:${agent.id}`, err));
+    }
+    if (this.coach.can('checkup') && !this.coach.checkupDue(now) && this.checkupReady() && !missed('checkup')) {
+      return void this.coachCheckup('weekly').catch((err) => this.coachMissedJob('checkup', err));
+    }
+  }
+
+  coachMissedJob(key, err) {
+    this.coachMissed[key] = Date.now();
+    if (err?.key !== 'coach.stopped') console.warn(`Brain 1 (${key}): ${err?.key || err?.message}${err?.detail ? ` (${err.detail})` : ''}`);
+  }
+
+  // One background job of Brain 1 at a time; the screens see what it does.
+  async coachJob(state, fn) {
+    if (this.coaching) throw new CoachError('coach.busyJob');
+    this.coaching = { ...state, at: Date.now() };
+    this.emit('coach', { running: this.coaching });
+    try {
+      return await fn();
+    } finally {
+      this.coaching = null;
+      this.emit('coach', { running: null });
+    }
+  }
+
+  // Who did the work, as Brain 1 is told.
+  workerOf(agentId, model) {
+    const agent = getAgent(agentId);
+    return { name: this.nameOf(agentId), role: agent?.role || 'agent', model: model || this.config.resolveBrain(agentId).model };
+  }
+
+  // Brain 1's check of one answer (null when it couldn't).
+  async coachCheck(task, answer, { model, redo = false, signal } = {}) {
+    const out = await this.coach.ask({ job: 'reviews', ...checkRequest({ task, answer, who: this.workerOf(task.agentId, model), lang: this.languageName(), redo }), effort: 'medium', signal });
+    const check = cleanCheck(out.data);
+    if (!check) throw new CoachError('coach.badAnswer', out.text.slice(0, 200));
+    return { ...check, coachModel: out.model };
+  }
+
+  // Before the user sees a finished answer, Brain 1 checks it. Weak work
+  // (REDO_BELOW or lower, and something the local model can fix) goes back
+  // to the agent once with Brain 1's notes, and the better answer is kept.
+  // Brain 1 never writes the answer: only the score, the notes and a lesson.
+  // Returns { text, check, first }: the answer to keep, its check (or null),
+  // and the first try's score when there was a second.
+  async checkWork(task, agent, ctx, result) {
+    const answer = String(result || '');
+    if (!this.coach?.can('reviews') || !checkable(task) || answer.trim().length < 20) return { text: result, check: null, first: null };
+    const signal = ctx.signal;
+    const { provider } = this.coach.settings;
+    const label = provider === 'claude' ? 'Claude' : 'Gemini';
+    // a task that handed out parts would hand them out again
+    const canRedo = this.coach.can('redo') && redoable(task) && ![...this.store.tasks.values()].some((t) => t.parentId === task.id);
+    this.setLive(agent.id, 'checking', `Brain 1 (${label}) is checking the work`);
+    this.log(task, 'info', `Brain 1 (${label}) is checking the answer before you see it`);
+    let check;
+    try {
+      check = await this.coachCheck(task, answer, { model: ctx.brain.model, redo: canRedo, signal });
+    } catch (err) {
+      if (signal.aborted) throw err;
+      this.log(task, 'info', `Brain 1 couldn't check it (${err.key || err.message}); it's reviewed later`);
+      return { text: result, check: null, first: null };
+    }
+    this.log(task, 'info', `Brain 1: ${check.score}/10. ${check.score >= 8 ? check.good : check.better}`.trim());
+    if (!(canRedo && check.redo && check.score <= REDO_BELOW)) return { text: result, check, first: null };
+    this.log(task, 'info', `Sent back to ${this.nameOf(agent.id)} once, with Brain 1's notes:\n${check.notes.map((n) => `- ${n}`).join('\n')}`);
+    this.setLive(agent.id, 'thinking', "Improving the answer with Brain 1's notes");
+    let second = '';
+    try {
+      second = String((await runTask({ ...ctx, prompt: `${ctx.prompt}\n\n${redoBrief(check, answer)}`, maxSteps: Math.max(4, Math.ceil(ctx.maxSteps / 2)), research: null })) || '').trim();
+    } catch (err) {
+      if (signal.aborted) throw err;
+      this.log(task, 'info', `The second try stopped (${explainError(err).key}); the first answer is kept`);
+      return { text: result, check, first: null };
+    }
+    if (second.length < 20) return { text: result, check, first: null };
+    this.setLive(agent.id, 'checking', `Brain 1 (${label}) is checking the second try`);
+    let check2 = null;
+    try {
+      check2 = await this.coachCheck(task, second, { model: ctx.brain.model, signal });
+    } catch (err) {
+      if (signal.aborted) throw err;
+    }
+    if (check2 && check2.score < check.score) {
+      this.log(task, 'info', `Brain 1: the second try scored ${check2.score}/10, so the first answer is kept`);
+      return { text: result, check, first: null };
+    }
+    this.log(task, 'info', check2 ? `Brain 1: the second try scored ${check2.score}/10 (was ${check.score}/10)` : 'The second try is kept (Brain 1 could not check it again)');
+    // the lesson of the first check is the one that says what went wrong
+    return { text: second, check: check2 ? { ...check2, lesson: check.lesson || check2.lesson } : null, first: { score: check.score, lesson: check.lesson } };
+  }
+
+  // A check of Brain 1's goes where the agents' own reviews go: the scores
+  // over time, the lesson into the agent's memory.
+  recordCheck(task, check, { model, first = null, late = false } = {}) {
+    const entry = {
+      at: Date.now(), taskId: task.id, runs: task.runs, agentId: task.agentId, model: model || this.config.resolveBrain(task.agentId).model,
+      title: (task.digest?.title || task.prompt).slice(0, 120),
+      score: check.score, good: check.good, better: check.better, lesson: check.lesson,
+      by: 'coach', coach: this.coach?.settings.provider || '', coachModel: check.coachModel || '',
+      ...(first ? { redone: true, before: first.score } : {}),
+    };
+    addReview(this.store, entry);
+    const lesson = first?.lesson || check.lesson;
+    if (lesson) this.memory.addLessons(task.agentId, [lesson]);
+    task.check = { score: check.score, good: check.good, better: check.better, by: entry.coach, model: entry.coachModel, at: entry.at, ...(first ? { before: first.score } : {}), ...(late ? { late: true } : {}) };
+    addXp(this.store, task.agentId, AGENT_SKILLS[task.agentId]?.[0], check.score >= 8 ? 6 : 3);
+    const g = growthOf(this.store);
+    if (g.reviews.filter((r) => !r.failed).length >= 10) this.unlock('self_critic');
+    this.unlock('two_brains');
+    if (first && check.score > first.score) this.unlock('second_try');
+    this.store.save();
+    this.emit('growth', { reviewed: entry });
+    return entry;
+  }
+
+  // Brain 1 checks finished work the user has seen already (no second try).
+  async coachReview(task) {
+    if (!task.result) throw new CoachError('coach.nothing');
+    const runs = task.runs;
+    const model = task.perf?.model || this.config.resolveBrain(task.agentId).model;
+    let check;
+    try {
+      check = await this.coachCheck(task, task.result, { model });
+    } catch (err) {
+      // an answer that is no check, or a refusal: this run isn't asked again
+      if (['coach.badAnswer', 'coach.refused', 'coach.tooLong', 'coach.empty'].includes(err.key)) {
+        addReview(this.store, { at: Date.now(), taskId: task.id, runs, agentId: task.agentId, model, title: (task.digest?.title || task.prompt).slice(0, 120), score: 0, failed: true, by: 'coach' });
+      }
+      throw err;
+    }
+    if (task.runs !== runs || !this.store.tasks.has(task.id)) return null; // it ran again (or was deleted) meanwhile
+    const entry = this.recordCheck(task, check, { model, late: true });
+    this.emit('task', this.store.summary(task));
+    return entry;
+  }
+
+  async coachPlaybook(agentId) {
+    const g = growthOf(this.store);
+    const reviews = g.reviews.filter((r) => r.agentId === agentId && !r.failed).slice(0, 12).map((r) => ({ title: r.title, score: r.score, good: r.good, better: r.better, liked: this.store.tasks.get(r.taskId)?.rating > 0 }));
+    const out = await this.coach.ask({ job: 'playbooks', ...playbookRequest({ who: this.workerOf(agentId), lessons: this.memory.lessons(agentId), reviews, lang: this.languageName() }) });
+    const rules = cleanRules(out.data);
+    g.playbookAt[agentId] = Date.now();
+    if (rules.length) {
+      this.memory.setPlaybook(agentId, rules);
+      g.lessonsSince[agentId] = 0;
+      addXp(this.store, agentId, AGENT_SKILLS[agentId]?.[0], 20);
+      this.unlock('playbook');
+    }
+    this.store.save();
+    this.emit('growth', { playbook: agentId, rules, by: 'coach' });
+    return rules;
+  }
+
+  // Enough new to look at since the last check-up: a few checked answers or an exam.
+  checkupReady() {
+    const g = growthOf(this.store);
+    const since = this.coach.state().checkups[0]?.at || 0;
+    return g.reviews.filter((r) => r.at > since && !r.failed).length >= 3 || g.exams.some((e) => e.at > since);
+  }
+
+  // What Brain 1 reads in a check-up: how the local model does (no task texts).
+  checkupFacts() {
+    const g = growthOf(this.store);
+    const model = this.config.generalBrain().model;
+    const s = this.host?.state || {};
+    const p = model ? this.config.speedOf(model) : null;
+    const d = this.config.data;
+    const exams = g.exams.filter((e) => e.model === model).slice(0, 3);
+    const reviews = g.reviews.filter((r) => !r.failed).slice(0, 40);
+    const avg = (list) => (list.length ? (list.reduce((n, r) => n + r.score, 0) / list.length).toFixed(1) : '-');
+    const recent = [...this.store.tasks.values()].filter((t) => (t.finishedAt || 0) > Date.now() - 14 * 86400_000);
+    const errors = {};
+    let loops = 0;
+    let steps = 0;
+    for (const t of recent) {
+      if (t.status === 'failed' && t.error) errors[t.error] = (errors[t.error] || 0) + 1;
+      loops += (t.log || []).filter((e) => /got stuck (repeating|again)/.test(e.text)).length;
+      if (t.error === 'err.steps') steps += 1;
+    }
+    const week = Object.entries(this.store.usage.days || {}).sort().slice(-7).map(([, day]) => day[model]).filter(Boolean);
+    const calls = week.reduce((n, u) => n + (u.calls || 0), 0);
+    const speedMs = week.reduce((n, u) => n + (u.speedMs || 0), 0);
+    const speedTokens = week.reduce((n, u) => n + (u.speedTokens || 0), 0);
+    const notes = this.coach.state().notes;
+    return [
+      `# Check-up of the local model ${model || '(none chosen)'}`,
+      `Local AI: ${s.app || s.kind || 'unknown'}${s.version ? ` ${s.version}` : ''}, ${s.phase || 'unknown'}.`,
+      `Settings: thinking ${d.effort} (auto = plans first, medium = every step, low = never), text read at once ${d.localContext} tokens, at most ${d.maxSteps} steps a task, ${d.localParallel} answers at once.`,
+      p ? `Speed on this PC: ${p.tps || '?'} tokens/s writing, ${p.promptTps || '?'} tokens/s reading, ${p.gpuPct ?? '?'}% on the graphics card, context ${p.ctx || '?'} tokens${p.provisional ? ' (fitted after a memory error, not measured yet)' : ''}. In real work lately: ${this.recentTps(model) || '?'} tokens/s.` : 'Speed: not measured on this PC yet.',
+      `Last 7 days: ${calls} answers${speedMs >= 2000 ? `, ${(speedTokens / (speedMs / 1000)).toFixed(1)} tokens/s on average` : ''}.`,
+      g.tuning[model]?.thinking ? `Thinking test: ${g.tuning[model].thinking.score}/${g.tuning[model].thinking.of} with thinking at every step, ${(g.tuning[model].thinking.ms / 1000).toFixed(0)} s vs ${(g.tuning[model].thinking.plainMs / 1000).toFixed(0)} s without (helps: ${g.tuning[model].thinking.helps}).` : '',
+      g.tuning[model] ? `Temperature the exam chose: ${g.tuning[model].temperature ?? "the model's own"}.` : '',
+      '',
+      '## Exams (newest first; the same questions each time)',
+      exams.map((e) => `- ${new Date(e.at).toISOString().slice(0, 10)}: ${e.score}/${e.of}${e.options?.temperature != null ? ` at temperature ${e.options.temperature}` : ''}. Wrong: ${e.results.filter((r) => !r.ok).map((r) => `${r.id} (answered: ${String(r.answer || '').replace(/\s+/g, ' ').slice(0, 160)})`).join('; ') || 'none'}`).join('\n') || '- no exam yet',
+      '',
+      `## Checked work (newest first; average ${avg(reviews)} of 10)`,
+      reviews.map((r) => `- ${r.agentId} "${r.title}": ${r.score}/10${r.redone ? ` (after a second try; first ${r.before})` : ''}. Better: ${r.better || '-'}`).join('\n') || '- none yet',
+      '',
+      '## Problems in the last 14 days',
+      `Failed tasks by error: ${Object.entries(errors).map(([k, n]) => `${k} ${n}x`).join(', ') || 'none'}. The model got stuck repeating itself ${loops} times. Ran out of steps: ${steps} tasks. Finished tasks: ${recent.filter((t) => t.lastOutcome === 'done').length}.`,
+      notes.length ? `\n## Your notes from the last check-up (the model reads them now)\n${notes.map((n) => `- ${n}`).join('\n')}\nKeep the ones that still help, change or drop the others.` : '',
+    ].filter((l) => l !== '').join('\n');
+  }
+
+  // Brain 1 looks at how the local model is doing and writes coach notes,
+  // which the model reads with every task from then on.
+  async coachCheckup(why = 'manual') {
+    if (!this.coach) throw new CoachError('coach.off');
+    return this.coachJob({ kind: 'checkup' }, async () => {
+      const model = this.config.generalBrain().model;
+      const out = await this.coach.ask({ job: 'checkup', ...checkupRequest({ facts: this.checkupFacts(), lang: this.languageName() }), effort: 'high' });
+      const report = cleanCheckup(out.data);
+      if (!report) throw new CoachError('coach.badAnswer', out.text.slice(0, 200));
+      const entry = { at: Date.now(), why, model, coach: this.coach.settings.provider, coachModel: out.model, ...report };
+      this.coach.addCheckup(entry);
+      this.unlock('two_brains');
+      this.emit('coach', { checkup: entry });
+      this.emit('growth', { checkup: true });
+      return entry;
+    });
+  }
+
+  // Brain 1's notes for a model (written for the team's model at the check-up).
+  coachNotes(model) {
+    if (!this.coach) return [];
+    const s = this.coach.state();
+    const notesFor = s.checkups[0]?.model || '';
+    return !notesFor || !model || notesFor === model || notesFor.replace(/:latest$/, '') === String(model).replace(/:latest$/, '') ? s.notes : [];
   }
 
   // ---------- speed tuning (speed.js) ----------
@@ -292,8 +557,15 @@ export class Runtime extends EventEmitter {
     this.emit('growth', { running: state });
   }
 
-  // An agent reads its own finished work again and scores it.
+  // Finished work is checked again: by Brain 1 when it's connected, else the
+  // agent reads its own work with the local AI.
   async reviewTask(task) {
+    if (this.coach?.can('reviews')) return this.coachJob({ kind: 'review', agentId: task.agentId, taskId: task.id }, () => this.coachReview(task));
+    return this.localReview(task);
+  }
+
+  // An agent reads its own finished work again and scores it.
+  async localReview(task) {
     const agentId = task.agentId;
     const lang = LANGUAGE_NAMES[this.config.data.language] || 'English';
     this.setImproving({ kind: 'review', agentId, taskId: task.id });
@@ -325,8 +597,15 @@ export class Runtime extends EventEmitter {
     }
   }
 
-  // An agent rewrites its lessons and its best work into a short playbook.
+  // An agent's playbook: written by Brain 1 when it's connected, else by the
+  // agent itself with the local AI.
   async writePlaybook(agentId) {
+    if (this.coach?.can('playbooks')) return this.coachJob({ kind: 'playbook', agentId }, () => this.coachPlaybook(agentId));
+    return this.localPlaybook(agentId);
+  }
+
+  // An agent rewrites its lessons and its best work into a short playbook.
+  async localPlaybook(agentId) {
     const g = growthOf(this.store);
     const lang = LANGUAGE_NAMES[this.config.data.language] || 'English';
     this.setImproving({ kind: 'playbook', agentId });
@@ -438,6 +717,7 @@ export class Runtime extends EventEmitter {
       ...growthView(this.store, { agents: AGENTS.map((a) => a.id), playbooks: Object.fromEntries(AGENTS.map((a) => [a.id, this.memory.playbook(a.id)])) }),
       settings: this.config.data.improve,
       running: this.improving,
+      coach: this.coach ? { ...this.coach.view(), running: this.coaching } : null,
       model,
       speed: {
         can: Boolean(this.speed && s?.kind === 'ollama'),
@@ -1104,6 +1384,7 @@ export class Runtime extends EventEmitter {
       .join('\n');
     const memory = abilities.memory ? this.memory.read(agent.id).trim() : '';
     const playbook = this.memory.playbook(agent.id);
+    const coachNotes = this.coachNotes(brain.model);
     const docs = abilities.library ? this.library.list() : [];
     return [
       `You are ${name}, the ${agent.role} on the user's personal AI team. You live and work in a virtual guild hall with nine teammates.`,
@@ -1133,6 +1414,7 @@ export class Runtime extends EventEmitter {
       '',
       ...(abilities.team ? ['Your teammates:', team] : []),
       playbook.length ? `\nYour playbook (rules you distilled from your own best work; follow them in every task):\n${playbook.map((r) => `- ${r}`).join('\n')}` : '',
+      coachNotes.length ? `\nNotes from the team's coach, who checks the team's work (follow them in every task):\n${coachNotes.map((r) => `- ${r}`).join('\n')}` : '',
       memory ? `\nYour memory (notes from earlier work, kept by you and the user; lines with "Lesson:" are rules you wrote for yourself from your past work, so follow them):\n${memory}` : '',
       docs.length ? `\nDocuments in the team library: ${docs.slice(0, 40).map((d) => d.name).join(', ')}${docs.length > 40 ? ` and ${docs.length - 40} more` : ''}` : '',
       abilities.publish && this.config.data.publishUrl ? '\nThe user connected a publishing automation: use publish to post finished content to their channels when a task calls for publishing or posting.' : '',
@@ -1218,9 +1500,11 @@ export class Runtime extends EventEmitter {
   // kept on the task (task.debug).
   async debugTask(task) {
     if (this.debugging.has(task.id)) throw new Error('debug.busy');
-    if (this.improving?.kind === 'speed') throw new Error('debug.tuning');
+    // Brain 1 debugs when it's connected (it doesn't need the local AI); else the local AI
+    const viaCoach = Boolean(this.coach?.can('debug'));
     const brain = this.config.generalBrain();
-    if (!brain.ready) throw new Error('debug.noAi');
+    if (!viaCoach && this.improving?.kind === 'speed') throw new Error('debug.tuning');
+    if (!viaCoach && !brain.ready) throw new Error('debug.noAi');
     this.debugging.add(task.id);
     const agent = getAgent(task.agentId);
     const own = this.config.data.agents[agent.id] || {};
@@ -1279,15 +1563,30 @@ export class Runtime extends EventEmitter {
       addUsage: (model, usage) => this.store.addUsage({ model, input: usage.input_tokens || 0, output: usage.output_tokens || 0, ms: usage.ms || 0, evalMs: usage.evalMs || 0 }),
     };
     try {
-      const text = await runTask(ctx);
+      let text = '';
+      let model = brain.model;
+      let by = 'local';
+      if (viaCoach) {
+        try {
+          const out = await this.coach.ask({ job: 'debug', system: ctx.system, prompt: report, effort: 'medium', signal: controller.signal });
+          text = out.text;
+          model = out.model;
+          by = this.coach.settings.provider;
+        } catch (err) {
+          // the local AI looks instead, when it can
+          if (controller.signal.aborted || !brain.ready || this.improving?.kind === 'speed') throw err;
+        }
+      }
+      if (!text) text = await runTask(ctx);
       const retry = text.match(/<retry>([\s\S]*?)<\/retry>/)?.[1]?.trim() || '';
-      task.debug = { text: text.replace(/<retry>[\s\S]*?<\/retry>/, '').trim(), retry, at: Date.now(), model: brain.model };
+      task.debug = { text: text.replace(/<retry>[\s\S]*?<\/retry>/, '').trim(), retry, at: Date.now(), model, by };
       this.store.save();
       if (this.store.tasks.has(task.id)) this.emit('task', this.store.summary(task));
       this.unlock('debugger');
       return task.debug;
     } catch (err) {
       if (controller.signal.aborted) throw new Error('debug.timeout');
+      if (err instanceof CoachError) throw err;
       throw explainError(err);
     } finally {
       clearTimeout(timer);
@@ -1447,8 +1746,11 @@ export class Runtime extends EventEmitter {
 
     let retryIn = 0;
     try {
-      const result = await runTask(ctx);
+      // Brain 2 (the local AI) does the work; Brain 1 checks it before the user sees it
+      const checked = await this.checkWork(task, agent, ctx, await runTask(ctx));
+      const result = checked.text;
       this.archiveResult(task);
+      delete task.check;
       task.result = result || '(no answer)';
       task.digest = digest(task.result, task.prompt);
       task.files = [...saved];
@@ -1464,6 +1766,7 @@ export class Runtime extends EventEmitter {
       task.lastDoneAt = Date.now();
       task.attempts = 0;
       this.setHealth(null);
+      if (checked.check) this.recordCheck(task, checked.check, { model: brain.model, first: checked.first });
       this.log(task, 'result', 'Finished');
       this.store.bumpStat(agent.id, 'done');
       this.store.countOutcome('done');

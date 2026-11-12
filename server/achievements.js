@@ -35,6 +35,8 @@ export const ACHIEVEMENTS = [
   { id: 'playbook', icon: '📘' }, // an agent wrote its first playbook
   { id: 'top_marks', icon: '🥇' }, // the team's model got every exam question right
   { id: 'tuned_up', icon: '🏎️' }, // the team's model was tuned for speed on this PC
+  { id: 'two_brains', icon: '🧠' }, // Brain 1 (Claude or Gemini) checked the local AI's work
+  { id: 'second_try', icon: '🔁' }, // work Brain 1 sent back came back better
 ];
 
 const IDS = new Set(ACHIEVEMENTS.map((a) => a.id));

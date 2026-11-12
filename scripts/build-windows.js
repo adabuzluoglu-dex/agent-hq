@@ -57,6 +57,33 @@ function copyCrlf(rel, to) {
   fs.writeFileSync(path.join(STAGE, to), text);
 }
 
+// What the app never reads from its dependencies: type definitions, source
+// maps, change logs, and the Claude SDK's TypeScript sources (it runs from
+// its .mjs files). The licenses stay.
+function prune(dir) {
+  let files = 0;
+  let bytes = 0;
+  const drop = (p) => {
+    const st = fs.statSync(p);
+    bytes += st.isDirectory() ? 0 : st.size;
+    fs.rmSync(p, { recursive: true, force: true });
+    files += 1;
+  };
+  const walk = (d) => {
+    for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'src' && path.basename(d) === 'sdk' && path.basename(path.dirname(d)) === '@anthropic-ai') {
+          for (const f of fs.readdirSync(p, { recursive: true })) bytes += fs.statSync(path.join(p, f)).isFile() ? fs.statSync(path.join(p, f)).size : 0;
+          drop(p);
+        } else walk(p);
+      } else if (/\.(d\.ts|d\.mts|d\.cts|map)$/.test(entry.name) || /^CHANGELOG\.md$/i.test(entry.name)) drop(p);
+    }
+  };
+  if (fs.existsSync(dir)) walk(dir);
+  console.log(`Left out ${files} files the app doesn't use (${(bytes / 1024 / 1024).toFixed(1)} MB)`);
+}
+
 function zipFolder(dir) {
   const tree = {};
   const walk = (abs, rel) => {
@@ -82,6 +109,7 @@ async function main() {
 
   console.log('Installing dependencies');
   execSync('npm ci --omit=dev --ignore-scripts --no-audit --no-fund', { cwd: STAGE, stdio: 'inherit' });
+  prune(path.join(STAGE, 'node_modules'));
 
   const { exe, license } = await nodeExe();
   fs.mkdirSync(path.join(STAGE, 'node'));

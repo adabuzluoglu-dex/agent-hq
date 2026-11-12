@@ -5,12 +5,12 @@ import { iso, screenToGrid, glow, roundRect, parse } from './iso.js';
 import { drawCharacter, skinOf } from './sprites.js';
 import { levelOf } from './models.js';
 
-const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running', 'studying', 'asking']);
+const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running', 'studying', 'asking', 'checking']);
 const STATUS_ICON = {
-  thinking: '💭', searching: '🔎', browsing: '🌐', writing: '📝', reading: '📖', delegating: '📨', waiting: '⏳', running: '⚒️', studying: '📚', done: '✅', error: '⚠️',
+  thinking: '💭', searching: '🔎', browsing: '🌐', writing: '📝', reading: '📖', delegating: '📨', waiting: '⏳', running: '⚒️', studying: '📚', checking: '🧠', done: '✅', error: '⚠️',
 };
 // Statuses that show the agent's activity label above it.
-const ACTIVE = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running', 'studying']);
+const ACTIVE = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running', 'studying', 'checking']);
 // Idle agents who end up at one of these spots near each other chat a little (as in AI Town).
 const SOCIAL = new Set(['chat', 'feast', 'couch', 'ale', 'fire', 'eat', 'cook', 'water', 'admire', 'armchair']);
 const CHAT_SECONDS = 4.5;

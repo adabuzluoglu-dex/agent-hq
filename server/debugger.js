@@ -31,7 +31,7 @@ const MODEL_RE = /^[\w.:/-]{1,120}$/;
 // Is this a fix the screens know how to do?
 export function goodFix(fix) {
   const s = String(fix || '');
-  if (['install', 'download', 'start', 'update', 'key', 'settings', 'resume', 'retry-failed', 'online', 'exam', 'review', 'engine-start', 'tune'].includes(s)) return true;
+  if (['install', 'download', 'start', 'update', 'key', 'settings', 'resume', 'retry-failed', 'online', 'exam', 'review', 'engine-start', 'tune', 'coach', 'checkup'].includes(s)) return true;
   const [kind, arg = ''] = [s.slice(0, s.indexOf(':')), s.slice(s.indexOf(':') + 1)];
   if (!s.includes(':')) return false;
   if (kind === 'pull' || kind === 'use') return MODEL_RE.test(arg) && !arg.includes('..');
@@ -53,6 +53,8 @@ const FIX_TEXT = {
   online: 'switches Offline mode off (the agents can use the web again)',
   exam: "runs the team's exam now",
   review: 'reviews the newest finished work now',
+  coach: "opens Brain 1's settings (Agent HQ's own brain on Claude or Gemini, which checks and improves the local AI)",
+  checkup: "lets Brain 1 give the local model a check-up now",
   'engine-start': 'starts the Money engine',
   tune: "measures how the team's model runs fastest on this PC and keeps it that way (speed tuning)",
 };
@@ -165,7 +167,7 @@ export class SectionDebugger extends EventEmitter {
             const res = await turn;
             Object.assign(report, res);
           } catch (err) {
-            report.aiError = /^(err|debug|host)\./.test(err.key || err.message) ? err.key || err.message : 'debug.failed';
+            report.aiError = /^(err|debug|host|coach)\./.test(err.key || err.message) ? err.key || err.message : 'debug.failed';
             report.aiDetail = String(err.detail || err.message || '').slice(0, 300);
           }
         }
@@ -183,6 +185,14 @@ export class SectionDebugger extends EventEmitter {
 
   // Why the AI can't look right now ('' when it can).
   aiProblem() {
+    const { config, host } = this.hq;
+    // Brain 1 (coach.js) looks when it's connected: it doesn't need the local AI
+    if (this.hq.runtime.coach?.can('debug')) return '';
+    return this.localProblem();
+  }
+
+  // Why the local AI can't look right now ('' when it can).
+  localProblem() {
     const { config, host } = this.hq;
     const brain = config.generalBrain();
     if (!brain.ready || !brain.model) return 'debug.noAi';
@@ -220,12 +230,25 @@ export class SectionDebugger extends EventEmitter {
     ].join('\n\n');
     const brain = config.generalBrain();
     const started = Date.now();
-    const { text } = await runtime.think({ prompt, system, maxSteps: 1, signal: AbortSignal.timeout(15 * MIN) });
+    let text = '';
+    let model = brain.model;
+    let by = 'local';
+    if (runtime.coach?.can('debug')) {
+      try {
+        const out = await runtime.coach.ask({ job: 'debug', system, prompt, effort: 'medium', signal: AbortSignal.timeout(15 * MIN) });
+        ({ text, model } = out);
+        by = runtime.coach.settings.provider;
+      } catch (err) {
+        // the local AI looks instead, when it can
+        if (this.localProblem()) throw err;
+      }
+    }
+    if (!text) ({ text } = await runtime.think({ prompt, system, maxSteps: 1, signal: AbortSignal.timeout(15 * MIN) }));
     const clean = String(text || '').replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
     const found = [...clean.matchAll(/<fix>\s*([^<\s]+)\s*<\/fix>/g)].map((m) => m[1]).filter((f) => goodFix(f) && fixes.includes(f));
     if (!clean.replace(/<fix>[\s\S]*?<\/fix>/g, '').trim()) throw new Error('err.empty');
     runtime.unlock('debugger');
-    return { text: clean.replace(/<fix>[\s\S]*?<\/fix>/g, '').trim().slice(0, 12000), fixes: [...new Set(found)].slice(0, 3), model: brain.model, aiMs: Date.now() - started };
+    return { text: clean.replace(/<fix>[\s\S]*?<\/fix>/g, '').trim().slice(0, 12000), fixes: [...new Set(found)].slice(0, 3), model, by, aiMs: Date.now() - started };
   }
 
   // ---------- what each screen shows, and the built-in checks ----------
@@ -479,6 +502,7 @@ export class SectionDebugger extends EventEmitter {
       if (on.speed === false) add('info', 'dbg.loopOff.speed');
       if (sp.effort === 'medium' && sp.thinking && sp.thinking.helps !== 'yes') add('info', 'dbg.thinkCost', { model: gv.model, x: sp.thinking.plainMs ? (sp.thinking.ms / sp.thinking.plainMs).toFixed(1) : '?' }, 'settings');
     }
+    this.coachFacts(facts, add, { checkup: true });
     for (const a of tv.agents.filter((x) => x.failed)) add('warn', 'dbg.trainingFailed', { name: this.name(a.id), error: a.failed.error || 'err.unknown' }, `train:${a.id}`);
     if (tv.next?.why && !['off', 'doneToday', 'going'].includes(tv.next.why)) facts.push(`Nobody trains by itself right now: ${tv.next.why}`);
     if (!tv.settings?.on) add('info', 'dbg.trainingOff');
@@ -523,6 +547,29 @@ export class SectionDebugger extends EventEmitter {
     if (!c.notify?.set) add('info', 'dbg.noNotify', {}, 'open:connections');
     if (c.folder?.set && !c.folder.ok) add('warn', 'dbg.folderError', { error: c.folder.error || '' }, 'open:connections');
     if (c.business && c.business.filled < 3) add('info', 'dbg.profileEmpty', c.business, 'open:engine');
+    this.coachFacts(facts, add);
+  }
+
+  // Brain 1: what it's on, whether it works, and what it did lately.
+  coachFacts(facts, add, { checkup = false } = {}) {
+    const cv = this.hq.runtime.coach?.view();
+    if (!cv) return;
+    if (!cv.provider) {
+      facts.push('', "## Brain 1 (Agent HQ's own brain)", 'Not connected. Claude or Gemini can be connected with an API key to check every answer of the local AI, send weak work back once, write the playbooks and give the local model check-ups.');
+      return;
+    }
+    const jobs = Object.entries(cv.jobs).map(([k, on]) => `${k} ${on ? 'on' : 'off'}`).join(', ');
+    facts.push('', "## Brain 1 (Agent HQ's own brain)",
+      `On ${cv.provider === 'claude' ? 'Claude' : 'Gemini'}, model ${cv.model || '(none chosen)'}; ${cv.on ? 'working' : `not working right now: ${cv.problem}`}; jobs: ${jobs}`,
+      `Today: ${cv.today.calls} of at most ${cv.perDay} questions, ${cv.today.input} tokens read, ${cv.today.output} written`,
+      cv.last ? `Last question ${ago(cv.last.at)} (${cv.last.job}): ${cv.last.ok ? `answered in ${Math.round((cv.last.ms || 0) / 1000)} s` : `failed: ${cv.last.error}${cv.last.detail ? ` (${clip(cv.last.detail, 160)})` : ''}`}` : 'Not asked anything yet',
+      cv.checkups[0] ? `Last check-up ${ago(cv.checkups[0].at)} of ${cv.checkups[0].model}: ${clip(cv.checkups[0].summary, 400)}` : 'No check-up yet',
+      cv.notes.length ? `Coach notes the local model reads with every task:\n${cv.notes.map((n) => `- ${n}`).join('\n')}` : 'No coach notes yet');
+    if (['coach.badKey', 'coach.noAccess', 'coach.noModel', 'coach.noKey', 'coach.noModelChosen'].includes(cv.problem)) add('warn', 'dbg.coachBroken', { problem: cv.problem }, 'coach');
+    else if (cv.problem === 'coach.limit') add('info', 'dbg.coachLimit', { n: cv.perDay }, 'coach');
+    else if (cv.problem === 'coach.offlineMode') add('info', 'dbg.coachOffline', {}, 'online');
+    else if (cv.last && !cv.last.ok && Date.now() - cv.last.at < 3600_000) add('warn', 'dbg.coachFailing', { error: cv.last.error }, 'coach');
+    if (checkup && cv.on && cv.jobs.checkup && !cv.checkups.length) add('info', 'dbg.noCheckup', {}, 'checkup');
   }
 
   async gather_settings({ facts, add }) {

@@ -35,6 +35,8 @@ import { journalOf } from '../public/js/journal.js';
 import { ANGLES, DEPTHS } from './research.js';
 import { SECTIONS, SectionDebugger } from './debugger.js';
 import { SpeedTuner } from './speed.js';
+import { COACH_PROVIDERS } from './config.js';
+import { Coach, CoachError } from './coach.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -63,8 +65,11 @@ const library = new Library(path.join(DATA_DIR, 'library'));
 const host = new LocalHost({ config, dataDir: DATA_DIR });
 // Measures how each model runs fastest on this PC and keeps it loaded that way (speed.js).
 const speed = new SpeedTuner({ config, host });
+// Brain 1: Agent HQ's own brain on Claude or Gemini, which only checks and
+// improves the local AI (coach.js). Brain 2, the local AI, does all the work.
+const coach = new Coach({ config, store });
 const runtime = new Runtime({
-  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed,
+  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach,
 });
 
 // The one-click upgrade of the AI on this PC (upgrade.js).
@@ -88,6 +93,7 @@ function broadcast(event, data) {
 }
 for (const event of ['agent', 'task', 'log', 'notes', 'draft', 'achievement', 'library', 'earnings', 'hours', 'training', 'growth']) runtime.on(event, (data) => broadcast(event, data));
 runtime.on('health', (data) => broadcast('health', { health: data }));
+runtime.on('coach', (data) => broadcast('coach', { ...data, view: coachView() }));
 debuggers.on('debug', (data) => broadcast('debug', data));
 // The local AI's state goes to the screens and, when it changes, to this window.
 const firstLine = (text) => String(text || '').split('\n').filter(Boolean).pop() || '';
@@ -147,6 +153,11 @@ function uploadCount(agentId) {
   }
 }
 
+// Brain 1 as the screens see it (no keys)
+function coachView() {
+  return { ...coach.view(), running: runtime.coaching };
+}
+
 function snapshot() {
   return {
     agents: AGENTS.map(agentView),
@@ -157,6 +168,7 @@ function snapshot() {
     libraryCount: library.list().length,
     health: runtime.health,
     improving: runtime.improving, // a self-improvement step that runs now (speed tuning holds tasks back)
+    coach: coachView(), // Brain 1: Agent HQ's own brain on Claude or Gemini (coach.js)
     host: host.status(), // the local AI: starting, loading, ready… (host.js)
     hours: runtime.hoursState(), // work hours: { on, from, to, open, next }
     feed: runtime.feed.slice(-80), // the team's latest steps (live activity feed)
@@ -456,6 +468,10 @@ async function api(req, res, url) {
     const body = await readJson(req);
     const before = `${config.data.localUrl} ${host.teamModel()} ${config.data.localPreload} ${config.data.localAutoStart} ${config.data.localContext}`;
     config.update(body);
+    if ('coach' in body || 'coachClaudeKey' in body || 'coachGeminiKey' in body || 'offline' in body) {
+      coach.changed();
+      broadcast('coach', { view: coachView() });
+    }
     // another local AI address or model, or the host's switches: it follows
     if (before !== `${config.data.localUrl} ${host.teamModel()} ${config.data.localPreload} ${config.data.localAutoStart} ${config.data.localContext}`) host.ensure();
     if (body.incomeGoal) {
@@ -709,7 +725,9 @@ async function api(req, res, url) {
       const body = await readJson(req);
       const task = body.taskId ? store.tasks.get(String(body.taskId)) : null;
       if (body.taskId && !task) return send(res, 404, { error: 'Task not found' });
-      const pick = task || [...store.tasks.values()].filter((t) => t.result && !t.parentId && !t.training && !t.study && (t.status === 'done' || t.lastDoneAt)).sort((x, y) => (y.lastDoneAt || y.finishedAt) - (x.lastDoneAt || x.finishedAt))[0];
+      // (the newest one that isn't reviewed yet: the same result isn't reviewed twice)
+      const reviewed = new Set((store.growth?.reviews || []).map((r) => `${r.taskId}:${r.runs}`));
+      const pick = task || [...store.tasks.values()].filter((t) => t.result && !t.parentId && !t.training && !t.study && t.status !== 'running' && (t.status === 'done' || t.lastDoneAt) && !reviewed.has(`${t.id}:${t.runs}`)).sort((x, y) => (y.lastDoneAt || y.finishedAt) - (x.lastDoneAt || x.finishedAt))[0];
       if (!pick) return send(res, 400, { error: 'growth.nothingToReview' });
       runtime.reviewTask(pick).catch((err) => console.warn(`Review: ${err.message}`));
       return send(res, 202, { started: true, taskId: pick.id });
@@ -874,6 +892,73 @@ async function api(req, res, url) {
   // steps to run; they're remembered for next time and the weekly upgrade).
   // Debug with AI for a screen: GET the latest reports (and what's running),
   // POST /api/debug/<screen> { agentId, ai } to start one (the report comes as a "debug" event).
+  // Brain 1: connect Claude or Gemini, its settings, a check-up now, its notes.
+  // A key comes from the screen to this PC only; it is never sent back.
+  if (a === 'coach') {
+    const keyName = (p) => (p === 'claude' ? 'coachClaudeKey' : 'coachGeminiKey');
+    const failed = (err) => send(res, err instanceof CoachError && !err.transient ? 400 : 502, { error: err.key || 'coach.failed', detail: err.detail || '' });
+    if (!b && method === 'GET') return send(res, 200, coachView());
+    // the models a key can use (the key given, or the saved one)
+    if (b === 'models' && method === 'POST') {
+      const body = await readJson(req);
+      if (!COACH_PROVIDERS.includes(body.provider)) return send(res, 400, { error: 'coach.off' });
+      try {
+        const models = await coach.models(body.provider, String(body.key || '').trim() || coach.key(body.provider), { fresh: true });
+        return send(res, 200, { models: models.map(({ id, name }) => ({ id, name })) });
+      } catch (err) {
+        return failed(err);
+      }
+    }
+    // tries the key and the model with one short question; saved when it works
+    if (b === 'connect' && method === 'POST') {
+      const body = await readJson(req);
+      if (!COACH_PROVIDERS.includes(body.provider)) return send(res, 400, { error: 'coach.off' });
+      const key = String(body.key || '').trim().slice(0, 400);
+      try {
+        const result = await coach.test({ provider: body.provider, key, model: String(body.model || '') });
+        config.update({ coach: { provider: body.provider, model: result.model }, ...(key ? { [keyName(body.provider)]: key } : {}) });
+        coach.markConnected();
+        broadcast('coach', { view: coachView() });
+        return send(res, 200, { ...result, view: coachView() });
+      } catch (err) {
+        return failed(err);
+      }
+    }
+    if (b === 'settings' && method === 'PUT') {
+      const body = await readJson(req);
+      const patch = {};
+      if (typeof body.model === 'string') patch.model = body.model;
+      if (body.jobs && typeof body.jobs === 'object') patch.jobs = body.jobs;
+      if (body.perDay !== undefined) patch.perDay = body.perDay;
+      config.update({ coach: patch });
+      coach.changed();
+      broadcast('coach', { view: coachView() });
+      return send(res, 200, coachView());
+    }
+    // Brain 1 off; with forget, its keys are deleted from this PC too
+    if (b === 'disconnect' && method === 'POST') {
+      const body = await readJson(req);
+      config.update({ coach: { provider: '' }, ...(body.forget ? { coachClaudeKey: null, coachGeminiKey: null } : {}) });
+      coach.changed();
+      broadcast('coach', { view: coachView() });
+      return send(res, 200, coachView());
+    }
+    if (b === 'checkup' && method === 'POST') {
+      const why = coach.problem('checkup');
+      if (why) return send(res, 409, { error: why });
+      if (runtime.coaching) return send(res, 409, { error: 'coach.busyJob' });
+      runtime.coachCheckup('manual').catch((err) => console.warn(`Brain 1 check-up: ${err.key || err.message}${err.detail ? ` (${err.detail})` : ''}`));
+      return send(res, 202, { started: true });
+    }
+    // the coach notes the local model reads: cleared, or one taken out
+    if (b === 'notes' && method === 'DELETE') {
+      const n = url.searchParams.get('n');
+      coach.setNotes(n === null ? [] : coach.notes().filter((_, i) => i !== Number(n)));
+      broadcast('coach', { view: coachView() });
+      return send(res, 200, coachView());
+    }
+  }
+
   if (a === 'debug') {
     if (!b && method === 'GET') return send(res, 200, debuggers.view());
     if (b && method === 'GET') {

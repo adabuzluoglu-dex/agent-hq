@@ -13,7 +13,7 @@ import { MISSIONS, MISSION_CATS, missionById, missionSteps } from './missions.js
 const REPEATS = [0, 15, 60, 360, 1440, 10080];
 const CLOCK_SCHEDULES = ['daily', 'weekdays', 'weekly'];
 const PRIORITIES = ['normal', 'high', 'urgent'];
-const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running', 'studying', 'asking']);
+const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running', 'studying', 'asking', 'checking']);
 // How a model answers: it thinks first (medium), or answers straight away (low, faster).
 const EFFORTS = ['auto', 'medium', 'low'];
 const ABILITIES = [
@@ -1701,6 +1701,7 @@ function resultHero(task) {
     <div class="rh-kicker">${esc(kicker)}</div>
     <h3 class="rh-title">${esc(d.title)}</h3>
     ${d.summary ? `<p class="rh-summary">${esc(d.summary)}</p>` : ''}
+    ${task.check && features.coach ? checkLine(task.check) : ''}
     ${steps.length ? `<div class="rh-steps">
       <div class="rh-steps-head"><b>✅ ${esc(t('results.nextSteps'))}</b><span>${esc(t('results.stepsDone', { done: checked.size, n: steps.length }))}</span></div>
       <div class="progress" aria-hidden="true"><span style="width:${pct}%"></span></div>
@@ -1792,7 +1793,7 @@ function debugSection(summary) {
   return `
     <h3>🐞 ${esc(t('debug.title'))}</h3>
     <div class="box md debug-report">${markdown(debug.text)}</div>
-    <p class="note">${esc(t('debug.meta', { model: modelName(debug.model) || debug.model, time: relTime(debug.at) }))}</p>
+    <p class="note">${esc(debug.by && debug.by !== 'local' ? t('debug.metaCoach', { model: debug.model, time: relTime(debug.at) }) : t('debug.meta', { model: modelName(debug.model) || debug.model, time: relTime(debug.at) }))}</p>
     ${debug.retry ? `<div class="box" style="margin-top:8px">
       <label for="debug-retry-text" style="margin-top:0">${esc(t('debug.suggested'))}</label>
       <textarea id="debug-retry-text" rows="4">${esc(debug.retry)}</textarea>
@@ -1984,6 +1985,7 @@ function resultCard(e, { compact = false } = {}) {
     steps.length && !e.run ? `<span>✅ ${esc(t('results.stepsDone', { done: checked.size, n: steps.length }))}</span>` : '',
     e.files?.length ? `<span>📄 ${esc(e.files.length === 1 ? e.files[0] : t('results.files', { n: e.files.length }))}</span>` : '',
     e.run ? `<span>🕘 ${esc(t('results.earlier'))}</span>` : '',
+    !e.run && task.check && features.coach ? `<span title="${esc(t(task.check.late ? 'check.byLate' : 'check.by', { model: task.check.model || '' }))}">🧠 ${task.check.before ? `${task.check.before} → ` : ''}${task.check.score}/10</span>` : '',
     rating > 0 ? '<span>👍</span>' : rating < 0 ? '<span>👎</span>' : '',
   ].filter(Boolean).join('');
   return `<button class="result-card${e.unread ? ' new' : ''}${compact ? ' compact' : ''}${e.run ? ' old' : ''}" ${open} style="--hue:${esc(a?.color || '#888')}">
@@ -2746,7 +2748,7 @@ function renderGrowth() {
     </div>`;
   }).join('');
   const on = g.settings || {};
-  setHtml(box, `${speedBox(g)}<div class="box growth">
+  setHtml(box, `${brainsBox(g)}${speedBox(g)}<div class="box growth">
     <div class="gx-top"><div><b>📈 ${esc(t('growth.title'))}</b><small>${esc(t('growth.hint'))}</small></div>
       <div class="gx-team"><b>${g.team.reviews ? g.team.score : '–'}</b><small>${esc(t('growth.teamScore', { n: g.team.reviews }))}</small></div></div>
     ${progress}
@@ -2815,7 +2817,18 @@ function speedBox(g) {
 
 async function growthClick(target) {
   const what = target.dataset.growth;
+  if (what === 'coach') return openCoach();
   try {
+    if (what === 'checkup') {
+      await api('/api/coach/checkup', { method: 'POST', body: {} });
+      toast(t('brains.checkupStarted'));
+      return;
+    }
+    if (what === 'note-del') {
+      state.coach = await api(`/api/coach/notes?n=${Number(target.dataset.n)}`, { method: 'DELETE' });
+      if (state.growth) state.growth.coach = { ...state.coach };
+      return renderGrowth();
+    }
     if (what === 'exam' || what === 'tune') await api('/api/growth/exam', { method: 'POST', body: { tune: what === 'tune' } });
     if (what === 'speed') await api('/api/growth/speed', { method: 'POST', body: {} });
     if (what === 'keep') {
@@ -2844,6 +2857,245 @@ function renderAgentGrowth(agentId) {
     ${x.latest.length ? `<h4>🔍 ${esc(t('growth.latest'))}</h4><div class="gx-reviews">${x.latest.map((r) => `<button type="button" class="gx-review" data-task="${esc(r.taskId)}"><b class="sc s${Math.round(r.score / 2.5)}">${r.score}</b><span><b>${esc(r.title)}</b>${r.better ? `<small>➕ ${esc(r.better)}</small>` : ''}${r.lesson ? `<small>💡 ${esc(r.lesson)}</small>` : ''}</span><time>${esc(relTime(r.at))}</time></button>`).join('')}</div>` : ''}
   </div>`);
 }
+
+// ---------- Brain 1: Agent HQ's own brain (server/coach.js) ----------
+//
+// Two brains: Brain 2, the AI on this PC, does every task; Brain 1 is Agent
+// HQ's own brain on Claude or Gemini, and it only checks the local AI's work
+// and makes it better.
+
+state.coach = null; // the server's coach view (no keys)
+let coachForm = null; // what the user typed in the Brain 1 window: { provider, key, model, models, testing, result, error }
+const SERVICE = { claude: 'Claude', gemini: 'Gemini' };
+const COACH_JOBS = ['reviews', 'redo', 'playbooks', 'checkup', 'debug'];
+
+const coachModelName = (v, id = v?.model) => (v?.models || []).find((m) => m.id === id)?.name || id || '';
+
+function coachEvent(data) {
+  if (data?.view) state.coach = data.view;
+  if (data?.checkup) toast(`🩺 <b>${esc(t('brains.checkupDone', { model: modelName(data.checkup.model) }))}</b>`, { gold: true, html: true });
+  if (state.growth && state.coach) state.growth.coach = { ...state.coach };
+  if (state.view.name === 'training') renderGrowth();
+  if ($('#coach')?.open) renderCoach();
+}
+
+// Brain 1's check of a result, on the result itself.
+function checkLine(c) {
+  const better = c.score < 9 && c.better ? `<small>➕ ${esc(c.better)}</small>` : '';
+  return `<div class="rh-check" title="${esc(t(c.late ? 'check.byLate' : 'check.by', { model: c.model || '' }))}">
+    <b class="sc s${Math.round(c.score / 2.5)}">${c.score}</b>
+    <span><b>🧠 ${esc(t('check.line', { score: c.score }))}</b>${c.before ? `<small>🔁 ${esc(t('check.redone', { before: c.before, score: c.score }))}</small>` : ''}${better}</span>
+  </div>`;
+}
+
+// The Training page: the two brains side by side, and Brain 1's latest check-up.
+function brainsBox(g) {
+  if (!features.coach) return '';
+  const v = g.coach || state.coach;
+  if (!v) return '';
+  const run = v.running;
+  const service = SERVICE[v.provider] || '';
+  const sp = g.speed?.profile;
+  const b2 = [t('brains.b2Does'), sp?.tps ? t('speed.tps', { tps: sp.tps }) : '', g.team?.reviews ? t('brains.score', { score: g.team.score }) : ''].filter(Boolean).join(' · ');
+  const state1 = !v.provider ? t('brains.offHint')
+    : v.on ? `${t('brains.b1Jobs')} · ${t('brains.today', { n: v.today.calls, max: v.perDay })}`
+      : t('coach.status.problem', { service, why: t(v.problem) });
+  const running = run ? `<div class="gx-running">⏳ ${esc(run.kind === 'checkup' ? t('brains.running.checkup') : t(`brains.running.${run.kind}`, { name: agentById(run.agentId)?.name || '' }))}</div>` : '';
+  const c = v.checkups?.[0];
+  const checkup = c ? `<div class="br-checkup">
+      <div class="row" style="justify-content:space-between"><b>🩺 ${esc(t('brains.checkup', { model: modelName(c.model) }))}</b><small class="note" style="margin:0">${esc(relTime(c.at))}</small></div>
+      <p>${esc(c.summary)}</p>
+      ${c.strengths.length || c.weaknesses.length ? `<div class="br-cols">
+        ${c.strengths.length ? `<div><h4>✅ ${esc(t('brains.strengths'))}</h4><ul>${c.strengths.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+        ${c.weaknesses.length ? `<div><h4>⚠️ ${esc(t('brains.weaknesses'))}</h4><ul>${c.weaknesses.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+      </div>` : ''}
+      ${c.advice.length ? `<h4>💡 ${esc(t('brains.advice'))}</h4><ul>${c.advice.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+    </div>` : v.on && v.jobs.checkup ? `<p class="note" style="margin:0">${esc(t('brains.noCheckup'))}</p>` : '';
+  const notes = v.notes?.length ? `<h4>📝 ${esc(t('brains.notes'))}</h4><ul class="br-notes">${v.notes.map((n, i) => `<li><span>${esc(n)}</span><button type="button" class="ghost icon" data-growth="note-del" data-n="${i}" title="${esc(t('brains.noteDel'))}" aria-label="${esc(t('brains.noteDel'))}">✕</button></li>`).join('')}</ul>` : '';
+  return `<div class="box growth brains">
+    <div class="gx-top"><div><b>🧠 ${esc(t('brains.title'))}</b><small>${esc(t('brains.hint'))}</small></div></div>
+    <div class="br-pair">
+      <div class="br br1${v.on ? ' on' : ''}${v.provider && !v.on ? ' warn' : ''}">
+        <span class="br-tag">${esc(t('brains.b1'))}</span>
+        <b>${esc(v.provider ? `${service} · ${coachModelName(v)}` : t('brains.off'))}</b>
+        <small>${esc(state1)}</small>
+        ${running}
+        <div class="row gx-actions">
+          <button type="button" class="${v.provider ? '' : 'primary'}" data-growth="coach">🧠 ${esc(v.provider ? t('brains.settings') : t('brains.connect'))}</button>
+          ${v.provider ? `<button type="button" data-growth="checkup" ${!v.on || !v.jobs.checkup || run ? 'disabled' : ''}>🩺 ${esc(t('brains.checkupNow'))}</button>` : ''}
+        </div>
+      </div>
+      <div class="br br2 on">
+        <span class="br-tag">${esc(t('brains.b2'))}</span>
+        <b>${esc(modelName(g.model) || t('training.local'))}</b>
+        <small>${esc(b2)}</small>
+      </div>
+    </div>
+    ${checkup}
+    ${notes}
+  </div>`;
+}
+
+async function openCoach() {
+  if (!features.coach) return;
+  const v = state.coach || {};
+  coachForm = { provider: v.provider || 'claude', key: '', model: v.model || '', models: v.models || [], testing: false, result: null, error: '' };
+  const dlg = $('#coach');
+  renderCoach();
+  if (!dlg.open) dlg.showModal();
+  try {
+    state.coach = await api('/api/coach');
+    renderCoach();
+  } catch {
+    // the window works with what it has
+  }
+}
+
+function renderCoach() {
+  const dlg = $('#coach');
+  const v = state.coach || { keys: {}, jobs: {}, today: { calls: 0, input: 0, output: 0 }, days: [], perDay: 100 };
+  const f = coachForm || { provider: 'claude', models: [] };
+  const service = SERVICE[f.provider];
+  const here = v.provider === f.provider;
+  const status = !v.provider ? `<p class="coach-status off">○ ${esc(t('coach.status.off'))}</p>`
+    : v.on ? `<p class="coach-status on">● ${esc(t('coach.status.on', { service: SERVICE[v.provider], model: coachModelName(v) }))}</p>`
+      : `<p class="coach-status warn">● ${esc(t('coach.status.problem', { service: SERVICE[v.provider], why: t(v.problem) }))}</p>`;
+  const models = f.models.length ? f.models : here && v.model ? [{ id: v.model, name: coachModelName(v) }] : [];
+  const top = Math.max(1, ...(v.days || []).map((d) => d.calls));
+  const result = f.error ? `<p class="note bad">⚠️ ${esc(t(f.error))}${f.detail ? ` <small>${esc(String(f.detail).slice(0, 200))}</small>` : ''}</p>`
+    : f.result ? `<p class="note ok">✅ ${esc(t('coach.connected', { service: SERVICE[f.result.provider], model: coachModelName({ models: f.models }, f.result.model), sec: (f.result.ms / 1000).toFixed(1) }))}</p>` : '';
+  setHtml(dlg, `<form method="dialog" class="dialog-body" id="coach-form">
+      <h2>🧠 ${esc(t('coach.title'))}</h2>
+      <p class="hint" style="margin-top:6px">${esc(t('coach.hint'))}</p>
+      ${status}
+      <h3>1. ${esc(t('coach.service'))}</h3>
+      <div class="coach-services">${['claude', 'gemini'].map((p) => `<label class="coach-service${f.provider === p ? ' on' : ''}"><input type="radio" name="provider" value="${p}" ${f.provider === p ? 'checked' : ''} /><b>${esc(t(`coach.${p}`))}</b><small>${esc(t(`coach.about.${p}`))}</small>${v.keys?.[p] ? `<span class="badge ok">🔑 ${esc(t('coach.hasKey'))}</span>` : ''}</label>`).join('')}</div>
+      <h3>2. ${esc(t('coach.key'))}</h3>
+      <input type="password" name="key" autocomplete="off" spellcheck="false" placeholder="${esc(v.keys?.[f.provider] ? t('coach.keySaved') : t('coach.keyPh'))}" value="${esc(f.key || '')}" />
+      <p class="note">${esc(t(`coach.keyWhere.${f.provider}`))} ${esc(t('coach.keyLocal'))}</p>
+      <h3>3. ${esc(t('coach.model'))}</h3>
+      <div class="row" style="gap:6px">
+        <select name="model" style="flex:1;min-width:0" ${models.length ? '' : 'disabled'}>${models.length ? models.map((m) => `<option value="${esc(m.id)}" ${m.id === f.model ? 'selected' : ''}>${esc(m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id)}</option>`).join('') : `<option>${esc(t('coach.modelFirst'))}</option>`}</select>
+        <button type="button" data-coach="models" ${f.testing ? 'disabled' : ''}>↻ ${esc(t('coach.loadModels'))}</button>
+      </div>
+      <p class="note">${esc(t(`coach.modelHint.${f.provider}`))}</p>
+      <div class="row" style="margin-top:8px"><span>${result}</span><button type="button" class="primary" data-coach="connect" ${f.testing ? 'disabled' : ''}>${esc(f.testing ? t('coach.connecting') : t('coach.connect', { service }))}</button></div>
+      ${v.provider === 'claude' && v.fallbacks ? `<p class="note">🛟 ${esc(t('coach.fallbacks'))}</p>` : ''}
+      <h3>${esc(t('coach.jobs'))}</h3>
+      <div class="gx-settings" id="coach-jobs">${COACH_JOBS.map((k) => `<label class="ability"><input type="checkbox" name="job-${k}" ${v.jobs?.[k] !== false ? 'checked' : ''} /><span>${esc(t(`coach.job.${k}`))}<small>${esc(t(`coach.job.${k}.hint`, { n: v.redoBelow || 5 }))}</small></span></label>`).join('')}</div>
+      <div class="row" style="margin-top:8px;flex-wrap:wrap;align-items:flex-end">
+        <div style="flex:0 1 180px"><label for="coach-per-day" style="margin-top:0">${esc(t('coach.perDay'))}</label><input id="coach-per-day" name="perDay" type="number" min="5" max="2000" step="5" value="${esc(String(v.perDay || 100))}" /></div>
+        <p class="note" style="flex:1 1 220px;margin:0">${esc(t('coach.perDayHint'))}</p>
+      </div>
+      <h3>${esc(t('coach.usage'))}</h3>
+      <div class="sp-chart" role="img" aria-label="${esc(t('coach.usage'))}">${(v.days || []).map((d) => `<span class="sp-bar${d.calls ? '' : ' none'}" title="${esc(`${fmtDate(new Date(`${d.date}T12:00:00`).getTime(), { day: 'numeric', month: 'short' })}: ${d.calls}`)}"><i style="height:${d.calls ? Math.max(6, Math.round((d.calls / top) * 100)) : 2}%"></i></span>`).join('')}</div>
+      <p class="note">${esc(t('coach.usageToday', { calls: v.today.calls, input: v.today.input.toLocaleString(), output: v.today.output.toLocaleString() }))}</p>
+      <div class="box coach-privacy">
+        <b>🔒 ${esc(t('coach.privacy.title'))}</b>
+        <ul>${['tasks', 'lessons', 'checkup', 'debug'].map((k) => `<li>${esc(t(`coach.privacy.${k}`))}</li>`).join('')}</ul>
+        <small>${esc(t('coach.privacy.not'))}</small>
+      </div>
+    </form>
+    <div class="dialog-foot">
+      ${v.provider ? `<button type="button" class="danger" data-coach="forget">${esc(t('coach.forget'))}</button><button type="button" data-coach="disconnect">${esc(t('coach.disconnect'))}</button>` : ''}
+      <span class="spacer"></span>
+      <button type="button" class="primary" data-coach="close">${esc(t('settings.close'))}</button>
+    </div>`);
+}
+
+async function coachAction(act) {
+  const what = act.dataset.coach;
+  const dlg = $('#coach');
+  const form = $('#coach-form');
+  if (form) Object.assign(coachForm, { key: form.key.value.trim(), model: form.model.disabled ? coachForm.model : form.model.value });
+  if (what === 'close') return dlg.close();
+  if (what === 'models' || what === 'connect') {
+    Object.assign(coachForm, { testing: true, error: '', detail: '', result: null });
+    renderCoach();
+    try {
+      if (what === 'models') {
+        const res = await api('/api/coach/models', { method: 'POST', body: { provider: coachForm.provider, key: coachForm.key } });
+        coachForm.models = res.models;
+        if (!res.models.some((m) => m.id === coachForm.model)) coachForm.model = res.models[0]?.id || '';
+      } else {
+        const res = await api('/api/coach/connect', { method: 'POST', body: { provider: coachForm.provider, key: coachForm.key, model: coachForm.model } });
+        Object.assign(coachForm, { result: res, models: res.models, model: res.model, key: '' });
+        state.coach = res.view;
+        toast(`🧠 ${t('coach.connected', { service: SERVICE[res.provider], model: coachModelName({ models: res.models }, res.model), sec: (res.ms / 1000).toFixed(1) })}`, { gold: true });
+        play('achievement');
+      }
+    } catch (err) {
+      Object.assign(coachForm, { error: err.message, detail: err.detail || '' });
+    }
+    coachForm.testing = false;
+    renderCoach();
+    if (state.view.name === 'training') loadGrowth();
+    return;
+  }
+  if (what === 'disconnect' || what === 'forget') {
+    try {
+      state.coach = await api('/api/coach/disconnect', { method: 'POST', body: { forget: what === 'forget' } });
+      toast(t('coach.disconnected'));
+      Object.assign(coachForm, { result: null, error: '', key: '' });
+      renderCoach();
+      if (state.view.name === 'training') loadGrowth();
+    } catch (err) {
+      toast(t(err.message));
+    }
+  }
+}
+
+// The Brain 1 window: its buttons, the service choice, the switches.
+document.addEventListener('click', (e) => {
+  const act = e.target.closest('#coach [data-coach]');
+  if (act) {
+    e.preventDefault();
+    coachAction(act);
+  }
+});
+document.addEventListener('change', async (e) => {
+  const form = e.target.closest('#coach-form');
+  if (!form || !coachForm) return;
+  if (e.target.name === 'provider') {
+    const v = state.coach || {};
+    Object.assign(coachForm, { provider: e.target.value, key: '', model: v.provider === e.target.value ? v.model : '', models: v.provider === e.target.value ? v.models || [] : [], result: null, error: '' });
+    return renderCoach();
+  }
+  if (e.target.name === 'model') {
+    coachForm.model = e.target.value;
+    // a connected service: another model is saved at once
+    if (state.coach?.provider === coachForm.provider) {
+      try {
+        state.coach = await api('/api/coach/settings', { method: 'PUT', body: { model: e.target.value } });
+        toast(t('coach.saved'));
+      } catch (err) {
+        toast(t(err.message));
+      }
+    }
+    return;
+  }
+  if (e.target.name.startsWith('job-') || e.target.name === 'perDay') {
+    try {
+      state.coach = await api('/api/coach/settings', { method: 'PUT', body: { jobs: Object.fromEntries(COACH_JOBS.map((k) => [k, form[`job-${k}`].checked])), perDay: Number(form.perDay.value) || 100 } });
+      toast(t('coach.saved'));
+    } catch (err) {
+      toast(t(err.message));
+    }
+  }
+});
+$('#coach')?.addEventListener('close', () => {
+  coachForm = null;
+});
+// Enter in the key field tests and connects; the form itself never closes the window
+document.addEventListener('submit', (e) => {
+  if (e.target.id === 'coach-form') e.preventDefault();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || !e.target.matches?.('#coach input[name="key"]')) return;
+  e.preventDefault();
+  const go = $('#coach [data-coach="connect"]');
+  if (go && !go.disabled) coachAction(go);
+});
 
 // ---------- Debug with AI for a screen (server/debugger.js) ----------
 
@@ -2920,7 +3172,7 @@ function debugEvent(data) {
 function debugVars(vars = {}) {
   const out = {};
   for (const [k, v] of Object.entries(vars)) {
-    if (typeof v === 'string' && /^(err|local|host|upgrade|conn|debug|doctor)\./.test(v)) out[k] = t(v);
+    if (typeof v === 'string' && /^(err|local|host|upgrade|conn|debug|doctor|coach)\./.test(v)) out[k] = t(v);
     else if (k === 'phase') out[k] = t(`dbg.phase.${v}`);
     else if (k === 'why') out[k] = t(/^[a-z]+$/.test(v) && ['resting', 'noModel', 'paused', 'hours', 'waiting'].includes(v) ? `dbg.why.${v}` : `dbg.phase.${v}`);
     else out[k] = v;
@@ -2937,7 +3189,7 @@ function fixLabel(fix) {
   if (kind === 'wake') return t('dbg.fix.wake', { name: agentById(arg)?.name || arg });
   if (kind === 'train') return t('dbg.fix.train', { name: agentById(arg)?.name || arg });
   if (kind === 'open') return t('dbg.fix.open', { place: t(DEBUG_TITLES[arg] || arg) });
-  return { install: t('host.action.setup'), start: t('host.action.start'), update: t('upgrade.open'), settings: t('top.settings'), key: t('localais.title'), tune: t('speed.tune') }[kind] || t(`dbg.fix.${kind}`);
+  return { install: t('host.action.setup'), start: t('host.action.start'), update: t('upgrade.open'), settings: t('top.settings'), key: t('localais.title'), tune: t('speed.tune'), coach: t('brains.settings'), checkup: t('brains.checkupNow') }[kind] || t(`dbg.fix.${kind}`);
 }
 
 function fixButton(fix) {
@@ -2960,7 +3212,7 @@ function renderDebug() {
   const aiPart = report?.text
     ? `<div class="box md debug-report">${markdown(report.text)}</div>
        ${aiFixes.length ? `<div class="row dbg-fixes"><span class="note" style="margin:0">${esc(t('dbg.aiFixes'))}</span>${aiFixes.map(fixButton).join('')}</div>` : ''}
-       <small class="note">${esc(t('dbg.byModel', { model: modelName(report.model || ''), sec: Math.round((report.aiMs || 0) / 1000) }))}</small>`
+       <small class="note">${esc(report.by && report.by !== 'local' ? t('dbg.byCoach', { model: report.model || '', sec: Math.round((report.aiMs || 0) / 1000) }) : t('dbg.byModel', { model: modelName(report.model || ''), sec: Math.round((report.aiMs || 0) / 1000) }))}</small>`
     : report?.aiError
       ? `<p class="note">⚠️ ${esc(t(report.aiError))}${report.aiDetail ? ` <small>${esc(report.aiDetail)}</small>` : ''}</p>`
       : report?.pending || running ? `<p class="note">⏳ ${esc(status || t('dbg.queued', { sec }))}</p>` : `<p class="note">${esc(t('dbg.noReport'))}</p>`;
@@ -3005,6 +3257,7 @@ async function runFix(target) {
   if (kind === 'settings') return leave(openSettings);
   if (kind === 'update') return leave(openUpgrade);
   if (kind === 'key') return leave(openLocalAis);
+  if (kind === 'coach') return leave(openCoach);
   target.disabled = true;
   try {
     if (kind === 'install') await post('/api/host/setup', {});
@@ -3016,6 +3269,7 @@ async function runFix(target) {
     if (kind === 'exam') await post('/api/growth/exam', { tune: false });
     if (kind === 'tune') await post('/api/growth/speed');
     if (kind === 'review') await post('/api/growth/review');
+    if (kind === 'checkup') await post('/api/coach/checkup');
     if (kind === 'engine-start') await post('/api/engine/start');
     if (kind === 'wake') await saveAgentConfig(arg, { paused: false }, { quiet: true });
     if (kind === 'train') await post(`/api/training/${arg}`);
@@ -4222,6 +4476,7 @@ function openSettings() {
       <div class="dialog-body">
         <div class="row head-row"><h2>⚙️ ${esc(t('settings.title'))}</h2>${debugBtn('settings')}</div>
         ${features.connections ? `<div class="box row" style="margin-top:12px"><span class="note" style="margin:0">${esc(t('settings.connectionsHint'))}</span><button type="button" data-settings-action="connections">🔌 ${esc(t('conn.title'))}</button></div>` : ''}
+        ${features.coach ? `<div class="box row" style="margin-top:8px"><span class="note" style="margin:0">${esc(t('settings.coachHint'))}</span><button type="button" data-settings-action="coach">🧠 ${esc(t('brains.settings'))}</button></div>` : ''}
         ${localSettings(s)}
         ${features.workHours ? workHoursSettings(s) : ''}
         ${features.notify ? notifySettings(s) : ''}
@@ -5001,6 +5256,10 @@ function bindSettingsForm(dlg) {
       dlg.close();
       openSetup({ step: 'connect' });
     }
+    if (action === 'coach') {
+      dlg.close();
+      openCoach();
+    }
     if (action === 'template-delete') {
       try {
         await api(`/api/templates/${e.target.closest('[data-template-id]').dataset.templateId}`, { method: 'DELETE' });
@@ -5550,6 +5809,7 @@ function applySnapshot(snap) {
   state.health = snap.health || null;
   state.host = snap.host || null;
   state.improving = snap.improving || null;
+  state.coach = snap.coach || null;
   state.hours = snap.hours || null;
   game.setAgents(state.agents);
   for (const a of state.agents) {
@@ -5688,6 +5948,9 @@ function connect() {
         break;
       case 'debug':
         debugEvent(data);
+        break;
+      case 'coach':
+        coachEvent(data);
         break;
       case 'host':
         // the local AI: starting, loading, ready, a download's progress…

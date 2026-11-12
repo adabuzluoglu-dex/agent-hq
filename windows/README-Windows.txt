@@ -92,6 +92,29 @@ can think do so at the start of a task and answer the steps after it straight
 away, which is much faster than thinking before every step. Double-click "Improve the local AI" to do a round of all
 of it at once (Agent HQ must be running).
 
+Two brains (optional)
+---------------------
+Brain 2 is the AI on this PC: it does all of your tasks. Brain 1 is Agent
+HQ's own brain on Claude or Gemini, with your own API key, and its only job
+is to check the local AI's work and make the local AI better. It never does
+your tasks. To connect it: Training (P) > "Connect Claude or Gemini" (or
+Settings > Brain 1), pick the service, paste your key, pick a model and press
+"Test and connect". Once connected it:
+- checks every answer before you see it (a score from 1 to 10 and a lesson
+  for the agent's memory),
+- sends weak work (5/10 or lower) back to the local agent once, with notes on
+  what to fix, and keeps the better of the two answers,
+- writes the agents' playbooks,
+- gives the local model a weekly check-up and writes coach notes the model
+  reads with every task ("Check-up now" runs one at once),
+- writes the "Debug with AI" reports.
+Each of these can be switched off, and you set the most questions a day
+(100 by default). What is sent to the service: the task text and the local
+AI's answers, the agents' lessons, the local model's exam results and speed,
+and what a screen shows when you debug it. Never your keys, files or the
+agents' memories. Offline mode switches Brain 1 off too, and "Disconnect and
+delete the keys" removes the key from this PC.
+
 Getting around
 --------------
 The rail on the left leads everywhere: Team, Live, Results, Quests, Missions,
@@ -116,8 +139,9 @@ team, each agent, Live, Finished work, the Quest log, the Money engine,
 Missions, the Research Lab, Training, AI usage, the Library, Records,
 Connections, Settings and the Upgrade). Agent HQ first checks the screen
 itself and shows each problem with its fix one click away (for example "Wake
-Echo up", "Try failed tasks again", "Download qwen3:8b"); then the AI on this
-PC reads it all and explains what's happening, what's wrong and how to fix it.
+Echo up", "Try failed tasks again", "Download qwen3:8b"); then the AI (Brain 1
+when it's connected, else the AI on this PC) reads it all and explains what's
+happening, what's wrong and how to fix it.
 A failed task has its own "Debug with AI" button too.
 
 Missions and the Research Lab

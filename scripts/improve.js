@@ -5,7 +5,10 @@
 //     2. it takes the exam with its own settings, a careful and a creative
 //        one (and once with thinking), and the best is kept for it (tuning)
 //     3. the newest finished work that wasn't reviewed yet is reviewed
+//        (by Brain 1, Claude or Gemini, when it's connected)
 //     4. agents with enough new lessons rewrite their playbooks
+//     5. with Brain 1 connected: a check-up of the local model, whose
+//        coach notes the model reads with every task from then on
 //   then it prints where every agent stands.
 // Options: --model qwen3:4b (the exam for another model), --no-tune (the
 // exam only), --no-speed (no speed tuning), --port 3001. Agent HQ must be running.
@@ -15,11 +18,11 @@ async function waitIdle(label) {
   let shown = '';
   for (let i = 0; i < 3600; i++) {
     const g = await hq('/api/growth');
-    if (!g.running) return g;
-    const r = g.running;
+    if (!g.running && !g.coach?.running) return g;
+    const r = g.running || g.coach.running;
     const line = r.kind === 'exam' ? `${label}: question ${r.step} of ${r.of}${r.question ? ` (${r.question})` : ''}`
       : r.kind === 'speed' ? `${label}: ${r.step === 'context' ? `reading ${r.ctx} tokens at once (try ${r.n} of ${r.of})` : r.step === 'threads' ? `${r.threads} processor threads` : r.step === 'server' ? 'starting Ollama again with a setting that needs less memory' : 'loading the model'}${r.tps ? `, ${r.tps} tokens/s` : ''}`
-        : `${label}…`;
+        : r.kind === 'checkup' ? `${label}: Brain 1 is giving the local model a check-up` : `${label}…`;
     if (line !== shown) {
       process.stdout.write(`\r   ${line}          `);
       shown = line;
@@ -79,6 +82,29 @@ for (let i = 0; i < 5; i++) {
 for (const a of g.agents.filter((x) => x.lessonsSince >= 3)) {
   await hq(`/api/growth/playbook/${a.id}`, { method: 'POST', body: {} });
   g = await waitIdle(`Writing ${a.id}'s playbook`);
+}
+// Brain 1's check-up of the local model
+const coach = g.coach;
+if (coach?.on && coach.jobs?.checkup) {
+  const service = coach.provider === 'claude' ? 'Claude' : 'Gemini';
+  console.log(`\n\n🩺 Brain 1 (${service}, ${coach.model}) gives ${g.model} a check-up`);
+  const before = coach.checkups?.[0]?.at || 0;
+  try {
+    await hq('/api/coach/checkup', { method: 'POST', body: {} });
+    g = await waitIdle('Check-up');
+    const c = g.coach.checkups?.[0];
+    if (c && c.at > before) {
+      console.log(`\r   ${c.summary}          `);
+      for (const w of c.weaknesses) console.log(`   ⚠️  ${w}`);
+      if (c.notes.length) console.log('   Coach notes the model reads with every task from now on:');
+      for (const n of c.notes) console.log(`   📝 ${n}`);
+      for (const a of c.advice) console.log(`   💡 ${a}`);
+    } else console.log(`\r   The check-up didn't finish: ${say(g.coach.last?.error || 'coach.failed')}          `);
+  } catch (err) {
+    console.log(`   ${say(err.message)}`);
+  }
+} else if (coach && !coach.provider) {
+  console.log('\n\n🧠 Tip: connect Brain 1 (Claude or Gemini) on the Training page to check every answer and coach the local model.');
 }
 console.log('\n\n📈 Where every agent stands (their own reviews, 1-10):');
 for (const a of g.agents) {

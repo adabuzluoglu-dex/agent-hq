@@ -64,6 +64,9 @@ jobs:
             }
             return ''
           }
+          # Brain 1's services point at a closed port here: CI has no API key and stays on this machine
+          $env:HQ_CLAUDE_URL = 'http://127.0.0.1:59999'
+          $env:HQ_GEMINI_URL = 'http://127.0.0.1:59999'
           $launcher = Start-Process -FilePath "$app\Start Agent HQ.cmd" -ArgumentList '--background' -WorkingDirectory $app -PassThru
           $state = $null
           foreach ($i in 1..30) {
@@ -346,6 +349,24 @@ jobs:
           $state = Invoke-RestMethod "$base/api/state"
           if ($state.settings.effort -ne 'auto' -or -not $state.settings.improve.speed) { throw "Settings: effort $($state.settings.effort), improve $($state.settings.improve | ConvertTo-Json)" }
           Write-Host 'Speed tuning, training status and thinking setting: OK'
+
+          # Brain 1 (Agent HQ's own brain on Claude or Gemini): off at first, the Claude SDK loads from the
+          # package, a service it can't reach is refused with the reason, nothing is saved, the settings save,
+          # and no key ever comes back in the state.
+          $coach = Invoke-RestMethod "$base/api/coach"
+          if ($coach.provider -ne '' -or $coach.on -or $coach.jobs.reviews -ne $true -or $coach.perDay -ne 100) { throw "Brain 1 view: $($coach | ConvertTo-Json -Depth 3)" }
+          foreach ($svc in @('claude', 'gemini')) {
+            try {
+              Invoke-RestMethod -Method Post -Uri "$base/api/coach/connect" -ContentType 'application/json' -Body (@{ provider = $svc; key = 'ci-made-up-key' } | ConvertTo-Json) | Out-Null
+              throw "Brain 1 connected to $svc without a service"
+            } catch { if ($_.ErrorDetails.Message -notmatch 'coach\.(offline|timeout)') { throw } }
+          }
+          $set = Invoke-RestMethod -Method Put -Uri "$base/api/coach/settings" -ContentType 'application/json' -Body '{"jobs":{"redo":false},"perDay":40}'
+          if ($set.jobs.redo -ne $false -or $set.perDay -ne 40 -or $set.on -or $set.keys.claude -or $set.keys.gemini) { throw "Brain 1 settings: $($set | ConvertTo-Json -Depth 3)" }
+          $raw = Invoke-WebRequest -UseBasicParsing "$base/api/state"
+          if ($raw.Content -like '*ci-made-up-key*') { throw 'A key came back in the state' }
+          Invoke-RestMethod -Method Put -Uri "$base/api/coach/settings" -ContentType 'application/json' -Body '{"jobs":{"redo":true},"perDay":100}' | Out-Null
+          Write-Host 'Brain 1 (Claude or Gemini): OK'
 
 
           Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force

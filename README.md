@@ -1,6 +1,6 @@
 # 🏰 Agent HQ
 
-**A local AI host and manager, with a guild hall to watch it work.** Agent HQ runs AI models on your own PC (with [Ollama](https://ollama.com), or LM Studio, llama.cpp, Jan…), keeps them running, and puts **10 AI agents** to work on your tasks around the clock: research, writing, plans, products to sell, code. There's no API key, nothing to pay per task, and what the agents read and write never leaves your PC (only their web searches go out, and **Offline mode** stops those too).
+**A local AI host and manager, with a guild hall to watch it work.** Agent HQ runs AI models on your own PC (with [Ollama](https://ollama.com), or LM Studio, llama.cpp, Jan…), keeps them running, and puts **10 AI agents** to work on your tasks around the clock: research, writing, plans, products to sell, code. There's no API key, nothing to pay per task, and what the agents read and write never leaves your PC (only their web searches go out, and **Offline mode** stops those too). If you want, you can give Agent HQ a second brain on Claude or Gemini whose only job is to check the local AI's work and make the local AI better (see [🧠 Two brains](#-two-brains-brain-1-checks-and-coaches-the-local-ai)); it never does your tasks.
 
 It's also a 2.5D isometric dungeon guild hall where the agents live. Each agent has a stone chamber of their own, with a bed, a desk, a bookshelf, a chest and their banner. Around the chambers lie the **Great Hall** with its long feast table and fireplace, the **Tavern**, the **War Room** with its map table, the **Arcane Vault** with the **AI core** (a great crystal that shows how the AI on your PC is doing), the **Treasury**, the **Library** and the **Forge**. The hall floats over a starry night sky; torches flicker and day and night follow your clock.
 
@@ -161,6 +161,30 @@ The agents and the model improve by themselves, on your PC, while nothing else w
 
 **🎓 Training** (`P`) shows it all: the model's speed on this PC (tokens a second, how much it reads at once, how much of it runs on the graphics card, how much faster it is than before the tuning, and its real speed in the agents' work over the last 14 days) with **Tune for speed now**, the team's review score, the last exam with each question ✅/❌ and the score the time before, each agent's score with its trend over 8 weeks and its latest lesson, and buttons to **Run the exam**, **Tune the model**, **Review now** or write an agent's playbook now. *What runs by itself* switches each loop on or off. `npm run improve` (or **Improve the local AI** on Windows) does a round of all of it at once and prints where every agent stands.
 
+### 🧠 Two brains: Brain 1 checks and coaches the local AI
+
+Agent HQ can have two brains:
+
+| | Brain 2: the AI on this PC | Brain 1: Agent HQ's own brain |
+|---|---|---|
+| Runs on | Ollama (or another local AI app) | Claude or Gemini, with your own API key |
+| Does | **all the work**: every task of every agent, every word of every result | **only checks and improves the local AI**. It never does a task and never writes a result |
+| Costs | nothing per task | what that service charges per question (you set a daily limit) |
+
+Brain 1 is optional and off until you connect it: **🎓 Training** › **Connect Claude or Gemini** (or ⚙️ Settings › **Brain 1**). Pick the service, paste your API key ([console.anthropic.com](https://console.anthropic.com) for Claude, [aistudio.google.com](https://aistudio.google.com) for Gemini), pick a model from the list your key can use (Claude Opus 5.5 unless you choose another; for Gemini the newest Flash model, quick and cheap enough to read every answer), and press **Test and connect**: it asks the model one short question first and saves only when that works. The key is kept on your PC (in `data/config.json`) and goes only to that service; it never comes back to the screen.
+
+What Brain 1 does (each can be switched off in its window):
+
+- **✅ Checks every answer before you see it.** When an agent finishes, Brain 1 reads the task and the local model's answer and scores it 1–10: what was good, what would make it better, and one lesson that goes into the agent's memory. The agent shows *🧠 Brain 1 is checking*, the result shows the score, and the scores go into the same history as the agents' own reviews.
+- **🔁 Sends weak work back once.** Work scored 5 or lower that the local model can clearly fix (a missing part, wrong numbers, the wrong format or language, placeholders left in) goes back to the same local agent **once**, with Brain 1's notes on *what* to fix, never the fixed text. Brain 1 checks the second try too, and the better of the two answers is kept (the result says *4/10 became 9/10*). Team projects, Research Lab reports and tasks that handed out parts aren't sent back.
+- **📘 Writes the agents' playbooks** from their lessons and their checked work: short rules a small model can follow.
+- **🩺 A weekly check-up of the local model.** It reads the exam results, the scores and remarks of the checked work, the errors and loops, and the model's speed on this PC, finds the patterns, and writes **coach notes**: a few concrete instructions the local model reads with every task from then on (you can take any of them out on the Training page), plus advice for you (for example: tune for speed, give long tasks more steps). **Check-up now** runs one at once, and `npm run improve` ends with one.
+- **🐞 Debug with AI** reports come from Brain 1, so they also work while the local AI is down or busy.
+
+When Brain 1 can't answer (no internet, the day's limit reached, a declined question, the service busy), nothing stops: the answer reaches you as the local model wrote it, and the local AI reviews it itself later. **Offline mode** switches Brain 1 off too. With Claude, a question Claude's safety checks decline is answered by the model Anthropic recommends for it in the same call (server-side fallback).
+
+**What is sent to the service**, and only while Brain 1 is on: the task text and the local AI's answer (checks and second tries), an agent's lessons and the titles and scores of its checked work (playbooks), the local model's exam answers, scores, error counts and speed (check-ups), and what a screen or task shows (debugging). Never: your API keys, your uploaded files, the agents' memories and saved notes. **Disconnect and delete the keys** removes them from your PC.
+
 ### 🏋️ Training: agents practise their skills
 
 The Training page says who trains next and when, or why nobody does (training switched off, the team is busy, outside work hours, everyone trained today). **Train now** and **Train everyone now** always work, also when training by itself is off or an agent already trained today; a training that fails doesn't use up the day's training, and its card says what stopped it.
@@ -237,7 +261,7 @@ Good to know:
 
 ### What it costs
 
-Nothing per task: the AI runs on your PC. The cost is your PC's electricity and memory while it works. If the local AI stops in the middle of a task, Agent HQ starts it again and the task goes on; a problem waiting won't fix (a model that doesn't fit in memory, one that isn't downloaded) stops the task with a message saying what to do.
+Nothing per task: the AI runs on your PC. The cost is your PC's electricity and memory while it works. Brain 1 (optional) is paid to Anthropic or Google per question with your own key: one question per check, second try, playbook, check-up or debug report, never more than the daily limit you set in its window (100 by default); its window shows the questions and tokens of the last 14 days. If the local AI stops in the middle of a task, Agent HQ starts it again and the task goes on; a problem waiting won't fix (a model that doesn't fit in memory, one that isn't downloaded) stops the task with a message saying what to do.
 
 ## 💰 The Money engine: earn online with one click
 
@@ -430,14 +454,14 @@ In ⚙️ **Settings › Phone notifications**, paste a link and your phone gets
 
 When a task fails (or the result isn't what you wanted), open it and tap **🐞 Debug with AI**. The debugger reads the task, its activity log, the error, the result, the agent's AI settings and its apps, and explains **what happened**, **why** and **how to fix it**: a setting to change, a fix for your `.bat` file, or a better way to word the task. When rewording would help, it suggests new task text that you can edit and run with **Run again with this**.
 
-It uses the team's model from ⚙️ Settings, not the agent's own, so it still works when an agent's own model or local AI app is the problem. It also sees how the local AI is doing right now (running, loading, which models are downloaded). The report is saved with the task.
+It uses Brain 1 when it's connected, else the team's model from ⚙️ Settings, not the agent's own, so it still works when an agent's own model or local AI app is the problem. It also sees how the local AI is doing right now (running, loading, which models are downloaded). The report is saved with the task.
 
 #### 🐞 Debug with AI on every screen
 
 Most screens have a **🐞 Debug with AI** button at the top: the Local AI page, the team, each agent, Live, Finished work, the Quest log, the Money engine, Missions, the Research Lab, Training, AI usage, the Library, Records, Connections, Settings and the Upgrade. Press it and:
 
 1. **Agent HQ checks the screen itself** first, in a second: for example a resting agent with tasks waiting, failed tasks and what they failed with, the local AI not running or its model missing, Offline mode blocking research, an empty *Tell the agents about you*, a model that reads more text than it can, an exam question the model gets wrong, an app file that isn't there any more. Each problem has its fix one click away (*Wake Echo up*, *Try failed tasks again*, *Download qwen3:8b*, *Switch Offline mode off*, *Start the Money engine*, *Run the exam*, *Open the Local AI*…).
-2. **Then the AI on this PC reads it all** (what the screen shows, the checks, recent errors, and for the Local AI the end of Ollama's log) and explains **what's happening**, **the problems** (also ones the checks missed) and **how to fix them**, step by step, in your language, with fix buttons of its own.
+2. **Then the AI reads it all** (Brain 1 when it's connected, else the AI on this PC) (what the screen shows, the checks, recent errors, and for the Local AI the end of Ollama's log) and explains **what's happening**, **the problems** (also ones the checks missed) and **how to fix them**, step by step, in your language, with fix buttons of its own.
 
 The checks work even when the local AI doesn't: then the window says why the AI part is missing. One debug runs at a time (the model has one thing to think about); the last report of each screen is kept, so it's still there when you come back.
 
@@ -544,6 +568,7 @@ Use **⏸ Pause all** in the top bar to stop all work immediately. Work that's i
 | `DATA_DIR` | `./data` | Where tasks, settings and agent files are stored |
 | `OLLAMA_MODELS` | Ollama's default | Where Ollama keeps its models, also used for the free disk space check |
 | `TRAIN_IDLE_MINUTES` | `20` | How long an agent has nothing to do before it trains itself |
+| `HQ_CLAUDE_URL`, `HQ_GEMINI_URL` | the services' own | Other addresses for Brain 1's Claude and Gemini (a proxy, or a test server) |
 
 ## Languages
 
@@ -565,6 +590,8 @@ server/
   local.js      Local AI on this PC: finds Ollama/LM Studio, downloads models, starts and installs Ollama
   improve.js    Getting better over time: review and playbook prompts, the exam and its scoring
   speed.js      Speed tuning: measures how a model runs fastest on this PC and keeps its speed profile
+  coach.js      Brain 1: Agent HQ's own brain on Claude (the official SDK) or Gemini, which checks the
+                local AI's answers, sends weak work back once, writes playbooks and gives check-ups
                 (public/js/localtypes.js lists the kinds of local AI app it knows)
   connections.js  The Connections screen: what's connected, a real test of each, starting with Windows
   upgrade.js    The one-click upgrade: internet, Ollama and model updates, a stronger model, self-study

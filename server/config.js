@@ -51,6 +51,12 @@ const DEFAULTS = {
   // playbooks, and the team's model takes an exam weekly and is tuned by it
   // speed: the team's model is tuned for speed on this PC (speed.js)
   improve: { speed: true, reviews: true, playbooks: true, exams: true, tune: true },
+  // Brain 1 (coach.js): Agent HQ's own brain on Claude or Gemini, which only
+  // checks and improves the local AI (provider '' = not connected). Its keys
+  // are coachClaudeKey and coachGeminiKey.
+  coach: { provider: '', model: '', jobs: { reviews: true, redo: true, playbooks: true, checkup: true, debug: true }, perDay: 100 },
+  coachClaudeKey: '',
+  coachGeminiKey: '',
   // Connections (the setup's Connections step):
   searchProvider: 'builtin', // builtin (DuckDuckGo/Bing) | brave | tavily
   braveApiKey: '',
@@ -79,7 +85,7 @@ const DEFAULTS = {
 };
 
 export const EFFORTS = ['low', 'auto', 'medium'];
-const SECRET_KEYS = ['notifyUrl', 'braveApiKey', 'tavilyApiKey', 'publishUrl'];
+const SECRET_KEYS = ['notifyUrl', 'braveApiKey', 'tavilyApiKey', 'publishUrl', 'coachClaudeKey', 'coachGeminiKey'];
 // Settings of the versions that also worked with online AI services: dropped when read.
 const GONE = ['defaultProvider', 'anthropicApiKey', 'openaiApiKey', 'openaiBaseUrl', 'compatibleBaseUrl', 'compatibleApiKey', 'dailyBudget'];
 const MAX_TEMPLATES = 60;
@@ -100,6 +106,29 @@ function cleanImprove(raw) {
   const t = raw && typeof raw === 'object' ? raw : {};
   const on = (k) => !(k in t) || t[k] === true || t[k] === 'true' || t[k] === 'on';
   return { speed: on('speed'), reviews: on('reviews'), playbooks: on('playbooks'), exams: on('exams'), tune: on('tune') };
+}
+
+// Brain 1 (coach.js): the online service it's on, its model, its jobs and the
+// most questions it gets a day.
+export const COACH_PROVIDERS = ['claude', 'gemini'];
+export const COACH_JOBS = ['reviews', 'redo', 'playbooks', 'checkup', 'debug'];
+
+export function cleanCoach(raw, before = {}) {
+  const t = raw && typeof raw === 'object' ? raw : {};
+  const was = before && typeof before === 'object' ? before : {};
+  const pick = (k) => (k in t ? t[k] : was[k]);
+  const provider = COACH_PROVIDERS.includes(pick('provider')) ? pick('provider') : '';
+  const jobsIn = { ...(was.jobs || {}), ...(t.jobs && typeof t.jobs === 'object' ? t.jobs : {}) };
+  const on = (k) => !(k in jobsIn) || jobsIn[k] === true || jobsIn[k] === 'true' || jobsIn[k] === 'on';
+  const perDay = Number(pick('perDay'));
+  // another service: the model chosen on the one before means nothing there
+  const model = 'provider' in t && t.provider !== was.provider && !('model' in t) ? '' : String(pick('model') || '').trim().slice(0, 120);
+  return {
+    provider,
+    model: /^[\w.:/-]*$/.test(model) ? model : '',
+    jobs: Object.fromEntries(COACH_JOBS.map((k) => [k, on(k)])),
+    perDay: Number.isFinite(perDay) && pick('perDay') !== '' && pick('perDay') !== null ? Math.round(Math.min(2000, Math.max(5, perDay))) : 100,
+  };
 }
 
 const clampNumber = (value, min, max, fallback) => {
@@ -125,6 +154,7 @@ export class Config {
     this.data.workHours = cleanHours(this.data.workHours);
     this.data.training = cleanTraining(this.data.training);
     this.data.improve = cleanImprove(this.data.improve);
+    this.data.coach = cleanCoach(this.data.coach);
     if (!this.data.modelBench || typeof this.data.modelBench !== 'object' || Array.isArray(this.data.modelBench)) this.data.modelBench = {};
     if (!this.data.modelSpeed || typeof this.data.modelSpeed !== 'object' || Array.isArray(this.data.modelSpeed)) this.data.modelSpeed = {};
     if (!['', 'q8_0', 'q4_0', 'f16'].includes(this.data.localKvCache)) this.data.localKvCache = '';
@@ -207,6 +237,8 @@ export class Config {
         if (['', 'q8_0', 'q4_0', 'f16'].includes(value)) this.data.localKvCache = value;
       } else if (key === 'lastUpgrade' || key === 'lastDaily' || key === 'modelBench' || key === 'modelSpeed' || key === 'effortChoice') {
         // written by the server itself, not from Settings
+      } else if (key === 'coach') {
+        if (value && typeof value === 'object') this.data.coach = cleanCoach(value, this.data.coach);
       } else if (key === 'improve') {
         if (value && typeof value === 'object') this.data.improve = cleanImprove({ ...this.data.improve, ...value });
       } else if (key === 'training') {
