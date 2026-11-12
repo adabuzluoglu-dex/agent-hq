@@ -299,7 +299,8 @@ export class Runtime extends EventEmitter {
     this.setImproving({ kind: 'review', agentId, taskId: task.id });
     this.studying(agentId, `Reviewing: ${(task.digest?.title || task.prompt).slice(0, 80)}`);
     try {
-      const { text } = await this.think({ agentId, prompt: reviewPrompt(task, lang), system: this.systemPrompt(getAgent(agentId), this.config.resolveBrain(agentId), { ...this.config.abilities(agentId), team: false, ask: false }) });
+      // (a short instruction: a review doesn't need the agent's tools, teammates and memory, only who reviews)
+      const { text } = await this.think({ agentId, prompt: reviewPrompt(task, lang), system: `You are ${this.nameOf(agentId)}, the ${getAgent(agentId).role} on the user's AI team. You review your own finished work, strictly and honestly, to get better at it.` });
       const review = parseReview(text);
       const g = growthOf(this.store);
       const entry = review
@@ -448,6 +449,7 @@ export class Runtime extends EventEmitter {
         recent: this.recentTps(model),
         loaded: (s?.loaded || []).find((m) => m.id === model || m.id === `${model}:latest`) || null,
         context: this.config.data.localContext,
+        keepAlive: this.config.data.localKeepAlive,
         effort: this.config.data.effort,
         thinking: g.tuning[model]?.thinking || null,
       },
@@ -845,7 +847,8 @@ export class Runtime extends EventEmitter {
     return {
       context: this.config.data.localContext,
       speed: (model) => this.config.speedOf(model), // how the model is loaded on this PC (speed.js)
-      parallel: this.config.data.localParallel,
+      // how many requests at once: the setting, or one when the speed tuning found that two only take turns
+      parallel: Math.min(this.config.data.localParallel, this.config.speedOf(this.config.generalBrain().model)?.lanes || this.config.data.localParallel),
       webBoost: Boolean(this.config.data.localWebBoost),
       keepAlive: keepAliveValue(this.config.data.localKeepAlive),
       start: (base) => this.startLocal(base),
@@ -1128,8 +1131,7 @@ export class Runtime extends EventEmitter {
       abilities.web ? '5. A short "## Sources" list with the URLs you used, when you used any.' : '',
       `- Write your answer in ${lang} (headings included).`,
       '',
-      'Your teammates:',
-      team,
+      ...(abilities.team ? ['Your teammates:', team] : []),
       playbook.length ? `\nYour playbook (rules you distilled from your own best work; follow them in every task):\n${playbook.map((r) => `- ${r}`).join('\n')}` : '',
       memory ? `\nYour memory (notes from earlier work, kept by you and the user; lines with "Lesson:" are rules you wrote for yourself from your past work, so follow them):\n${memory}` : '',
       docs.length ? `\nDocuments in the team library: ${docs.slice(0, 40).map((d) => d.name).join(', ')}${docs.length > 40 ? ` and ${docs.length - 40} more` : ''}` : '',

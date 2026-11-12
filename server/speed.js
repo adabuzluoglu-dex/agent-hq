@@ -15,6 +15,10 @@ import { isMemoryError, keepAliveValue, loadedModels, modelInfo, ollamaMessage, 
 //   - An Ollama that Agent HQ started itself can keep the context in half
 //     the memory, and serve fewer agents at once with all of the model on
 //     the card instead of more agents with half of it on the processor.
+//   - Two requests at once only help when the server really answers two at
+//     a time. When it doesn't, they take turns, and each one pushes the
+//     other's text out of the server's memory, so every step of every task
+//     is read from the start again.
 //
 // The tuner measures: it loads the model with the context of the settings
 // and with smaller ones, lets it write the same short text each time, reads
@@ -27,6 +31,7 @@ import { isMemoryError, keepAliveValue, loadedModels, modelInfo, ollamaMessage, 
 //
 // A profile (config.data.modelSpeed[model]):
 //   { ctx, threads, tps, promptTps, gpuPct, loadMs, sizeGB, at, wanted, signature, kv, parallel,
+//     lanes, lanesTried: { one, two }     how many requests at once are worth sending (tokens a second in total)
 //     before: { ctx, tps, gpuPct },      how it ran with the settings alone
 //     tried: [{ ctx, threads, tps, gpuPct, ok, error, kv, parallel }],
 //     provisional: true                   only made to fit in memory, not measured yet }
@@ -35,6 +40,7 @@ export const MIN_CTX = 8192; // an agent's instructions, tools and a task need a
 const LADDER = [131072, 65536, 49152, 32768, 24576, 16384, 12288, 8192];
 const WEEK = 7 * 86400_000;
 const PROMPT = 'Write a numbered list of twelve practical tips for keeping a small online shop organised. One sentence each.';
+const PROMPT_2 = 'Write a numbered list of twelve practical tips for planning a week of healthy meals. One sentence each.';
 
 // The contexts to try for a setting: the setting itself, then smaller ones.
 export function contextSteps(wanted, max = 0) {
@@ -44,20 +50,20 @@ export function contextSteps(wanted, max = 0) {
 
 // One measured answer of a model loaded with these options:
 // { ok, tps, promptTps, loadMs, gpuPct, sizeGB, memory, error }
-export async function measure(base, model, options, { keepAlive = '30m', signal, tokens = 96, think = null } = {}) {
+export async function measure(base, model, options, { keepAlive = '30m', signal, tokens = 96, think = null, prompt = PROMPT } = {}) {
   const timeout = AbortSignal.timeout(420_000);
   try {
     const res = await fetch(`${base}/api/generate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, prompt: PROMPT, stream: false, keep_alive: keepAlive, ...(think === null ? {} : { think }), options: { ...options, num_predict: tokens, temperature: 0 } }),
+      body: JSON.stringify({ model, prompt, stream: false, keep_alive: keepAlive, ...(think === null ? {} : { think }), options: { ...options, num_predict: tokens, temperature: 0 } }),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     const text = await res.text();
     if (!res.ok) {
       const error = ollamaMessage(new Error(text));
       // an older Ollama doesn't know "think": once more without it
-      if (think !== null && /think/i.test(text) && !isMemoryError(text)) return measure(base, model, options, { keepAlive, signal, tokens, think: null });
+      if (think !== null && /think/i.test(text) && !isMemoryError(text)) return measure(base, model, options, { keepAlive, signal, tokens, think: null, prompt });
       return { ok: false, memory: isMemoryError(text), error: error.slice(0, 300) };
     }
     const data = JSON.parse(text);
@@ -67,6 +73,7 @@ export async function measure(base, model, options, { keepAlive = '30m', signal,
     const mem = (await loadedModels(base)).find((m) => m.id === model || m.id === `${model}:latest` || `${m.id}:latest` === model);
     return {
       ok: tps > 0,
+      tokens: Number(data.eval_count) || 0,
       tps: Math.round(tps * 10) / 10,
       promptTps: Math.round(promptTps),
       loadMs: Math.round((Number(data.load_duration) || 0) / 1e6),
@@ -106,7 +113,7 @@ export class SpeedTuner {
     const s = this.host.state;
     const hw = await this.host.hardware();
     const d = this.config.data;
-    const server = s.ours ? `ours p${d.localParallel} kv${d.localKvCache || '-'} f${d.localFlash !== false ? 1 : 0}` : 'running already';
+    const server = s.ours ? `ours p${d.localParallel} kv${d.localKvCache || '-'} f${d.localFlash !== false ? 1 : 0}` : `running already p${d.localParallel}`;
     return [s.version || '?', `${Math.round(hw.ramGB)} GB`, hw.gpus.map((g) => `${g.name} ${g.vramGB || 0}`).join(', ') || 'no card', server].join(' | ');
   }
 
@@ -210,7 +217,35 @@ export class SpeedTuner {
           if (row.ok && row.tps > best.tps * 1.1) best = row;
         }
       }
+      // 4. two requests at once: does this PC write more in total, or do they only take turns?
+      // (measured by the clock: the same short text once alone, then twice at the same time)
+      const setting = Math.max(1, Number(config.data.localParallel) || 1);
+      let lanes = setting;
+      let lanesTried = null;
+      if (setting > 1) {
+        if (best.gpuPct !== null && best.gpuPct < 50) lanes = 1; // on the processor, two at once only share it
+        else {
+          onStep({ step: 'lanes', ctx: best.ctx });
+          const opts = { num_ctx: best.ctx, ...(best.threads ? { num_thread: best.threads } : {}) };
+          const timed = async (prompts) => {
+            const t0 = Date.now();
+            const rs = await Promise.all(prompts.map((prompt) => measure(base, model, opts, { keepAlive, signal, think, tokens: 64, prompt })));
+            const sec = (Date.now() - t0) / 1000;
+            return { ok: rs.every((r) => r.ok), sec, tps: sec > 0 ? rs.reduce((n, r) => n + (r.tokens || 0), 0) / sec : 0 };
+          };
+          await measure(base, model, opts, { keepAlive, signal, think, tokens: 8 }); // loaded this way first
+          const one = await timed([PROMPT]);
+          const two = await timed([PROMPT, PROMPT_2]);
+          // (answers that came back in no time can't be compared)
+          if (one.ok && two.ok && one.sec >= 0.25) {
+            lanes = two.tps >= one.tps * 1.25 ? setting : 1;
+            lanesTried = { one: Math.round(one.tps * 10) / 10, two: Math.round(two.tps * 10) / 10 };
+          }
+        }
+      }
       const profile = {
+        lanes,
+        ...(lanesTried ? { lanesTried } : {}),
         ctx: best.ctx,
         threads: best.threads || 0,
         tps: best.tps,

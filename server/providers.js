@@ -86,7 +86,7 @@ async function runOpenAI(ctx) {
     if (shortened) ctx.log('info', `Made room in the AI's memory: shortened ${shortened} older part${shortened === 1 ? '' : 's'} of the work so the instructions and the task stay in view`);
     let data;
     let toolsRefused = false;
-    const release = await localSlot(ctx.signal);
+    const release = await localSlot(ctx.signal, ctx);
     const started = Date.now();
     try {
       const res = await fetch(`${baseUrl}/chat/completions`, {
@@ -148,6 +148,7 @@ async function runOpenAI(ctx) {
       return whole;
     }
     if (msg.content) ctx.log('thought', msg.content);
+    if (calls.some((c) => LONG_WAITS.has(c.function?.name))) yieldSlot(ctx);
     for (const call of calls) {
       let input;
       try {
@@ -168,37 +169,98 @@ async function runOpenAI(ctx) {
 
 // A few agents at a time use the local AI; the others wait their turn, so
 // the PC stays usable and each answer comes at a sensible speed.
+//
+// The local AI keeps the text it read last in memory (a prompt cache, one for
+// each request it answers at a time): the next request only has to read what
+// differs. A task's next step is its last step plus a little, so it's read in
+// no time, as long as nothing else used that place in between. When agents
+// take turns step by step, every step makes the model read its whole task
+// again. So a place is kept for the task that used it last while its tool runs
+// (a few seconds): it comes back and reads on. Other tasks get the place when
+// the task is finished, waits for the user or for teammates (yieldSlot), stays
+// away longer than a tool takes, or when they have waited long enough.
+const SLOT_GRACE_MS = 6000; // how long a place waits for its task to come back
+const SLOT_FAIR_MS = 120_000; // a waiting task isn't kept out longer than this by one that keeps coming back
 let localLimit = 2;
-let localActive = 0;
-const localQueue = [];
+const slots = []; // { busy, owner, freedAt }
+const localQueue = []; // { owner, go, since }
+let slotTimer = null;
+function freeSlotFor(req, now) {
+  const free = slots.slice(0, localLimit).filter((x) => !x.busy);
+  // the place this task used last: its text is still known there
+  return free.find((x) => x.owner === req.owner)
+    // or one nobody is coming back to
+    || free.find((x) => !x.owner || now - x.freedAt >= SLOT_GRACE_MS)
+    // or any, once this task has waited its fair time
+    || (now - req.since >= SLOT_FAIR_MS ? free[0] : null);
+}
 function nextLocal() {
-  while (localActive < localLimit && localQueue.length) {
-    localActive++;
-    localQueue.shift()();
+  clearTimeout(slotTimer);
+  slotTimer = null;
+  while (slots.length < localLimit) slots.push({ busy: false, owner: null, freedAt: 0 });
+  const now = Date.now();
+  for (let i = 0; i < localQueue.length;) {
+    const req = localQueue[i];
+    const slot = freeSlotFor(req, now);
+    if (!slot) {
+      i++;
+      continue;
+    }
+    localQueue.splice(i, 1);
+    slot.busy = true;
+    slot.owner = req.owner;
+    req.go(slot);
+  }
+  // someone still waits for a place that is kept for its task: look again when the keeping ends
+  if (localQueue.length) {
+    const kept = slots.slice(0, localLimit).filter((x) => !x.busy && x.owner);
+    if (kept.length) {
+      const wait = Math.max(50, Math.min(...kept.map((x) => x.freedAt + SLOT_GRACE_MS - now), ...localQueue.map((r) => r.since + SLOT_FAIR_MS - now)));
+      slotTimer = setTimeout(nextLocal, wait);
+      slotTimer.unref?.();
+    }
   }
 }
-function localSlot(signal) {
+// A turn on the local AI for one request of a task (owner: anything that is
+// the same for all steps of the task). Resolves to release().
+function localSlot(signal, owner = null) {
   return new Promise((resolve, reject) => {
     let released = false;
-    const go = () => {
+    const req = { owner: owner || {}, since: Date.now() };
+    req.go = (slot) => {
       signal?.removeEventListener('abort', onAbort);
       resolve(() => {
         if (released) return;
         released = true;
-        localActive--;
+        slot.busy = false;
+        slot.freedAt = Date.now();
         nextLocal();
       });
     };
     const onAbort = () => {
-      const i = localQueue.indexOf(go);
+      const i = localQueue.indexOf(req);
       if (i >= 0) localQueue.splice(i, 1);
       reject(signal.reason || new Error('aborted'));
     };
-    localQueue.push(go);
+    localQueue.push(req);
     signal?.addEventListener('abort', onAbort, { once: true });
     nextLocal();
   });
 }
+// The task doesn't come back soon (it's finished, or waits for the user or
+// for teammates): its place is free for the others at once.
+function yieldSlot(owner) {
+  let any = false;
+  for (const slot of slots) {
+    if (slot.owner === owner && !slot.busy) {
+      slot.owner = null;
+      any = true;
+    }
+  }
+  if (any) nextLocal();
+}
+// Tools an agent waits in for a long time.
+const LONG_WAITS = new Set(['ask_user', 'wait_for_teammates']);
 
 const STEP_MS = 20 * 60_000; // one reply from a slow PC
 // The most a model writes in one step (its thinking included). A longer answer
@@ -479,7 +541,7 @@ async function ollamaChat(base, body, ctx) {
 const QUERY_PROMPT = 'Write one web search query (at most 10 words) that would find the most useful current information for the task below. Answer with the query only, nothing else.';
 async function researchFirst(base, model, options, thinks, ctx) {
   let query = '';
-  const release = await localSlot(ctx.signal);
+  const release = await localSlot(ctx.signal, ctx.owner || ctx);
   try {
     const reply = await ollamaChat(base, { model, messages: [{ role: 'user', content: `${QUERY_PROMPT}\n\nTask:\n${String(ctx.taskText || '').slice(0, 2000)}` }], options, ...(thinks ? { think: false } : {}) }, { ...ctx, onDraft: null });
     ctx.addUsage(model, reply.usage);
@@ -580,7 +642,7 @@ async function runOllama(ctx, base) {
     }
     const shortened = fitContext(messages, numCtx);
     if (shortened) ctx.log('info', `Made room in the AI's memory: shortened ${shortened} older part${shortened === 1 ? '' : 's'} of the work so the instructions and the task stay in view`);
-    const release = await localSlot(ctx.signal);
+    const release = await localSlot(ctx.signal, ctx);
     let reply;
     try {
       const think = thinkAt(step);
@@ -651,6 +713,7 @@ async function runOllama(ctx, base) {
       return whole;
     }
     if (calls === reply.calls && visible(reply.content)) ctx.log('thought', visible(reply.content).slice(0, 1500));
+    if (calls.some((c) => LONG_WAITS.has(c.function?.name))) yieldSlot(ctx);
     for (const call of calls) {
       const name = call.function?.name || '';
       let input = call.function?.arguments;
@@ -680,6 +743,16 @@ export async function runTask(ctx) {
   // gone since the task was given out: the host starts it again
   if (!kind && ctx.local?.start && (await ctx.local.start(base))) kind = await kindOf(base, { fresh: true, apiKey });
   if (!kind) throw new ProviderError('err.localDown', { transient: true });
-  if (kind === 'ollama') return runOllama(ctx, base);
-  return runOpenAI({ ...ctx, brain: { ...ctx.brain, baseUrl: `${base}/v1`, apiKey } });
+  try {
+    if (kind === 'ollama') return await runOllama(ctx, base);
+    const own = { ...ctx, brain: { ...ctx.brain, baseUrl: `${base}/v1`, apiKey } };
+    try {
+      return await runOpenAI(own);
+    } finally {
+      yieldSlot(own);
+    }
+  } finally {
+    // finished (or failed): nobody comes back to its place
+    yieldSlot(ctx);
+  }
 }

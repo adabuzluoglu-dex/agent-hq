@@ -621,6 +621,8 @@ export class LocalHost extends EventEmitter {
     const d = this.config.data;
     const out = [];
     const add = (id, level, text, vars = {}, extra = {}) => out.push({ id, level, text, vars, ...extra });
+    // (the newest version is asked for on the internet: meanwhile the PC is looked at)
+    const latestAsked = s.kind === 'ollama' && s.version ? latestOllamaVersion().catch(() => '') : Promise.resolve('');
     const hw = await this.hardware();
     const win = process.platform === 'win32';
 
@@ -634,7 +636,7 @@ export class LocalHost extends EventEmitter {
 
     // 2. its version
     if (up && s.kind === 'ollama' && s.version) {
-      const latest = await latestOllamaVersion();
+      const latest = await latestAsked;
       if (latest && olderVersion(s.version, latest)) add('version', 'warn', 'doctor.outdated', { version: s.version, latest }, { fix: win ? 'update' : 'download' });
       else if (latest) add('version', 'ok', 'doctor.upToDate', { version: s.version });
     }

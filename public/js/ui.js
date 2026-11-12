@@ -2781,6 +2781,7 @@ function speedBox(g) {
     run.step === 'context' ? t('speed.step.context', { ctx: k(run.ctx), n: run.n || 1, of: run.of || 1 })
       : run.step === 'threads' ? t('speed.step.threads', { threads: run.threads })
         : run.step === 'server' ? t('speed.step.server')
+          : run.step === 'lanes' ? t('speed.step.lanes')
           : run.step === 'load' ? t('speed.step.load', { model: modelName(run.model) })
             : t('speed.step.start', { model: modelName(run.model) }))}${run.tps ? ` · ${esc(t('speed.tps', { tps: run.tps }))}` : ''}<small>${esc(t('speed.wait'))}</small></div>` : '';
   // the model's real speed in the agents' work, day by day
@@ -2792,7 +2793,7 @@ function speedBox(g) {
     where(p.gpuPct),
     p.threads ? t('speed.threads', { n: p.threads }) : '',
     p.kv ? t('speed.kv') : '',
-    p.parallel === 1 && sp.ours ? t('speed.oneAtOnce') : '',
+    p.lanes === 1 || (p.parallel === 1 && sp.ours) ? t('speed.oneAtOnce') : p.lanes > 1 && p.lanesTried ? t('speed.lanes', { n: p.lanes }) : '',
   ].filter(Boolean) : [];
   const think = sp.thinking ? `<p class="note sp-think">💭 ${esc(t(`speed.think.${sp.thinking.helps}`, { score: sp.thinking.score, of: sp.thinking.of, x: sp.thinking.plainMs ? (sp.thinking.ms / sp.thinking.plainMs).toFixed(1) : '?' }))} ${esc(t(`speed.effort.${sp.effort || 'auto'}`))}</p>` : '';
   const fitted = sp.profile?.provisional ? `<p class="note">⚠️ ${esc(t('speed.fitted', { ctx: sp.profile.ctx.toLocaleString(), from: (sp.profile.fittedFrom || sp.context).toLocaleString() }))}</p>` : '';
@@ -2807,6 +2808,7 @@ function speedBox(g) {
     ${chart}
     ${think}
     ${!sp.ours && p && p.gpuPct !== null && p.gpuPct > 0 && p.gpuPct < 99 ? `<p class="note">💡 ${esc(t('speed.oursTip'))}</p>` : ''}
+    ${p && sp.keepAlive !== 'forever' && sp.keepAlive !== '2h' && p.loadMs >= 4000 ? `<p class="note sp-keep">💡 ${esc(t('speed.keepTip', { sec: Math.round(p.loadMs / 1000), keep: t(`speed.keep.${sp.keepAlive}`) }))} <button type="button" class="link" data-growth="keep">${esc(t('speed.keepDo'))}</button></p>` : ''}
     <div class="row gx-actions"><button type="button" class="primary" data-growth="speed" ${g.running || !sp.ready ? 'disabled' : ''}>⏱️ ${esc(run ? t('speed.busy') : t('speed.tune'))}</button></div>
   </div>`;
 }
@@ -2816,6 +2818,11 @@ async function growthClick(target) {
   try {
     if (what === 'exam' || what === 'tune') await api('/api/growth/exam', { method: 'POST', body: { tune: what === 'tune' } });
     if (what === 'speed') await api('/api/growth/speed', { method: 'POST', body: {} });
+    if (what === 'keep') {
+      state.settings = await api('/api/settings', { method: 'PUT', body: { localKeepAlive: 'forever' } });
+      toast(t('speed.keepDone'), { gold: true });
+      return loadGrowth();
+    }
     if (what === 'review') await api('/api/growth/review', { method: 'POST', body: {} });
     if (what === 'playbook') await api(`/api/growth/playbook/${target.dataset.agentId}`, { method: 'POST', body: {} });
     toast(t(`growth.started.${what}`));

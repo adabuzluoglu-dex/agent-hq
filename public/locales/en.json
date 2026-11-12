@@ -1592,7 +1592,7 @@
   "speed.onCpu": "on the processor",
   "speed.threads": "{n} processor threads",
   "speed.kv": "its reading memory kept in half the space",
-  "speed.oneAtOnce": "one agent at a time, at full speed",
+  "speed.oneAtOnce": "one agent at a time at full speed (two at once aren't faster on this PC, and every step would be read from the start again)",
   "speed.gain": "{pct}% faster than before the tuning ({from} → {to} tokens a second).",
   "speed.gainGpu": "It used to run only {pct}% on the graphics card.",
   "speed.gainFit": "Before the tuning it didn't fit in memory at all; now it runs.",
@@ -1656,5 +1656,12 @@
   "dbg.fix.tune": "Tune for speed now",
   "ach.tuned_up": "Tuned Up",
   "ach.tuned_up.desc": "The team's model was tuned for speed on this PC",
-  "debug.tuning": "The model's speed is being measured right now. Try again in a minute."
+  "debug.tuning": "The model's speed is being measured right now. Try again in a minute.",
+  "speed.step.lanes": "Measuring whether two answers at once are faster than one after the other…",
+  "speed.lanes": "{n} agents at once (that writes more in total on this PC)",
+  "speed.keepTip": "The model leaves memory {keep} after its last answer and then takes about {sec} s to load again.",
+  "speed.keep.5m": "5 minutes",
+  "speed.keep.30m": "30 minutes",
+  "speed.keepDo": "Keep it in memory while Agent HQ is open",
+  "speed.keepDone": "The model now stays in memory while Agent HQ is open."
 }

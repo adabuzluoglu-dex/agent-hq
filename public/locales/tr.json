@@ -1592,7 +1592,7 @@
   "speed.onCpu": "işlemcide",
   "speed.threads": "{n} işlemci iş parçacığı",
   "speed.kv": "okuma belleği yarı yerde tutuluyor",
-  "speed.oneAtOnce": "aynı anda tek ajan, tam hızda",
+  "speed.oneAtOnce": "aynı anda tek ajan, tam hızda (bu bilgisayarda aynı anda iki ajan daha hızlı değil, üstelik her adım baştan okunurdu)",
   "speed.gain": "Ayardan öncesine göre %{pct} daha hızlı (saniyede {from} → {to} token).",
   "speed.gainGpu": "Eskiden yalnızca %{pct} ekran kartında çalışıyordu.",
   "speed.gainFit": "Ayardan önce belleğe hiç sığmıyordu; şimdi çalışıyor.",
@@ -1656,5 +1656,12 @@
   "dbg.fix.tune": "Şimdi hız için ayarla",
   "ach.tuned_up": "İnce Ayar",
   "ach.tuned_up.desc": "Ekibin modeli bu bilgisayarda hız için ayarlandı",
-  "debug.tuning": "Modelin hızı şu an ölçülüyor. Bir dakika sonra yeniden dene."
+  "debug.tuning": "Modelin hızı şu an ölçülüyor. Bir dakika sonra yeniden dene.",
+  "speed.step.lanes": "Aynı anda iki cevabın art arda olmasından daha hızlı olup olmadığı ölçülüyor…",
+  "speed.lanes": "aynı anda {n} ajan (bu bilgisayarda toplamda daha çok yazıyor)",
+  "speed.keepTip": "Model son cevabından {keep} sonra bellekten çıkıyor ve yeniden yüklenmesi yaklaşık {sec} sn sürüyor.",
+  "speed.keep.5m": "5 dakika",
+  "speed.keep.30m": "30 dakika",
+  "speed.keepDo": "Agent HQ açıkken bellekte tut",
+  "speed.keepDone": "Model artık Agent HQ açıkken bellekte kalıyor."
 }
