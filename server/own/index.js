@@ -427,7 +427,8 @@ export class OwnAI extends EventEmitter {
     } catch {
       // gone already
     }
-    setTimeout(() => child.kill(), 400).unref?.();
+    // (it writes what it learned first; a big model takes a moment)
+    setTimeout(() => child.kill(), 8000).unref?.();
   }
 
   shutdown() {

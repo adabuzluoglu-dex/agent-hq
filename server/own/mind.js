@@ -31,7 +31,13 @@ const [dataDir, appRoot] = process.argv.slice(2);
 const DIR = path.join(dataDir, 'own');
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const file = (name) => path.join(DIR, name);
-const send = (msg) => process.send?.(msg);
+const send = (msg) => {
+  try {
+    if (process.connected) process.send(msg);
+  } catch {
+    // Agent HQ is gone
+  }
+};
 // (tests make it small and quick: "seed" only, fewer tokens)
 const MAX_STAGE = Math.min(STAGES.length - 1, Number(process.env.HQ_OWN_MAX_STAGE ?? STAGES.length - 1));
 const THREADS = Math.max(1, Math.min(4, Number(process.env.HQ_OWN_THREADS) || Math.floor(os.availableParallelism() / 2)));
@@ -426,6 +432,20 @@ async function step(random) {
   return { loss: loss / (B * T), tokens: B * T };
 }
 
+// Time to go (switched off, or Agent HQ closes): what it learned is written first.
+// In the middle of learning, the step in hand ends, then the session writes the model and leaves.
+function leave() {
+  mind.stop = true;
+  mind.leaving = true;
+  if (mind.learning) return;
+  stopWorkers();
+  try {
+    if (mind.unsaved) save();
+  } finally {
+    process.exit(0);
+  }
+}
+
 async function learn(ms) {
   if (mind.learning) return;
   mind.learning = true;
@@ -476,7 +496,7 @@ async function learn(ms) {
         meta.ms += Date.now() - started;
         if (!mind.stop || !meta.sample) meta.sample = sample();
         why = resting();
-        saveIfDue(Boolean(why)); // (resting now: written for sure)
+        saveIfDue(Boolean(why) || Boolean(mind.leaving)); // (resting now, or leaving: written for sure)
       }
       why = resting();
     }
@@ -485,6 +505,10 @@ async function learn(ms) {
   }
   mind.learning = false;
   send({ ev: 'learned', ms: Date.now() - started, tokens: learned, resting: why, view: view() });
+  if (mind.leaving) {
+    stopWorkers();
+    setTimeout(() => process.exit(0), 30);
+  }
 }
 
 process.on('message', (msg) => {
@@ -502,30 +526,13 @@ process.on('message', (msg) => {
       const start = String(msg.start || '').slice(0, 200);
       const out = write(mind.voice, [MARKS.doc, ...tok.encode(start)], Math.min(120, Number(msg.count) || 40), { temperature: 0.7, banned: UNWRITTEN });
       send({ id: msg.id, text: `${start}${tok.decode(out)}`.replace(/\uFFFD/g, '').replace(/\s+/g, ' ').trim() });
-    } else if (msg.cmd === 'exit') {
-      mind.stop = true;
-      stopWorkers();
-      // (a step may still be on its way: it ends first, then what was learned is written)
-      setTimeout(() => {
-        try {
-          if (mind.unsaved) save();
-        } finally {
-          process.exit(0);
-        }
-      }, 60);
-    }
+    } else if (msg.cmd === 'exit') leave();
   } catch (err) {
     send({ id: msg.id, ev: msg.id ? undefined : 'error', error: String(err?.message || err).slice(0, 300) });
   }
 });
-// Agent HQ is gone: so is its mind (what it learned is written first)
-process.on('disconnect', () => {
-  try {
-    if (mind.unsaved && !mind.learning) save();
-  } finally {
-    process.exit(0);
-  }
-});
+// Agent HQ is gone: so is its mind
+process.on('disconnect', leave);
 
 try {
   load();

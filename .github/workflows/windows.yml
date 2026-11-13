@@ -387,10 +387,12 @@ jobs:
           $set = Invoke-RestMethod -Method Put -Uri "$base/api/own" -ContentType 'application/json' -Body '{"jobs":{"lane":false},"learnMinutes":15}'
           if ($set.jobs[2].on -ne $false -or $set.learnMinutes -ne 15) { throw "Own AI settings: $($set | ConvertTo-Json -Depth 4)" }
           $off = Invoke-RestMethod -Method Put -Uri "$base/api/own" -ContentType 'application/json' -Body '{"on":false}'
-          Start-Sleep -Seconds 2
+          # (switched off in the middle of learning: it ends its step, writes its model, and stops)
+          $model = Join-Path $app 'data\own\model.bin'
+          foreach ($i in 1..15) { if (Test-Path $model) { break }; Start-Sleep -Seconds 1 }
           $off = Invoke-RestMethod "$base/api/own"
           if ($off.on -or $off.learning) { throw "Own AI didn't switch off: $($off | ConvertTo-Json -Depth 3)" }
-          if (-not (Test-Path (Join-Path $app 'data\own\model.bin'))) { throw 'Our own AI saved no model' }
+          if (-not (Test-Path $model)) { throw 'Our own AI saved no model' }
           Invoke-RestMethod -Method Put -Uri "$base/api/own" -ContentType 'application/json' -Body '{"on":true,"jobs":{"lane":true},"learnMinutes":60}' | Out-Null
           Write-Host "Our own AI: OK ($($born.params) numbers, read $($born.tokens) tokens at $($born.tps)/s, loss $($born.firstVal) -> $($born.val))"
 
