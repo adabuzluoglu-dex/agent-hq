@@ -503,6 +503,7 @@ export class SectionDebugger extends EventEmitter {
       if (sp.effort === 'medium' && sp.thinking && sp.thinking.helps !== 'yes') add('info', 'dbg.thinkCost', { model: gv.model, x: sp.thinking.plainMs ? (sp.thinking.ms / sp.thinking.plainMs).toFixed(1) : '?' }, 'settings');
     }
     this.coachFacts(facts, add, { checkup: true });
+    this.ownFacts(facts);
     for (const a of tv.agents.filter((x) => x.failed)) add('warn', 'dbg.trainingFailed', { name: this.name(a.id), error: a.failed.error || 'err.unknown' }, `train:${a.id}`);
     if (tv.next?.why && !['off', 'doneToday', 'going'].includes(tv.next.why)) facts.push(`Nobody trains by itself right now: ${tv.next.why}`);
     if (!tv.settings?.on) add('info', 'dbg.trainingOff');
@@ -548,6 +549,18 @@ export class SectionDebugger extends EventEmitter {
     if (c.folder?.set && !c.folder.ok) add('warn', 'dbg.folderError', { error: c.folder.error || '' }, 'open:connections');
     if (c.business && c.business.filled < 3) add('info', 'dbg.profileEmpty', c.business, 'open:engine');
     this.coachFacts(facts, add);
+  }
+
+  // Our own AI: how big it is, what it has learned, and its jobs.
+  ownFacts(facts) {
+    const v = this.hq.runtime.own?.view();
+    if (!v) return;
+    if (!v.on) return void facts.push('', '## Our own AI', 'Switched off.');
+    const m = v.mind;
+    facts.push('', '## Our own AI (a small language model of our own, trained only on this PC from the team\'s work; it does not do tasks)',
+      m ? `Stage ${m.stageName} (${m.stage + 1} of ${m.stages}), ${m.params} numbers; has read ${m.tokens} tokens; loss on text it never learned from ${m.firstVal ?? '?'} at birth, ${m.val ?? '?'} now (lower is better); ${v.learning ? 'learning now' : m.resting === 'learned' ? 'has learned what its size can hold for now' : 'learns while the team is idle'}; learned ${Math.round(v.learnedTodayMs / 60000)} of at most ${v.learnMinutes} minutes today` : 'Not born yet (it is born the first time the team is idle).',
+      `It has seen ${v.tasks} finished tasks and ${v.checks} checks by Brain 1.`,
+      ...v.jobs.map((j) => `- job "${j.id}": ${j.on ? j.phase : 'switched off'}${j.right !== null && j.right !== undefined ? `, right ${j.right}% of its last ${j.sure} sure guesses` : ''}${j.acted ? `, used ${j.acted} times, saved ${Math.round(j.savedMs / 1000)} s` : ''}${j.backWhy ? ` (taken back: ${j.backWhy})` : ''}`));
   }
 
   // Brain 1: what it's on, whether it works, and what it did lately.

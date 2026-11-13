@@ -2748,7 +2748,7 @@ function renderGrowth() {
     </div>`;
   }).join('');
   const on = g.settings || {};
-  setHtml(box, `${brainsBox(g)}${speedBox(g)}<div class="box growth">
+  setHtml(box, `${brainsBox(g)}${ownBox(g)}${speedBox(g)}<div class="box growth">
     <div class="gx-top"><div><b>📈 ${esc(t('growth.title'))}</b><small>${esc(t('growth.hint'))}</small></div>
       <div class="gx-team"><b>${g.team.reviews ? g.team.score : '–'}</b><small>${esc(t('growth.teamScore', { n: g.team.reviews }))}</small></div></div>
     ${progress}
@@ -2818,6 +2818,7 @@ function speedBox(g) {
 async function growthClick(target) {
   const what = target.dataset.growth;
   if (what === 'coach') return openCoach();
+  if (what.startsWith('own-')) return ownAction(what);
   try {
     if (what === 'checkup') {
       await api('/api/coach/checkup', { method: 'POST', body: {} });
@@ -2857,6 +2858,154 @@ function renderAgentGrowth(agentId) {
     ${x.latest.length ? `<h4>🔍 ${esc(t('growth.latest'))}</h4><div class="gx-reviews">${x.latest.map((r) => `<button type="button" class="gx-review" data-task="${esc(r.taskId)}"><b class="sc s${Math.round(r.score / 2.5)}">${r.score}</b><span><b>${esc(r.title)}</b>${r.better ? `<small>➕ ${esc(r.better)}</small>` : ''}${r.lesson ? `<small>💡 ${esc(r.lesson)}</small>` : ''}</span><time>${esc(relTime(r.at))}</time></button>`).join('')}</div>` : ''}
   </div>`);
 }
+
+// ---------- our own AI (server/own) ----------
+//
+// A small language model written for Agent HQ from scratch, which learns on
+// this PC from the team's work. The Training page shows what it is, how much
+// it has learned, what it writes now, and the jobs it has earned.
+
+state.own = null; // the server's view of it (GET /api/own; also in state.growth.own)
+const OWN_ICON = { plan: '⚡', ready: '🏁', lane: '🛣️' };
+const LEARN_MINUTES = [0, 15, 60, 240, 1440];
+const bigNumber = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 10_000 ? `${Math.round(n / 1000)}K` : Number(n || 0).toLocaleString());
+// a time saved, in words: "9 s", "4 min", "2 h"
+const savedTime = (ms) => (ms < 60_000 ? t('own.sec', { n: Math.round(ms / 1000) }) : ms < 3600_000 ? t('own.min', { n: Math.round(ms / 60_000) }) : t('own.hours', { n: (ms / 3600_000).toFixed(1) }));
+
+function ownEvent(data) {
+  if (data?.view) {
+    state.own = data.view;
+    if (state.growth) state.growth.own = data.view;
+  }
+  if (data?.change === 'took') {
+    toast(`🌱 <b>${esc(t('own.took', { job: t(`own.job.${data.job}`) }))}</b>`, { gold: true, html: true });
+    play('achievement');
+  }
+  if (data?.change === 'back') toast(`🌱 ${esc(t('own.gaveBack', { job: t(`own.job.${data.job}`) }))}`, { html: true });
+  // (not while a choice in the box is open: it would close under the finger)
+  const box = $('#growth-box');
+  if (state.view.name !== 'training' || (box?.contains(document.activeElement) && document.activeElement.tagName === 'SELECT')) return;
+  renderGrowth();
+}
+
+function ownJobLine(j) {
+  const name = t(`own.job.${j.id}`);
+  let badge = '';
+  let line = '';
+  if (!j.on) badge = `<span class="badge">${esc(t('own.phase.off'))}</span>`;
+  else if (j.id === 'ready') {
+    badge = j.phase === 'back' ? `<span class="badge warn">${esc(t('own.phase.back'))}</span>` : `<span class="badge ok">${esc(t('own.phase.doing'))}</span>`;
+    line = j.phase === 'back' ? t(`own.back.${j.backWhy || 'wrong'}`)
+      : [
+        j.hits ? t('own.ready.hits', { n: j.hits, time: savedTime(j.savedMs) }) : t('own.ready.none'),
+        j.now ? t('own.ready.now', { name: agentById(j.now.agentId)?.name || j.now.agentId }) : '',
+        j.guessRight !== null && j.guesses >= 5 ? t('own.ready.guess', { right: j.guessRight, rule: j.ruleRight ?? 0 }) : '',
+      ].filter(Boolean).join(' · ');
+  } else {
+    badge = { learning: `<span class="badge">${esc(t('own.phase.learning'))}</span>`, watching: `<span class="badge violet">${esc(t('own.phase.watching'))}</span>`, doing: `<span class="badge ok">${esc(t('own.phase.doing'))}</span>`, back: `<span class="badge warn">${esc(t('own.phase.back'))}</span>` }[j.phase] || '';
+    line = j.phase === 'learning' ? t(`own.${j.id}.learning`, { n: j.examples, of: j.minExamples })
+      : j.phase === 'watching' ? (j.sure ? t('own.watching', { right: j.right, n: j.sure, need: j.need, at: j.takeAt }) : t('own.watchingNone', { need: j.need, at: j.takeAt }))
+        : j.phase === 'doing' ? [t('own.doing', { right: j.right, n: j.sure }), j.acted ? t('own.used', { n: j.acted, time: savedTime(j.savedMs) }) : ''].filter(Boolean).join(' · ')
+          : `${t(`own.back.${j.backWhy || 'wrong'}`)}${j.sure ? ` ${t('own.watching', { right: j.right, n: j.sure, need: j.need, at: j.takeAt })}` : ''}`;
+  }
+  return `<div class="own-job${j.on ? '' : ' off'}">
+    <span class="own-icon" aria-hidden="true">${OWN_ICON[j.id] || '•'}</span>
+    <div style="min-width:0"><b>${esc(name)}</b> ${badge}<small>${esc(t(`own.job.${j.id}.hint`))}</small>${line ? `<small class="own-proof">${esc(line)}</small>` : ''}</div>
+    <label class="own-switch" title="${esc(t('own.jobSwitch', { job: name }))}"><input type="checkbox" data-own="job" data-job="${j.id}" ${j.on ? 'checked' : ''} aria-label="${esc(t('own.jobSwitch', { job: name }))}" /></label>
+  </div>`;
+}
+
+function ownBox(g) {
+  if (!features.own) return '';
+  const v = g.own || state.own;
+  if (!v) return '';
+  const m = v.mind;
+  const head = `<div class="gx-top"><div><b>🌱 ${esc(t('own.title'))}</b><small>${esc(t('own.hint'))}</small></div>
+      ${v.on && v.savedMs >= 1000 ? `<div class="gx-team"><b>${esc(savedTime(v.savedMs))}</b><small>${esc(t('own.saved'))}</small></div>` : ''}</div>`;
+  if (!v.on) {
+    return `<div class="box growth ownbox off">${head}
+      <div class="row gx-actions"><button type="button" class="primary" data-growth="own-on">🌱 ${esc(t('own.switchOn'))}</button></div></div>`;
+  }
+  const status = v.learning ? `<div class="gx-running">📖 ${esc(m?.tps && m.learning ? t(m.next ? 'own.growingNow' : 'own.learningNow', { tps: m.tps.toLocaleString(), threads: m.threads || 1, stage: m.next ? t(`own.stage.${m.next.stageName}`) : '' }) : t('own.learning'))}</div>` : '';
+  const vals = (m?.evals || []).map((e) => e.val).filter((x) => typeof x === 'number');
+  const top = Math.max(...vals, 0.1);
+  const low = Math.min(...vals, top) - 0.02;
+  const curve = vals.length > 2 ? `<svg class="own-curve" viewBox="0 0 200 40" preserveAspectRatio="none" role="img" aria-label="${esc(t('own.curve'))}"><polyline points="${vals.map((x, i) => `${((i / (vals.length - 1)) * 200).toFixed(1)},${(37 - ((x - low) / Math.max(0.02, top - low)) * 34).toFixed(1)}`).join(' ')}" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke" /></svg>` : '';
+  const body = m ? `
+      <div class="sp-facts">
+        <span>${esc(t('own.stageOf', { name: t(`own.stage.${m.stageName}`), n: m.stage + 1, of: m.stages }))}</span>
+        <span>${esc(t('own.params', { n: bigNumber(m.params) }))}</span>
+        <span>${esc(t('own.read', { n: bigNumber(m.tokens) }))}</span>
+        <span>${esc(t('own.fromTasks', { n: v.tasks }))}</span>
+        <span>${esc(t('own.age', { time: duration(Date.now() - m.bornAt) }))}</span>
+      </div>
+      ${status}
+      ${m.val !== null && m.val !== undefined ? `<div class="own-loss"><div><b>${esc(t('own.loss', { from: m.firstVal ?? '?', to: m.val }))}</b><small>${esc(t('own.lossHint'))}</small></div>${curve}</div>` : ''}
+      ${m.sample ? `<p class="own-says">“${esc(m.sample)}”<small>${esc(t('own.saysHint'))} <button type="button" class="link" data-growth="own-say">${esc(t('own.sayMore'))}</button></small></p>` : ''}
+      ${m.next ? `<p class="note">🌿 ${esc(t('own.growing', { stage: t(`own.stage.${m.next.stageName}`), params: bigNumber(m.next.params), val: m.next.val ?? '–', now: m.next.toBeat ?? m.val ?? '–' }))}</p>`
+    : !v.learning && m.resting === 'learned' ? `<p class="note">😌 ${esc(m.nextStage ? t('own.restingGrow', { stage: t(`own.stage.${m.nextStage.name}`), n: bigNumber(m.nextStage.needs), have: bigNumber(m.corpus) }) : t('own.resting'))}</p>` : ''}`
+    : `<p class="note">${esc(v.learnMinutes ? t('own.notBorn') : t('own.notBornOff'))}</p>`;
+  return `<div class="box growth ownbox">
+    ${head}
+    ${body}
+    <h4>${esc(t('own.jobs'))}</h4>
+    <div class="own-jobs">${v.jobs.map(ownJobLine).join('')}</div>
+    <div class="row gx-actions own-actions">
+      <button type="button" class="primary" data-growth="own-teach" ${v.learning || g.running ? 'disabled' : ''}>🎓 ${esc(v.learning ? t('own.learning') : t('own.teach'))}</button>
+      <label class="own-minutes">${esc(t('own.learnTime'))} <select data-own="minutes">${LEARN_MINUTES.map((n) => `<option value="${n}" ${n === v.learnMinutes ? 'selected' : ''}>${esc(t(`own.minutes.${n}`))}</option>`).join('')}</select></label>
+      <span class="spacer"></span>
+      <button type="button" class="ghost" data-growth="own-off">${esc(t('own.switchOff'))}</button>
+    </div>
+    <small class="note">${esc(t('own.today', { min: Math.round(v.learnedTodayMs / 60_000) }))} · ${esc(t('own.private'))}</small>
+  </div>`;
+}
+
+async function ownAction(what) {
+  try {
+    if (what === 'own-teach') {
+      const res = await api('/api/own/teach', { method: 'POST', body: { minutes: 5 } });
+      state.own = res.view;
+      toast(t('own.teaching'));
+    }
+    if (what === 'own-say') {
+      const res = await api('/api/own/say', { method: 'POST', body: { start: '' } });
+      const v = state.growth?.own || state.own;
+      if (v?.mind) v.mind.sample = res.text;
+    }
+    if (what === 'own-on' || what === 'own-off') state.own = await api('/api/own', { method: 'PUT', body: { on: what === 'own-on' } });
+    if (state.growth && state.own && what !== 'own-say') state.growth.own = state.own;
+    renderGrowth();
+  } catch (err) {
+    toast(t(err.message));
+  }
+}
+
+// its switches: a job on or off, how long it may learn a day
+document.addEventListener('change', async (e) => {
+  const el = e.target.closest?.('[data-own]');
+  if (!el) return;
+  try {
+    const body = el.dataset.own === 'job' ? { jobs: { [el.dataset.job]: el.checked } } : { learnMinutes: Number(el.value) };
+    state.own = await api('/api/own', { method: 'PUT', body });
+    if (state.growth) state.growth.own = state.own;
+    toast(t('settings.saved'));
+    el.blur();
+    renderGrowth();
+  } catch (err) {
+    toast(t(err.message));
+  }
+});
+
+// You start writing a task for an agent: the big model reads that agent's
+// instructions ahead (our own AI's "ready the next agent"), at most once a minute.
+const readySent = {};
+document.addEventListener('focusin', (e) => {
+  if (!features.own || !e.target.matches?.('form.composer textarea[name="prompt"]')) return;
+  const id = state.view.name === 'agent' ? state.view.id : e.target.form?.agent?.value;
+  if (!id || id === 'team' || !agentById(id) || Date.now() - (readySent[id] || 0) < 60_000) return;
+  readySent[id] = Date.now();
+  api(`/api/agents/${id}/ready`, { method: 'POST', body: {} }).catch(() => {});
+});
 
 // ---------- Brain 1: Agent HQ's own brain (server/coach.js) ----------
 //
@@ -5951,6 +6100,9 @@ function connect() {
         break;
       case 'coach':
         coachEvent(data);
+        break;
+      case 'own':
+        ownEvent(data);
         break;
       case 'host':
         // the local AI: starting, loading, ready, a download's progress…

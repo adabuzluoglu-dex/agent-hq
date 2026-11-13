@@ -57,6 +57,10 @@ const DEFAULTS = {
   coach: { provider: '', model: '', jobs: { reviews: true, redo: true, playbooks: true, checkup: true, debug: true }, perDay: 100 },
   coachClaudeKey: '',
   coachGeminiKey: '',
+  // our own AI (own/index.js): a small model of our own that learns on this PC.
+  // learnMinutes: how long it may learn a day while the team is idle (0 = not at
+  // all, 1440 = whenever idle); jobs: the small decisions it may take over
+  own: { on: true, learnMinutes: 60, jobs: { plan: true, ready: true, lane: true } },
   // Connections (the setup's Connections step):
   searchProvider: 'builtin', // builtin (DuckDuckGo/Bing) | brave | tavily
   braveApiKey: '',
@@ -131,6 +135,20 @@ export function cleanCoach(raw, before = {}) {
   };
 }
 
+// Our own AI's switches (own/index.js).
+export function cleanOwn(raw, before = {}) {
+  const t = raw && typeof raw === 'object' ? raw : {};
+  const was = before && typeof before === 'object' ? before : {};
+  const yes = (v, fallback) => (v === undefined ? fallback : v === true || v === 'true' || v === 'on');
+  const jobs = { ...(was.jobs || {}), ...(t.jobs && typeof t.jobs === 'object' ? t.jobs : {}) };
+  const minutes = Number('learnMinutes' in t ? t.learnMinutes : was.learnMinutes);
+  return {
+    on: yes('on' in t ? t.on : was.on, true),
+    learnMinutes: [0, 15, 60, 240, 1440].includes(minutes) ? minutes : 60,
+    jobs: Object.fromEntries(['plan', 'ready', 'lane'].map((k) => [k, yes(jobs[k], true)])),
+  };
+}
+
 const clampNumber = (value, min, max, fallback) => {
   const n = Number(value);
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
@@ -155,6 +173,7 @@ export class Config {
     this.data.training = cleanTraining(this.data.training);
     this.data.improve = cleanImprove(this.data.improve);
     this.data.coach = cleanCoach(this.data.coach);
+    this.data.own = cleanOwn(this.data.own);
     if (!this.data.modelBench || typeof this.data.modelBench !== 'object' || Array.isArray(this.data.modelBench)) this.data.modelBench = {};
     if (!this.data.modelSpeed || typeof this.data.modelSpeed !== 'object' || Array.isArray(this.data.modelSpeed)) this.data.modelSpeed = {};
     if (!['', 'q8_0', 'q4_0', 'f16'].includes(this.data.localKvCache)) this.data.localKvCache = '';
@@ -237,6 +256,8 @@ export class Config {
         if (['', 'q8_0', 'q4_0', 'f16'].includes(value)) this.data.localKvCache = value;
       } else if (key === 'lastUpgrade' || key === 'lastDaily' || key === 'modelBench' || key === 'modelSpeed' || key === 'effortChoice') {
         // written by the server itself, not from Settings
+      } else if (key === 'own') {
+        if (value && typeof value === 'object') this.data.own = cleanOwn(value, this.data.own);
       } else if (key === 'coach') {
         if (value && typeof value === 'object') this.data.coach = cleanCoach(value, this.data.coach);
       } else if (key === 'improve') {

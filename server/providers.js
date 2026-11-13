@@ -470,7 +470,9 @@ async function ollamaChat(base, body, ctx) {
   let thinking = '';
   const calls = [];
   const usage = { input_tokens: 0, output_tokens: 0 };
-  const timing = { totalMs: 0, evalMs: 0, promptMs: 0, loadMs: 0 };
+  const timing = { totalMs: 0, evalMs: 0, promptMs: 0, loadMs: 0, thinkMs: 0 };
+  let thinkFrom = 0; // when it started thinking, and when the answer (or a tool call) began
+  let thinkTo = 0;
   let doneReason = '';
   const started = Date.now();
   let lastDraft = 0;
@@ -491,8 +493,12 @@ async function ollamaChat(base, body, ctx) {
         if (data.error) throw new ProviderError('err.request', { detail: String(data.error) });
         const m = data.message || {};
         if (m.content) content += m.content;
-        if (m.thinking) thinking += m.thinking;
+        if (m.thinking) {
+          thinking += m.thinking;
+          thinkFrom ||= Date.now();
+        }
         if (m.tool_calls?.length) calls.push(...m.tool_calls);
+        if (thinkFrom && !thinkTo && (m.content || m.tool_calls?.length)) thinkTo = Date.now();
         if (data.done) {
           doneReason = data.done_reason || '';
           usage.input_tokens = data.prompt_eval_count || 0;
@@ -531,7 +537,50 @@ async function ollamaChat(base, body, ctx) {
     if (!looped) throw localError(err);
   }
   timing.totalMs = Date.now() - started;
+  timing.thinkMs = thinkFrom ? (thinkTo || Date.now()) - thinkFrom : 0;
   return { content, thinking, calls: looped ? [] : calls, usage, timing, doneReason, looped };
+}
+
+// Reading ahead: while the team is idle, the model reads the instructions and
+// tools of the agent that works next (ctx as for a task of that agent, without
+// a task). Ollama keeps what it read, so that agent's next task starts without
+// the wait for it. Returns { tokens, ms } (what it read and how long it took),
+// or null when it couldn't.
+export async function readAhead(ctx) {
+  try {
+    const base = localBase(ctx.brain.baseUrl || DEFAULT_LOCAL_URL);
+    const { model } = ctx.brain;
+    if (!model || (await kindOf(base, { apiKey: ctx.brain.apiKey || '' })) !== 'ollama') return null;
+    const info = await modelInfo(base, model);
+    const can = info.capabilities;
+    const useTools = ctx.tools.length > 0 && (!can || can.includes('tools')) && !NO_TOOLS.has(model);
+    // (asked the way the first step of a task is asked, so the same text is read)
+    const think = !can?.includes('thinking') ? undefined : ctx.effort === 'low' || ctx.thinkHelps === 'worse' ? false : true;
+    const load = await runOptions(base, model, { context: Number(ctx.local?.context) || 16384, speed: ctx.local?.speed?.(model) || null });
+    const tools = ctx.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } }));
+    const release = await localSlot(ctx.signal, ctx);
+    try {
+      const res = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model, stream: false, keep_alive: ctx.local?.keepAlive ?? '30m',
+          messages: [{ role: 'system', content: ctx.system }, { role: 'user', content: '.' }],
+          options: { ...load, num_predict: 1, ...(Number.isFinite(ctx.temperature) ? { temperature: ctx.temperature } : {}) },
+          ...(useTools ? { tools } : {}), ...(think === undefined ? {} : { think }),
+        }),
+        signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(120_000)]),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return { tokens: data.prompt_eval_count || 0, ms: Math.round((Number(data.prompt_eval_duration) || 0) / 1e6) };
+    } finally {
+      release();
+      yieldSlot(ctx);
+    }
+  } catch {
+    return null; // stopped for a task, or the local AI went away
+  }
 }
 
 // Web research before the task, for a local model that can't search by
@@ -596,14 +645,18 @@ async function runOllama(ctx, base) {
   // exam showed that thinking makes this model better, never when it made it worse)
   const canThink = Boolean(can?.includes('thinking'));
   let thinkOff = false;
+  // (ctx.quick: our own AI, own/index.js, is sure this is a quick task and has earned
+  // the say, so the model doesn't think out a plan first)
+  const skipsPlan = canThink && Boolean(ctx.quick) && ctx.effort !== 'low' && ctx.effort !== 'medium' && ctx.thinkHelps !== 'yes' && ctx.thinkHelps !== 'worse';
   const thinkAt = (step) => {
     if (!canThink) return undefined;
     if (thinkOff || ctx.effort === 'low') return false;
     if (ctx.effort === 'medium') return true;
     if (ctx.thinkHelps === 'yes') return true;
     if (ctx.thinkHelps === 'worse') return false;
-    return step === 0;
+    return step === 0 && !skipsPlan;
   };
+  if (skipsPlan) ctx.log('info', `Our own AI is sure this is a quick one, so ${model} answers straight away (no plan first)`);
   const noToolsNote = () => ctx.log('info', `${model} can't use tools, so it works without files or teammates${ctx.webTools ? ' (Agent HQ searches the web for it before it starts)' : ' or web search'}. Pick a model with tool support (for example qwen3), or run ⚡ Upgrade, for the full agent.`);
   if (ctx.tools.length && !useTools) noToolsNote();
   const tools = ctx.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } }));
@@ -632,6 +685,7 @@ async function runOllama(ctx, base) {
   let forceFinal = false;
   let carried = ''; // an answer cut off by the length limit, so far
   let loops = 0; // replies that were stopped because they repeated themselves
+  let firstTold = false;
   for (let step = 0; step < ctx.maxSteps; step++) {
     ctx.setStatus('thinking');
     const final = lastStep(ctx, step) || forceFinal;
@@ -677,6 +731,11 @@ async function runOllama(ctx, base) {
       continue;
     }
     ctx.addUsage(model, { ...reply.usage, ms: reply.timing.totalMs, evalMs: reply.timing.evalMs });
+    // the task's first step: did it think, how much did it read and how long did that take
+    if (!firstTold) {
+      firstTold = true;
+      ctx.onFirst?.({ thought: Boolean(reply.thinking.trim()), thinkMs: reply.timing.thinkMs, promptTokens: reply.usage.input_tokens, promptMs: reply.timing.promptMs, userChars: text.length + research.length, skippedPlan: skipsPlan });
+    }
     // the first answer after the model was loaded into memory: say how long that took
     if (reply.timing.loadMs > 3000) ctx.log('info', `${model} was loaded into memory first (${(reply.timing.loadMs / 1000).toFixed(0)} s)`);
     ctx.onStep?.({ step: step + 1, max: ctx.maxSteps, tps: speedOf(reply.usage.output_tokens, reply.timing.evalMs || reply.timing.totalMs) });

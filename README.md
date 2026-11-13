@@ -159,7 +159,7 @@ The agents and the model improve by themselves, on your PC, while nothing else w
 - **🎛️ Tuning.** The exam is taken with the model's own settings, a careful and a creative one (temperature 0.3 and 0.8), and the best is used for all the model's work. A model that can think before it answers takes it once more with thinking, which shows whether thinking makes *this* model better and how much longer it takes.
 - **🏋️ Training** (below): idle agents practise their skills and make reusable things for the team library.
 
-**🎓 Training** (`P`) shows it all: the model's speed on this PC (tokens a second, how much it reads at once, how much of it runs on the graphics card, how much faster it is than before the tuning, and its real speed in the agents' work over the last 14 days) with **Tune for speed now**, the team's review score, the last exam with each question ✅/❌ and the score the time before, each agent's score with its trend over 8 weeks and its latest lesson, and buttons to **Run the exam**, **Tune the model**, **Review now** or write an agent's playbook now. *What runs by itself* switches each loop on or off. `npm run improve` (or **Improve the local AI** on Windows) does a round of all of it at once and prints where every agent stands.
+**🎓 Training** (`P`) shows it all: the model's speed on this PC (tokens a second, how much it reads at once, how much of it runs on the graphics card, how much faster it is than before the tuning, and its real speed in the agents' work over the last 14 days) with **Tune for speed now**, the team's review score, the last exam with each question ✅/❌ and the score the time before, each agent's score with its trend over 8 weeks and its latest lesson, and buttons to **Run the exam**, **Tune the model**, **Review now** or write an agent's playbook now. *What runs by itself* switches each loop on or off. `npm run improve` (or **Improve the local AI** on Windows) does a round of all of it at once and prints where every agent stands. `npm run check` tests our own AI's engine (its gradients against measured slopes, among others).
 
 ### 🧠 Two brains: Brain 1 checks and coaches the local AI
 
@@ -184,6 +184,21 @@ What Brain 1 does (each can be switched off in its window):
 When Brain 1 can't answer (no internet, the day's limit reached, a declined question, the service busy), nothing stops: the answer reaches you as the local model wrote it, and the local AI reviews it itself later. **Offline mode** switches Brain 1 off too. With Claude, a question Claude's safety checks decline is answered by the model Anthropic recommends for it in the same call (server-side fallback).
 
 **What is sent to the service**, and only while Brain 1 is on: the task text and the local AI's answer (checks and second tries), an agent's lessons and the titles and scores of its checked work (playbooks), the local model's exam answers, scores, error counts and speed (check-ups), and what a screen or task shows (debugging). Never: your API keys, your uploaded files, the agents' memories and saved notes. **Disconnect and delete the keys** removes them from your PC.
+
+### 🌱 Our own AI: a small model of our own that learns on your PC
+
+Besides the local model that does the work, Agent HQ has an AI of its own: a small language model **written for Agent HQ from scratch** (its tokenizer, its neural network, its training code: `server/own/`, no library and no borrowed weights) and **trained only on your PC**, from the app's own words and from every task your team finishes.
+
+What it honestly is: tiny. It starts as a *seed* of about 170,000 numbers; `gemma4:12b` has 12 billion. A model that can do your tasks can't be trained on a home PC (that takes a data center and months), so **it does not do tasks**, and at first it writes word salad. What it does:
+
+- **It learns whenever the team is idle**, in one-minute sessions at low priority on half the processor's cores (up to an hour a day by default; *Learning time a day* changes that), and stops the moment a task starts. The Training page shows how much it has read, its loss on text it never learned from (about 6.9 = knows nothing; lower is better), and what it writes by itself right now.
+- **It grows.** When it has stopped getting better at its size and the team has given it enough to read, a bigger one (*sprout*, *sapling*, *tree*: up to about 5 million numbers) grows next to it and takes its place once it knows more.
+- **It takes small decisions off the big model's hands, so the team gets faster.** Each is a job it has to *earn*: it watches first and guesses; every guess is made before the outcome is known and scored after, so the share it gets right is an honest number. Agent HQ acts on its guesses only once it has been right often enough, and takes the job back when it gets worse.
+  - ⚡ **Plan or go.** A model that can think plans at the start of every task. Our own AI learns from your team's history which tasks turn out to be quick ones (one step, no tools, a short answer); once 90% of 30 sure guesses were right, such a task is answered straight away, without the plan. If the work scores lower where the plan was skipped, the job goes back.
+  - 🏁 **Ready the next agent.** While the team is idle, the local model reads the instructions and tools of the agent that works next: the one you've started writing to, one whose scheduled task starts in the next minutes, or our AI's guess from your rhythm (used only when it has been right more often than "the same agent again"). Ollama keeps what it read, so that task starts without the wait for it. Agent HQ measures whether the start really got shorter, and pauses this for a week if the local AI app doesn't keep what it read.
+  - 🛣️ **Fast lane past the check** (with Brain 1 connected). It learns which answers Brain 1 finds fine; once 95% of 40 sure guesses were right, such an answer reaches you at once and Brain 1 checks it afterwards. Weak-looking answers still go through the check first.
+
+**🎓 Training** › *Our own AI* shows all of it: its size and age, each job with its proof (*right 91% of its last 44 sure guesses*) and the time it saved, **Teach it now** (five minutes of learning), and a switch for each job and for the whole thing. Everything it keeps is in `data/own` (it's part of the backup) and never leaves your PC.
 
 ### 🏋️ Training: agents practise their skills
 
@@ -569,6 +584,8 @@ Use **⏸ Pause all** in the top bar to stop all work immediately. Work that's i
 | `OLLAMA_MODELS` | Ollama's default | Where Ollama keeps its models, also used for the free disk space check |
 | `TRAIN_IDLE_MINUTES` | `20` | How long an agent has nothing to do before it trains itself |
 | `HQ_CLAUDE_URL`, `HQ_GEMINI_URL` | the services' own | Other addresses for Brain 1's Claude and Gemini (a proxy, or a test server) |
+| `HQ_OWN` | on | `off` switches our own AI off entirely |
+| `HQ_OWN_THREADS` | half the cores, at most 4 | Processor cores our own AI learns on |
 
 ## Languages
 
@@ -592,6 +609,13 @@ server/
   speed.js      Speed tuning: measures how a model runs fastest on this PC and keeps its speed profile
   coach.js      Brain 1: Agent HQ's own brain on Claude (the official SDK) or Gemini, which checks the
                 local AI's answers, sends weak work back once, writes playbooks and gives check-ups
+  own/          Our own AI, written from scratch:
+    bpe.js        its tokenizer (byte-pair encoding, learned from the text it reads)
+    net.js        its neural network: a small transformer with hand-written backpropagation and Adam
+    mind.js       the process that learns in the background, on several cores, and grows by stages
+    learn-worker.js  one more core for the learning
+    instinct.js   its instincts (small learners on the team's history) and how a job is earned and lost
+    index.js      what it learns from, its jobs (plan or go, ready the next agent, fast lane), its view
                 (public/js/localtypes.js lists the kinds of local AI app it knows)
   connections.js  The Connections screen: what's connected, a real test of each, starting with Windows
   upgrade.js    The one-click upgrade: internet, Ollama and model updates, a stronger model, self-study

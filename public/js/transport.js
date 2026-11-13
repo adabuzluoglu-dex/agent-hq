@@ -38,6 +38,7 @@ export const features = {
   usage: true, // the AI usage page: tokens, speed and cost per model, speed tests
   host: true, // the local AI's host: started with the app, its state, downloads, the doctor
   coach: true, // Brain 1: Agent HQ's own brain on Claude or Gemini, which checks and improves the local AI
+  own: true, // our own AI: a small model of our own that learns on this PC and takes over small decisions
   hintKey: 'team.hint',
 };
 
@@ -105,7 +106,7 @@ export async function sendFile(path, file) {
   return data;
 }
 
-const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'draft', 'achievement', 'library', 'local', 'upgrade', 'earnings', 'health', 'hours', 'training', 'host', 'growth', 'debug', 'coach'];
+const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'draft', 'achievement', 'library', 'local', 'upgrade', 'earnings', 'health', 'hours', 'training', 'host', 'growth', 'debug', 'coach', 'own'];
 
 // Calls on(name, data) for every live event, plus 'connected'/'disconnected'.
 export function subscribe(on) {

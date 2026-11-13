@@ -37,6 +37,7 @@ export const ACHIEVEMENTS = [
   { id: 'tuned_up', icon: '🏎️' }, // the team's model was tuned for speed on this PC
   { id: 'two_brains', icon: '🧠' }, // Brain 1 (Claude or Gemini) checked the local AI's work
   { id: 'second_try', icon: '🔁' }, // work Brain 1 sent back came back better
+  { id: 'own_job', icon: '🌱' }, // our own AI earned its first job
 ];
 
 const IDS = new Set(ACHIEVEMENTS.map((a) => a.id));

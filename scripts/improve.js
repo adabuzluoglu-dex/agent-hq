@@ -9,7 +9,7 @@
 //     4. agents with enough new lessons rewrite their playbooks
 //     5. with Brain 1 connected: a check-up of the local model, whose
 //        coach notes the model reads with every task from then on
-//   then it prints where every agent stands.
+//   then it prints where our own AI and every agent stand.
 // Options: --model qwen3:4b (the exam for another model), --no-tune (the
 // exam only), --no-speed (no speed tuning), --port 3001. Agent HQ must be running.
 import { hq, option, say, sleep } from './hq.js';
@@ -105,6 +105,18 @@ if (coach?.on && coach.jobs?.checkup) {
   }
 } else if (coach && !coach.provider) {
   console.log('\n\n🧠 Tip: connect Brain 1 (Claude or Gemini) on the Training page to check every answer and coach the local model.');
+}
+// our own AI: where it stands
+const own = g.own;
+if (own?.on) {
+  const m = own.mind;
+  console.log('\n\n🌱 Our own AI (a small model of our own, trained only on this PC)');
+  if (m) console.log(`   ${m.stageName}, ${m.params.toLocaleString('en-US')} numbers; has read ${m.tokens.toLocaleString('en-US')} tokens; loss ${m.firstVal ?? '?'} when it was born, ${m.val ?? '?'} now (lower is better)`);
+  else console.log('   Not born yet: it is born the first time the team is idle.');
+  for (const j of own.jobs) {
+    const what = !j.on ? 'switched off' : j.phase === 'doing' ? `doing it${j.right !== null && j.right !== undefined ? ` (right ${j.right}% of its last ${j.sure} sure guesses)` : ''}${j.savedMs ? `, saved ${Math.round(j.savedMs / 1000)} s` : ''}` : j.phase === 'watching' ? `watching${j.sure ? ` (right ${j.right}% of ${j.sure}; needs ${j.takeAt}% of ${j.need})` : ''}` : j.phase === 'back' ? 'taken back, earning it again' : 'learning';
+    console.log(`   ${say(`own.job.${j.id}`).padEnd(26)} ${what}`);
+  }
 }
 console.log('\n\n📈 Where every agent stands (their own reviews, 1-10):');
 for (const a of g.agents) {

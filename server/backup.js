@@ -6,7 +6,8 @@ import { strToU8, unzipSync, zipSync } from 'fflate';
 // agents made and (optionally) the files you gave them. API keys are left
 // out unless asked for, so a backup can be shared or moved safely.
 const MANIFEST = 'agent-hq-backup.json';
-const FOLDERS = ['memory', 'library', 'workspace', 'watch'];
+// (own: our own AI, what it has learned and its model)
+const FOLDERS = ['memory', 'library', 'workspace', 'watch', 'own'];
 const MAX_TOTAL = 1024 * 1024 * 1024; // 1 GB unpacked
 
 function addFolder(out, root, rel) {

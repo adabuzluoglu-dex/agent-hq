@@ -92,6 +92,27 @@ can think do so at the start of a task and answer the steps after it straight
 away, which is much faster than thinking before every step. Double-click "Improve the local AI" to do a round of all
 of it at once (Agent HQ must be running).
 
+Our own AI
+----------
+Agent HQ has a small AI of its own, written from scratch and trained only on
+this PC from your team's work (Training page, "Our own AI"). It is tiny next
+to the local model and does not do your tasks. It learns whenever the team is
+idle (up to an hour a day; it stops the moment a task starts), grows a size
+when it has learned what its size can hold, and takes over small decisions
+once it has proven it gets them right, so the team gets faster:
+- Plan or go: a task it's sure is a quick one is answered straight away,
+  without the local model thinking out a plan first.
+- Ready the next agent: while the team is idle, the local model reads the
+  instructions of the agent that works next (the one you start writing to,
+  one whose task starts soon, or its guess), so that task starts without the
+  wait.
+- Fast lane (with Brain 1): an answer it's sure is fine reaches you at once,
+  and Brain 1 checks it afterwards.
+Each job has to be earned (for example: right in 90% of 30 sure guesses) and
+is taken back when it gets worse. The page shows the proof and the time
+saved, and has a switch for each job and for the whole thing. Everything it
+learns stays in the data\own folder on this PC.
+
 Two brains (optional)
 ---------------------
 Brain 2 is the AI on this PC: it does all of your tasks. Brain 1 is Agent

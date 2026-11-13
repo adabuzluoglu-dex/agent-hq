@@ -368,6 +368,32 @@ jobs:
           Invoke-RestMethod -Method Put -Uri "$base/api/coach/settings" -ContentType 'application/json' -Body '{"jobs":{"redo":true},"perDay":100}' | Out-Null
           Write-Host 'Brain 1 (Claude or Gemini): OK'
 
+          # Our own AI (a small model written from scratch, trained on this PC): it's on, its mind
+          # process starts from the packaged app and learns ("teach it now"), it writes a few words,
+          # its switches save, and switched off it stops.
+          $own = Invoke-RestMethod "$base/api/own"
+          if (-not $own.on -or $own.jobs.Count -ne 3 -or $own.jobs[0].phase -ne 'learning' -or $own.learnMinutes -ne 60) { throw "Own AI view: $($own | ConvertTo-Json -Depth 4)" }
+          Invoke-RestMethod -Method Post -Uri "$base/api/own/teach" -ContentType 'application/json' -Body '{"minutes":1}' | Out-Null
+          $born = $null
+          foreach ($i in 1..90) {
+            Start-Sleep -Seconds 1
+            $own = Invoke-RestMethod "$base/api/own"
+            if ($own.mind -and $own.mind.tokens -gt 0 -and $null -ne $own.mind.val) { $born = $own.mind; break }
+          }
+          if (-not $born) { throw "Our own AI didn't learn: $($own | ConvertTo-Json -Depth 4)" }
+          if ($born.stageName -ne 'seed' -or $born.params -lt 100000 -or $born.corpus -lt 20000) { throw "Own AI's mind: $($born | ConvertTo-Json -Depth 3)" }
+          $say = Invoke-RestMethod -Method Post -Uri "$base/api/own/say" -ContentType 'application/json' -Body '{"start":"The team"}'
+          if ($say.text -notlike 'The team*') { throw "Own AI says: $($say | ConvertTo-Json)" }
+          $set = Invoke-RestMethod -Method Put -Uri "$base/api/own" -ContentType 'application/json' -Body '{"jobs":{"lane":false},"learnMinutes":15}'
+          if ($set.jobs[2].on -ne $false -or $set.learnMinutes -ne 15) { throw "Own AI settings: $($set | ConvertTo-Json -Depth 4)" }
+          $off = Invoke-RestMethod -Method Put -Uri "$base/api/own" -ContentType 'application/json' -Body '{"on":false}'
+          Start-Sleep -Seconds 2
+          $off = Invoke-RestMethod "$base/api/own"
+          if ($off.on -or $off.learning) { throw "Own AI didn't switch off: $($off | ConvertTo-Json -Depth 3)" }
+          if (-not (Test-Path (Join-Path $app 'data\own\model.bin'))) { throw 'Our own AI saved no model' }
+          Invoke-RestMethod -Method Put -Uri "$base/api/own" -ContentType 'application/json' -Body '{"on":true,"jobs":{"lane":true},"learnMinutes":60}' | Out-Null
+          Write-Host "Our own AI: OK ($($born.params) numbers, read $($born.tokens) tokens at $($born.tps)/s, loss $($born.firstVal) -> $($born.val))"
+
 
           Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Process cmd -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $launcher.Id } | Stop-Process -Force

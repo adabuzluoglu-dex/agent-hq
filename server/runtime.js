@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { AGENTS, getAgent } from './agents.js';
 import { fetchUrl, runTool, toolStatus, toolsFor, webSearch } from './tools.js';
-import { runTask } from './providers.js';
+import { readAhead, runTask } from './providers.js';
 import { loadAttachments } from './uploads.js';
 import { ProviderError, explainError } from './errors.js';
 import { keepAliveValue, localBase, modelInfo, startOllama } from './local.js';
@@ -37,8 +37,12 @@ const HISTORY_CHARS = 40_000;
 // 'notes' (an agent's workspace changed),
 // 'draft' (the answer being written), 'achievement' (unlocked), 'library'.
 export class Runtime extends EventEmitter {
-  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir, host = null, speed = null, coach = null }) {
+  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir, host = null, speed = null, coach = null, own = null }) {
     super();
+    // our own AI (own/index.js): a small model of our own that learns on this PC
+    // and takes small decisions off the big model's hands once it has earned them
+    this.own = own;
+    own?.attach(this);
     // Brain 1 (coach.js): Agent HQ's own brain on Claude or Gemini, which
     // checks the local AI's work and makes it better (never does a task)
     this.coach = coach;
@@ -146,6 +150,8 @@ export class Runtime extends EventEmitter {
     if (open) this.maybeTrain();
     if (open) this.maybeImprove();
     this.maybeCoach();
+    // our own AI learns, and reads ahead for the next agent, while nothing of the team runs or waits
+    this.own?.tick(!this.running.size && !this.improving && !this.debugging.size && !this.trainingGoing() && !this.workWaiting());
   }
 
   // ---------- getting better over time (improve.js) ----------
@@ -325,11 +331,22 @@ export class Runtime extends EventEmitter {
     const label = provider === 'claude' ? 'Claude' : 'Gemini';
     // a task that handed out parts would hand them out again
     const canRedo = this.coach.can('redo') && redoable(task) && ![...this.store.tasks.values()].some((t) => t.parentId === task.id);
+    // (what our own AI needs to know about the work to say whether it's fine)
+    const work = { steps: task.perf?.steps || 0, tools: (task.log || []).filter((e) => e.kind === 'tool' && e.t >= task.startedAt).length, wrapped: (task.log || []).some((e) => e.t >= task.startedAt && /wrote its answer with what it had/.test(e.text)), loops: (task.log || []).some((e) => e.t >= task.startedAt && /got stuck/.test(e.text)) };
+    // the fast lane: our own AI is sure the answer is fine and has earned the say,
+    // so it reaches the user now and Brain 1 checks it afterwards (maybeCoach)
+    if (this.own?.lane(task, answer, work)) {
+      this.own.keepForLater(task);
+      this.log(task, 'info', `Our own AI is sure this answer is fine, so you see it now; Brain 1 (${label}) checks it afterwards`);
+      return { text: result, check: null, first: null };
+    }
     this.setLive(agent.id, 'checking', `Brain 1 (${label}) is checking the work`);
     this.log(task, 'info', `Brain 1 (${label}) is checking the answer before you see it`);
     let check;
+    const asked = Date.now();
     try {
       check = await this.coachCheck(task, answer, { model: ctx.brain.model, redo: canRedo, signal });
+      this.own?.checked(task, answer, check.score, { ms: Date.now() - asked, ...work });
     } catch (err) {
       if (signal.aborted) throw err;
       this.log(task, 'info', `Brain 1 couldn't check it (${err.key || err.message}); it's reviewed later`);
@@ -384,6 +401,7 @@ export class Runtime extends EventEmitter {
     this.unlock('two_brains');
     if (first && check.score > first.score) this.unlock('second_try');
     this.store.save();
+    this.own?.reviewed(entry);
     this.emit('growth', { reviewed: entry });
     return entry;
   }
@@ -404,6 +422,7 @@ export class Runtime extends EventEmitter {
       throw err;
     }
     if (task.runs !== runs || !this.store.tasks.has(task.id)) return null; // it ran again (or was deleted) meanwhile
+    this.own?.checked(task, task.result, check.score, { steps: task.perf?.steps || 0 });
     const entry = this.recordCheck(task, check, { model, late: true });
     this.emit('task', this.store.summary(task));
     return entry;
@@ -504,6 +523,38 @@ export class Runtime extends EventEmitter {
     return !notesFor || !model || notesFor === model || notesFor.replace(/:latest$/, '') === String(model).replace(/:latest$/, '') ? s.notes : [];
   }
 
+  // ---------- our own AI: reading ahead for the agent that works next ----------
+
+  // Can the big model read ahead now? (Ollama, ready, the team's model in memory, nothing running.)
+  canWarm() {
+    const s = this.host?.state;
+    if (!s || s.phase !== 'ready' || s.kind !== 'ollama' || this.running.size || this.improving || this.store.paused) return false;
+    const model = this.config.generalBrain().model;
+    return Boolean(model) && (s.loaded || []).some((m) => m.id === model || m.id === `${model}:latest` || `${m.id}:latest` === model);
+  }
+
+  // The big model reads this agent's instructions and tools now (as its next
+  // task will send them: the task's own, when it's known), so that task starts
+  // without the wait for them. Resolves to { tokens, ms } or null.
+  async warm(agentId, task = null, signal = undefined) {
+    const agent = getAgent(agentId);
+    if (!agent || this.agentProblem(agentId) || this.hostWait(agentId)) return null;
+    const brain = this.config.resolveBrain(agentId);
+    if (brain.own) return null; // a model or a local AI app of its own: not the one in memory
+    const abilities = this.config.abilities(agentId);
+    const focus = this.focusFor(task || { prompt: '' }, agent, abilities);
+    return readAhead({
+      brain,
+      effort: brain.effort,
+      thinkHelps: growthOf(this.store).tuning[brain.model]?.thinking?.helps || '',
+      local: this.localSettings(),
+      temperature: this.tuned(brain.model),
+      signal: signal || AbortSignal.timeout(120_000),
+      system: this.systemPrompt(agent, brain, focus),
+      tools: toolsFor({ delegated: Boolean(task?.parentId), apps: this.apps(agentId), abilities: focus, publishing: Boolean(this.config.data.publishUrl) }),
+    });
+  }
+
   // ---------- speed tuning (speed.js) ----------
 
   // The middle of the model's latest speeds in real work (0: too few to say).
@@ -515,6 +566,7 @@ export class Runtime extends EventEmitter {
   // Measures how the model runs fastest on this PC and keeps it that way.
   // Tasks wait meanwhile (tick), and start right after.
   async tuneSpeed(model = this.host?.state.model, why = 'manual') {
+    this.own?.hold(10 * 60_000); // the PC's speed is measured: our own AI doesn't learn meanwhile
     if (!this.speed || !model) throw new Error('speed.notOllama');
     if (this.improving) throw new Error('growth.busy');
     if (this.running.size) throw new Error('speed.busyTasks');
@@ -580,6 +632,7 @@ export class Runtime extends EventEmitter {
         : { at: Date.now(), taskId: task.id, runs: task.runs, agentId, model: this.config.resolveBrain(agentId).model, title: (task.digest?.title || task.prompt).slice(0, 120), score: 0, failed: true };
       if (review) {
         addReview(this.store, entry);
+        this.own?.reviewed(entry);
         if (review.lesson) this.memory.addLessons(agentId, [review.lesson]);
         addXp(this.store, agentId, AGENT_SKILLS[agentId]?.[0], review.score >= 8 ? 6 : 3);
         if (g.reviews.filter((r) => !r.failed).length >= 10) this.unlock('self_critic');
@@ -718,6 +771,7 @@ export class Runtime extends EventEmitter {
       settings: this.config.data.improve,
       running: this.improving,
       coach: this.coach ? { ...this.coach.view(), running: this.coaching } : null,
+      own: this.own ? this.own.view() : null,
       model,
       speed: {
         can: Boolean(this.speed && s?.kind === 'ollama'),
@@ -1651,12 +1705,19 @@ export class Runtime extends EventEmitter {
       this.log(task, 'info', `Reading attached files: ${names.slice(0, 8).join(', ')}${names.length > 8 ? ` and ${names.length - 8} more` : ''}`);
     }
 
+    // our own AI's say on the task, where it has earned one (quick: no plan first)
+    const hint = (await this.own?.before(task, { files: attachments.length, web: abilities.web }).catch(() => null)) || {};
     let lastDraft = 0;
     let lastProgress = 0;
     const ctx = {
       agent,
       task,
       brain,
+      quick: Boolean(hint.quick),
+      onFirst: (info) => {
+        Object.assign((task.perf ||= {}), { thinkMs: info.thinkMs || 0, planSkipped: Boolean(info.skippedPlan) });
+        this.own?.first(task, info);
+      },
       abilities,
       agentName: this.nameOf(agent.id),
       dataDir: this.dataDir,
@@ -1818,6 +1879,8 @@ export class Runtime extends EventEmitter {
         }
       }
     } finally {
+      // what our own AI learns from the task (done, failed or cancelled; not one that runs again)
+      this.own?.after(task, task.lastOutcome);
       const keepSchedule = task.requeue || retryIn;
       delete task.requeue;
       delete task.question;

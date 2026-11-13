@@ -37,6 +37,7 @@ import { SECTIONS, SectionDebugger } from './debugger.js';
 import { SpeedTuner } from './speed.js';
 import { COACH_PROVIDERS } from './config.js';
 import { Coach, CoachError } from './coach.js';
+import { LEARN_MINUTES, OWN_JOBS, OwnAI } from './own/index.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -68,8 +69,11 @@ const speed = new SpeedTuner({ config, host });
 // Brain 1: Agent HQ's own brain on Claude or Gemini, which only checks and
 // improves the local AI (coach.js). Brain 2, the local AI, does all the work.
 const coach = new Coach({ config, store });
+// Our own AI: a small language model written for Agent HQ from scratch, which learns
+// on this PC from the team's work and takes over small decisions once it has earned them (own/).
+const own = new OwnAI({ config, store, dataDir: DATA_DIR, appRoot: ROOT, agents: AGENTS.map((a) => a.id) });
 const runtime = new Runtime({
-  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach,
+  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own,
 });
 
 // The one-click upgrade of the AI on this PC (upgrade.js).
@@ -94,6 +98,20 @@ function broadcast(event, data) {
 for (const event of ['agent', 'task', 'log', 'notes', 'draft', 'achievement', 'library', 'earnings', 'hours', 'training', 'growth']) runtime.on(event, (data) => broadcast(event, data));
 runtime.on('health', (data) => broadcast('health', { health: data }));
 runtime.on('coach', (data) => broadcast('coach', { ...data, view: coachView() }));
+// our own AI: what it learned, a job it took over or gave back (at most once a second)
+let ownTold = 0;
+let ownTimer = null;
+own.on('own', (data) => {
+  if (data?.change === 'took') runtime.unlock('own_job');
+  if (data?.change) return broadcast('own', { job: data.job, change: data.change, view: own.view() });
+  if (ownTimer) return;
+  ownTimer = setTimeout(() => {
+    ownTimer = null;
+    ownTold = Date.now();
+    broadcast('own', { view: own.view() });
+  }, Math.max(0, 1000 - (Date.now() - ownTold)));
+  ownTimer.unref?.();
+});
 debuggers.on('debug', (data) => broadcast('debug', data));
 // The local AI's state goes to the screens and, when it changes, to this window.
 const firstLine = (text) => String(text || '').split('\n').filter(Boolean).pop() || '';
@@ -169,6 +187,7 @@ function snapshot() {
     health: runtime.health,
     improving: runtime.improving, // a self-improvement step that runs now (speed tuning holds tasks back)
     coach: coachView(), // Brain 1: Agent HQ's own brain on Claude or Gemini (coach.js)
+    own: { on: own.enabled, learning: own.learning }, // our own AI (own/index.js); the Training page asks for the rest
     host: host.status(), // the local AI: starting, loading, ready… (host.js)
     hours: runtime.hoursState(), // work hours: { on, from, to, open, next }
     feed: runtime.feed.slice(-80), // the team's latest steps (live activity feed)
@@ -565,6 +584,7 @@ async function api(req, res, url) {
       }
       config.load();
       store.load();
+      own.reload();
       if (wasPaused) store.paused = true;
       store.save();
       broadcast('snapshot', snapshot());
@@ -775,6 +795,7 @@ async function api(req, res, url) {
       if (!/^[\w.:/-]{1,120}$/.test(model) || model.includes('..')) return send(res, 400, { error: 'local.badModel' });
       if (localJobs.has(`bench ${model}`)) return send(res, 200, { started: false });
       localJobs.add(`bench ${model}`);
+      own.hold(3 * 60_000); // a speed test: our own AI doesn't learn meanwhile
       broadcast('local', { phase: 'bench', model, running: true });
       const benchBase = localBase(body.url || config.data.localUrl);
       runOptions(benchBase, model, config.loadSettings(model))
@@ -892,6 +913,35 @@ async function api(req, res, url) {
   // steps to run; they're remembered for next time and the weekly upgrade).
   // Debug with AI for a screen: GET the latest reports (and what's running),
   // POST /api/debug/<screen> { agentId, ai } to start one (the report comes as a "debug" event).
+  // Our own AI: what it is and does, its switches, "teach it now", a few words of its own.
+  if (a === 'own') {
+    if (!b && method === 'GET') return send(res, 200, own.view());
+    if (!b && method === 'PUT') {
+      const body = await readJson(req);
+      const patch = {};
+      if (typeof body.on === 'boolean') patch.on = body.on;
+      if (LEARN_MINUTES.includes(Number(body.learnMinutes))) patch.learnMinutes = Number(body.learnMinutes);
+      if (body.jobs && typeof body.jobs === 'object') patch.jobs = Object.fromEntries(OWN_JOBS.filter((k) => typeof body.jobs[k] === 'boolean').map((k) => [k, body.jobs[k]]));
+      config.update({ own: patch });
+      if (!own.enabled) own.stop();
+      broadcast('own', { view: own.view() });
+      return send(res, 200, own.view());
+    }
+    if (b === 'teach' && method === 'POST') {
+      const body = await readJson(req);
+      if (!own.enabled) return send(res, 409, { error: 'own.off' });
+      if (runtime.running.size || runtime.improving) return send(res, 409, { error: 'own.busy' });
+      own.teach(Number(body.minutes) || 5);
+      return send(res, 202, { started: true, view: own.view() });
+    }
+    if (b === 'say' && method === 'POST') {
+      const body = await readJson(req);
+      if (!own.enabled) return send(res, 409, { error: 'own.off' });
+      const text = await own.say(String(body.start || ''));
+      return text ? send(res, 200, { text }) : send(res, 503, { error: 'own.notReady' });
+    }
+  }
+
   // Brain 1: connect Claude or Gemini, its settings, a check-up now, its notes.
   // A key comes from the screen to this PC only; it is never sent back.
   if (a === 'coach') {
@@ -1013,6 +1063,11 @@ async function api(req, res, url) {
   if (a === 'agents' && b) {
     if (!AGENT_IDS.has(b)) return send(res, 404, { error: 'Unknown agent' });
     const agent = getAgent(b);
+    // the user is writing a task for this agent: our own AI lets the big model read the agent's instructions ahead
+    if (c === 'ready' && method === 'POST') {
+      own.signal(agent.id);
+      return send(res, 200, { ok: true });
+    }
     if (c === 'tasks' && method === 'POST') {
       const body = await readJson(req);
       const prompt = clip(body.prompt, 20000);
@@ -1276,6 +1331,7 @@ async function shutdown() {
   if (closing) return;
   closing = true;
   runtime.stop();
+  own.shutdown();
   store.flush();
   await Promise.race([host.shutdown(), new Promise((r) => setTimeout(r, 6000))]).catch(() => {});
   process.exit(0);
