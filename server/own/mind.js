@@ -53,6 +53,7 @@ const VAL_TOKENS = 6000;
 // what it never writes: the marks, and control characters (all but new line and tab)
 const UNWRITTEN = [...Object.values(MARKS), ...Array.from({ length: 32 }, (_, b) => b + 4).filter((t) => t !== 4 + 10 && t !== 4 + 9), 4 + 127];
 const MAX_TOKENS = 8_000_000; // of the team's work kept in view (the newest)
+const MAX_PAGE_TOKENS = 4_000_000; // of the web pages it read (the newest)
 
 try {
   // the PC's other work comes first (set before the threads start: they take it over)
@@ -139,6 +140,27 @@ function workDocs() {
   return docs;
 }
 
+// The web pages it read (pages.jsonl): the newest text of each address.
+function pageDocs() {
+  let raw = '';
+  try {
+    raw = fs.readFileSync(file('pages.jsonl'), 'utf8');
+  } catch {
+    return [];
+  }
+  const byUrl = new Map();
+  for (const line of raw.split('\n')) {
+    if (!line) continue;
+    try {
+      const p = JSON.parse(line);
+      if (p.t === 'page' && p.url && p.text) byUrl.set(p.url, p);
+    } catch {
+      // a line cut off by a crash
+    }
+  }
+  return [...byUrl.values()].sort((a, b) => a.at - b.at).map((p) => ({ key: `page:${hash(p.url)}:${hash(p.text.slice(0, 3000))}`, text: `${p.title ? `${p.title}\n\n` : ''}${p.text}` }));
+}
+
 const hash = (s) => {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
@@ -205,9 +227,20 @@ function gather() {
     kept.push(work[i]);
   }
   work = kept.reverse();
+  // and the newest web pages it read, up to their own limit
+  let pages = pageDocs();
+  let pageTokens = 0;
+  const pagesKept = [];
+  for (let i = pages.length - 1; i >= 0; i--) {
+    const t = tokensOf(pages[i]);
+    if (pageTokens + t.length > MAX_PAGE_TOKENS) break;
+    pageTokens += t.length;
+    pagesKept.push(pages[i]);
+  }
+  pages = pagesKept.reverse();
   const train = [];
   const val = [];
-  for (const d of [...seeds, ...work]) (hash(d.key) % 12 === 0 ? val : train).push(tokensOf(d));
+  for (const d of [...seeds, ...work, ...pages]) (hash(d.key) % 12 === 0 ? val : train).push(tokensOf(d));
   const flat = (lists, shared) => {
     const n = lists.reduce((s, l) => s + l.length, 0);
     const out = new Int32Array(shared ? new SharedArrayBuffer(Math.max(4, n * 4)) : Math.max(1, n));
@@ -218,7 +251,7 @@ function gather() {
     }
     return out.subarray(0, n);
   };
-  mind.docs = { seed: seeds.length, work: work.length };
+  mind.docs = { seed: seeds.length, work: work.length, pages: pages.length };
   // nothing new to read since the last look: the rows stay as they are
   const n = train.reduce((s, l) => s + l.length, 0);
   if (mind.train && mind.train.length === n) return false;

@@ -2868,6 +2868,36 @@ function renderAgentGrowth(agentId) {
 state.own = null; // the server's view of it (GET /api/own; also in state.growth.own)
 const OWN_ICON = { plan: '⚡', ready: '🏁', lane: '🛣️' };
 const LEARN_MINUTES = [0, 15, 60, 240, 1440];
+const WEB_PER_DAY = [0, 10, 20, 50];
+const hostOf = (url) => {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+};
+
+// What it reads on the web: the pages the agents read, pages and topics you give it, what it looks up itself.
+function ownWebBox(v) {
+  const w = v.web;
+  if (!w) return '';
+  const today = w.today.team + w.today.self + w.today.you;
+  const latest = w.latest.length ? `<ul class="own-pages">${w.latest.map((p) => `<li><span class="badge">${esc(t(`own.web.from.${p.from}`))}</span> <a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.title || hostOf(p.url))}</a> <small>${esc(hostOf(p.url))} · ${esc(relTime(p.at))}</small></li>`).join('')}</ul>` : '';
+  return `<h4>🌐 ${esc(t('own.web.title'))}</h4>
+    <div class="own-web">
+      <p class="note">${esc(w.offline ? t('own.web.offline') : !w.on ? t('own.web.off') : t('own.web.read', { n: w.pages, today }))}${w.on && !w.offline && w.last ? ` ${esc(t('own.web.last', { topic: w.last.topic, n: w.last.pages, time: relTime(w.last.at) }))}` : ''}</p>
+      ${latest}
+      <form class="row own-read" data-own-read>
+        <input type="text" name="what" maxlength="300" placeholder="${esc(t('own.web.ph'))}" aria-label="${esc(t('own.web.ph'))}" ${w.offline ? 'disabled' : ''} />
+        <button type="submit" ${w.offline ? 'disabled' : ''}>📖 ${esc(t('own.web.readIt'))}</button>
+      </form>
+      <div class="row own-web-set">
+        <label class="own-check"><input type="checkbox" data-own="web" ${w.on ? 'checked' : ''} /> ${esc(t('own.web.on'))}</label>
+        <label class="own-minutes">${esc(t('own.web.perDay'))} <select data-own="webPerDay" ${w.on ? '' : 'disabled'}>${WEB_PER_DAY.map((n) => `<option value="${n}" ${n === w.perDay ? 'selected' : ''}>${esc(t(`own.web.perDay.${n}`))}</option>`).join('')}</select></label>
+      </div>
+      <small class="note">${esc(t('own.web.hint'))}</small>
+    </div>`;
+}
 const bigNumber = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : n >= 10_000 ? `${Math.round(n / 1000)}K` : Number(n || 0).toLocaleString());
 // a time saved, in words: "9 s", "4 min", "2 h"
 const savedTime = (ms) => (ms < 60_000 ? t('own.sec', { n: Math.round(ms / 1000) }) : ms < 3600_000 ? t('own.min', { n: Math.round(ms / 60_000) }) : t('own.hours', { n: (ms / 3600_000).toFixed(1) }));
@@ -2937,6 +2967,7 @@ function ownBox(g) {
         <span>${esc(t('own.params', { n: bigNumber(m.params) }))}</span>
         <span>${esc(t('own.read', { n: bigNumber(m.tokens) }))}</span>
         <span>${esc(t('own.fromTasks', { n: v.tasks }))}</span>
+        ${m.docs?.pages ? `<span>${esc(t('own.fromPages', { n: m.docs.pages }))}</span>` : ''}
         <span>${esc(t('own.age', { time: duration(Date.now() - m.bornAt) }))}</span>
       </div>
       ${status}
@@ -2948,11 +2979,12 @@ function ownBox(g) {
   return `<div class="box growth ownbox">
     ${head}
     ${body}
+    ${ownWebBox(v)}
     <h4>${esc(t('own.jobs'))}</h4>
     <div class="own-jobs">${v.jobs.map(ownJobLine).join('')}</div>
+    <label class="own-minutes">${esc(t('own.learnTime'))} <select data-own="minutes">${LEARN_MINUTES.map((n) => `<option value="${n}" ${n === v.learnMinutes ? 'selected' : ''}>${esc(t(`own.minutes.${n}`))}</option>`).join('')}</select></label>
     <div class="row gx-actions own-actions">
       <button type="button" class="primary" data-growth="own-teach" ${v.learning || g.running ? 'disabled' : ''}>🎓 ${esc(v.learning ? t('own.learning') : t('own.teach'))}</button>
-      <label class="own-minutes">${esc(t('own.learnTime'))} <select data-own="minutes">${LEARN_MINUTES.map((n) => `<option value="${n}" ${n === v.learnMinutes ? 'selected' : ''}>${esc(t(`own.minutes.${n}`))}</option>`).join('')}</select></label>
       <span class="spacer"></span>
       <button type="button" class="ghost" data-growth="own-off">${esc(t('own.switchOff'))}</button>
     </div>
@@ -2985,7 +3017,9 @@ document.addEventListener('change', async (e) => {
   const el = e.target.closest?.('[data-own]');
   if (!el) return;
   try {
-    const body = el.dataset.own === 'job' ? { jobs: { [el.dataset.job]: el.checked } } : { learnMinutes: Number(el.value) };
+    const body = el.dataset.own === 'job' ? { jobs: { [el.dataset.job]: el.checked } }
+      : el.dataset.own === 'web' ? { web: el.checked }
+        : el.dataset.own === 'webPerDay' ? { webPerDay: Number(el.value) } : { learnMinutes: Number(el.value) };
     state.own = await api('/api/own', { method: 'PUT', body });
     if (state.growth) state.growth.own = state.own;
     toast(t('settings.saved'));
@@ -2994,6 +3028,28 @@ document.addEventListener('change', async (e) => {
   } catch (err) {
     toast(t(err.message));
   }
+});
+
+// "Read it": a web address, or a topic it looks up and reads the top pages of.
+document.addEventListener('submit', async (e) => {
+  const form = e.target.closest?.('[data-own-read]');
+  if (!form) return;
+  e.preventDefault();
+  const what = form.what.value.trim();
+  if (!what) return;
+  const button = form.querySelector('button');
+  button.disabled = true;
+  button.textContent = `⏳ ${t('own.web.reading')}`;
+  try {
+    const res = await api('/api/own/read', { method: 'POST', body: /^https?:\/\//i.test(what) ? { url: what } : { topic: what } });
+    state.own = res.view;
+    if (state.growth) state.growth.own = res.view;
+    toast(res.pages.length ? t('own.web.gotIt', { n: res.pages.length }) : t(res.found ? 'own.web.nothingNew' : 'own.web.nothingFound'), { gold: res.pages.length > 0 });
+    form.what.value = '';
+  } catch (err) {
+    toast(`${t(err.message)}${err.detail && err.message === 'own.readFailed' ? ` (${String(err.detail).slice(0, 120)})` : ''}`);
+  }
+  renderGrowth();
 });
 
 // You start writing a task for an agent: the big model reads that agent's

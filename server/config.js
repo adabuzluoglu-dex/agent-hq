@@ -60,7 +60,8 @@ const DEFAULTS = {
   // our own AI (own/index.js): a small model of our own that learns on this PC.
   // learnMinutes: how long it may learn a day while the team is idle (0 = not at
   // all, 1440 = whenever idle); jobs: the small decisions it may take over
-  own: { on: true, learnMinutes: 60, jobs: { plan: true, ready: true, lane: true } },
+  // web: it learns from the web pages the team reads; webPerDay: pages it reads by itself a day
+  own: { on: true, learnMinutes: 60, jobs: { plan: true, ready: true, lane: true }, web: true, webPerDay: 20 },
   // Connections (the setup's Connections step):
   searchProvider: 'builtin', // builtin (DuckDuckGo/Bing) | brave | tavily
   braveApiKey: '',
@@ -142,9 +143,12 @@ export function cleanOwn(raw, before = {}) {
   const yes = (v, fallback) => (v === undefined ? fallback : v === true || v === 'true' || v === 'on');
   const jobs = { ...(was.jobs || {}), ...(t.jobs && typeof t.jobs === 'object' ? t.jobs : {}) };
   const minutes = Number('learnMinutes' in t ? t.learnMinutes : was.learnMinutes);
+  const perDay = Number('webPerDay' in t ? t.webPerDay : was.webPerDay);
   return {
     on: yes('on' in t ? t.on : was.on, true),
     learnMinutes: [0, 15, 60, 240, 1440].includes(minutes) ? minutes : 60,
+    web: yes('web' in t ? t.web : was.web, true),
+    webPerDay: [0, 10, 20, 50].includes(perDay) ? perDay : 20,
     jobs: Object.fromEntries(['plan', 'ready', 'lane'].map((k) => [k, yes(jobs[k], true)])),
   };
 }

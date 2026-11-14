@@ -37,7 +37,7 @@ import { SECTIONS, SectionDebugger } from './debugger.js';
 import { SpeedTuner } from './speed.js';
 import { COACH_PROVIDERS } from './config.js';
 import { Coach, CoachError } from './coach.js';
-import { LEARN_MINUTES, OWN_JOBS, OwnAI } from './own/index.js';
+import { LEARN_MINUTES, OWN_JOBS, OwnAI, WEB_PER_DAY } from './own/index.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -922,6 +922,8 @@ async function api(req, res, url) {
       if (typeof body.on === 'boolean') patch.on = body.on;
       if (LEARN_MINUTES.includes(Number(body.learnMinutes))) patch.learnMinutes = Number(body.learnMinutes);
       if (body.jobs && typeof body.jobs === 'object') patch.jobs = Object.fromEntries(OWN_JOBS.filter((k) => typeof body.jobs[k] === 'boolean').map((k) => [k, body.jobs[k]]));
+      if (typeof body.web === 'boolean') patch.web = body.web;
+      if (WEB_PER_DAY.includes(Number(body.webPerDay))) patch.webPerDay = Number(body.webPerDay);
       config.update({ own: patch });
       if (!own.enabled) own.stop();
       broadcast('own', { view: own.view() });
@@ -933,6 +935,22 @@ async function api(req, res, url) {
       if (runtime.running.size || runtime.improving) return send(res, 409, { error: 'own.busy' });
       own.teach(Number(body.minutes) || 5);
       return send(res, 202, { started: true, view: own.view() });
+    }
+    // something for it to read: a page (url) or a topic it looks up (the top pages)
+    if (b === 'read' && method === 'POST') {
+      const body = await readJson(req);
+      if (!own.enabled) return send(res, 409, { error: 'own.off' });
+      if (config.data.offline) return send(res, 409, { error: 'own.offline' });
+      const url = String(body.url || '').trim();
+      const topic = String(body.topic || '').trim();
+      if (url && !/^https?:\/\/\S+$/i.test(url)) return send(res, 400, { error: 'own.badUrl' });
+      if (!url && topic.length < 3) return send(res, 400, { error: 'own.noTopic' });
+      try {
+        const r = await own.readWeb(url ? { url } : { topic }, { from: 'you' });
+        return send(res, 200, { ...r, view: own.view() });
+      } catch (err) {
+        return send(res, 502, { error: /^own\./.test(err.message) ? err.message : 'own.readFailed', detail: String(err.message).slice(0, 200) });
+      }
     }
     if (b === 'say' && method === 'POST') {
       const body = await readJson(req);

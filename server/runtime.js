@@ -1195,7 +1195,10 @@ export class Runtime extends EventEmitter {
   async research(query, { signal, search }) {
     const found = await webSearch({ query }, { signal, search });
     const urls = [...found.matchAll(/^ {3}(https?:\/\/\S+)$/gm)].map((m) => m[1]).slice(0, 2);
-    const pages = await Promise.all(urls.map((url) => fetchUrl({ url }, { signal }).then((text) => text.slice(0, 4000)).catch(() => '')));
+    const pages = await Promise.all(urls.map((url) => fetchUrl({ url }, { signal }).then((text) => {
+      this.own?.readToolPage(text, 'team'); // (our own AI learns from the whole page)
+      return text.slice(0, 4000);
+    }).catch(() => '')));
     return [found, ...pages.filter(Boolean)].join('\n\n---\n\n').slice(0, 14_000);
   }
 
@@ -1801,6 +1804,8 @@ export class Runtime extends EventEmitter {
         this.log(task, 'tool', `${name}: ${String(detail).slice(0, 300)}`);
         const out = await runTool(name, input, ctx);
         if (out.is_error) this.log(task, 'error', out.content);
+        // a page the agent read: our own AI learns from it too (own/index.js)
+        else if (name === 'fetch_url') this.own?.readToolPage(out.content, 'team');
         return out;
       },
     };

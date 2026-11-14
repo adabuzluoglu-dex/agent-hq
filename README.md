@@ -198,6 +198,8 @@ What it honestly is: tiny. It starts as a *seed* of about 170,000 numbers; `gemm
   - 🏁 **Ready the next agent.** While the team is idle, the local model reads the instructions and tools of the agent that works next: the one you've started writing to, one whose scheduled task starts in the next minutes, or our AI's guess from your rhythm (used only when it has been right more often than "the same agent again"). Ollama keeps what it read, so that task starts without the wait for it. Agent HQ measures whether the start really got shorter, and pauses this for a week if the local AI app doesn't keep what it read.
   - 🛣️ **Fast lane past the check** (with Brain 1 connected). It learns which answers Brain 1 finds fine; once 95% of 40 sure guesses were right, such an answer reaches you at once and Brain 1 checks it afterwards. Weak-looking answers still go through the check first.
 
+**🌐 It reads the web.** Besides the team's work it learns from web pages: the text of every page your agents open, pages and topics you give it (*What it reads on the web* › paste an address or write a topic › **Read it**: it looks the topic up and reads the top pages), and, while the team is idle, the topics of your latest tasks, which it looks up by itself (up to 20 pages a day; *Looks up by itself* sets 0, 10, 20 or 50). Public web pages only, through the same reader the agents use (never your PC or your home network), at most 15,000 characters a page, the newest 1,500 pages kept. **Offline mode** stops all of it, and *Learn from the web* switches it off.
+
 **🎓 Training** › *Our own AI* shows all of it: its size and age, each job with its proof (*right 91% of its last 44 sure guesses*) and the time it saved, **Teach it now** (five minutes of learning), and a switch for each job and for the whole thing. Everything it keeps is in `data/own` (it's part of the backup) and never leaves your PC.
 
 ### 🏋️ Training: agents practise their skills
@@ -615,7 +617,8 @@ server/
     mind.js       the process that learns in the background, on several cores, and grows by stages
     learn-worker.js  one more core for the learning
     instinct.js   its instincts (small learners on the team's history) and how a job is earned and lost
-    index.js      what it learns from, its jobs (plan or go, ready the next agent, fast lane), its view
+    index.js      what it learns from (the team's work, web pages), its jobs (plan or go, ready the next
+                  agent, fast lane), its view
                 (public/js/localtypes.js lists the kinds of local AI app it knows)
   connections.js  The Connections screen: what's connected, a real test of each, starting with Windows
   upgrade.js    The one-click upgrade: internet, Ollama and model updates, a stronger model, self-study

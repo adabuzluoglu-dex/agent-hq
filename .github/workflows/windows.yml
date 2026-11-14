@@ -373,6 +373,14 @@ jobs:
           # its switches save, and switched off it stops.
           $own = Invoke-RestMethod "$base/api/own"
           if (-not $own.on -or $own.jobs.Count -ne 3 -or $own.jobs[0].phase -ne 'learning' -or $own.learnMinutes -ne 60) { throw "Own AI view: $($own | ConvertTo-Json -Depth 4)" }
+          # (its web reading: on, 20 pages a day by itself; in Offline mode it refuses to go on the web)
+          if (-not $own.web.on -or $own.web.perDay -ne 20 -or $own.web.pages -ne 0) { throw "Own AI web: $($own.web | ConvertTo-Json -Depth 3)" }
+          Invoke-RestMethod -Method Put -Uri "$base/api/settings" -ContentType 'application/json' -Body '{"offline":true}' | Out-Null
+          try {
+            Invoke-RestMethod -Method Post -Uri "$base/api/own/read" -ContentType 'application/json' -Body '{"topic":"sourdough bread"}' | Out-Null
+            throw 'Our own AI went on the web in Offline mode'
+          } catch { if ($_.ErrorDetails.Message -notlike '*own.offline*') { throw } }
+          Invoke-RestMethod -Method Put -Uri "$base/api/settings" -ContentType 'application/json' -Body '{"offline":false}' | Out-Null
           Invoke-RestMethod -Method Post -Uri "$base/api/own/teach" -ContentType 'application/json' -Body '{"minutes":1}' | Out-Null
           $born = $null
           foreach ($i in 1..90) {

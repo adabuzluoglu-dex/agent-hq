@@ -108,6 +108,11 @@ once it has proven it gets them right, so the team gets faster:
   wait.
 - Fast lane (with Brain 1): an answer it's sure is fine reaches you at once,
   and Brain 1 checks it afterwards.
+It also reads the web: the pages your agents open, pages or topics you give
+it ("What it reads on the web", then "Read it"), and while the team is idle
+the topics of your latest tasks, which it looks up by itself (up to 20 pages
+a day, or 0, 10 or 50). Public web pages only, never your PC or home network.
+Offline mode stops it, and "Learn from the web" switches it off.
 Each job has to be earned (for example: right in 90% of 30 sure guesses) and
 is taken back when it gets worse. The page shows the proof and the time
 saved, and has a switch for each job and for the whole thing. Everything it

@@ -30,6 +30,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Job, Logit, OneOf, bucket, features } from './instinct.js';
+import { fetchUrl, webSearch } from '../tools.js';
 
 const MIND = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mind.js');
 const KEEP = 4500; // records of the team's work it learns from (the newest)
@@ -38,6 +39,10 @@ const QUIET_MS = Number(process.env.HQ_OWN_QUIET_MS) || 30_000; // the team idle
 const DAY = 86400_000;
 export const OWN_JOBS = ['plan', 'ready', 'lane'];
 export const LEARN_MINUTES = [0, 15, 60, 240, 1440];
+export const WEB_PER_DAY = [0, 10, 20, 50];
+const PAGES_KEEP = 1500; // web pages kept to learn from (the newest)
+const PAGE_CHARS = 15_000;
+const SELF_READ_EVERY_MS = 10 * 60_000; // it looks something up by itself at most this often
 const SURE = { plan: 0.8, lane: 0.85 };
 const FINE = 6; // a check of this or more: the answer was fine as it was (not sent back)
 const today = () => new Date().toLocaleDateString('sv');
@@ -141,6 +146,21 @@ export class OwnAI extends EventEmitter {
       lane: new Job('lane', saved.jobs?.lane, { examples: 30, need: 40, takeAt: 0.95, dropAt: 0.9 }),
     };
     this.mindView = saved.mind || null;
+    this.state.webTopics ||= [];
+    this.pages = [];
+    try {
+      for (const line of fs.readFileSync(path.join(this.dir, 'pages.jsonl'), 'utf8').split('\n')) {
+        if (!line) continue;
+        try {
+          const p = JSON.parse(line);
+          if (p.t === 'page') this.pages.push({ url: p.url, title: p.title, at: p.at, from: p.from, chars: p.text?.length || 0 });
+        } catch {
+          // a line cut off by a crash
+        }
+      }
+    } catch {
+      // nothing read yet
+    }
     let raw = '';
     try {
       raw = fs.readFileSync(path.join(this.dir, 'experience.jsonl'), 'utf8');
@@ -408,6 +428,7 @@ export class OwnAI extends EventEmitter {
       this.guess(now);
     }
     this.maybeWarm(now);
+    if (now - this.idleSince >= QUIET_MS) this.maybeReadWeb(now);
     if (this.learning || now < this.holdUntil) return;
     const teaching = now < (this.teachUntil || 0);
     if (teaching) return void this.learn(Math.min(SESSION_MS, this.teachUntil - now));
@@ -433,6 +454,7 @@ export class OwnAI extends EventEmitter {
 
   shutdown() {
     this.live.abort?.abort();
+    this.webReading?.abort();
     this.saveNow();
     this.stop();
   }
@@ -448,6 +470,112 @@ export class OwnAI extends EventEmitter {
     this.emit('own', {});
   }
 
+  // ---------- what it reads on the web ----------
+
+  get webOn() {
+    return this.enabled && this.settings.web !== false && !this.config.data.offline;
+  }
+
+  pagesToday(from = null) {
+    const day = this.state.days[today()]?.pages || {};
+    return from ? day[from] || 0 : Object.values(day).reduce((a, b) => a + b, 0);
+  }
+
+  // A page to learn from (the text of a page an agent read, or one it read itself).
+  // from: 'team' | 'self' | 'you'. Returns the page kept, or null.
+  readPage({ url, title = '', text = '' }, from = 'team') {
+    if (!this.enabled || (from !== 'you' && !this.webOn)) return null;
+    const body = String(text || '').replace(/\n?…\[truncated\]\s*$/, '').trim();
+    if (!/^https?:\/\//i.test(String(url || '')) || body.length < 300) return null;
+    // the same page within a week: nothing new
+    if (this.pages.some((p) => p.url === url && Date.now() - p.at < 7 * DAY)) return null;
+    const page = { t: 'page', at: Date.now(), url: String(url).slice(0, 500), title: String(title || '').slice(0, 200), from, text: body.slice(0, PAGE_CHARS) };
+    try {
+      fs.mkdirSync(this.dir, { recursive: true });
+      fs.appendFileSync(path.join(this.dir, 'pages.jsonl'), `${JSON.stringify(page)}\n`);
+    } catch (err) {
+      console.warn(`Our own AI couldn't keep a page it read: ${err.message}`);
+      return null;
+    }
+    this.pages.push({ url: page.url, title: page.title, at: page.at, from, chars: page.text.length });
+    if (this.pages.length > PAGES_KEEP * 1.2) this.trimPages();
+    const day = (this.state.days[today()] ||= { learnMs: 0 });
+    day.pages ||= {};
+    day.pages[from] = (day.pages[from] || 0) + 1;
+    this.restUntil = 0; // something new to learn from
+    this.save();
+    this.emit('own', {});
+    return page;
+  }
+
+  // The output of the fetch_url tool ("URL: …\nTitle: …\n\ntext"), as a page.
+  readToolPage(output, from = 'team') {
+    const m = String(output || '').match(/^URL: (\S+)\nTitle: ([^\n]*)\n\n([\s\S]*)$/);
+    return m ? this.readPage({ url: m[1], title: m[2], text: m[3] }, from) : null;
+  }
+
+  trimPages() {
+    const name = path.join(this.dir, 'pages.jsonl');
+    try {
+      const lines = fs.readFileSync(name, 'utf8').split('\n').filter(Boolean).slice(-PAGES_KEEP);
+      fs.writeFileSync(`${name}.tmp`, `${lines.join('\n')}\n`);
+      fs.renameSync(`${name}.tmp`, name);
+      this.pages = this.pages.slice(-PAGES_KEEP);
+    } catch (err) {
+      console.warn(`Our own AI couldn't tidy its pages: ${err.message}`);
+    }
+  }
+
+  // Reads a page (url) or looks a topic up and reads the top pages (topic).
+  // Returns { pages: [{ url, title, chars }], found } (found: pages the search gave).
+  async readWeb({ url = '', topic = '' }, { from = 'you', signal } = {}) {
+    if (this.config.data.offline) throw new Error('own.offline');
+    const d = this.config.data;
+    const search = { provider: d.searchProvider, key: d.searchProvider === 'brave' ? d.braveApiKey : d.tavilyApiKey };
+    const sig = AbortSignal.any([signal || new AbortController().signal, AbortSignal.timeout(90_000)]);
+    let urls = [];
+    if (url) urls = [url];
+    else {
+      const found = await webSearch({ query: String(topic).slice(0, 200) }, { signal: sig, search });
+      urls = [...found.matchAll(/^ {3}(https?:\/\/\S+)$/gm)].map((m) => m[1]).slice(0, from === 'self' ? 2 : 3);
+    }
+    const got = await Promise.allSettled(urls.map((u) => fetchUrl({ url: u }, { signal: sig })));
+    const pages = [];
+    for (const r of got) {
+      if (r.status !== 'fulfilled') continue;
+      const page = this.readToolPage(r.value, from);
+      if (page) pages.push({ url: page.url, title: page.title, chars: page.text.length });
+    }
+    return { pages, found: urls.length };
+  }
+
+  // While the team is idle: it looks up what the team works on (a few pages a day).
+  maybeReadWeb(now) {
+    if (!this.webOn || this.webReading || !this.runtime) return;
+    const perDay = Number(this.settings.webPerDay ?? 20);
+    if (!perDay || this.pagesToday('self') >= perDay || now - (this.state.webAt || 0) < SELF_READ_EVERY_MS) return;
+    // the newest task of the user's it hasn't looked up yet: its first line is the topic
+    const used = new Set(this.state.webTopics);
+    const rec = this.records.tasks.findLast((t) => t.own && t.outcome === 'done' && !used.has(`${t.id}`));
+    if (!rec) return;
+    const topic = String(rec.text).split('\n').find((l) => l.trim().length > 8)?.replace(/[#*`>_[\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+    this.state.webTopics = [...this.state.webTopics, `${rec.id}`].slice(-300);
+    this.state.webAt = now;
+    if (!topic) return;
+    const abort = new AbortController();
+    this.webReading = abort;
+    this.readWeb({ topic }, { from: 'self', signal: abort.signal })
+      .then((r) => {
+        this.state.webLast = { at: Date.now(), topic, pages: r.pages.length };
+        this.save();
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (this.webReading === abort) this.webReading = null;
+        this.emit('own', {});
+      });
+  }
+
   // ---------- job: plan or go ----------
 
   // Before a task starts. Returns { quick }: true = our AI is sure it's a quick
@@ -455,6 +583,7 @@ export class OwnAI extends EventEmitter {
   async before(task, { files = 0, web = false } = {}) {
     if (!this.enabled) return {};
     this.live.abort?.abort(); // the local AI is needed now
+    this.webReading?.abort(); // and so is the connection
     this.pause(); // and so is the PC: no learning while the team works
     this.scoreGuess(task);
     const fam = await this.familiarity(task.prompt);
@@ -702,6 +831,16 @@ export class OwnAI extends EventEmitter {
       checks: this.records.checks.length,
       jobs: [plan, ready, lane],
       savedMs: plan.savedMs + ready.savedMs + lane.savedMs,
+      web: {
+        on: s.web !== false,
+        offline: Boolean(this.config.data.offline),
+        perDay: Number(s.webPerDay ?? 20),
+        pages: this.pages.length,
+        today: { team: this.pagesToday('team'), self: this.pagesToday('self'), you: this.pagesToday('you') },
+        reading: Boolean(this.webReading),
+        last: this.state.webLast || null,
+        latest: this.pages.slice(-6).reverse().map(({ url, title, at, from }) => ({ url, title, at, from })),
+      },
     };
   }
 }
