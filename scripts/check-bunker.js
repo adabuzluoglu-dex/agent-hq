@@ -243,7 +243,11 @@ try {
   failures++;
   console.error(`FAILED: ${err.stack || err.message}`);
 } finally {
-  fs.rmSync(tmp, { recursive: true, force: true });
+  try {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+  } catch {
+    // (Windows can hold a file a moment longer: the temp folder is left)
+  }
 }
 
 console.log(failures ? `${failures} checks of bunker mode failed` : `OK: bunker mode, ${checks} checks (library files, downloads that resume, index, search, reading)`);
