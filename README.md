@@ -1,6 +1,6 @@
 # 🏰 Agent HQ
 
-**A local AI host and manager, with a guild hall to watch it work.** Agent HQ runs AI models on your own PC (with [Ollama](https://ollama.com), or LM Studio, llama.cpp, Jan…), keeps them running, and puts **10 AI agents** to work on your tasks around the clock: research, writing, plans, products to sell, code. There's no API key, nothing to pay per task, and what the agents read and write never leaves your PC (only their web searches go out, and **Offline mode** stops those too). If you want, you can give Agent HQ a second brain on Claude or Gemini whose only job is to check the local AI's work and make the local AI better (see [🧠 Two brains](#-two-brains-brain-1-checks-and-coaches-the-local-ai)); it never does your tasks.
+**A local AI host and manager, with a guild hall to watch it work.** Agent HQ runs AI models on your own PC (with [Ollama](https://ollama.com), or LM Studio, llama.cpp, Jan…), keeps them running, and puts **10 AI agents** to work on your tasks around the clock: research, writing, plans, products to sell, code. There's no API key, nothing to pay per task, and what the agents read and write never leaves your PC (only their web searches go out, and **Offline mode** stops those too). With **bunker mode** they keep working when the internet is gone, from an offline library of Wikipedia, medical and survival guides on a drive of yours (see [🛡️ Bunker mode](#️-bunker-mode-ready-for-the-internet-going-away)). If you want, you can give Agent HQ a second brain on Claude or Gemini whose only job is to check the local AI's work and make the local AI better (see [🧠 Two brains](#-two-brains-brain-1-checks-and-coaches-the-local-ai)); it never does your tasks.
 
 It's also a 2.5D isometric dungeon guild hall where the agents live. Each agent has a stone chamber of their own, with a bed, a desk, a bookshelf, a chest and their banner. Around the chambers lie the **Great Hall** with its long feast table and fireplace, the **Tavern**, the **War Room** with its map table, the **Arcane Vault** with the **AI core** (a great crystal that shows how the AI on your PC is doing), the **Treasury**, the **Library** and the **Forge**. The hall floats over a starry night sky; torches flicker and day and night follow your clock.
 
@@ -18,7 +18,7 @@ When agents are idle they wander: they warm up by the fire, have an ale in the t
 
 The screen is a command centre laid over the guild hall:
 
-- **The rail on the left** has a labelled button for every place: 🏠 **Team**, 📡 **Live**, 📬 **Results**, 📜 **Quests**, 🧩 **Missions**, 🔬 **Research**, 💰 **Money**, 🎓 **Training**, 📈 **AI usage**, 📚 **Library**, 📊 **Records**, 🏆 **Trophies**, 🔌 **Connect** and ⚡ **Upgrade**. Counters show new results, agents at work and tasks in progress. On a phone or a portrait iPad the rail runs across the top.
+- **The rail on the left** has a labelled button for every place: 🏠 **Team**, 📡 **Live**, 📬 **Results**, 📜 **Quests**, 🧩 **Missions**, 🔬 **Research**, 💰 **Money**, 🎓 **Training**, 📈 **AI usage**, 📚 **Library**, 📊 **Records**, 🏆 **Trophies**, 🛡️ **Bunker**, 🔌 **Connect** and ⚡ **Upgrade**. Counters show new results, agents at work and tasks in progress. On a phone or a portrait iPad the rail runs across the top.
 - **The panel on the right** holds whatever is open; on phones and iPads it's a sheet you pull up or down.
 - **The live feed** along the bottom shows the team's newest step as it happens (a search, a page read, a file saved, a finished result); open it for the last 40 steps, and tap a step to open its task.
 - **Above every working agent on the map** a label says what it is doing right now ("🔎 etsy planner trends 2026", "📝 writing…"), with a thin bar for the steps it has used. 💬 in the map controls turns the labels off.
@@ -192,7 +192,7 @@ Besides the local model that does the work, Agent HQ has an AI of its own: a sma
 What it honestly is: tiny. It starts as a *seed* of about 170,000 numbers; `gemma4:12b` has 12 billion. A model that can do your tasks can't be trained on a home PC (that takes a data center and months), so **it does not do tasks**, and at first it writes word salad. What it does:
 
 - **It learns whenever the team is idle**, in one-minute sessions at low priority on half the processor's cores (up to an hour a day by default; *Learning time a day* changes that), and stops the moment a task starts. The Training page shows how much it has read, its loss on text it never learned from (about 6.9 = knows nothing; lower is better), and what it writes by itself right now.
-- **It grows.** When it has stopped getting better at its size and the team has given it enough to read, a bigger one (*sprout*, *sapling*, *tree*: up to about 5 million numbers) grows next to it and takes its place once it knows more.
+- **It grows.** When it has stopped getting better at its size (or has read 20 tokens for each of its numbers) and the team has given it enough to read, a bigger one (*sprout*, *sapling*, *tree*: up to about 5 million numbers) grows next to it and takes its place once it knows more. With the [bunker's library](#️-bunker-mode-ready-for-the-internet-going-away) to read it can grow on to *grove* and *forest* (about 32 million).
 - **It takes small decisions off the big model's hands, so the team gets faster.** Each is a job it has to *earn*: it watches first and guesses; every guess is made before the outcome is known and scored after, so the share it gets right is an honest number. Agent HQ acts on its guesses only once it has been right often enough, and takes the job back when it gets worse.
   - ⚡ **Plan or go.** A model that can think plans at the start of every task. Our own AI learns from your team's history which tasks turn out to be quick ones (one step, no tools, a short answer); once 90% of 30 sure guesses were right, such a task is answered straight away, without the plan. If the work scores lower where the plan was skipped, the job goes back.
   - 🏁 **Ready the next agent.** While the team is idle, the local model reads the instructions and tools of the agent that works next: the one you've started writing to, one whose scheduled task starts in the next minutes, or our AI's guess from your rhythm (used only when it has been right more often than "the same agent again"). Ollama keeps what it read, so that task starts without the wait for it. Agent HQ measures whether the start really got shorter, and pauses this for a week if the local AI app doesn't keep what it read.
@@ -279,6 +279,32 @@ Good to know:
 ### What it costs
 
 Nothing per task: the AI runs on your PC. The cost is your PC's electricity and memory while it works. Brain 1 (optional) is paid to Anthropic or Google per question with your own key: one question per check, second try, playbook, check-up or debug report, never more than the daily limit you set in its window (100 by default); its window shows the questions and tokens of the last 14 days. If the local AI stops in the middle of a task, Agent HQ starts it again and the task goes on; a problem waiting won't fix (a model that doesn't fit in memory, one that isn't downloaded) stops the task with a message saying what to do.
+
+## 🛡️ Bunker mode: ready for the internet going away
+
+The local AI already runs without the internet; what the agents lose is the web. Bunker mode gives them a library to use instead: Wikipedia, medical and emergency guides, repair manuals and more, downloaded once to a drive of yours while the internet still works. Open it with 🛡️ **Bunker** on the rail (or `G`).
+
+**1. Pick the drive.** The Bunker page lists your drives with their free space. **Measure** times each one (a 128 MB write, then 40 small safe writes) and says whether it's a fast NVMe SSD, an SSD or a hard disk; ★ marks the best one with room. **Use the SSD, and an M.2 NVMe one is best**: every search jumps around the index and the pack files, and an SSD does that 10 to 100 times faster than a hard disk, so searches take milliseconds instead of seconds, and indexing goes faster too. A hard disk does fine as the **spare** (*Use as spare*): packs that don't fit on the library drive go there (all of Project Gutenberg is about 220 GB), and it's a good place for a copy of the `AgentHQ-Bunker` folder. Or type any folder.
+
+**2. Pick what to download.** The kit is chosen for getting through without the internet. The sizes are the real ones from the [Kiwix](https://kiwix.org) library, which makes these packs (ZIM files) from the original sites; the page adds them up against the free space.
+
+| | Packs |
+|---|---|
+| **Health and survival** (ticked) | ready.gov emergency guides, WikiProject Medicine, LibreTexts medicine, Appropedia (water, food, shelter, energy with simple means), iFixit repair guides, NHS medicines A to Z |
+| **Knowledge** (ticked) | Turkish and English Wikipedia (text only), Wikivoyage, Wikibooks |
+| **Big extras** | Wiktionary, Project Gutenberg |
+
+The ticked kit comes to roughly 60 to 70 GB, plus room for its search index (up to about 20 GB for all of English Wikipedia), so it fits on a 512 GB SSD with plenty to spare. **Find** looks up any other pack in the Kiwix catalog (a topic or a language).
+
+**3. Let it fill.** Packs download one at a time, at low priority, and carry on through anything: closing the page, a dropped connection (the pack waits, tries again and goes on from where it stopped), restarting Agent HQ. Each is checked against its MD5 checksum, then indexed. English Wikipedia (some 7 million articles) takes the longest to index, roughly an hour on an SSD. **Pause**, **Carry on** and **Remove** work on each pack; a newer edition of a pack replaces the older one once it's ready.
+
+**The database** is one file, `bunker.db` (SQLite, which comes with Node.js), in the `AgentHQ-Bunker` folder next to the packs: the packs and how far each got, every article's title, address and first lines, and a full-text index of their words (ranked with BM25, titles counting most). The articles themselves stay in the pack files. Searches take a few milliseconds, and Turkish works with or without Turkish letters (*yanik* finds *Yanık*). **Search the library** on the page opens any article to read.
+
+**When the internet goes**, nothing has to be switched. With *Use the library: When the internet is down* (the default), a web search or page read that fails on the network gets the library's answer instead, and for the next minutes the agents go straight to the library; a banner says so. In **Offline mode** the agents keep `web_search` and `fetch_url`, and both use the library. The agents are told there is no internet, cite the `bunker://` addresses they read, and say when something may be out of date; a link to a Wikipedia article opens the same article from the library. *Always, instead of the internet* uses only the library; *Never* switches it off.
+
+**🌱 Our own AI reads it too.** While the PC is quiet it takes library articles to learn from (about 20 million tokens by default; *Library articles for it to read* sets none, 5, 20 or 50 million). That gives it real language and facts to learn, and the reading to grow past *tree*: *grove* (about 15 million numbers) and *forest* (about 32 million, with the 50 million setting), each once it has read enough. The Bunker page shows when it grows next and how many days of learning that takes at your PC's speed: months, for the biggest sizes.
+
+**What it can't become:** a large language model like `gemma4:12b` (12 billion numbers) is trained on thousands of graphics cards for weeks. On one PC our own AI grows to about 32 million numbers, some 370 times smaller, and more text doesn't change that: the limit is the computing power, not the reading. So in bunker mode the knowledge comes from the library, searched and read by the local AI that already runs on your PC, and our own AI keeps doing the small jobs that make the team faster.
 
 ## 💰 The Money engine: earn online with one click
 
@@ -465,7 +491,7 @@ In ⚙️ **Settings › Phone notifications**, paste a link and your phone gets
 | `H` | The team | | `W` | Live |
 | `I` | Missions | | `S` | Research Lab |
 | `P` | Training | | `A` | AI usage |
-| `?` | Help | | | |
+| `G` | Bunker | | `?` | Help |
 
 ### AI debugger
 
@@ -617,8 +643,15 @@ server/
     mind.js       the process that learns in the background, on several cores, and grows by stages
     learn-worker.js  one more core for the learning
     instinct.js   its instincts (small learners on the team's history) and how a job is earned and lost
-    index.js      what it learns from (the team's work, web pages), its jobs (plan or go, ready the next
-                  agent, fast lane), its view
+    index.js      what it learns from (the team's work, web pages, the bunker's library), its jobs
+                  (plan or go, ready the next agent, fast lane), its view
+  bunker/       Bunker mode: the offline library
+    index.js      drives and their speed, the Kiwix catalog and the kit, downloads that resume, the
+                  internet check, reading and searching for the agents and our own AI
+    zim.js        reads ZIM files (Kiwix's format) in plain JavaScript
+    library.js    the database (bunker.db, SQLite): packs, articles, the full-text index, search
+    indexer.js    the background process that checks a pack and indexes its articles
+    text.js       an article's text out of its HTML
                 (public/js/localtypes.js lists the kinds of local AI app it knows)
   connections.js  The Connections screen: what's connected, a real test of each, starting with Windows
   upgrade.js    The one-click upgrade: internet, Ollama and model updates, a stronger model, self-study

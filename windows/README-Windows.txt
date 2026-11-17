@@ -118,6 +118,37 @@ is taken back when it gets worse. The page shows the proof and the time
 saved, and has a switch for each job and for the whole thing. Everything it
 learns stays in the data\own folder on this PC.
 
+Bunker mode: when the internet is gone
+--------------------------------------
+The local AI runs without the internet; what the agents lose is the web.
+Bunker mode gives them a library to use instead: Wikipedia, medical and
+emergency guides, repair manuals and more, downloaded once to a drive of
+yours while the internet works. "Bunker" on the rail (or the G key):
+1. Pick the drive. Measure each drive (it says SSD or hard disk) and click
+   "Use for the library" on the best one. Use the SSD, an M.2 NVMe one if you
+   have it: searches jump around the files, and an SSD does that 10 to 100
+   times faster than a hard disk. A hard disk is fine as the spare ("Use as
+   spare"): packs that don't fit go there, and it's a good place for a copy
+   of the AgentHQ-Bunker folder.
+2. Pick what to download. The ticked kit (health and survival guides,
+   Turkish and English Wikipedia text, Wikivoyage, Wikibooks) comes to
+   roughly 60 to 70 GB, plus up to about 20 GB for its search index. The
+   page adds up the real sizes. Click Download.
+3. Let it fill. Packs download one at a time and carry on after a dropped
+   connection or a restart, from where they stopped. Each is checked, then
+   indexed (English Wikipedia: roughly an hour on an SSD).
+The database is the file bunker.db in the AgentHQ-Bunker folder: every
+article's title and first lines and an index of their words. Search and read
+the library on the Bunker page.
+When the internet goes, nothing has to be switched: a web search or page
+read that fails gets the library's answer instead, and in Offline mode the
+agents search and read only the library. Our own AI reads library articles
+too (Bunker page, "Library articles for it to read"), which lets it grow to
+its biggest sizes. It stays small (32 million numbers at most; the team's
+model has 12 billion): what keeps the agents knowing things offline is the
+library, read by the local AI.
+This needs no extra install: SQLite comes with the Node.js in this package.
+
 Two brains (optional)
 ---------------------
 Brain 2 is the AI on this PC: it does all of your tasks. Brain 1 is Agent
@@ -149,7 +180,7 @@ Connect and Upgrade. The live feed along the bottom shows each step the team
 takes, and a label above every working agent on the map says what it is doing
 right now (the speech-bubble button in the map controls turns the labels off).
 Keys: H team, W live, I missions, S research, P training, O local AI,
-A AI usage.
+A AI usage, G bunker.
 
 Live: what they're doing
 ------------------------

@@ -20,7 +20,13 @@ export const STAGES = [
   { name: 'sprout', dim: 128, layers: 3, heads: 4, ctx: 128, minCorpus: 250_000 },
   { name: 'sapling', dim: 192, layers: 4, heads: 6, ctx: 192, minCorpus: 1_500_000 },
   { name: 'tree', dim: 256, layers: 6, heads: 8, ctx: 256, minCorpus: 6_000_000 },
+  // only with the bunker's library to read (tens of millions of tokens)
+  { name: 'grove', dim: 384, layers: 8, heads: 6, ctx: 384, minCorpus: 15_000_000 },
+  { name: 'forest', dim: 512, layers: 10, heads: 8, ctx: 512, minCorpus: 40_000_000 },
 ];
+
+// The work of reading one token while learning (multiply-adds, roughly).
+export const flopsPerToken = (cfg) => 6 * layout(cfg).size + 6 * cfg.layers * cfg.ctx * cfg.dim;
 
 const EPS = 1e-5;
 const GELU_C = Math.sqrt(2 / Math.PI);

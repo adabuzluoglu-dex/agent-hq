@@ -37,7 +37,8 @@ import { SECTIONS, SectionDebugger } from './debugger.js';
 import { SpeedTuner } from './speed.js';
 import { COACH_PROVIDERS } from './config.js';
 import { Coach, CoachError } from './coach.js';
-import { LEARN_MINUTES, OWN_JOBS, OwnAI, WEB_PER_DAY } from './own/index.js';
+import { LEARN_MINUTES, LIBRARY_FEED, OWN_JOBS, OwnAI, WEB_PER_DAY } from './own/index.js';
+import { Bunker } from './bunker/index.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -72,8 +73,11 @@ const coach = new Coach({ config, store });
 // Our own AI: a small language model written for Agent HQ from scratch, which learns
 // on this PC from the team's work and takes over small decisions once it has earned them (own/).
 const own = new OwnAI({ config, store, dataDir: DATA_DIR, appRoot: ROOT, agents: AGENTS.map((a) => a.id) });
+// Bunker mode: an offline library on a drive the user picks, for when the internet is gone (bunker/).
+const bunker = new Bunker({ config, dataDir: DATA_DIR });
+own.attachBunker(bunker);
 const runtime = new Runtime({
-  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own,
+  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own, bunker,
 });
 
 // The one-click upgrade of the AI on this PC (upgrade.js).
@@ -98,6 +102,20 @@ function broadcast(event, data) {
 for (const event of ['agent', 'task', 'log', 'notes', 'draft', 'achievement', 'library', 'earnings', 'hours', 'training', 'growth']) runtime.on(event, (data) => broadcast(event, data));
 runtime.on('health', (data) => broadcast('health', { health: data }));
 runtime.on('coach', (data) => broadcast('coach', { ...data, view: coachView() }));
+// the bunker: downloads, indexing, the internet going and coming back (at most once a second)
+let bunkerTimer = null;
+bunker.on('bunker', () => {
+  if (bunkerTimer) return;
+  bunkerTimer = setTimeout(async () => {
+    bunkerTimer = null;
+    broadcast('bunker', { view: await bunker.view().catch(() => null) });
+  }, 1000);
+  bunkerTimer.unref?.();
+});
+bunker.on('ready', ({ name, articles }) => {
+  runtime.unlock('bunker_ready');
+  broadcast('bunker', { packReady: { name, articles } });
+});
 // our own AI: what it learned, a job it took over or gave back (at most once a second)
 let ownTold = 0;
 let ownTimer = null;
@@ -188,6 +206,7 @@ function snapshot() {
     improving: runtime.improving, // a self-improvement step that runs now (speed tuning holds tasks back)
     coach: coachView(), // Brain 1: Agent HQ's own brain on Claude or Gemini (coach.js)
     own: { on: own.enabled, learning: own.learning }, // our own AI (own/index.js); the Training page asks for the rest
+    bunker: { set: Boolean(config.data.bunker?.dir), ready: bunker.ready, online: bunker.net.online, mode: config.data.bunker?.mode || 'auto', trouble: bunker.trouble }, // bunker mode (bunker/)
     host: host.status(), // the local AI: starting, loading, ready… (host.js)
     hours: runtime.hoursState(), // work hours: { on, from, to, open, next }
     feed: runtime.feed.slice(-80), // the team's latest steps (live activity feed)
@@ -913,6 +932,80 @@ async function api(req, res, url) {
   // steps to run; they're remembered for next time and the weekly upgrade).
   // Debug with AI for a screen: GET the latest reports (and what's running),
   // POST /api/debug/<screen> { agentId, ai } to start one (the report comes as a "debug" event).
+  // Bunker mode: the drives, the folder, the packs, searching and reading the library.
+  if (a === 'bunker') {
+    const fail = (status, err) => send(res, status, { error: /^bunker\./.test(err.message) ? err.message : 'bunker.failed', detail: String(err.detail || (/^bunker\./.test(err.message) ? '' : err.message)).slice(0, 200) });
+    if (!b && method === 'GET') return send(res, 200, await bunker.view());
+    if (!b && method === 'PUT') {
+      const body = await readJson(req);
+      try {
+        const view = await bunker.update(body);
+        broadcast('snapshot', snapshot());
+        return send(res, 200, view);
+      } catch (err) {
+        return fail(400, err);
+      }
+    }
+    if (b === 'drives' && method === 'GET') return send(res, 200, await bunker.drives());
+    if (b === 'measure' && method === 'POST') {
+      const body = await readJson(req);
+      try {
+        return send(res, 200, await bunker.measure(String(body.drive || '')));
+      } catch (err) {
+        return fail(400, err);
+      }
+    }
+    if (b === 'kit' && method === 'GET') {
+      try {
+        return send(res, 200, await bunker.kit({ fresh: url.searchParams.get('fresh') === '1' }));
+      } catch (err) {
+        return fail(502, err);
+      }
+    }
+    if (b === 'find' && method === 'GET') {
+      try {
+        return send(res, 200, { items: await bunker.findPacks(url.searchParams.get('q') || '') });
+      } catch (err) {
+        return fail(502, err);
+      }
+    }
+    if (b === 'packs' && !c && method === 'POST') {
+      const body = await readJson(req);
+      try {
+        const added = await bunker.addByName(body.names);
+        return send(res, 200, { added, view: await bunker.view() });
+      } catch (err) {
+        return fail(400, err);
+      }
+    }
+    if (b === 'packs' && c && method === 'POST' && ['pause', 'resume'].includes(d)) {
+      try {
+        await bunker[d](c);
+        return send(res, 200, await bunker.view());
+      } catch (err) {
+        return fail(400, err);
+      }
+    }
+    if (b === 'packs' && c && method === 'DELETE') {
+      try {
+        await bunker.remove(c);
+        return send(res, 200, await bunker.view());
+      } catch (err) {
+        return fail(400, err);
+      }
+    }
+    if (b === 'search' && method === 'GET') {
+      const t0 = Date.now();
+      const results = bunker.search(url.searchParams.get('q') || '', { limit: 20 });
+      return send(res, 200, { results, ms: Date.now() - t0 });
+    }
+    if (b === 'read' && method === 'GET') {
+      const article = await bunker.read(url.searchParams.get('ref') || '').catch(() => null);
+      return article ? send(res, 200, article) : send(res, 404, { error: 'bunker.notFound' });
+    }
+    if (b === 'online' && method === 'GET') return send(res, 200, { online: await bunker.online() });
+  }
+
   // Our own AI: what it is and does, its switches, "teach it now", a few words of its own.
   if (a === 'own') {
     if (!b && method === 'GET') return send(res, 200, own.view());
@@ -924,6 +1017,7 @@ async function api(req, res, url) {
       if (body.jobs && typeof body.jobs === 'object') patch.jobs = Object.fromEntries(OWN_JOBS.filter((k) => typeof body.jobs[k] === 'boolean').map((k) => [k, body.jobs[k]]));
       if (typeof body.web === 'boolean') patch.web = body.web;
       if (WEB_PER_DAY.includes(Number(body.webPerDay))) patch.webPerDay = Number(body.webPerDay);
+      if (LIBRARY_FEED.includes(Number(body.libraryFeed))) patch.libraryFeed = Number(body.libraryFeed);
       config.update({ own: patch });
       if (!own.enabled) own.stop();
       broadcast('own', { view: own.view() });
@@ -1326,6 +1420,7 @@ server.on('error', async (err) => {
 server.listen(PORT, HOST, async () => {
   listening = true;
   runtime.start();
+  bunker.start().catch((err) => console.warn(`Bunker: ${err.message}`));
   // the local AI comes up now: started if it isn't running, the team's model loaded into memory
   host.start();
   setInterval(() => upgrader.maybeRunWeekly(), 15 * 60_000);
@@ -1350,6 +1445,7 @@ async function shutdown() {
   closing = true;
   runtime.stop();
   own.shutdown();
+  bunker.stop();
   store.flush();
   await Promise.race([host.shutdown(), new Promise((r) => setTimeout(r, 6000))]).catch(() => {});
   process.exit(0);

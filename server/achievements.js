@@ -38,6 +38,7 @@ export const ACHIEVEMENTS = [
   { id: 'two_brains', icon: '🧠' }, // Brain 1 (Claude or Gemini) checked the local AI's work
   { id: 'second_try', icon: '🔁' }, // work Brain 1 sent back came back better
   { id: 'own_job', icon: '🌱' }, // our own AI earned its first job
+  { id: 'bunker_ready', icon: '🛡️' }, // the first pack of the offline library was ready
 ];
 
 const IDS = new Set(ACHIEVEMENTS.map((a) => a.id));

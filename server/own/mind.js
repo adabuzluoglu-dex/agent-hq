@@ -23,7 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
-import { Net, STAGES, paramCount, rng, surprise, write } from './net.js';
+import { Net, STAGES, flopsPerToken, paramCount, rng, surprise, write } from './net.js';
 import { MARKS, Tokenizer, trainBpe } from './bpe.js';
 
 const VOCAB = 1024;
@@ -41,19 +41,20 @@ const send = (msg) => {
 // (tests make it small and quick: "seed" only, fewer tokens)
 const MAX_STAGE = Math.min(STAGES.length - 1, Number(process.env.HQ_OWN_MAX_STAGE ?? STAGES.length - 1));
 const THREADS = Math.max(1, Math.min(4, Number(process.env.HQ_OWN_THREADS) || Math.floor(os.availableParallelism() / 2)));
-const LEARNING_RATE = [3e-3, 2e-3, 1e-3, 6e-4];
+const LEARNING_RATE = [3e-3, 2e-3, 1e-3, 6e-4, 4e-4, 3e-4];
 // How often it looks at how much it knows, and on how much text: a bigger model
 // takes longer to read, so it looks less often and at less (per stage).
-const VAL_EVERY_MS = [30_000, 45_000, 60_000, 120_000].map((ms) => Number(process.env.HQ_OWN_VAL_MS) || ms);
-const VAL_AT_STAGE = [6000, 3000, 1500, 1000];
+const VAL_EVERY_MS = [30_000, 45_000, 60_000, 120_000, 180_000, 300_000].map((ms) => Number(process.env.HQ_OWN_VAL_MS) || ms);
+const VAL_AT_STAGE = [6000, 3000, 1500, 1000, 800, 600];
 // How often the model is written to disk while it learns: a bigger one is a
 // bigger file (up to about 66 MB), so it's written less often. (Always when it rests or stops.)
-const SAVE_EVERY_MS = [60_000, 180_000, 360_000, 600_000];
+const SAVE_EVERY_MS = [60_000, 180_000, 360_000, 600_000, 900_000, 1_200_000];
 const VAL_TOKENS = 6000;
 // what it never writes: the marks, and control characters (all but new line and tab)
 const UNWRITTEN = [...Object.values(MARKS), ...Array.from({ length: 32 }, (_, b) => b + 4).filter((t) => t !== 4 + 10 && t !== 4 + 9), 4 + 127];
 const MAX_TOKENS = 8_000_000; // of the team's work kept in view (the newest)
 const MAX_PAGE_TOKENS = 4_000_000; // of the web pages it read (the newest)
+const MAX_LIBRARY_TOKENS = 60_000_000; // of the bunker library's articles Agent HQ gave it (library.jsonl)
 
 try {
   // the PC's other work comes first (set before the threads start: they take it over)
@@ -140,6 +141,27 @@ function workDocs() {
   return docs;
 }
 
+// Articles of the bunker's offline library (library.jsonl, written by own/index.js).
+function libraryDocs() {
+  let raw = '';
+  try {
+    raw = fs.readFileSync(file('library.jsonl'), 'utf8');
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const line of raw.split('\n')) {
+    if (!line) continue;
+    try {
+      const a = JSON.parse(line);
+      if (a.key && a.text) out.push({ key: a.key, text: `${a.title ? `${a.title}\n\n` : ''}${a.text}` });
+    } catch {
+      // a line cut off by a crash
+    }
+  }
+  return out;
+}
+
 // The web pages it read (pages.jsonl): the newest text of each address.
 function pageDocs() {
   let raw = '';
@@ -212,7 +234,7 @@ function gather() {
       t = d.task !== undefined
         ? [MARKS.task, ...tok.encode(d.task.slice(0, 2000)), MARKS.answer, ...tok.encode(d.answer.slice(0, 6000)), MARKS.end]
         : [MARKS.doc, ...tok.encode(d.text)];
-      t = Int32Array.from(t);
+      t = Uint16Array.from(t); // (token numbers fit in 16 bits: half the memory)
       mind.cache.set(d.key, t);
     }
     return t;
@@ -238,12 +260,23 @@ function gather() {
     pagesKept.push(pages[i]);
   }
   pages = pagesKept.reverse();
+  // and the library's articles, up to theirs
+  let lib = libraryDocs();
+  let libTokens = 0;
+  const libKept = [];
+  for (const d of lib) {
+    const t = tokensOf(d);
+    if (libTokens + t.length > MAX_LIBRARY_TOKENS) break;
+    libTokens += t.length;
+    libKept.push(d);
+  }
+  lib = libKept;
   const train = [];
   const val = [];
-  for (const d of [...seeds, ...work, ...pages]) (hash(d.key) % 12 === 0 ? val : train).push(tokensOf(d));
+  for (const d of [...seeds, ...work, ...pages, ...lib]) (hash(d.key) % 12 === 0 ? val : train).push(tokensOf(d));
   const flat = (lists, shared) => {
     const n = lists.reduce((s, l) => s + l.length, 0);
-    const out = new Int32Array(shared ? new SharedArrayBuffer(Math.max(4, n * 4)) : Math.max(1, n));
+    const out = new Uint16Array(shared ? new SharedArrayBuffer(Math.max(4, n * 2)) : Math.max(1, n));
     let at = 0;
     for (const l of lists) {
       out.set(l, at);
@@ -251,7 +284,7 @@ function gather() {
     }
     return out.subarray(0, n);
   };
-  mind.docs = { seed: seeds.length, work: work.length, pages: pages.length };
+  mind.docs = { seed: seeds.length, work: work.length, pages: pages.length, library: lib.length, libraryTokens: libTokens };
   // nothing new to read since the last look: the rows stay as they are
   const n = train.reduce((s, l) => s + l.length, 0);
   if (mind.train && mind.train.length === n) return false;
@@ -404,9 +437,17 @@ function resting() {
 }
 
 // It stopped getting better at its size, and there's enough text for a bigger one.
+// It grows when there's enough text for a bigger one and either it stopped
+// getting better at its size, or it has read 20 tokens for each of its numbers
+// (about what a model of its size is worth learning from; more helps it less
+// than more numbers would).
+function readEnough() {
+  return mind.meta.tokens >= 20 * paramCount(cfgOf(mind.meta.stage));
+}
+
 function maybeGrow() {
   const { meta } = mind;
-  if (meta.next || !meta.stalledAt) return false;
+  if (meta.next || (!meta.stalledAt && !readEnough())) return false;
   const up = meta.stage + 1;
   if (up > MAX_STAGE || mind.train.length < STAGES[up].minCorpus * (Number(process.env.HQ_OWN_CORPUS_SCALE) || 1)) return false;
   // (what it has to beat: the one in use, on the text the bigger one is measured on)
@@ -435,6 +476,18 @@ function view() {
     corpus: mind.train.length, docs: mind.docs, sample: meta.sample, resting: resting(), learning: mind.learning,
     next: meta.next ? { stage: meta.next.stage, stageName: STAGES[meta.next.stage].name, params: paramCount(cfgOf(meta.next.stage)), val: meta.next.val, toBeat: Math.round(meta.next.toBeat * 1000) / 1000, tokens: meta.next.tokens } : null,
     nextStage: !meta.next && meta.stage < MAX_STAGE ? { name: STAGES[meta.stage + 1].name, needs: STAGES[meta.stage + 1].minCorpus } : null,
+    // how far growing is, at this PC's speed: the tokens it reads before the
+    // next size starts, and that size's speed and what it has to read
+    projection: !meta.next && meta.stage < MAX_STAGE ? (() => {
+      const up = cfgOf(meta.stage + 1);
+      return {
+        stageName: STAGES[meta.stage + 1].name, params: paramCount(up), corpusNeed: STAGES[meta.stage + 1].minCorpus,
+        untilGrow: Math.max(0, 20 * paramCount(cfg) - meta.tokens),
+        tps: meta.tps ? Math.max(1, Math.round((meta.tps * flopsPerToken(cfg)) / flopsPerToken(up))) : 0,
+        toLearn: 20 * paramCount(up),
+      };
+    })() : null,
+    biggest: paramCount(cfgOf(MAX_STAGE)),
     grown: (meta.grown || []).length,
   };
 }
@@ -490,7 +543,7 @@ async function learn(ms) {
   try {
     const changed = gather();
     why = resting();
-    if (why === 'learned' && maybeGrow()) why = '';
+    if ((why === 'learned' || (!why && readEnough())) && maybeGrow()) why = '';
     if (!why) {
       if (changed || !mind.workers.length || mind.workersFor !== mind.net) {
         startWorkers();

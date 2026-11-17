@@ -40,6 +40,8 @@ const DAY = 86400_000;
 export const OWN_JOBS = ['plan', 'ready', 'lane'];
 export const LEARN_MINUTES = [0, 15, 60, 240, 1440];
 export const WEB_PER_DAY = [0, 10, 20, 50];
+export const LIBRARY_FEED = [0, 5_000_000, 20_000_000, 50_000_000];
+const CHARS_PER_TOKEN = 2.6; // about, for the library's text with its tokenizer
 const PAGES_KEEP = 1500; // web pages kept to learn from (the newest)
 const PAGE_CHARS = 15_000;
 const SELF_READ_EVERY_MS = 10 * 60_000; // it looks something up by itself at most this often
@@ -116,6 +118,70 @@ export class OwnAI extends EventEmitter {
 
   attach(runtime) {
     this.runtime = runtime;
+  }
+
+  // The bunker's offline library: it reads articles from it too (feedLibrary).
+  attachBunker(bunker) {
+    this.bunker = bunker;
+  }
+
+  libraryFile() {
+    return path.join(this.dir, 'library.jsonl');
+  }
+
+  // While the team is idle: a few library articles at a time into what it
+  // learns from, until it has the amount set (libraryFeed, in tokens).
+  maybeFeedLibrary(now) {
+    const want = Number(this.settings.libraryFeed ?? 20_000_000);
+    const lib = (this.state.library ||= { chars: 0, docs: 0 });
+    if (lib.chars / CHARS_PER_TOKEN > want * 1.02) return void this.trimLibrary(want);
+    if (!want || this.feeding || !this.bunker?.ready || now - (this.fedAt || 0) < 4000 || lib.chars / CHARS_PER_TOKEN >= want) return;
+    this.feeding = true;
+    this.fedAt = now;
+    this.bunker.sample(25)
+      .then((docs) => {
+        if (!docs.length) return;
+        fs.mkdirSync(this.dir, { recursive: true });
+        fs.appendFileSync(this.libraryFile(), docs.map((d) => JSON.stringify(d)).join('\n') + '\n');
+        lib.chars += docs.reduce((n, d) => n + d.title.length + d.text.length, 0);
+        lib.docs += docs.length;
+        lib.at = Date.now();
+        this.restUntil = 0; // something new to learn from
+        this.save();
+        this.emit('own', {});
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.feeding = false;
+      });
+  }
+
+  // Less to learn from than before (the setting went down): the first articles are kept.
+  trimLibrary(want) {
+    const lib = this.state.library;
+    try {
+      if (!want) fs.rmSync(this.libraryFile(), { force: true });
+      else {
+        const keep = [];
+        let chars = 0;
+        for (const line of fs.readFileSync(this.libraryFile(), 'utf8').split('\n')) {
+          if (!line) continue;
+          const n = line.length;
+          if ((chars + n) / CHARS_PER_TOKEN > want) break;
+          chars += n;
+          keep.push(line);
+        }
+        fs.writeFileSync(`${this.libraryFile()}.tmp`, keep.length ? `${keep.join('\n')}\n` : '');
+        fs.renameSync(`${this.libraryFile()}.tmp`, this.libraryFile());
+      }
+      const kept = want ? fs.readFileSync(this.libraryFile(), 'utf8').split('\n').filter(Boolean) : [];
+      this.state.library = { chars: kept.reduce((n, l) => n + l.length, 0), docs: kept.length, at: Date.now() };
+    } catch {
+      this.state.library = { chars: 0, docs: 0 };
+    }
+    void lib;
+    this.restUntil = 0;
+    this.save();
   }
 
   get settings() {
@@ -429,6 +495,7 @@ export class OwnAI extends EventEmitter {
     }
     this.maybeWarm(now);
     if (now - this.idleSince >= QUIET_MS) this.maybeReadWeb(now);
+    if (now - this.idleSince >= QUIET_MS) this.maybeFeedLibrary(now);
     if (this.learning || now < this.holdUntil) return;
     const teaching = now < (this.teachUntil || 0);
     if (teaching) return void this.learn(Math.min(SESSION_MS, this.teachUntil - now));
@@ -831,6 +898,12 @@ export class OwnAI extends EventEmitter {
       checks: this.records.checks.length,
       jobs: [plan, ready, lane],
       savedMs: plan.savedMs + ready.savedMs + lane.savedMs,
+      library: {
+        feed: Number(s.libraryFeed ?? 20_000_000),
+        has: Boolean(this.bunker?.ready),
+        tokens: Math.round((this.state.library?.chars || 0) / CHARS_PER_TOKEN),
+        docs: this.state.library?.docs || 0,
+      },
       web: {
         on: s.web !== false,
         offline: Boolean(this.config.data.offline),

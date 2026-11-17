@@ -9,7 +9,7 @@
     "ipad": "node server/index.js --lan",
     "doctor": "node scripts/doctor.js",
     "improve": "node scripts/improve.js",
-    "check": "node scripts/check.js && node scripts/check-own.js",
+    "check": "node scripts/check.js && node scripts/check-own.js && node scripts/check-bunker.js",
     "build:windows": "node scripts/build-windows.js"
   },
   "engines": {

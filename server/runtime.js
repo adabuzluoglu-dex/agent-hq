@@ -37,8 +37,10 @@ const HISTORY_CHARS = 40_000;
 // 'notes' (an agent's workspace changed),
 // 'draft' (the answer being written), 'achievement' (unlocked), 'library'.
 export class Runtime extends EventEmitter {
-  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir, host = null, speed = null, coach = null, own = null }) {
+  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir, host = null, speed = null, coach = null, own = null, bunker = null }) {
     super();
+    // bunker mode (bunker/index.js): the offline library the agents use when the internet is down
+    this.bunker = bunker;
     // our own AI (own/index.js): a small model of our own that learns on this PC
     // and takes small decisions off the big model's hands once it has earned them
     this.own = own;
@@ -541,7 +543,8 @@ export class Runtime extends EventEmitter {
     if (!agent || this.agentProblem(agentId) || this.hostWait(agentId)) return null;
     const brain = this.config.resolveBrain(agentId);
     if (brain.own) return null; // a model or a local AI app of its own: not the one in memory
-    const abilities = this.config.abilities(agentId);
+    const library = this.libraryFor();
+    const abilities = this.abilitiesFor(agentId, library);
     const focus = this.focusFor(task || { prompt: '' }, agent, abilities);
     return readAhead({
       brain,
@@ -550,9 +553,35 @@ export class Runtime extends EventEmitter {
       local: this.localSettings(),
       temperature: this.tuned(brain.model),
       signal: signal || AbortSignal.timeout(120_000),
-      system: this.systemPrompt(agent, brain, focus),
+      system: this.systemPrompt(agent, brain, focus, library),
       tools: toolsFor({ delegated: Boolean(task?.parentId), apps: this.apps(agentId), abilities: focus, publishing: Boolean(this.config.data.publishUrl) }),
     });
+  }
+
+  // ---------- bunker mode: the offline library ----------
+
+  // The library for the agents' web tools, or null when there's none (or it's
+  // switched off). only: the agents have no internet (Offline mode, or the
+  // bunker set to "always"), so web search and page reading are the library's.
+  libraryFor() {
+    const b = this.bunker;
+    if (!b || b.settings.mode === 'off' || !b.ready) return null;
+    return {
+      only: b.settings.mode === 'always' || Boolean(this.config.data.offline),
+      search: (q) => `Results from the offline library on this PC (no internet needed; read one with fetch_url and its bunker:// address):\n\n${b.searchText(q)}`,
+      read: (ref) => b.readText(ref),
+      map: (url) => b.mapUrl(url),
+      down: () => b.noteOnline(false),
+      downNow: () => b.downNow,
+      titles: () => b.packTitles(),
+    };
+  }
+
+  // An agent's abilities: in Offline mode with a library, it still searches and reads (the library).
+  abilitiesFor(agentId, library = this.libraryFor()) {
+    const a = this.config.abilities(agentId);
+    if (library?.only && this.config.data.offline && this.config.agent(agentId).abilities?.web !== false) a.web = true;
+    return a;
   }
 
   // ---------- speed tuning (speed.js) ----------
@@ -1192,10 +1221,10 @@ export class Runtime extends EventEmitter {
   // Web research done for an agent before it starts (local models that can't
   // use tools, or with "search the web before each task" on): a search and
   // the text of the top pages.
-  async research(query, { signal, search }) {
-    const found = await webSearch({ query }, { signal, search });
-    const urls = [...found.matchAll(/^ {3}(https?:\/\/\S+)$/gm)].map((m) => m[1]).slice(0, 2);
-    const pages = await Promise.all(urls.map((url) => fetchUrl({ url }, { signal }).then((text) => {
+  async research(query, { signal, search, library = null }) {
+    const found = await webSearch({ query }, { signal, search, library });
+    const urls = [...found.matchAll(/^ {3}((?:https?|bunker):\/\/\S+)$/gm)].map((m) => m[1]).slice(0, 2);
+    const pages = await Promise.all(urls.map((url) => fetchUrl({ url }, { signal, library }).then((text) => {
       this.own?.readToolPage(text, 'team'); // (our own AI learns from the whole page)
       return text.slice(0, 4000);
     }).catch(() => '')));
@@ -1433,7 +1462,7 @@ export class Runtime extends EventEmitter {
     return this.config.data.agents[agentId]?.apps || [];
   }
 
-  systemPrompt(agent, brain, abilities) {
+  systemPrompt(agent, brain, abilities, library = null) {
     const name = this.config.data.agents[agent.id]?.name || agent.name;
     const lang = LANGUAGE_NAMES[this.config.data.language] || 'English';
     const team = AGENTS.filter((a) => a.id !== agent.id)
@@ -1452,7 +1481,11 @@ export class Runtime extends EventEmitter {
       abilities.ask
         ? "- If you truly can't do the task well without the user (a decision only they can make, information only they have), ask with ask_user. Otherwise don't ask: make sensible assumptions and state them."
         : "- Do not ask the user questions; make sensible assumptions and state them.",
-      abilities.web ? '- You have internet access: search the web and open pages to get current, accurate information. Cite the URLs you used.' : "- You have no internet access for this task; work from what you know and say when something may be out of date.",
+      abilities.web
+        ? library?.only
+          ? `- There is no internet now, but this PC has an offline library (${library.titles().join(', ')}): web_search searches it and fetch_url reads its pages (bunker:// addresses). Look facts up there, cite the bunker:// addresses you used, and say when something may be out of date.`
+          : `- You have internet access: search the web and open pages to get current, accurate information. Cite the URLs you used.${library ? ' If the internet is down, web_search and fetch_url use the offline library on this PC instead.' : ''}`
+        : "- You have no internet access for this task; work from what you know and say when something may be out of date.",
       abilities.files ? '- Save substantial deliverables (reports, drafts, code, plans) with save_note so the user can open them later.' : '',
       abilities.calc ? '- Use calculate for any arithmetic whose result matters.' : '',
       abilities.library ? '- The team library holds knowledge shared by the whole team. Check it when a task may build on it, and save lasting knowledge there with library_write.' : '',
@@ -1690,7 +1723,8 @@ export class Runtime extends EventEmitter {
     const controller = new AbortController();
     this.running.set(agent.id, { task, controller });
     const brain = this.config.resolveBrain(agent.id);
-    const abilities = this.config.abilities(agent.id);
+    const library = this.libraryFor();
+    const abilities = this.abilitiesFor(agent.id, library);
     const focus = this.focusFor(task, agent, abilities); // the tools this task is offered
     task.status = 'running';
     task.startedAt = Date.now();
@@ -1737,7 +1771,8 @@ export class Runtime extends EventEmitter {
       attachments,
       webTools: abilities.web,
       askTimeoutHours: Number(this.config.data.askTimeoutHours) || 24,
-      system: this.systemPrompt(agent, brain, focus),
+      system: this.systemPrompt(agent, brain, focus, library),
+      library,
       taskText: task.prompt,
       prompt: this.taskPrompt(task),
       tools: toolsFor({ delegated: Boolean(task.parentId), apps: this.apps(agent.id), abilities: focus, publishing: Boolean(this.config.data.publishUrl) }),
@@ -1746,7 +1781,7 @@ export class Runtime extends EventEmitter {
       publishing: this.config.data.publishUrl ? { url: this.config.data.publishUrl, mode: this.config.data.publishMode } : null,
       workFolder: this.config.data.workFolder,
       // web research before starting, for local models (providers.js decides when)
-      research: task.study ? null : (query) => this.research(query, { signal: controller.signal, search: ctx.search }),
+      research: task.study ? null : (query) => this.research(query, { signal: controller.signal, search: ctx.search, library }),
       delegated: this.openChildren(task).map((c) => c.id),
       log: (kind, text) => this.log(task, kind, text),
       setStatus: (status, activity) => this.setLive(agent.id, status, activity ?? this.live[agent.id].activity),

@@ -60,8 +60,13 @@ const DEFAULTS = {
   // our own AI (own/index.js): a small model of our own that learns on this PC.
   // learnMinutes: how long it may learn a day while the team is idle (0 = not at
   // all, 1440 = whenever idle); jobs: the small decisions it may take over
+  // bunker mode (bunker/index.js): the folder of the offline library (dir), a second
+  // drive for big packs (spareDir), when the agents use it ('auto': when the internet
+  // is down or Offline mode is on; 'always'; 'off'), and the drives' measured speed
+  bunker: { dir: '', spareDir: '', mode: 'auto', measured: {} },
   // web: it learns from the web pages the team reads; webPerDay: pages it reads by itself a day
-  own: { on: true, learnMinutes: 60, jobs: { plan: true, ready: true, lane: true }, web: true, webPerDay: 20 },
+  // libraryFeed: tokens of the bunker library's articles it learns from (0 = none)
+  own: { on: true, learnMinutes: 60, jobs: { plan: true, ready: true, lane: true }, web: true, webPerDay: 20, libraryFeed: 20_000_000 },
   // Connections (the setup's Connections step):
   searchProvider: 'builtin', // builtin (DuckDuckGo/Bing) | brave | tavily
   braveApiKey: '',
@@ -136,6 +141,22 @@ export function cleanCoach(raw, before = {}) {
   };
 }
 
+// Bunker mode's settings (bunker/index.js checks the folders before they get here).
+export function cleanBunker(raw, before = {}) {
+  const t = raw && typeof raw === 'object' ? raw : {};
+  const was = before && typeof before === 'object' ? before : {};
+  const pick = (k) => (k in t ? t[k] : was[k]);
+  const dir = (v) => (typeof v === 'string' ? v.slice(0, 500) : '');
+  const measured = {};
+  const m = pick('measured');
+  if (m && typeof m === 'object') {
+    for (const [k, v] of Object.entries(m).slice(0, 40)) {
+      if (v && typeof v === 'object' && ['nvme', 'ssd', 'hdd'].includes(v.kind)) measured[String(k).slice(0, 300)] = { kind: v.kind, syncMs: Number(v.syncMs) || 0, seqMBs: Number(v.seqMBs) || 0, at: Number(v.at) || 0 };
+    }
+  }
+  return { dir: dir(pick('dir')), spareDir: dir(pick('spareDir')), mode: ['auto', 'always', 'off'].includes(pick('mode')) ? pick('mode') : 'auto', measured };
+}
+
 // Our own AI's switches (own/index.js).
 export function cleanOwn(raw, before = {}) {
   const t = raw && typeof raw === 'object' ? raw : {};
@@ -144,11 +165,13 @@ export function cleanOwn(raw, before = {}) {
   const jobs = { ...(was.jobs || {}), ...(t.jobs && typeof t.jobs === 'object' ? t.jobs : {}) };
   const minutes = Number('learnMinutes' in t ? t.learnMinutes : was.learnMinutes);
   const perDay = Number('webPerDay' in t ? t.webPerDay : was.webPerDay);
+  const feed = Number('libraryFeed' in t ? t.libraryFeed : was.libraryFeed);
   return {
     on: yes('on' in t ? t.on : was.on, true),
     learnMinutes: [0, 15, 60, 240, 1440].includes(minutes) ? minutes : 60,
     web: yes('web' in t ? t.web : was.web, true),
     webPerDay: [0, 10, 20, 50].includes(perDay) ? perDay : 20,
+    libraryFeed: [0, 5_000_000, 20_000_000, 50_000_000].includes(feed) ? feed : 20_000_000,
     jobs: Object.fromEntries(['plan', 'ready', 'lane'].map((k) => [k, yes(jobs[k], true)])),
   };
 }
@@ -178,6 +201,7 @@ export class Config {
     this.data.improve = cleanImprove(this.data.improve);
     this.data.coach = cleanCoach(this.data.coach);
     this.data.own = cleanOwn(this.data.own);
+    this.data.bunker = cleanBunker(this.data.bunker);
     if (!this.data.modelBench || typeof this.data.modelBench !== 'object' || Array.isArray(this.data.modelBench)) this.data.modelBench = {};
     if (!this.data.modelSpeed || typeof this.data.modelSpeed !== 'object' || Array.isArray(this.data.modelSpeed)) this.data.modelSpeed = {};
     if (!['', 'q8_0', 'q4_0', 'f16'].includes(this.data.localKvCache)) this.data.localKvCache = '';
@@ -260,6 +284,8 @@ export class Config {
         if (['', 'q8_0', 'q4_0', 'f16'].includes(value)) this.data.localKvCache = value;
       } else if (key === 'lastUpgrade' || key === 'lastDaily' || key === 'modelBench' || key === 'modelSpeed' || key === 'effortChoice') {
         // written by the server itself, not from Settings
+      } else if (key === 'bunker') {
+        if (value && typeof value === 'object') this.data.bunker = cleanBunker(value, this.data.bunker);
       } else if (key === 'own') {
         if (value && typeof value === 'object') this.data.own = cleanOwn(value, this.data.own);
       } else if (key === 'coach') {

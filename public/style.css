@@ -1498,3 +1498,56 @@ button.rx-angle:hover { background: var(--surface-2); }
 .own-read input { flex: 1; min-width: 0; }
 .own-web-set { display: grid; gap: 8px; justify-items: start; }
 .own-check { margin: 0; display: inline-flex; gap: 6px; align-items: center; font-size: 12.5px; cursor: pointer; }
+
+/* the Bunker page: the offline library on a drive of the user's */
+#bunker-body > .box + h3 { margin-top: 20px; }
+.bk-status { display: grid; gap: 10px; border-color: color-mix(in srgb, var(--warn) 40%, var(--line)); }
+.bk-status.ready { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.bk-status .gx-top .badge { flex: 0 0 auto; }
+.bk-checks li { padding: 5px 8px; }
+.bk-checks li.lvl-ok { background: color-mix(in srgb, var(--ok) 7%, transparent); }
+.bk-drives, .bk-mine, .bk-kit, .bk-found, .bk-results { display: grid; gap: 6px; }
+.bk-drive, .bk-row { display: grid; gap: 6px; padding: 9px 11px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); min-width: 0; }
+.bk-drive.on { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.bk-drive-name { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+.bk-drive-name b { font: 700 13.5px var(--font-display); overflow-wrap: anywhere; }
+.bk-drive small, .bk-row small { color: var(--ink-soft); font-size: 12px; overflow-wrap: anywhere; }
+.bk-drive-do, .bk-row-do { flex-wrap: wrap; justify-content: flex-start; }
+.bk-drive-do > button, .bk-row-do > button { font-size: 12px; padding: 5px 10px; }
+.bk-bar { height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.bk-bar span { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width 0.4s ease; }
+.bk-bar.live span { background: linear-gradient(90deg, var(--live), var(--accent-2)); }
+.bk-bar.ok span { background: var(--ok); }
+.bk-bar.warn span { background: var(--warn); }
+.bk-bar.bad span { background: var(--bad); }
+.bk-st.live { color: var(--live); }
+.bk-st.ok { color: var(--ok); }
+.bk-st.warn { color: var(--warn); }
+.bk-st.bad { color: var(--bad); }
+.bk-row-head { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; min-width: 0; }
+.bk-row-head b { font: 700 13.5px var(--font-display); overflow-wrap: anywhere; }
+.bk-kit h4 { margin: 8px 0 2px; font: 700 12px var(--font-display); color: var(--ink-soft); }
+.bk-pack { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 7px 10px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); cursor: pointer; margin: 0; }
+.bk-found .bk-pack { cursor: default; grid-template-columns: minmax(0, 1fr) auto auto; }
+.bk-pack.have { opacity: 0.65; cursor: default; }
+.bk-pack input { margin: 0; }
+.bk-pack b { font-size: 13px; }
+.bk-pack small { display: block; color: var(--ink-soft); font-size: 12px; overflow-wrap: anywhere; }
+.bk-pack > span { min-width: 0; }
+.bk-size { font: 600 12.5px var(--font-display); white-space: nowrap; text-align: right; }
+.bk-size small { font-weight: 400; }
+.bk-kit-do { margin-top: 8px; flex-wrap: wrap; }
+.bk-kit-do .note { flex: 1 1 220px; }
+#bunker-body .own-read { margin-top: 10px; }
+.bk-result { display: grid; gap: 2px; text-align: left; font-weight: 400; white-space: normal; padding: 8px 11px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); min-width: 0; }
+.bk-result:hover { border-color: var(--line-strong); background: var(--surface-2); }
+.bk-result b { font: 700 13.5px var(--font-display); color: var(--ink); }
+.bk-result small { color: var(--accent); font-size: 11.5px; }
+.bk-result span { color: var(--ink-soft); font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.bk-own { display: grid; gap: 8px; }
+.bk-own .note { margin: 0; }
+.bk-honest { padding: 8px 10px; border-radius: 10px; background: var(--surface-2); color: var(--ink); }
+@media (max-width: 520px) {
+  .bk-pack { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .bk-found .bk-pack { grid-template-columns: minmax(0, 1fr) auto; }
+}

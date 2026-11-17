@@ -355,6 +355,7 @@ function renderTop() {
   countTrophies.hidden = !unlocked;
   countTrophies.textContent = String(unlocked);
   $('#count-host').hidden = !hostTrouble();
+  $('#count-bunker').hidden = !features.bunker || !state.bunkerSnap?.trouble;
   const countWorking = $('#count-working');
   countWorking.hidden = !working;
   countWorking.textContent = String(working);
@@ -378,6 +379,11 @@ function renderTop() {
   const hours = state.hours;
   if (features.workHours && hours?.on && !hours.open && !state.paused) {
     banners.push(`<div class="banner frame"><span>🌙 ${esc(t('hours.banner', { from: hours.from, to: hours.to }))}</span><button data-ui-action="settings">${esc(t('top.settings'))}</button></div>`);
+  }
+  // no internet, and the agents use the offline library (bunker mode)
+  const bk = state.bunkerSnap;
+  if (features.bunker && bk?.online === false && bk.ready && bk.mode !== 'off') {
+    banners.push(`<div class="banner frame"><span>🛡️ ${esc(t('bunker.banner'))}</span><button data-ui-action="bunker">${esc(t('bunker.title'))}</button></div>`);
   }
   const hostSays = hostBanners();
   banners.push(...hostSays);
@@ -3063,6 +3069,318 @@ document.addEventListener('focusin', (e) => {
   api(`/api/agents/${id}/ready`, { method: 'POST', body: {} }).catch(() => {});
 });
 
+// ---------- bunker mode (server/bunker) ----------
+//
+// Ready for the internet going away: an offline library (Wikipedia, medical
+// and emergency guides…) on a drive the user picks, which the agents search
+// and read when there's no internet, and which our own AI learns from.
+
+state.bunker = null; // GET /api/bunker
+state.bunkerDrives = null;
+state.bunkerKit = null;
+state.bunkerFind = null;
+state.bunkerSearch = null;
+const KIND_ICON = { nvme: '⚡', ssd: '🟢', hdd: '🐢' };
+const PACK_GROUPS = ['survive', 'know', 'more'];
+const FEEDS = [0, 5_000_000, 20_000_000, 50_000_000];
+// "eng" → "English" (Kiwix gives three-letter codes, sometimes several: "eng,fra")
+const langNames = new Map();
+function langName(codes) {
+  const lang = document.documentElement.lang || 'en';
+  if (!langNames.has(lang)) {
+    try {
+      langNames.set(lang, new Intl.DisplayNames([lang], { type: 'language' }));
+    } catch {
+      langNames.set(lang, null);
+    }
+  }
+  const names = langNames.get(lang);
+  return String(codes || '').split(',').filter(Boolean).map((c) => {
+    try {
+      return names?.of(c.trim()) || c;
+    } catch {
+      return c;
+    }
+  }).join(', ');
+}
+const bkSize = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(n >= 100e9 ? 0 : 1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`);
+
+function openBunker() {
+  if (!features.bunker) return;
+  openView('bunker');
+}
+
+async function loadBunker({ kit = false } = {}) {
+  try {
+    const [view, drives] = await Promise.all([api('/api/bunker'), api('/api/bunker/drives')]);
+    state.bunker = view;
+    state.bunkerDrives = drives;
+    if (!state.own) state.own = await api('/api/own').catch(() => null);
+  } catch (err) {
+    setHtml($('#bunker-body'), `<p class="note">${esc(t(err.message))}</p>`);
+    return;
+  }
+  if (state.view.name === 'bunker') renderBunkerBody();
+  if (kit || !state.bunkerKit) {
+    try {
+      state.bunkerKit = await api(`/api/bunker/kit${kit ? '?fresh=1' : ''}`);
+    } catch (err) {
+      state.bunkerKit = { error: err.message, items: [] };
+    }
+    if (state.view.name === 'bunker') renderBunkerBody();
+  }
+  api('/api/bunker/online').then((r) => {
+    if (state.bunker) state.bunker.online = r.online;
+    if (state.view.name === 'bunker') renderBunkerBody();
+  }).catch(() => {});
+}
+
+function bunkerEvent(data) {
+  if (data?.view) {
+    state.bunker = data.view;
+    const v = data.view;
+    state.bunkerSnap = { set: Boolean(v.dir), ready: v.ready, online: v.online, mode: v.mode, trouble: Boolean(v.dir) && (v.missing || v.packs.some((p) => p.state === 'error')) };
+  }
+  if (data?.packReady) toast(`🛡️ <b>${esc(t('bunker.packReady', { n: Number(data.packReady.articles).toLocaleString() }))}</b>`, { gold: true, html: true });
+  renderTop();
+  if (state.view.name !== 'bunker') return;
+  // (not while something in the page is being typed or chosen)
+  const busy = $('#bunker-body')?.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
+  if (!busy) renderBunkerBody();
+}
+
+function renderBunker() {
+  panel.innerHTML = `${viewHead('🛡️', t('bunker.title'), t('bunker.hint'))}<div id="bunker-body"><p class="empty">${esc(t('local.checking'))}</p></div>`;
+  if (state.bunker) renderBunkerBody();
+  loadBunker();
+}
+
+function packState(p) {
+  const pct = (a, b) => (b ? Math.min(100, Math.floor((a / b) * 100)) : 0);
+  if (p.state === 'downloading') {
+    const going = t('bunker.st.downloading', { have: bkSize(p.have), size: bkSize(p.size) });
+    const speed = p.speed > 0 ? ` · ${t('bunker.st.speed', { speed: `${(p.speed / 1e6).toFixed(1)} MB/s`, eta: duration(((p.size - p.have) / p.speed) * 1000) })}` : '';
+    return { pct: pct(p.have, p.size), text: going + speed, cls: 'live' };
+  }
+  if (p.state === 'waiting') return { pct: pct(p.have, p.size), text: t('bunker.st.waiting', { have: bkSize(p.have), size: bkSize(p.size) }), cls: 'warn' };
+  if (p.state === 'queued') return { pct: pct(p.have, p.size), text: t('bunker.st.queued'), cls: '' };
+  if (p.state === 'paused') return { pct: pct(p.have, p.size), text: t('bunker.st.paused', { have: bkSize(p.have), size: bkSize(p.size) }), cls: '' };
+  if (p.state === 'downloaded') return { pct: 100, text: t('bunker.st.downloaded'), cls: '' };
+  if (p.state === 'verifying' || p.step?.step === 'verify') return { pct: p.step ? pct(p.step.done, p.step.total) : 0, text: t('bunker.st.verifying'), cls: 'live' };
+  if (p.state === 'indexing') {
+    const s = p.step;
+    if (s?.step === 'list') return { pct: pct(s.done, s.total), text: t('bunker.st.listing'), cls: 'live' };
+    if (s?.step === 'optimize') return { pct: 100, text: t('bunker.st.optimizing'), cls: 'live' };
+    return { pct: pct(s?.done ?? p.indexed, s?.total ?? p.total), text: t('bunker.st.indexing', { done: Number(s?.done ?? p.indexed).toLocaleString(), total: Number(s?.total ?? p.total).toLocaleString() }), cls: 'live' };
+  }
+  if (p.state === 'ready') return { pct: 100, text: t('bunker.st.ready', { n: Number(p.articles).toLocaleString() }), cls: 'ok' };
+  return { pct: 0, text: `${t(p.error || 'bunker.failed')}${p.detail ? ` (${p.detail})` : ''}`, cls: 'bad' };
+}
+
+function bunkerChecks(v) {
+  const h = state.host;
+  const own = state.own;
+  const readyPacks = v.packs.filter((p) => p.state === 'ready').length;
+  const measured = v.dir && Object.entries(v.measured || {}).find(([d]) => v.dir.toLowerCase().startsWith(d.toLowerCase()))?.[1];
+  return [
+    { ok: h?.phase === 'ready', text: h?.phase === 'ready' ? t('bunker.ck.ai', { model: modelName(h.model) || '' }) : t('bunker.ck.noAi') },
+    { ok: Boolean(v.dir && !v.missing), text: v.missing ? (v.missingWhy?.startsWith('bunker.') ? t(v.missingWhy) : t('bunker.ck.missing', { dir: v.dir })) : v.dir ? t('bunker.ck.drive', { dir: v.dir, kind: measured ? t(`bunker.kind.${measured.kind}`) : t('bunker.kind.unknown') }) : t('bunker.ck.noDrive') },
+    { ok: readyPacks > 0, text: v.packs.length ? t('bunker.ck.packs', { ready: readyPacks, n: v.packs.length, articles: Number(v.library.articles).toLocaleString() }) : t('bunker.ck.noPacks') },
+    { ok: v.mode !== 'off', text: t(`bunker.ck.mode.${v.mode}`) },
+    { ok: Boolean(own?.library?.docs), text: own?.library?.docs ? t('bunker.ck.own', { n: own.library.docs }) : t('bunker.ck.noOwn') },
+  ];
+}
+
+function renderBunkerBody() {
+  const box = $('#bunker-body');
+  const v = state.bunker;
+  if (!box || !v) return;
+  const net = v.offlineMode ? `<span class="badge warn">✈️ ${esc(t('bunker.net.offlineMode'))}</span>` : v.online === false ? `<span class="badge bad">🔴 ${esc(v.downSince ? t('bunker.net.downFor', { time: duration(Date.now() - v.downSince) }) : t('bunker.net.down'))}</span>` : v.online ? `<span class="badge ok">🟢 ${esc(t('bunker.net.up'))}</span>` : '';
+  const head = `<div class="box bk-status${v.ready ? ' ready' : ''}">
+      <div class="gx-top"><div><b>${esc(v.ready ? t('bunker.ready', { n: Number(v.library.articles).toLocaleString(), packs: v.library.ready }) : v.dir ? t('bunker.notReady') : t('bunker.notSet'))}</b>
+        <small>${esc(v.ready ? t(`bunker.mode.${v.mode}.hint`) : t('bunker.why'))}</small></div>${net}</div>
+      <ul class="checks bk-checks">${bunkerChecks(v).map((c) => `<li class="lvl-${c.ok ? 'ok' : 'warn'}"><span aria-hidden="true">${c.ok ? '✅' : '⬜'}</span><div>${esc(c.text)}</div></li>`).join('')}</ul>
+      <label class="own-minutes">${esc(t('bunker.modeLabel'))} <select data-bunker="mode">${['auto', 'always', 'off'].map((m) => `<option value="${m}" ${m === v.mode ? 'selected' : ''}>${esc(t(`bunker.mode.${m}`))}</option>`).join('')}</select></label>
+    </div>`;
+  // the drives
+  const drives = state.bunkerDrives || [];
+  const best = drives.filter((d) => d.measured && d.free > 20e9).sort((a, b) => a.measured.syncMs - b.measured.syncMs)[0];
+  const driveRows = drives.filter((d) => d.total > 1e9).map((d) => {
+    const m = d.measured;
+    const used = Math.round(((d.total - d.free) / d.total) * 100);
+    return `<div class="bk-drive${d.bunker ? ' on' : ''}">
+      <div class="bk-drive-name"><b>💽 ${esc(d.path)}</b>${d.app ? `<span class="badge">${esc(t('bunker.drive.app'))}</span>` : ''}${d.bunker ? `<span class="badge ok">🛡️ ${esc(t('bunker.drive.bunker'))}</span>` : ''}${d.spare ? `<span class="badge">${esc(t('bunker.drive.spare'))}</span>` : ''}${best && best.path === d.path && !d.bunker ? `<span class="badge violet">★ ${esc(t('bunker.drive.best'))}</span>` : ''}</div>
+      <div class="bk-bar" title="${esc(t('bunker.drive.free', { free: bkSize(d.free), total: bkSize(d.total) }))}"><span style="width:${used}%"></span></div>
+      <small>${esc(t('bunker.drive.free', { free: bkSize(d.free), total: bkSize(d.total) }))}${m ? ` · ${KIND_ICON[m.kind] || ''} ${esc(t(`bunker.kind.${m.kind}`))} · ${esc(t('bunker.drive.measured', { ms: m.syncMs, mbs: m.seqMBs }))}` : ''}</small>
+      <div class="row bk-drive-do">
+        <button type="button" data-bunker="measure" data-drive="${esc(d.path)}">⏱️ ${esc(m ? t('bunker.drive.again') : t('bunker.drive.measure'))}</button>
+        ${d.bunker ? '' : `<button type="button" class="${best && best.path === d.path ? 'primary' : ''}" data-bunker="use" data-drive="${esc(d.path)}">🛡️ ${esc(t('bunker.drive.use'))}</button>`}
+        ${d.bunker || d.spare || !v.dir ? '' : `<button type="button" class="ghost" data-bunker="spare" data-drive="${esc(d.path)}">${esc(t('bunker.drive.useSpare'))}</button>`}
+      </div>
+    </div>`;
+  }).join('');
+  const drivesBox = `<h3>💽 ${esc(t('bunker.drives'))}</h3>
+    <p class="note">${esc(t('bunker.drivesHint'))}</p>
+    <div class="bk-drives">${driveRows || `<p class="empty">${esc(t('local.checking'))}</p>`}</div>
+    <form class="row own-read" data-bunker-form="dir"><input type="text" name="dir" placeholder="${esc(t('bunker.dirPh'))}" aria-label="${esc(t('bunker.dirPh'))}" value="${esc(v.dir || '')}" /><button type="submit">${esc(t('bunker.dirUse'))}</button></form>
+    ${v.dir ? `<small class="note">${esc(t('bunker.dirNow', { dir: v.dir }))}${v.space ? ` · ${esc(t('bunker.drive.free', { free: bkSize(v.space.free), total: bkSize(v.space.total) }))}` : ''}${v.spareDir ? ` · ${esc(t('bunker.spareNow', { dir: v.spareDir }))}` : ''}</small>` : ''}`;
+  // the packs: the kit, and those added
+  const added = new Map(v.packs.map((p) => [p.name, p]));
+  const kit = state.bunkerKit;
+  const free = (v.space?.free || 0) + (v.spareSpace?.free || 0);
+  const chosen = kit?.items?.filter((i) => !added.has(i.name) && (state.bunkerPick ? state.bunkerPick.has(i.name) : i.pick)) || [];
+  const chosenSize = chosen.reduce((n, i) => n + i.size, 0);
+  const kitRows = (kit?.items || []).length ? PACK_GROUPS.map((g) => {
+    const items = kit.items.filter((i) => i.group === g);
+    if (!items.length) return '';
+    return `<h4>${esc(t(`bunker.group.${g}`))}</h4>${items.map((i) => {
+      const have = added.get(i.name);
+      const on = !have && (state.bunkerPick ? state.bunkerPick.has(i.name) : i.pick);
+      return `<label class="bk-pack${have ? ' have' : ''}"><input type="checkbox" data-bunker="pick" value="${esc(i.name)}" ${on ? 'checked' : ''} ${have ? 'disabled' : ''} />
+        <span><b>${esc(i.title)}</b> <small>${esc(langName(i.language))}${i.flavour ? ` · ${esc(i.flavour)}` : ''}</small><small>${esc(t(`bunker.pack.${i.book}`, {}) !== `bunker.pack.${i.book}` ? t(`bunker.pack.${i.book}`) : i.description || '')}</small></span>
+        <span class="bk-size">${esc(bkSize(i.size))}${have ? `<small>${esc(t('bunker.added'))}</small>` : ''}</span></label>`;
+    }).join('')}`;
+  }).join('') : kit?.error ? `<p class="note">⚠️ ${esc(t(kit.error))}</p>` : `<p class="empty">${esc(t('local.checking'))}</p>`;
+  const packsBox = `<h3>📦 ${esc(t('bunker.kit'))}</h3>
+    <p class="note">${esc(t('bunker.kitHint'))}${kit?.offline ? ` ${esc(t('bunker.kitOffline'))}` : ''}</p>
+    <div class="bk-kit">${kitRows}</div>
+    ${kit?.items?.length ? `<div class="row bk-kit-do"><span class="note" style="margin:0">${esc(t('bunker.chosen', { n: chosen.length, size: bkSize(chosenSize), free: v.dir ? bkSize(free) : '–' }))}${v.dir && chosenSize * 1.4 > free ? ` ⚠️ ${esc(t('bunker.tooBig'))}` : ''}</span>
+      <button type="button" class="primary" data-bunker="download" ${!v.dir || !chosen.length ? 'disabled' : ''}>⬇️ ${esc(t('bunker.download'))}</button></div>${v.dir ? '' : `<small class="note">${esc(t('bunker.pickDriveFirst'))}</small>`}` : ''}
+    <form class="row own-read" data-bunker-form="find"><input type="text" name="q" placeholder="${esc(t('bunker.findPh'))}" aria-label="${esc(t('bunker.findPh'))}" /><button type="submit">🔎 ${esc(t('bunker.find'))}</button></form>
+    ${state.bunkerFind ? `<div class="bk-found">${state.bunkerFind.length ? state.bunkerFind.map((i) => `<div class="bk-pack"><span><b>${esc(i.title)}</b> <small>${esc(langName(i.language))}${i.flavour ? ` · ${esc(i.flavour)}` : ''} · ${esc(i.name)}</small><small>${esc(i.description)}</small></span><span class="bk-size">${esc(bkSize(i.size))}</span>${added.has(i.name) ? `<small>${esc(t('bunker.added'))}</small>` : `<button type="button" data-bunker="add" data-name="${esc(i.name)}" ${v.dir ? '' : 'disabled'}>➕</button>`}</div>`).join('') : `<p class="empty">${esc(t('bunker.foundNone'))}</p>`}</div>` : ''}`;
+  const mine = v.packs.length ? `<h3>🗄️ ${esc(t('bunker.mine'))}</h3><div class="bk-mine">${v.packs.map((p) => {
+    const st = packState(p);
+    const going = ['downloading', 'queued', 'waiting', 'verifying', 'indexing', 'downloaded'].includes(p.state);
+    return `<div class="bk-row">
+      <div class="bk-row-head"><b>${esc(p.title)}</b><small>${esc(langName(p.language))} · ${esc(bkSize(p.size))}${p.spare ? ` · ${esc(t('bunker.drive.spare'))}` : ''}</small></div>
+      <div class="bk-bar ${st.cls}"><span style="width:${st.pct}%"></span></div>
+      <small class="bk-st ${st.cls}">${esc(st.text)}</small>
+      <div class="row bk-row-do">
+        ${going ? `<button type="button" class="ghost" data-bunker="pause" data-name="${esc(p.name)}">⏸️ ${esc(t('bunker.pause'))}</button>` : ''}
+        ${['paused', 'error', 'waiting'].includes(p.state) ? `<button type="button" data-bunker="resume" data-name="${esc(p.name)}">▶️ ${esc(t('bunker.resume'))}</button>` : ''}
+        <button type="button" class="ghost danger" data-bunker="remove" data-name="${esc(p.name)}">🗑 ${esc(t('bunker.remove'))}</button>
+      </div>
+    </div>`;
+  }).join('')}</div>` : '';
+  // searching the library
+  const sr = state.bunkerSearch;
+  const searchBox = `<h3>🔎 ${esc(t('bunker.search'))}</h3>
+    <form class="row own-read" data-bunker-form="search"><input type="search" name="q" placeholder="${esc(t('bunker.searchPh'))}" aria-label="${esc(t('bunker.searchPh'))}" value="${esc(sr?.q || '')}" ${v.ready ? '' : 'disabled'} /><button type="submit" ${v.ready ? '' : 'disabled'}>🔎</button></form>
+    ${v.ready ? '' : `<small class="note">${esc(t('bunker.searchLater'))}</small>`}
+    ${sr ? `<div class="bk-results">${sr.results.length ? sr.results.map((r) => `<button type="button" class="bk-result" data-bunker="read" data-ref="${esc(`bunker://${r.packName}/${r.path}`)}"><b>${esc(r.title)}</b><small>${esc(r.packTitle)}</small><span>${esc(r.lead || '')}</span></button>`).join('') : `<p class="empty">${esc(t('bunker.noResults'))}</p>`}<small class="note">${esc(t('bunker.searchTime', { n: sr.results.length, ms: sr.ms }))}</small></div>` : ''}`;
+  // our own AI and the library
+  const o = state.own;
+  const pj = o?.mind?.projection;
+  const perDay = Math.max(1, (o?.learnMinutes === 1440 ? 8 * 60 : o?.learnMinutes || 60) * 60);
+  const days = (tokens, tps) => (tps > 0 ? Math.max(1, Math.round(tokens / (tps * perDay))) : 0);
+  const ownBox2 = o ? `<h3>🌱 ${esc(t('bunker.own'))}</h3>
+    <div class="box bk-own">
+      <p class="note">${esc(t('bunker.ownHint'))}</p>
+      <label class="own-minutes">${esc(t('bunker.feed'))} <select data-bunker="feed">${FEEDS.map((n) => `<option value="${n}" ${n === o.library?.feed ? 'selected' : ''}>${esc(n ? t('bunker.feedN', { n: n / 1e6 }) : t('bunker.feed0'))}</option>`).join('')}</select></label>
+      <small class="note">${esc(o.library?.docs ? t('bunker.fed', { n: o.library.docs, tokens: (o.library.tokens / 1e6).toFixed(1) }) : t('bunker.notFed'))}</small>
+      ${pj ? `<p class="note">📈 ${esc(t('bunker.grow', { stage: t(`own.stage.${pj.stageName}`), params: (pj.params / 1e6).toFixed(1), until: (pj.untilGrow / 1e6).toFixed(1), days1: days(pj.untilGrow, o.mind.tps) || '?', days2: days(pj.toLearn, pj.tps) || '?' }))}</p>` : ''}
+      <p class="note bk-honest">ℹ️ ${esc(t('bunker.honest', { biggest: ((o.mind?.biggest || 32e6) / 1e6).toFixed((o.mind?.biggest || 32e6) < 10e6 ? 1 : 0) }))}</p>
+    </div>` : '';
+  setHtml(box, `${head}${drivesBox}${packsBox}${mine}${searchBox}${ownBox2}`);
+}
+
+async function bunkerAction(el) {
+  const what = el.dataset.bunker;
+  const v = state.bunker;
+  try {
+    if (what === 'measure') {
+      el.disabled = true;
+      el.textContent = `⏳ ${t('bunker.drive.measuring')}`;
+      const m = await api('/api/bunker/measure', { method: 'POST', body: { drive: el.dataset.drive } });
+      toast(t('bunker.drive.result', { kind: t(`bunker.kind.${m.kind}`), ms: m.syncMs, mbs: m.seqMBs }));
+    }
+    if (what === 'use' || what === 'spare') {
+      state.bunker = await api('/api/bunker', { method: 'PUT', body: { [what === 'use' ? 'dir' : 'spareDir']: el.dataset.drive } });
+      toast(t(what === 'use' ? 'bunker.dirSet' : 'bunker.spareSet', { dir: what === 'use' ? state.bunker.dir : state.bunker.spareDir }), { gold: what === 'use' });
+    }
+    if (what === 'download') {
+      const names = [...document.querySelectorAll('[data-bunker="pick"]:checked:not(:disabled)')].map((x) => x.value);
+      const res = await api('/api/bunker/packs', { method: 'POST', body: { names } });
+      state.bunker = res.view;
+      state.bunkerPick = new Set();
+      toast(t('bunker.queued', { n: res.added.length }), { gold: true });
+    }
+    if (what === 'add') {
+      const res = await api('/api/bunker/packs', { method: 'POST', body: { names: [el.dataset.name] } });
+      state.bunker = res.view;
+    }
+    if (what === 'pause' || what === 'resume') state.bunker = await api(`/api/bunker/packs/${encodeURIComponent(el.dataset.name)}/${what}`, { method: 'POST', body: {} });
+    if (what === 'remove') {
+      if (!armed(`bunker-remove-${el.dataset.name}`, el)) return;
+      state.bunker = await api(`/api/bunker/packs/${encodeURIComponent(el.dataset.name)}`, { method: 'DELETE' });
+    }
+    if (what === 'read') {
+      const a = await api(`/api/bunker/read?ref=${encodeURIComponent(el.dataset.ref)}`);
+      return showViewer(a.title, `<p class="note">${esc(t('bunker.fromPack', { pack: a.pack }))} · <code>${esc(a.ref)}</code></p><div class="md">${markdown(a.text.slice(0, 60_000))}</div>`);
+    }
+  } catch (err) {
+    toast(`${t(err.message)}${err.detail ? ` (${String(err.detail).slice(0, 120)})` : ''}`);
+  }
+  void v;
+  loadBunker();
+}
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest?.('#bunker-body [data-bunker]');
+  if (!el || el.tagName === 'SELECT' || el.type === 'checkbox') return;
+  e.preventDefault();
+  bunkerAction(el);
+});
+document.addEventListener('change', async (e) => {
+  const el = e.target.closest?.('#bunker-body [data-bunker]');
+  if (!el) return;
+  try {
+    if (el.dataset.bunker === 'pick') {
+      state.bunkerPick = new Set([...document.querySelectorAll('[data-bunker="pick"]:checked:not(:disabled)')].map((x) => x.value));
+      return renderBunkerBody();
+    }
+    if (el.dataset.bunker === 'mode') state.bunker = await api('/api/bunker', { method: 'PUT', body: { mode: el.value } });
+    if (el.dataset.bunker === 'feed') {
+      state.own = await api('/api/own', { method: 'PUT', body: { libraryFeed: Number(el.value) } });
+      if (state.growth) state.growth.own = state.own;
+    }
+    toast(t('settings.saved'));
+    el.blur();
+    renderBunkerBody();
+  } catch (err) {
+    toast(t(err.message));
+  }
+});
+document.addEventListener('submit', async (e) => {
+  const form = e.target.closest?.('[data-bunker-form]');
+  if (!form) return;
+  e.preventDefault();
+  const kind = form.dataset.bunkerForm;
+  const button = form.querySelector('button');
+  try {
+    button.disabled = true;
+    if (kind === 'dir') {
+      state.bunker = await api('/api/bunker', { method: 'PUT', body: { dir: form.dir.value } });
+      toast(t('bunker.dirSet', { dir: state.bunker.dir }), { gold: true });
+      return loadBunker();
+    }
+    if (kind === 'find') {
+      state.bunkerFind = (await api(`/api/bunker/find?q=${encodeURIComponent(form.q.value)}`)).items;
+    }
+    if (kind === 'search') {
+      const q = form.q.value.trim();
+      if (!q) return;
+      const res = await api(`/api/bunker/search?q=${encodeURIComponent(q)}`);
+      state.bunkerSearch = { q, ...res };
+    }
+    renderBunkerBody();
+  } catch (err) {
+    toast(`${t(err.message)}${err.detail ? ` (${String(err.detail).slice(0, 120)})` : ''}`);
+  } finally {
+    button.disabled = false;
+  }
+});
+
 // ---------- Brain 1: Agent HQ's own brain (server/coach.js) ----------
 //
 // Two brains: Brain 2, the AI on this PC, does every task; Brain 1 is Agent
@@ -3441,7 +3759,7 @@ function renderDebug() {
 
 function openPlace(place) {
   const go = {
-    localai: openLocalAi, settings: openSettings, connections: () => openSetup({ step: 'connect' }), engine: openEngine, training: openTraining,
+    localai: openLocalAi, settings: openSettings, connections: () => openSetup({ step: 'connect' }), engine: openEngine, training: openTraining, bunker: openBunker,
     library: openLibrary, results: openResults, questlog: openQuestLog, upgrade: openUpgrade, records: openRecords, usage: openUsage,
     research: openResearch, missions: openMissions, live: openLive, team: () => openView('team'),
   }[place];
@@ -4194,7 +4512,7 @@ function openHelp() {
     ...(features.research ? [['S', 'help.k.research']] : []), ...(features.training ? [['P', 'help.k.training']] : []), ...(features.usage ? [['A', 'help.k.usage']] : []),
     ['D', 'help.k.results'], ['L', 'help.k.questlog'], ['B', 'help.k.library'],
     ['R', 'help.k.records'], ['T', 'help.k.trophies'], ['F', 'help.k.follow'], ['+ / −', 'help.k.zoom'], ['C', 'help.k.recenter'],
-    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ...(features.upgrade ? [['U', 'help.k.upgrade']] : []), ['?', 'help.k.help'],
+    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ...(features.bunker ? [['G', 'help.k.bunker']] : []), ...(features.upgrade ? [['U', 'help.k.upgrade']] : []), ['?', 'help.k.help'],
   ];
   dlg.innerHTML = `
     <div class="dialog-body">
@@ -4562,6 +4880,7 @@ const TOOLS = {
   missions: () => openMissions(),
   research: () => (features.research ? openResearch() : null),
   training: () => (features.training ? openTraining() : null),
+  bunker: () => (features.bunker ? openBunker() : null),
   usage: () => (features.usage ? openUsage() : null),
   bubbles: toggleBubbles,
   engine: () => (features.engine ? openEngine() : null),
@@ -4590,7 +4909,7 @@ for (const bar of [$('#toolbar'), $('#mapdock')]) {
 $('#btn-ipad').hidden = !features.ipad;
 $('#chip-done').addEventListener('click', openResults);
 $('#chip-host').addEventListener('click', () => openLocalAi());
-for (const [tool, flag] of [['localai', 'host'], ['engine', 'engine'], ['connections', 'connections'], ['upgrade', 'upgrade'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog'], ['research', 'research'], ['training', 'training'], ['usage', 'usage']]) {
+for (const [tool, flag] of [['localai', 'host'], ['engine', 'engine'], ['connections', 'connections'], ['upgrade', 'upgrade'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog'], ['research', 'research'], ['training', 'training'], ['usage', 'usage'], ['bunker', 'bunker']]) {
   $(`#toolbar [data-tool="${tool}"]`).hidden = !features[flag];
 }
 
@@ -4600,6 +4919,7 @@ $('#banners').addEventListener('click', async (e) => {
   if (ui?.dataset.uiAction === 'setup') return openSetup();
   if (ui?.dataset.uiAction === 'settings') return openSettings();
   if (ui?.dataset.uiAction === 'training') return openTraining();
+  if (ui?.dataset.uiAction === 'bunker') return openBunker();
   if (ui?.dataset.uiAction === 'connections') return openSetup({ step: 'connect' });
   if (ui?.dataset.uiAction === 'answer') return openTask(ui.dataset.taskId);
   const action = e.target.closest('[data-notice-action]')?.dataset.noticeAction;
@@ -4650,7 +4970,7 @@ document.addEventListener('keydown', (e) => {
     if (a) openAgent(a.id);
     return;
   }
-  const map = { o: 'localai', h: 'team', w: 'live', i: 'missions', s: 'research', p: 'training', a: 'usage', d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
+  const map = { g: 'bunker', o: 'localai', h: 'team', w: 'live', i: 'missions', s: 'research', p: 'training', a: 'usage', d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
   if (map[key] || map[e.key]) {
     e.preventDefault();
     TOOLS[map[key] || map[e.key]]();
@@ -5953,6 +6273,7 @@ function renderPanel() {
     else if (state.view.name === 'missions') renderMissions();
     else if (state.view.name === 'research') renderResearch();
     else if (state.view.name === 'training') renderTraining();
+    else if (state.view.name === 'bunker') renderBunker();
     else if (state.view.name === 'usage') renderUsage();
     else if (state.view.name === 'localai') renderLocalAi();
   };
@@ -6015,6 +6336,7 @@ function applySnapshot(snap) {
   state.host = snap.host || null;
   state.improving = snap.improving || null;
   state.coach = snap.coach || null;
+  state.bunkerSnap = snap.bunker || null;
   state.hours = snap.hours || null;
   game.setAgents(state.agents);
   for (const a of state.agents) {
@@ -6156,6 +6478,9 @@ function connect() {
         break;
       case 'coach':
         coachEvent(data);
+        break;
+      case 'bunker':
+        bunkerEvent(data);
         break;
       case 'own':
         ownEvent(data);

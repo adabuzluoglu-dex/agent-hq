@@ -5,7 +5,7 @@ import { Net } from './net.js';
 
 const { cfg, p, g, data } = workerData;
 const net = new Net(cfg, { arrays: { p: new Float32Array(p), g: new Float32Array(g) } });
-const tokens = new Int32Array(data);
+const tokens = new Uint16Array(data); // (token numbers fit in 16 bits)
 
 parentPort.on('message', ({ offsets, T, scale }) => {
   net.g.fill(0);

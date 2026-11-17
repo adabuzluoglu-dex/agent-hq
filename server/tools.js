@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { isNetworkError } from './bunker/neterr.js';
 import path from 'node:path';
 import dns from 'node:dns/promises';
 import net from 'node:net';
@@ -223,8 +224,23 @@ async function searchApi(provider, key, query, signal) {
 }
 
 // The search engine the user connected, else DuckDuckGo, and Bing when
-// DuckDuckGo throttles us or finds nothing.
-export async function webSearch({ query }, { signal, search }) {
+// DuckDuckGo throttles us or finds nothing. With the bunker's offline library
+// (ctx.library, runtime.js): the library instead when there's no internet
+// (Offline mode, or the internet just failed).
+export async function webSearch({ query }, ctx) {
+  const library = ctx?.library;
+  if (library?.only) return library.search(query);
+  if (library?.downNow()) return `(The internet isn't answering, so these come from the offline library on this PC.)\n\n${library.search(query)}`;
+  try {
+    return await searchTheWeb({ query }, ctx);
+  } catch (err) {
+    if (ctx?.signal?.aborted || !library || !isNetworkError(err)) throw err;
+    library.down();
+    return `(The internet didn't answer, so these come from the offline library on this PC.)\n\n${library.search(query)}`;
+  }
+}
+
+async function searchTheWeb({ query }, { signal, search }) {
   let results = [];
   let note = '';
   if (search?.provider && search.provider !== 'builtin' && search.key) {
@@ -245,7 +261,26 @@ export async function webSearch({ query }, { signal, search }) {
   return note + formatResults(query, results);
 }
 
-export async function fetchUrl({ url }, { signal }) {
+export async function fetchUrl({ url }, ctx) {
+  const library = ctx?.library;
+  // a page of the offline library
+  if (/^bunker:\/\//i.test(String(url))) return library ? library.read(url) : "The offline library isn't on this PC (or its drive isn't connected).";
+  if (library && (library.only || library.downNow())) {
+    const ref = library.map(url);
+    return ref ? library.read(ref) : `No internet: ${url} isn't in the offline library on this PC. Use web_search to search the library instead.`;
+  }
+  try {
+    return await fetchFromWeb({ url }, ctx || {});
+  } catch (err) {
+    if (ctx?.signal?.aborted || !library || !isNetworkError(err)) throw err;
+    library.down();
+    const ref = library.map(url);
+    if (ref) return library.read(ref);
+    return `The internet didn't answer and ${url} isn't in the offline library on this PC. Use web_search to search the library instead.`;
+  }
+}
+
+async function fetchFromWeb({ url }, { signal }) {
   const { res, url: finalUrl } = await safeFetch(url, { signal });
   if (!res.ok) return `HTTP ${res.status} when fetching ${finalUrl}`;
   const type = res.headers.get('content-type') || '';
