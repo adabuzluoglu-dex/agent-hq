@@ -154,7 +154,12 @@ export function cleanBunker(raw, before = {}) {
       if (v && typeof v === 'object' && ['nvme', 'ssd', 'hdd'].includes(v.kind)) measured[String(k).slice(0, 300)] = { kind: v.kind, syncMs: Number(v.syncMs) || 0, seqMBs: Number(v.seqMBs) || 0, at: Number(v.at) || 0 };
     }
   }
-  return { dir: dir(pick('dir')), spareDir: dir(pick('spareDir')), mode: ['auto', 'always', 'off'].includes(pick('mode')) ? pick('mode') : 'auto', measured };
+  // the copy of the library on the spare drive: where, when, how much
+  const c = pick('copy');
+  const copy = c && typeof c === 'object' && typeof c.dir === 'string' && c.dir
+    ? { dir: c.dir.slice(0, 500), at: Number(c.at) || 0, packs: Number(c.packs) || 0, bytes: Number(c.bytes) || 0, auto: c.auto !== false }
+    : null;
+  return { dir: dir(pick('dir')), spareDir: dir(pick('spareDir')), mode: ['auto', 'always', 'off'].includes(pick('mode')) ? pick('mode') : 'auto', measured, copy };
 }
 
 // Our own AI's switches (own/index.js).

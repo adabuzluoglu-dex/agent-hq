@@ -13,7 +13,9 @@
 // and page reading use the library instead (tools.js), so the local model
 // can still look things up. Our own AI reads from it as well.
 
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { fork } from 'node:child_process';
 import dns from 'node:dns';
 import fs from 'node:fs';
@@ -22,17 +24,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Zim } from './zim.js';
-import { forgetPack, openDb, packByName, packRows, search, setPack, stats } from './library.js';
+import { forgetPack, loadSqlite, openDb, packByName, packRows, search, setPack, stats } from './library.js';
 import { articleText } from './text.js';
 import { isNetworkError } from './neterr.js';
+import { makeDir } from '../safedir.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const INDEXER = path.join(HERE, 'indexer.js');
 // (another address for tests)
 const catalogUrl = () => process.env.HQ_KIWIX_CATALOG || 'https://opds.library.kiwix.org/catalog/v2/entries';
 export const FOLDER = 'AgentHQ-Bunker';
+export const COPY_FOLDER = 'library-copy'; // the copy of the library, in the spare folder
 export const MODES = ['auto', 'always', 'off'];
+const INDEX_SHARE = 0.35; // a pack's word index and article list: about a third of its size
 const GB = 1024 ** 3;
+const sizeText = (bytes) => (bytes >= GB ? `${(bytes / GB).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1048576))} MB`);
 const RETRY_MINUTES = [0.5, 1, 2, 5, 10, 15];
 const PAGE_CHARS = 15_000;
 
@@ -134,7 +140,7 @@ export async function listDrives() {
 // (an HDD needs a few milliseconds per write for its head to move, an SSD
 // well under one), and a large write. Returns { kind: 'nvme' | 'ssd' | 'hdd', syncMs, seqMBs }.
 export async function measureDrive(dir) {
-  await fs.promises.mkdir(dir, { recursive: true });
+  await makeDir(dir);
   const file = path.join(dir, `.agenthq-speed-${process.pid}.tmp`);
   const fh = await fs.promises.open(file, 'w+');
   try {
@@ -155,7 +161,9 @@ export async function measureDrive(dir) {
     }
     times.sort((a, b) => a - b);
     const syncMs = Math.round(times[Math.floor(times.length / 2)] * 100) / 100;
-    const kind = syncMs >= 3 ? 'hdd' : seqMBs >= 1000 ? 'nvme' : 'ssd';
+    // (a hard disk: a small safe write waits for the disk to turn, and it
+    // writes 100-250 MB/s; on Windows an SSD's safe write can take a few ms too)
+    const kind = syncMs >= 6 || (syncMs >= 2.5 && seqMBs < 300) ? 'hdd' : seqMBs >= 1000 ? 'nvme' : 'ssd';
     return { kind, syncMs, seqMBs, at: Date.now() };
   } finally {
     await fh.close().catch(() => {});
@@ -196,6 +204,7 @@ export class Bunker extends EventEmitter {
     this.dl = null; // the download running: { name, abort, speed, ... }
     this.indexer = null; // { name, child, step, done, total }
     this.retryAt = {}; // pack name -> when a download is tried again
+    this.unsaved = {}; // pack id -> a change the database couldn't take yet (a full drive)
     this.catalogCache = null;
     this.net = { online: null, at: 0, downSince: 0 };
     this.timer = null;
@@ -213,24 +222,57 @@ export class Bunker extends EventEmitter {
     if (this.db && this.dbDir === dir) return this.db;
     this.closeDb();
     try {
-      await fs.promises.mkdir(path.join(dir, 'packs'), { recursive: true });
+      // (the folder is made when it's chosen: when it's gone, its drive isn't
+      // there, and a new empty library mustn't be made in its place)
+      await fs.promises.access(dir);
+      await makeDir(path.join(dir, 'packs'));
       this.db = await openDb(path.join(dir, 'bunker.db'));
       this.dbDir = dir;
       this.missing = false;
       // a download or an index that was going when Agent HQ stopped goes on
       for (const p of packRows(this.db)) if (['downloading', 'verifying', 'indexing'].includes(p.state)) setPack(this.db, p.id, { state: p.state === 'downloading' ? 'queued' : 'downloaded' });
+      this.findMovedPacks();
     } catch (err) {
       this.db = null;
+      if (!this.missing) this.changed();
       this.missing = true; // the drive isn't there (unplugged?) or can't be written
       // (or this Node.js has no SQLite: it came unflagged in Node.js 22.13)
-      this.missingWhy = err.code === 'ERR_UNKNOWN_BUILTIN_MODULE' || /node:sqlite/.test(err.message) ? 'bunker.needNode' : err.message;
+      this.missingWhy = err.code === 'ERR_UNKNOWN_BUILTIN_MODULE' || /node:sqlite/.test(err.message) ? 'bunker.needNode' : err.code === 'ENOENT' ? 'bunker.missing' : err.message;
     }
     return this.db;
+  }
+
+  // The library's drive went away while it was open (unplugged, or the folder
+  // was moved): it lets go of it, and looks for it again every few seconds.
+  async lost() {
+    if (!this.db) return;
+    this.closeDb();
+    this.missing = true;
+    this.missingWhy = 'bunker.missing';
+    this.changed();
+  }
+
+  // The library folder was moved or copied (to a new drive, say): its packs
+  // are found in its packs folder (or the spare's) by their file names.
+  findMovedPacks() {
+    const s = this.settings;
+    for (const p of packRows(this.db)) {
+      if (!p.file || fs.existsSync(p.file) || fs.existsSync(`${p.file}.part`)) continue;
+      const name = path.basename(p.file.replace(/\\/g, '/'));
+      for (const d of [s.dir, s.spareDir].filter(Boolean)) {
+        const there = path.join(d, 'packs', name);
+        if (fs.existsSync(there) || fs.existsSync(`${there}.part`)) {
+          setPack(this.db, p.id, { file: there });
+          break;
+        }
+      }
+    }
   }
 
   closeDb() {
     this.stopIndexer();
     this.dl?.abort.abort();
+    this.copyJob?.abort.abort();
     for (const z of this.zims.values()) z.close();
     this.zims.clear();
     try {
@@ -240,6 +282,7 @@ export class Bunker extends EventEmitter {
     }
     this.db = null;
     this.dbDir = '';
+    this.unsaved = {};
     return null;
   }
 
@@ -267,7 +310,7 @@ export class Bunker extends EventEmitter {
         // a drive's root gets a folder of its own
         const target = /^[A-Za-z]:\\?$/.test(v) || v === '/' || path.dirname(v) === v ? path.join(v, FOLDER) : v;
         try {
-          await fs.promises.mkdir(target, { recursive: true });
+          await makeDir(target);
           const probe = path.join(target, `.agenthq-write-${process.pid}`);
           await fs.promises.writeFile(probe, 'ok');
           await fs.promises.rm(probe, { force: true });
@@ -278,10 +321,35 @@ export class Bunker extends EventEmitter {
       } else next[key] = '';
     }
     if (MODES.includes(patch.mode)) next.mode = patch.mode;
+    if (typeof patch.copyAuto === 'boolean' && next.copy) next.copy = { ...next.copy, auto: patch.copyAuto };
     this.config.update({ bunker: next });
     if (next.dir !== s.dir) await this.open();
     this.changed();
     return this.view();
+  }
+
+  // Saves a change to a pack, or keeps it here when the database can't be
+  // written (its drive is full): the page shows it, and it's saved once there
+  // is room again (tick).
+  // strict: the user asked for it, so a change that can't be saved is an
+  // error to show (and what it changes replaces what was kept).
+  savePack(id, patch, { strict = false } = {}) {
+    try {
+      if (!this.db) throw new Error('no database');
+      setPack(this.db, id, { ...(this.unsaved[id] || {}), ...patch });
+      delete this.unsaved[id];
+    } catch (err) {
+      if (strict) {
+        for (const k of Object.keys(patch)) delete this.unsaved[id]?.[k];
+        throw err;
+      }
+      this.unsaved[id] = { ...(this.unsaved[id] || {}), ...patch };
+    }
+  }
+
+  // The packs as saved, with the changes that couldn't be saved yet.
+  packList() {
+    return packRows(this.db).map((p) => (this.unsaved[p.id] ? { ...p, ...this.unsaved[p.id] } : p));
   }
 
   changed() {
@@ -299,6 +367,15 @@ export class Bunker extends EventEmitter {
       return this.db.prepare("SELECT 1 FROM packs WHERE state = 'error' LIMIT 1").get() !== undefined;
     } catch {
       return false;
+    }
+  }
+
+  // How many articles the library has (the packs that are ready).
+  get articles() {
+    try {
+      return this.db ? stats(this.db).articles : 0;
+    } catch {
+      return 0;
     }
   }
 
@@ -330,7 +407,8 @@ export class Bunker extends EventEmitter {
     const app = path.resolve(this.dataDir);
     const dir = app.toLowerCase().startsWith(d.path.toLowerCase()) && (await listDrives()).filter((x) => app.toLowerCase().startsWith(x.path.toLowerCase())).sort((a, b) => b.path.length - a.path.length)[0]?.path === d.path ? this.dataDir : path.join(d.path, FOLDER);
     if (d.free < 300 * 1024 * 1024) throw new Error('bunker.noSpace');
-    const result = await measureDrive(dir);
+    const made = !(await fs.promises.access(dir).then(() => true, () => false));
+    const result = await measureDrive(dir).finally(() => (made ? fs.promises.rmdir(dir).catch(() => {}) : null));
     this.config.update({ bunker: { ...this.settings, measured: { ...this.settings.measured, [d.path]: result } } });
     this.changed();
     return result;
@@ -393,14 +471,25 @@ export class Bunker extends EventEmitter {
 
   // ---------- downloads ----------
 
-  placeFor(size, name) {
+  // Where a pack goes: the library folder when it has room for the file, its
+  // part of the index and 1 GB to spare, after what is still to come of the
+  // packs already added; else the spare folder (its index still goes in the
+  // library folder's database). null: room nowhere.
+  async placeFor(size, name) {
     const s = this.settings;
-    const need = size * 1.4 + GB; // the file, its index, and room to spare
-    const dirs = [s.dir, s.spareDir].filter(Boolean);
-    return Promise.all(dirs.map(async (d) => ({ d, sp: await space(d) }))).then((all) => {
-      const fit = all.find((x) => x.sp && x.sp.free >= need);
-      return fit ? path.join(fit.d, 'packs', `${name}.zim`) : null;
-    });
+    const rows = this.db ? packRows(this.db) : [];
+    const inDir = (p, d) => Boolean(d && p.file && p.file.toLowerCase().startsWith(d.toLowerCase()));
+    const toCome = (d) => rows.filter((p) => inDir(p, d) && p.state !== 'ready').reduce((n, p) => n + Math.max(0, (p.size || 0) - (p.have || 0)), 0);
+    const indexToCome = rows.filter((p) => p.state !== 'ready').reduce((n, p) => n + (p.size || 0) * INDEX_SHARE, 0);
+    const main = s.dir ? await space(s.dir) : null;
+    if (!main) return null;
+    const mainLeft = main.free - toCome(s.dir) - indexToCome - size * INDEX_SHARE - GB;
+    if (mainLeft >= size) return path.join(s.dir, 'packs', `${name}.zim`);
+    if (s.spareDir && mainLeft >= 0) {
+      const spare = await space(s.spareDir);
+      if (spare && spare.free - toCome(s.spareDir) - GB >= size) return path.join(s.spareDir, 'packs', `${name}.zim`);
+    }
+    return null;
   }
 
   // Adds packs to download (items from the catalog: { name, url, size, title, … }).
@@ -412,12 +501,13 @@ export class Bunker extends EventEmitter {
       if (!it?.url || !/^https?:\/\//.test(it.url) || !/^[\w.-]+$/.test(it.name || '')) continue;
       const known = packByName(db, it.name);
       if (known) {
-        if (['error', 'paused'].includes(known.state)) setPack(db, known.id, { state: known.have >= known.size && known.size ? 'downloaded' : 'queued', error: '', detail: '' });
+        const k = { ...known, ...(this.unsaved[known.id] || {}) };
+        if (['error', 'paused'].includes(k.state)) this.savePack(known.id, { state: k.have >= k.size && k.size && fs.existsSync(k.file) ? 'downloaded' : 'queued', error: '', detail: '' }, { strict: true });
         continue;
       }
       const file = await this.placeFor(Number(it.size) || 0, it.name);
-      if (!file) throw Object.assign(new Error('bunker.noSpace'), { detail: `${(it.size / GB).toFixed(1)} GB` });
-      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      if (!file) throw Object.assign(new Error('bunker.noSpace'), { detail: sizeText(it.size) });
+      await makeDir(path.dirname(file));
       db.prepare('INSERT INTO packs (name, book, flavour, title, description, language, category, url, file, size, articles, state, added_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(it.name, it.book || '', it.flavour || '', String(it.title || it.name).slice(0, 200), String(it.description || '').slice(0, 500), it.language || '', it.category || '', it.url, file, Number(it.size) || 0, Number(it.articles) || 0, 'queued', Date.now(), Date.now());
       added.push(it.name);
@@ -432,16 +522,17 @@ export class Bunker extends EventEmitter {
     if (!p) throw new Error('bunker.noPack');
     if (this.dl?.name === name) this.dl.abort.abort();
     if (this.indexer?.name === name) this.stopIndexer();
-    setPack(this.db, p.id, { state: 'paused' });
+    this.savePack(p.id, { state: 'paused' }, { strict: true });
     this.changed();
   }
 
   async resume(name) {
-    const p = this.db && packByName(this.db, name);
-    if (!p) throw new Error('bunker.noPack');
+    const saved = this.db && packByName(this.db, name);
+    if (!saved) throw new Error('bunker.noPack');
+    const p = { ...saved, ...(this.unsaved[saved.id] || {}) };
     // (all of it in the .part file but not yet renamed: the download finishes it)
     const done = p.size && p.have >= p.size && fs.existsSync(p.file);
-    setPack(this.db, p.id, { state: p.phase === 'done' ? 'ready' : done ? 'downloaded' : 'queued', error: '', detail: '' });
+    this.savePack(p.id, { state: p.phase === 'done' ? 'ready' : done ? 'downloaded' : 'queued', error: '', detail: '' }, { strict: true });
     delete this.retryAt[name];
     this.changed();
     this.tick().catch(() => {});
@@ -461,6 +552,7 @@ export class Bunker extends EventEmitter {
     await Promise.all([dl?.finished, indexing, z?.close()]);
     forgetPack(this.db, p.id);
     this.db.prepare('DELETE FROM packs WHERE id = ?').run(p.id);
+    delete this.unsaved[p.id];
     for (const f of [p.file, `${p.file}.part`]) await fs.promises.rm(f, { force: true }).catch(() => {});
     this.changed();
   }
@@ -479,12 +571,12 @@ export class Bunker extends EventEmitter {
     let finish;
     const finished = new Promise((r) => (finish = r));
     this.dl = { name: p.name, abort, have, size: p.size, speed: 0, startedAt: Date.now(), finished };
-    setPack(this.db, p.id, { state: 'downloading', error: '', detail: '' });
+    this.savePack(p.id, { state: 'downloading', error: '', detail: '' });
     this.changed();
     let out = null;
     try {
       const sp = await space(path.dirname(p.file));
-      if (sp && p.size && sp.free < (p.size - have) * 1.05 + 256 * 1024 * 1024) throw Object.assign(new Error('bunker.noSpace'), { detail: `${((p.size - have) / GB).toFixed(1)} GB` });
+      if (sp && p.size && sp.free < (p.size - have) * 1.05 + 256 * 1024 * 1024) throw Object.assign(new Error('bunker.noSpace'), { detail: sizeText(p.size - have) });
       const res = await fetch(p.url, { headers: have ? { Range: `bytes=${have}-` } : {}, signal: abort.signal, redirect: 'follow' });
       if (res.status === 416 && p.size && have >= p.size) {
         // all of it was there already
@@ -492,12 +584,20 @@ export class Bunker extends EventEmitter {
         if (!res.ok) throw Object.assign(new Error('bunker.downloadFailed'), { detail: `HTTP ${res.status}` });
         if (have && res.status !== 206) have = 0; // the server sent it all again: start over
         const total = res.status === 206 ? have + Number(res.headers.get('content-length') || 0) : Number(res.headers.get('content-length') || 0);
-        if (total && (!p.size || Math.abs(total - p.size) > 0)) setPack(this.db, p.id, { size: total });
+        if (total && (!p.size || Math.abs(total - p.size) > 0)) this.savePack(p.id, { size: total });
         out = fs.createWriteStream(part, { flags: have ? 'a' : 'w' });
+        // (a write that fails, a full disk above all, ends the download: it
+        // must never be an 'error' nobody listens to, which stops Agent HQ)
+        let failed = null;
+        out.on('error', (err) => {
+          failed = failed || err;
+        });
         let lastSave = Date.now();
         let window = { at: Date.now(), bytes: have };
         for await (const chunk of res.body) {
-          if (!out.write(chunk)) await new Promise((r) => out.once('drain', r));
+          if (failed) throw failed;
+          if (!out.write(chunk)) await once(out, 'drain');
+          if (failed) throw failed;
           have += chunk.length;
           const now = Date.now();
           if (now - window.at >= 2000) {
@@ -509,21 +609,26 @@ export class Bunker extends EventEmitter {
           }
           if (now - lastSave > 10_000) {
             lastSave = now;
-            setPack(this.db, p.id, { have });
+            this.savePack(p.id, { have });
           }
         }
-        await new Promise((resolve, reject) => out.end((err) => (err ? reject(err) : resolve())));
+        await new Promise((resolve, reject) => out.end((err) => (err || failed ? reject(err || failed) : resolve())));
         out = null;
       }
       const size = (await fs.promises.stat(part)).size;
       const want = this.db.prepare('SELECT size FROM packs WHERE id = ?').get(p.id).size;
       if (want && size < want) throw Object.assign(new Error('bunker.downloadCut'), { network: true });
       await fs.promises.rename(part, p.file);
-      setPack(this.db, p.id, { have: size, size, state: 'downloaded' });
+      this.savePack(p.id, { have: size, size, state: 'downloaded' });
       delete this.retryAt[p.name];
       this.noteOnline(true);
     } catch (err) {
-      if (out) await new Promise((r) => out.end(r));
+      if (out && !out.closed) {
+        // (closed, whether it failed or not)
+        const closed = once(out, 'close').catch(() => {});
+        out.destroy();
+        await closed;
+      }
       const stat = await fs.promises.stat(part).catch(() => null);
       const patch = { have: stat?.size || have };
       if (abort.signal.aborted && this.db) {
@@ -534,8 +639,11 @@ export class Bunker extends EventEmitter {
         this.retryAt[p.name] = { tries, at: Date.now() + RETRY_MINUTES[Math.min(tries, RETRY_MINUTES.length) - 1] * 60_000 };
         this.noteOnline(false);
         Object.assign(patch, { state: 'waiting', error: 'bunker.waitingNet', detail: '' });
-      } else Object.assign(patch, { state: 'error', error: /^bunker\./.test(err.message) ? err.message : 'bunker.downloadFailed', detail: String(err.detail || err.message).slice(0, 200) });
-      if (this.db) setPack(this.db, p.id, patch);
+      } else {
+        const full = err.code === 'ENOSPC' || /ENOSPC|no space/i.test(String(err.message));
+        Object.assign(patch, { state: 'error', error: /^bunker\./.test(err.message) ? err.message : full ? 'bunker.noSpace' : 'bunker.downloadFailed', detail: String(err.detail || err.message).slice(0, 200) });
+      }
+      if (this.db) this.savePack(p.id, patch);
     } finally {
       if (this.dl?.abort === abort) this.dl = null;
       finish();
@@ -555,7 +663,7 @@ export class Bunker extends EventEmitter {
     });
     child.on('message', (m) => {
       if (m.ev === 'progress') Object.assign(job, { step: m.step, done: m.done, total: m.total });
-      if (m.ev === 'error' && this.db) setPack(this.db, p.id, { state: 'error', error: m.error, detail: m.detail || '' });
+      if (m.ev === 'error' && this.db) this.savePack(p.id, { state: 'error', error: m.error, detail: m.detail || '' });
       if (m.ev === 'done') {
         // an older edition of the same book goes once the new one is ready
         // (it would only take up room and answer searches twice)
@@ -569,7 +677,7 @@ export class Bunker extends EventEmitter {
       if (this.indexer === job) this.indexer = null;
       if (code && !job.stopping && this.db) {
         const row = this.db.prepare('SELECT state FROM packs WHERE id = ?').get(p.id);
-        if (row && row.state !== 'error') setPack(this.db, p.id, { state: 'error', error: 'bunker.indexFailed', detail: said.trim().split('\n').pop()?.slice(0, 200) || `exit ${code}` });
+        if (row && row.state !== 'error' && this.unsaved[p.id]?.state !== 'error') this.savePack(p.id, { state: 'error', error: 'bunker.indexFailed', detail: said.trim().split('\n').pop()?.slice(0, 200) || `exit ${code}` });
       }
       this.changed();
     });
@@ -598,16 +706,164 @@ export class Bunker extends EventEmitter {
   async tick() {
     if (this.net.online === false) this.online().catch(() => {});
     if (!this.settings.dir) return;
+    if (this.db && !(await fs.promises.access(this.dbDir).then(() => true, () => false))) return this.lost();
     const db = this.db || (await this.open());
-    if (!db) return this.changed();
-    const rows = packRows(db);
+    if (!db) return;
+    for (const id of Object.keys(this.unsaved)) this.savePack(Number(id), {});
+    let rows;
+    try {
+      rows = this.packList();
+    } catch {
+      return this.lost(); // (the database can't be read: its drive is going)
+    }
     if (!this.dl) {
       const next = rows.find((p) => p.state === 'queued' || (p.state === 'waiting' && Date.now() >= (this.retryAt[p.name]?.at || 0)));
       if (next) this.download(next).catch((err) => console.warn(`Bunker download: ${err.message}`));
     }
-    if (!this.indexer) {
+    // (not while the copy takes its snapshot of the database: an indexer
+    // writing all the time would make the snapshot start over and over)
+    if (!this.indexer && this.copyJob?.step !== 'database') {
       const next = rows.find((p) => p.state === 'downloaded' || (p.state === 'indexing' && p.phase !== 'done') || p.state === 'verifying');
       if (next) this.startIndexer(next);
+    }
+    // the copy on the spare drive: when asked for, or by itself when it's
+    // behind and the drives have nothing else to do (never while a pack is
+    // indexed: the database changes all the time then)
+    const s = this.settings;
+    const usingCopy = s.dir && path.resolve(this.copyDir() || '.').toLowerCase() === path.resolve(s.dir).toLowerCase();
+    if (!this.copyJob && !this.indexer && s.spareDir && !usingCopy && (this.copyWanted || (s.copy?.auto && !this.dl && this.copyBehind()))) {
+      if (this.copyError && !this.copyWanted && Date.now() - this.copyError.at < 30 * 60_000) return; // (it failed: not again at once)
+      this.copyWanted = false;
+      this.copyToSpare().catch((err) => console.warn(`Bunker copy: ${err.message}`));
+    }
+  }
+
+  // ---------- a copy of the library on the spare drive ----------
+  //
+  // The packs and the database, copied into the spare folder (the hard disk,
+  // say), and kept up to date: if the library's drive fails, the copy is
+  // used instead (Use the copy). Packs that are on the spare drive already
+  // aren't copied again: the copy's database points at them where they are.
+
+  // "Copy now": the copy starts at the next tick (when no pack is being indexed).
+  async askCopy() {
+    const s = this.settings;
+    if (!s.spareDir) throw new Error('bunker.noSpare');
+    if (!(await this.open())) throw new Error(s.dir ? 'bunker.missing' : 'bunker.noDir');
+    if (!this.ready) throw new Error('bunker.nothingToCopy');
+    this.copyWanted = true;
+    this.copyError = null;
+    this.changed();
+    this.tick().catch(() => {});
+  }
+
+  copyDir() {
+    return this.settings.spareDir ? path.join(this.settings.spareDir, COPY_FOLDER) : '';
+  }
+
+  // Is the copy behind the library? (a pack ready since it was made, or one gone)
+  copyBehind() {
+    const c = this.settings.copy;
+    if (!c?.dir || !this.db) return false;
+    try {
+      const ready = this.packList().filter((p) => p.state === 'ready');
+      return ready.length !== c.packs || ready.some((p) => (p.updated_at || 0) > c.at);
+    } catch {
+      return false;
+    }
+  }
+
+  async copyToSpare() {
+    if (this.copyJob) throw new Error('bunker.copying');
+    const s = this.settings;
+    if (!s.spareDir) throw new Error('bunker.noSpare');
+    const db = await this.open();
+    if (!db) throw new Error(s.dir ? 'bunker.missing' : 'bunker.noDir');
+    const ready = this.packList().filter((p) => p.state === 'ready');
+    if (!ready.length) throw new Error('bunker.nothingToCopy');
+    const target = this.copyDir();
+    const under = (file, dir) => path.resolve(file).toLowerCase().startsWith(path.resolve(dir).toLowerCase() + path.sep);
+    if (under(target, s.dir) || path.resolve(target).toLowerCase() === path.resolve(s.dir).toLowerCase()) throw new Error('bunker.badSpare');
+    const job = { done: 0, total: 0, step: 'files', file: '', abort: new AbortController(), startedAt: Date.now() };
+    this.copyJob = job;
+    this.changed();
+    try {
+      await makeDir(path.join(target, 'packs'));
+      // what is copied: the packs that aren't on the spare drive already (a file
+      // there of the same size is taken as copied)
+      const plan = ready.map((p) => {
+        const onSpare = under(p.file, s.spareDir) && !under(p.file, target);
+        return { p, onSpare, dest: onSpare ? p.file : path.join(target, 'packs', path.basename(p.file.replace(/\\/g, '/'))) };
+      });
+      const todo = [];
+      for (const x of plan) {
+        if (x.onSpare) continue;
+        const size = (await fs.promises.stat(x.p.file)).size;
+        const there = await fs.promises.stat(x.dest).catch(() => null);
+        if (!there || there.size !== size) todo.push({ ...x, size });
+      }
+      job.total = todo.reduce((n, x) => n + x.size, 0);
+      const dbBytes = await fs.promises.stat(path.join(s.dir, 'bunker.db')).then((st) => st.size, () => 0);
+      const room = await space(target);
+      if (room && room.free < job.total + dbBytes * 1.1 + 256 * 1024 * 1024) throw Object.assign(new Error('bunker.noSpace'), { detail: sizeText(job.total + dbBytes) });
+      for (const x of todo) {
+        job.file = x.p.title;
+        const part = `${x.dest}.part`;
+        const count = new Transform({
+          transform: (chunk, _enc, done) => {
+            job.done += chunk.length;
+            if (Date.now() - (job.toldAt || 0) > 1000) {
+              job.toldAt = Date.now();
+              this.changed();
+            }
+            done(null, chunk);
+          },
+        });
+        await pipeline(fs.createReadStream(x.p.file, { highWaterMark: 4 * 1024 * 1024 }), count, fs.createWriteStream(part), { signal: job.abort.signal });
+        await fs.promises.rename(part, x.dest);
+      }
+      // the database: a snapshot made while it's in use (SQLite's backup, a
+      // little at a time), with the places of the packs in the copy
+      job.step = 'database';
+      job.file = '';
+      this.changed();
+      const { backup } = await loadSqlite();
+      const tmp = path.join(target, 'bunker.db.tmp');
+      for (const f of [tmp, `${tmp}-wal`, `${tmp}-shm`]) await fs.promises.rm(f, { force: true });
+      await backup(db, tmp, { rate: 2000 });
+      if (job.abort.signal.aborted) throw new Error('aborted');
+      const copy = await openDb(tmp);
+      try {
+        const setFile = copy.prepare('UPDATE packs SET file = ? WHERE id = ?');
+        for (const x of plan) setFile.run(x.dest, x.p.id);
+        // packs that weren't ready yet: waiting in the copy, to be downloaded there if it's ever used
+        for (const r of packRows(copy)) {
+          if (r.state !== 'ready') copy.prepare("UPDATE packs SET state = 'paused', file = ?, have = 0, verified = 0, phase = '', cur_cluster = -1, cur_blob = -1, indexed = 0 WHERE id = ?").run(path.join(target, 'packs', path.basename(String(r.file).replace(/\\/g, '/'))), r.id);
+        }
+        copy.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      } finally {
+        copy.close();
+      }
+      for (const f of ['bunker.db', 'bunker.db-wal', 'bunker.db-shm']) await fs.promises.rm(path.join(target, f), { force: true });
+      await fs.promises.rename(tmp, path.join(target, 'bunker.db'));
+      for (const f of [`${tmp}-wal`, `${tmp}-shm`]) await fs.promises.rm(f, { force: true });
+      // packs in the copy that the library doesn't have anymore (an older edition, a removed pack)
+      const keep = new Set(plan.filter((x) => !x.onSpare).map((x) => path.basename(x.dest)));
+      for (const f of await fs.promises.readdir(path.join(target, 'packs'))) {
+        if (!keep.has(f)) await fs.promises.rm(path.join(target, 'packs', f), { force: true });
+      }
+      const bytes = (await Promise.all(plan.map((x) => fs.promises.stat(x.dest).then((st) => st.size, () => 0)))).reduce((a, b) => a + b, 0);
+      this.config.update({ bunker: { ...this.settings, copy: { dir: target, at: Date.now(), packs: ready.length, bytes, auto: s.copy?.auto !== false } } });
+      this.copyError = null;
+    } catch (err) {
+      if (!job.abort.signal.aborted) {
+        const full = err.code === 'ENOSPC' || /ENOSPC|disk is full/i.test(String(err.message));
+        this.copyError = { error: /^bunker\./.test(err.message) ? err.message : full ? 'bunker.noSpace' : 'bunker.copyFailed', detail: String(err.detail || err.message).slice(0, 200), at: Date.now() };
+      }
+      throw err;
+    } finally {
+      this.copyJob = null;
+      this.changed();
     }
   }
 
@@ -637,23 +893,31 @@ export class Bunker extends EventEmitter {
 
   // ---------- reading the library ----------
 
+  // The pack's file, open (the six used last stay open).
   async zimOf(p) {
     let z = this.zims.get(p.name);
-    if (!z) {
-      z = await Zim.open(p.file);
+    if (z) {
+      this.zims.delete(p.name);
       this.zims.set(p.name, z);
-      if (this.zims.size > 6) {
-        const [k, old] = this.zims.entries().next().value;
-        this.zims.delete(k);
-        old.close();
-      }
+      return z;
+    }
+    z = await Zim.open(p.file);
+    this.zims.set(p.name, z);
+    if (this.zims.size > 6) {
+      const [k, old] = this.zims.entries().next().value;
+      this.zims.delete(k);
+      old.close();
     }
     return z;
   }
 
   search(query, opts = {}) {
     if (!this.db) return [];
-    return search(this.db, query, opts);
+    try {
+      return search(this.db, query, opts);
+    } catch {
+      return []; // (the database can't be read now: its drive is going)
+    }
   }
 
   // Search results as the agents' web search gives them.
@@ -665,12 +929,24 @@ export class Bunker extends EventEmitter {
 
   packTitles() {
     if (!this.db) return [];
-    return this.db.prepare("SELECT title, language FROM packs WHERE state = 'ready' ORDER BY id").all().map((p) => `${p.title}${p.language ? ` (${p.language})` : ''}`);
+    try {
+      return this.db.prepare("SELECT title, language FROM packs WHERE state = 'ready' ORDER BY id").all().map((p) => `${p.title}${p.language ? ` (${p.language})` : ''}`);
+    } catch {
+      return [];
+    }
   }
 
   // A library address for a web address, when the library has that page
   // (Wikipedia and the other sites its packs come from).
   mapUrl(url) {
+    try {
+      return this.mapUrlOf(url);
+    } catch {
+      return null; // (the database can't be read now)
+    }
+  }
+
+  mapUrlOf(url) {
     if (!this.db) return null;
     let u;
     try {
@@ -697,20 +973,38 @@ export class Bunker extends EventEmitter {
   async read(ref) {
     const m = String(ref).match(/^bunker:\/\/([^/]+)\/(.+)$/);
     if (!m || !this.db) return null;
-    const p = packByName(this.db, m[1]);
+    let p;
+    try {
+      p = packByName(this.db, m[1]);
+    } catch {
+      return null;
+    }
     // (a pack being indexed is checked and whole already: what search finds of it can be read)
     if (!p || !['ready', 'indexing'].includes(p.state)) return null;
-    const z = await this.zimOf(p);
-    let e = await z.find(z.contentNs, m[2]);
-    if (!e) {
-      // addresses with spaces or encoded letters
-      const alt = decodeURIComponent(m[2]).replace(/ /g, '_');
-      if (alt !== m[2]) e = await z.find(z.contentNs, alt);
+    try {
+      const z = await this.zimOf(p);
+      let e = await z.find(z.contentNs, m[2]);
+      if (!e) {
+        // addresses with spaces or encoded letters ("100%" isn't an encoded one)
+        let alt = m[2];
+        try {
+          alt = decodeURIComponent(m[2]);
+        } catch {
+          // left as it is
+        }
+        alt = alt.replace(/ /g, '_');
+        if (alt !== m[2]) e = await z.find(z.contentNs, alt);
+      }
+      const c = e && (await z.content(e));
+      if (!c || !/html|text/.test(c.mime)) return null;
+      const text = /html/.test(c.mime) ? articleText(c.data.toString('utf8')).text : c.data.toString('utf8');
+      return { title: c.entry.title, text, pack: p.title, ref: `bunker://${p.name}/${c.entry.url}` };
+    } catch {
+      // its file can't be read (a drive unplugged, a file damaged): not in the library now
+      this.zims.get(p.name)?.close();
+      this.zims.delete(p.name);
+      return null;
     }
-    const c = e && (await z.content(e));
-    if (!c || !/html|text/.test(c.mime)) return null;
-    const text = /html/.test(c.mime) ? articleText(c.data.toString('utf8')).text : c.data.toString('utf8');
-    return { title: c.entry.title, text, pack: p.title, ref: `bunker://${p.name}/${c.entry.url}` };
   }
 
   // A page of the library as the agents' page reader gives it.
@@ -723,6 +1017,41 @@ export class Bunker extends EventEmitter {
 
   // A few random articles' text (our own AI reads the library this way).
   async sample(n = 20) {
+    try {
+      return await this.sampleOf(n);
+    } catch {
+      return [];
+    }
+  }
+
+  // The library's articles, each once, in an order that jumps around it
+  // (place k of the walk is article 1 + k*step mod size, with a step that is
+  // prime to the size: every article comes once, and each handful mixes
+  // packs and topics). Our own AI reads the library this way.
+  //   from: where the walk is; n: about how many places to go
+  //   -> { docs: [{ key, title, text }], next, size }
+  async walk(from, n = 25) {
+    try {
+      if (!this.db || !this.ready) return { docs: [], next: from, size: 0 };
+      const size = this.db.prepare('SELECT MAX(id) AS m FROM docs').get().m || 0;
+      const step = [1_000_003, 999_983, 1_000_033, 1_000_037].find((p) => size % p !== 0);
+      const ids = [];
+      for (let k = from; k < size && ids.length < n; k++) ids.push(1 + ((k * step) % size));
+      const rows = ids.length
+        ? this.db.prepare(`SELECT d.id, d.path, p.name FROM docs d JOIN packs p ON p.id = d.pack WHERE d.id IN (${ids.join(',')}) AND p.state = 'ready' AND d.lead <> ''`).all()
+        : [];
+      const docs = [];
+      for (const row of rows) {
+        const a = await this.read(`bunker://${row.name}/${row.path}`).catch(() => null);
+        if (a && a.text.length > 400) docs.push({ key: `lib:${row.name}:${row.id}`, title: a.title, text: a.text.slice(0, 20_000) });
+      }
+      return { docs, next: from + ids.length, size };
+    } catch {
+      return { docs: [], next: from, size: 0 };
+    }
+  }
+
+  async sampleOf(n) {
     if (!this.db || !this.ready) return [];
     const max = this.db.prepare('SELECT MAX(id) AS m FROM docs').get().m || 0;
     const pick = this.db.prepare("SELECT d.id, d.path, p.name FROM docs d JOIN packs p ON p.id = d.pack WHERE d.id >= ? AND p.state = 'ready' AND d.lead <> '' ORDER BY d.id LIMIT 1");
@@ -736,11 +1065,27 @@ export class Bunker extends EventEmitter {
     return out;
   }
 
+  // A newer edition of a pack in the catalog Agent HQ has seen (the kit, a
+  // search): { name, size, updated } or null.
+  newerOf(p, packs = []) {
+    if (!p.book || p.state !== 'ready') return null;
+    const have = new Set(packs.map((x) => x.name));
+    const n = [...(this.catalogCache?.items || []), ...(this.found || [])]
+      .filter((i) => i.book === p.book && (i.flavour || '') === (p.flavour || '') && i.name > p.name && !have.has(i.name))
+      .sort((a, b) => b.name.localeCompare(a.name))[0];
+    return n ? { name: n.name, size: n.size, updated: n.updated } : null;
+  }
+
   // ---------- what the screens show ----------
 
   async view() {
     const s = this.settings;
-    const packs = this.db ? packRows(this.db) : [];
+    let packs = [];
+    try {
+      packs = this.db ? this.packList() : [];
+    } catch {
+      await this.lost();
+    }
     const bunkerSpace = s.dir ? await space(s.dir) : null;
     const spareSpace = s.spareDir ? await space(s.spareDir) : null;
     return {
@@ -749,9 +1094,25 @@ export class Bunker extends EventEmitter {
       online: this.net.online, onlineAt: this.net.at, downSince: this.net.downSince,
       offlineMode: Boolean(this.config.data.offline),
       ready: this.ready,
-      library: this.db ? stats(this.db) : { packs: 0, ready: 0, articles: 0 },
+      copy: {
+        ...(s.copy || {}),
+        here: Boolean(s.copy?.dir && fs.existsSync(path.join(s.copy.dir, 'bunker.db'))),
+        inUse: Boolean(s.copy?.dir && s.dir && path.resolve(s.copy.dir).toLowerCase() === path.resolve(s.dir).toLowerCase()),
+        behind: this.copyBehind(),
+        wanted: Boolean(this.copyWanted),
+        running: this.copyJob ? { done: this.copyJob.done, total: this.copyJob.total, step: this.copyJob.step, file: this.copyJob.file } : null,
+        error: this.copyError || null,
+      },
+      library: (() => {
+        try {
+          return this.db ? stats(this.db) : { packs: 0, ready: 0, articles: 0 };
+        } catch {
+          return { packs: 0, ready: 0, articles: 0 };
+        }
+      })(),
       dbBytes: s.dir ? await fs.promises.stat(path.join(s.dir, 'bunker.db')).then((st) => st.size).catch(() => 0) : 0,
       packs: packs.map((p) => ({
+        newer: this.newerOf(p, packs),
         name: p.name, book: p.book, flavour: p.flavour, title: p.title, language: p.language, size: p.size, have: this.dl?.name === p.name ? this.dl.have : p.have,
         state: p.state, error: p.error, detail: p.detail, articles: p.articles, indexed: p.indexed, total: p.total, file: p.file,
         spare: Boolean(s.spareDir && p.file?.startsWith(s.spareDir)),

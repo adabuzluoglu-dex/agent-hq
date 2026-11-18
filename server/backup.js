@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { strToU8, unzipSync, zipSync } from 'fflate';
+import { makeDirSync } from './safedir.js';
 
 // Backups: one .zip with the tasks, results, memories, library, the files
 // agents made and (optionally) the files you gave them. API keys are left
@@ -83,9 +84,11 @@ export function restoreBackup({ dataDir, config }, { files }) {
   for (const folder of folders) fs.rmSync(path.join(dataDir, folder), { recursive: true, force: true });
   for (const [name, data] of Object.entries(files)) {
     if (name === 'config.json') continue;
-    const dest = path.join(dataDir, ...name.split('/'));
+    // (a name Windows doesn't allow, from a backup made on another system, gets _ for those characters)
+    const parts = name.split('/').map((p) => (process.platform === 'win32' ? p.replace(/[<>:"|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '_') : p));
+    const dest = path.join(dataDir, ...parts);
     if (!dest.startsWith(path.resolve(dataDir) + path.sep)) throw new Error('backup.badPath');
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    makeDirSync(path.dirname(dest));
     fs.writeFileSync(dest, data);
   }
   if (files['config.json']) {

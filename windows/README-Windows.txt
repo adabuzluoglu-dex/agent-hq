@@ -136,7 +136,13 @@ yours while the internet works. "Bunker" on the rail (or the G key):
    page adds up the real sizes. Click Download.
 3. Let it fill. Packs download one at a time and carry on after a dropped
    connection or a restart, from where they stopped. Each is checked, then
-   indexed (English Wikipedia: roughly an hour on an SSD).
+   indexed (English Wikipedia: roughly an hour on an SSD). When there is a
+   newer edition of a pack, it says "New edition": "Update" gets it, and
+   the old one is removed once the new one is ready.
+4. Keep a copy on the hard disk: "Make a copy" (under the drives) copies
+   the library to the spare drive, and "Keep it up to date by itself" adds
+   each new pack to it. If the SSD fails or is unplugged, the Bunker page
+   offers "Use the copy", and the agents keep their library.
 The database is the file bunker.db in the AgentHQ-Bunker folder: every
 article's title and first lines and an index of their words. Search and read
 the library on the Bunker page.

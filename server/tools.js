@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import { isNetworkError } from './bunker/neterr.js';
+import { makeDir } from './safedir.js';
 import path from 'node:path';
 import dns from 'node:dns/promises';
 import net from 'node:net';
@@ -461,7 +462,7 @@ const DEFINITIONS = {
         try {
           const folder = String(ctx.agentName || '').replace(/[^\p{L}\p{N} _-]+/gu, '_').trim() || ctx.agent.id;
           const target = path.join(ctx.workFolder, folder);
-          await fs.mkdir(target, { recursive: true });
+          await makeDir(target);
           await fs.writeFile(path.join(target, name), body);
           copied = ' A copy is in the user\'s work folder.';
         } catch (err) {

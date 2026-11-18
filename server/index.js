@@ -934,7 +934,10 @@ async function api(req, res, url) {
   // POST /api/debug/<screen> { agentId, ai } to start one (the report comes as a "debug" event).
   // Bunker mode: the drives, the folder, the packs, searching and reading the library.
   if (a === 'bunker') {
-    const fail = (status, err) => send(res, status, { error: /^bunker\./.test(err.message) ? err.message : 'bunker.failed', detail: String(err.detail || (/^bunker\./.test(err.message) ? '' : err.message)).slice(0, 200) });
+    const fail = (status, err) => {
+      const key = /^bunker\./.test(err.message) ? err.message : /disk is full|ENOSPC/i.test(err.message) ? 'bunker.noSpace' : 'bunker.failed';
+      send(res, status, { error: key, detail: String(err.detail || (/^bunker\./.test(err.message) ? '' : err.message)).slice(0, 200) });
+    };
     if (!b && method === 'GET') return send(res, 200, await bunker.view());
     if (!b && method === 'PUT') {
       const body = await readJson(req);
@@ -1004,6 +1007,14 @@ async function api(req, res, url) {
       return article ? send(res, 200, article) : send(res, 404, { error: 'bunker.notFound' });
     }
     if (b === 'online' && method === 'GET') return send(res, 200, { online: await bunker.online() });
+    if (b === 'copy' && method === 'POST') {
+      try {
+        await bunker.askCopy();
+        return send(res, 200, await bunker.view());
+      } catch (err) {
+        return fail(400, err);
+      }
+    }
   }
 
   // Our own AI: what it is and does, its switches, "teach it now", a few words of its own.
@@ -1035,8 +1046,8 @@ async function api(req, res, url) {
       const body = await readJson(req);
       if (!own.enabled) return send(res, 409, { error: 'own.off' });
       if (config.data.offline) return send(res, 409, { error: 'own.offline' });
-      const url = String(body.url || '').trim();
-      const topic = String(body.topic || '').trim();
+      const url = typeof body.url === 'string' ? body.url.trim() : '';
+      const topic = typeof body.topic === 'string' ? body.topic.trim().slice(0, 200) : '';
       if (url && !/^https?:\/\/\S+$/i.test(url)) return send(res, 400, { error: 'own.badUrl' });
       if (!url && topic.length < 3) return send(res, 400, { error: 'own.noTopic' });
       try {

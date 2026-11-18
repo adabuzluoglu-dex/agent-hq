@@ -3,6 +3,7 @@ import path from 'node:path';
 import { BUSINESS_FIELDS } from '../public/js/sectors.js';
 import { postToAutomation, webSearch } from './tools.js';
 import { autostartInfo } from './shortcut.js';
+import { makeDirSync } from './safedir.js';
 
 export { setAutostart } from './shortcut.js';
 
@@ -14,7 +15,7 @@ export function folderStatus(dir) {
   if (!dir) return { set: false, ok: false, error: '' };
   if (!path.isAbsolute(dir)) return { set: true, ok: false, error: 'conn.folderAbsolute' };
   try {
-    fs.mkdirSync(dir, { recursive: true });
+    makeDirSync(dir);
     fs.accessSync(dir, fs.constants.W_OK);
     return { set: true, ok: true, error: '' };
   } catch (err) {

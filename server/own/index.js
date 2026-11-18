@@ -129,22 +129,59 @@ export class OwnAI extends EventEmitter {
     return path.join(this.dir, 'library.jsonl');
   }
 
+  // The library articles it has already (their keys), from its file.
+  libraryKeys() {
+    if (!this.libKeys) {
+      this.libKeys = new Set();
+      try {
+        for (const line of fs.readFileSync(this.libraryFile(), 'utf8').split('\n')) {
+          const m = line.match(/^\{"key":"([^"]+)"/);
+          if (m) this.libKeys.add(m[1]);
+        }
+      } catch {
+        // none yet
+      }
+    }
+    return this.libKeys;
+  }
+
   // While the team is idle: a few library articles at a time into what it
-  // learns from, until it has the amount set (libraryFeed, in tokens).
+  // learns from, until it has the amount set (libraryFeed, in tokens). Each
+  // article once: a small library is read whole, and then it waits for more
+  // (a new pack) instead of reading the same articles again.
   maybeFeedLibrary(now) {
     const want = Number(this.settings.libraryFeed ?? 20_000_000);
     const lib = (this.state.library ||= { chars: 0, docs: 0 });
     if (lib.chars / CHARS_PER_TOKEN > want * 1.02) return void this.trimLibrary(want);
     if (!want || this.feeding || !this.bunker?.ready || now - (this.fedAt || 0) < 4000 || lib.chars / CHARS_PER_TOKEN >= want) return;
+    // (where its walk over the library is: when the library changes, a new
+    // walk starts, and what it has already isn't taken again)
+    const walk = (lib.walk ||= { articles: 0, size: 0, pos: 0, done: false });
+    const articles = this.bunker.articles;
+    if (walk.done && walk.articles === articles) return; // read whole: until the library changes
     this.feeding = true;
     this.fedAt = now;
-    this.bunker.sample(25)
-      .then((docs) => {
-        if (!docs.length) return;
+    const from = walk.articles === articles && walk.size ? walk.pos : 0;
+    this.bunker.walk(from, 40)
+      .then(({ docs, next, size }) => {
+        if (!size) return;
+        if (walk.articles !== articles || walk.size !== size) {
+          Object.assign(walk, { articles, size, pos: 0, done: false });
+          if (from !== 0) return; // (those were places of the old walk)
+        }
+        walk.pos = next;
+        if (next >= size) {
+          walk.done = true;
+          this.save();
+          this.emit('own', {});
+        }
+        const keys = this.libraryKeys();
+        const fresh = docs.filter((d) => !keys.has(d.key) && keys.add(d.key));
+        if (!fresh.length) return;
         fs.mkdirSync(this.dir, { recursive: true });
-        fs.appendFileSync(this.libraryFile(), docs.map((d) => JSON.stringify(d)).join('\n') + '\n');
-        lib.chars += docs.reduce((n, d) => n + d.title.length + d.text.length, 0);
-        lib.docs += docs.length;
+        fs.appendFileSync(this.libraryFile(), fresh.map((d) => JSON.stringify(d)).join('\n') + '\n');
+        lib.chars += fresh.reduce((n, d) => n + d.title.length + d.text.length, 0);
+        lib.docs += fresh.length;
         lib.at = Date.now();
         this.restUntil = 0; // something new to learn from
         this.save();
@@ -176,6 +213,7 @@ export class OwnAI extends EventEmitter {
       }
       const kept = want ? fs.readFileSync(this.libraryFile(), 'utf8').split('\n').filter(Boolean) : [];
       this.state.library = { chars: kept.reduce((n, l) => n + l.length, 0), docs: kept.length, at: Date.now() };
+      this.libKeys = null; // (read again from the file)
     } catch {
       this.state.library = { chars: 0, docs: 0 };
     }
@@ -903,6 +941,7 @@ export class OwnAI extends EventEmitter {
         has: Boolean(this.bunker?.ready),
         tokens: Math.round((this.state.library?.chars || 0) / CHARS_PER_TOKEN),
         docs: this.state.library?.docs || 0,
+        whole: Boolean(this.state.library?.walk?.done), // it has read what the library has
       },
       web: {
         on: s.web !== false,

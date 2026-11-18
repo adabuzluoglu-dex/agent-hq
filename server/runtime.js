@@ -26,6 +26,15 @@ const FINISHED = ['done', 'failed', 'cancelled'];
 const HISTORY = 30; // earlier results kept per task (recurring runs, retries)
 const FEED = 200; // steps kept for the live activity feed
 const HISTORY_CHARS = 40_000;
+// An offline library address as words: bunker://pack/Water_purification → Water purification.
+function libraryArticle(url) {
+  const last = String(url).replace(/[?#].*$/, '').split('/').filter(Boolean).pop() || String(url);
+  try {
+    return decodeURIComponent(last).replace(/_/g, ' ');
+  } catch {
+    return last.replace(/_/g, ' ');
+  }
+}
 
 
 // Runs every agent's queue around the clock. Each agent works on one task at
@@ -1835,7 +1844,9 @@ export class Runtime extends EventEmitter {
       onAppRun: () => this.unlock('tinkerer'),
       callTool: async (name, input) => {
         const detail = input?.app || input?.query || input?.url || input?.filename || input?.name || input?.agent_id || input?.note || input?.question || input?.expression || '';
-        this.setLive(agent.id, toolStatus(name), detail);
+        // (the offline library: 📚 on the map, and an article's name rather than its bunker:// address)
+        const fromLibrary = ['web_search', 'fetch_url'].includes(name) && ctx.library && (ctx.library.only || ctx.library.downNow() || /^bunker:\/\//i.test(String(input?.url || '')));
+        this.setLive(agent.id, fromLibrary ? 'studying' : toolStatus(name), fromLibrary && input?.url ? libraryArticle(input.url) : detail);
         this.log(task, 'tool', `${name}: ${String(detail).slice(0, 300)}`);
         const out = await runTool(name, input, ctx);
         if (out.is_error) this.log(task, 'error', out.content);

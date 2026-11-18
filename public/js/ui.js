@@ -3083,6 +3083,8 @@ state.bunkerSearch = null;
 const KIND_ICON = { nvme: '⚡', ssd: '🟢', hdd: '🐢' };
 const PACK_GROUPS = ['survive', 'know', 'more'];
 const FEEDS = [0, 5_000_000, 20_000_000, 50_000_000];
+// A pack's edition from its name: wikipedia_en_all_nopic_2026-06 → 2026-06.
+const editionOf = (name) => String(name || '').match(/_(\d{4}-\d{2}[a-z]?)$/)?.[1] || '';
 // "eng" → "English" (Kiwix gives three-letter codes, sometimes several: "eng,fra")
 const langNames = new Map();
 function langName(codes) {
@@ -3135,6 +3137,57 @@ async function loadBunker({ kit = false } = {}) {
   }).catch(() => {});
 }
 
+// What the page shows, without the numbers that change every second while a
+// pack downloads or is indexed: when only those changed, the page isn't
+// built again (a button being clicked would be swapped out under the mouse),
+// its bars and lines are updated in place.
+const bunkerShape = (v) => JSON.stringify([v.dir, v.spareDir, v.mode, v.missing, v.missingWhy, v.online, v.offlineMode, v.ready, v.library.ready, v.library.packs,
+  v.packs.map((p) => [p.name, p.state, p.error, p.detail, p.step?.step || '', p.newer?.name || '']),
+  [v.copy?.at, v.copy?.here, v.copy?.inUse, v.copy?.behind, v.copy?.wanted, v.copy?.auto, v.copy?.error?.at, v.copy?.running?.step, v.copy?.running?.file]]);
+
+// The copy's line while it copies.
+function copyProgress(c) {
+  const r = c.running;
+  if (!r) return { pct: 0, text: '' };
+  if (r.step === 'database') return { pct: 100, text: t('bunker.copy.db') };
+  return { pct: r.total ? Math.min(100, Math.floor((r.done / r.total) * 100)) : 0, text: t('bunker.copy.files', { file: r.file || '…', done: bkSize(r.done), total: bkSize(r.total) }) };
+}
+
+function bunkerHead(v) {
+  return v.missing ? t(v.missingWhy === 'bunker.needNode' ? 'bunker.needNode' : 'bunker.missing') : v.ready ? t('bunker.ready', { n: Number(v.library.articles).toLocaleString() }) : v.dir ? t('bunker.notReady') : t('bunker.notSet');
+}
+
+function bunkerChecksHtml(v) {
+  return bunkerChecks(v).map((c) => `<li class="lvl-${c.ok ? 'ok' : 'warn'}"><span aria-hidden="true">${c.ok ? '✅' : '⬜'}</span><div>${esc(c.text)}</div></li>`).join('');
+}
+
+function patchBunker(v) {
+  const box = $('#bunker-body');
+  if (!box || state.bunkerShape !== bunkerShape(v)) return false;
+  for (const p of v.packs) {
+    const row = [...box.querySelectorAll('.bk-row')].find((r) => r.dataset.name === p.name);
+    if (!row) return false;
+    const st = packState(p);
+    const bar = row.querySelector('.bk-bar span');
+    if (bar) bar.style.width = `${st.pct}%`;
+    const line = row.querySelector('.bk-st');
+    if (line && line.textContent !== st.text) line.textContent = st.text;
+  }
+  const head = box.querySelector('.bk-status .gx-top b');
+  if (head) head.textContent = bunkerHead(v);
+  const checks = box.querySelector('.bk-checks');
+  if (checks) checks.innerHTML = bunkerChecksHtml(v);
+  if (v.copy?.running) {
+    const cp = copyProgress(v.copy);
+    const bar = box.querySelector('.bk-copy .bk-bar span');
+    if (bar) bar.style.width = `${cp.pct}%`;
+    const line = box.querySelector('.bk-copy-st');
+    if (line && line.textContent !== cp.text) line.textContent = cp.text;
+  }
+  box._html = null; // (the next full build writes the page whatever it was)
+  return true;
+}
+
 function bunkerEvent(data) {
   if (data?.view) {
     state.bunker = data.view;
@@ -3143,7 +3196,8 @@ function bunkerEvent(data) {
   }
   if (data?.packReady) toast(`🛡️ <b>${esc(t('bunker.packReady', { n: Number(data.packReady.articles).toLocaleString() }))}</b>`, { gold: true, html: true });
   renderTop();
-  if (state.view.name !== 'bunker') return;
+  if (state.view.name !== 'bunker' || !state.bunker) return;
+  if (patchBunker(state.bunker)) return;
   // (not while something in the page is being typed or chosen)
   const busy = $('#bunker-body')?.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
   if (!busy) renderBunkerBody();
@@ -3185,10 +3239,34 @@ function bunkerChecks(v) {
   return [
     { ok: h?.phase === 'ready', text: h?.phase === 'ready' ? t('bunker.ck.ai', { model: modelName(h.model) || '' }) : t('bunker.ck.noAi') },
     { ok: Boolean(v.dir && !v.missing), text: v.missing ? (v.missingWhy?.startsWith('bunker.') ? t(v.missingWhy) : t('bunker.ck.missing', { dir: v.dir })) : v.dir ? t('bunker.ck.drive', { dir: v.dir, kind: measured ? t(`bunker.kind.${measured.kind}`) : t('bunker.kind.unknown') }) : t('bunker.ck.noDrive') },
-    { ok: readyPacks > 0, text: v.packs.length ? t('bunker.ck.packs', { ready: readyPacks, n: v.packs.length, articles: Number(v.library.articles).toLocaleString() }) : t('bunker.ck.noPacks') },
+    { ok: readyPacks > 0, text: v.missing ? t('bunker.ck.packsAway') : v.packs.length ? t('bunker.ck.packs', { ready: readyPacks, n: v.packs.length, articles: Number(v.library.articles).toLocaleString() }) : t('bunker.ck.noPacks') },
     { ok: v.mode !== 'off', text: t(`bunker.ck.mode.${v.mode}`) },
     { ok: Boolean(own?.library?.docs), text: own?.library?.docs ? t('bunker.ck.own', { n: own.library.docs }) : t('bunker.ck.noOwn') },
   ];
+}
+
+// The copy of the library on the spare drive (the hard disk, say).
+function copyBox(v) {
+  const c = v.copy || {};
+  let body;
+  if (!v.spareDir) body = `<p class="note">${esc(t('bunker.copy.noSpare'))}</p>`;
+  else if (c.inUse) body = `<p class="note">${esc(t('bunker.copy.inUse'))}</p>`;
+  else if (c.running) {
+    const cp = copyProgress(c);
+    body = `<div class="bk-bar live"><span style="width:${cp.pct}%"></span></div><small class="bk-copy-st live">${esc(cp.text)}</small>`;
+  } else {
+    const size = v.packs.filter((p) => p.state === 'ready' && !p.spare).reduce((n, p) => n + (p.size || 0), 0) + (v.dbBytes || 0);
+    const state = c.at
+      ? `${esc(t('bunker.copy.made', { n: c.packs, size: bkSize(c.bytes || 0), when: relTime(c.at) }))} ${c.behind ? esc(t(c.auto === false ? 'bunker.copy.behindOff' : 'bunker.copy.behind')) : `✅ ${esc(t('bunker.copy.upToDate'))}`}`
+      : esc(t('bunker.copy.none'));
+    body = `<p class="note">${state}${c.wanted ? ` ${esc(t('bunker.copy.waiting'))}` : ''}</p>
+      ${c.error ? `<p class="note bad">⚠️ ${esc(t(c.error.error))}${c.error.detail ? ` (${esc(c.error.detail)})` : ''}</p>` : ''}
+      <div class="row bk-copy-do">
+        ${c.at ? `<label class="own-check"><input type="checkbox" data-bunker="copy-auto" ${c.auto !== false ? 'checked' : ''} /> ${esc(t('bunker.copy.auto'))}</label>` : ''}
+        <button type="button" ${c.at ? '' : 'class="primary"'} data-bunker="copy" ${v.ready && !c.wanted ? '' : 'disabled'}>🗂️ ${esc(c.at ? t('bunker.copy.now') : t('bunker.copy.make', { size: bkSize(size) }))}</button>
+      </div>`;
+  }
+  return `<div class="box bk-copy"><div class="gx-top"><div><b>🗂️ ${esc(t('bunker.copy.title'))}</b><small>${esc(t('bunker.copy.hint'))}</small></div></div>${body}</div>`;
 }
 
 function renderBunkerBody() {
@@ -3197,9 +3275,10 @@ function renderBunkerBody() {
   if (!box || !v) return;
   const net = v.offlineMode ? `<span class="badge warn">✈️ ${esc(t('bunker.net.offlineMode'))}</span>` : v.online === false ? `<span class="badge bad">🔴 ${esc(v.downSince ? t('bunker.net.downFor', { time: duration(Date.now() - v.downSince) }) : t('bunker.net.down'))}</span>` : v.online ? `<span class="badge ok">🟢 ${esc(t('bunker.net.up'))}</span>` : '';
   const head = `<div class="box bk-status${v.ready ? ' ready' : ''}">
-      <div class="gx-top"><div><b>${esc(v.ready ? t('bunker.ready', { n: Number(v.library.articles).toLocaleString(), packs: v.library.ready }) : v.dir ? t('bunker.notReady') : t('bunker.notSet'))}</b>
-        <small>${esc(v.ready ? t(`bunker.mode.${v.mode}.hint`) : t('bunker.why'))}</small></div>${net}</div>
-      <ul class="checks bk-checks">${bunkerChecks(v).map((c) => `<li class="lvl-${c.ok ? 'ok' : 'warn'}"><span aria-hidden="true">${c.ok ? '✅' : '⬜'}</span><div>${esc(c.text)}</div></li>`).join('')}</ul>
+      <div class="gx-top"><div><b>${esc(bunkerHead(v))}</b>
+        <small>${esc(v.missing && v.missingWhy !== 'bunker.needNode' ? t('bunker.missingHint') : v.ready ? t(`bunker.mode.${v.mode}.hint`) : t('bunker.why'))}</small></div>${net}</div>
+      <ul class="checks bk-checks">${bunkerChecksHtml(v)}</ul>
+      ${v.missing && v.copy?.here && !v.copy.inUse ? `<div class="row bk-usecopy"><span class="note" style="margin:0">${esc(t('bunker.copy.canUse', { dir: v.copy.dir }))}</span><button type="button" class="primary" data-bunker="use-copy">🗂️ ${esc(t('bunker.copy.use'))}</button></div>` : ''}
       <label class="own-minutes">${esc(t('bunker.modeLabel'))} <select data-bunker="mode">${['auto', 'always', 'off'].map((m) => `<option value="${m}" ${m === v.mode ? 'selected' : ''}>${esc(t(`bunker.mode.${m}`))}</option>`).join('')}</select></label>
     </div>`;
   // the drives
@@ -3223,41 +3302,48 @@ function renderBunkerBody() {
     <p class="note">${esc(t('bunker.drivesHint'))}</p>
     <div class="bk-drives">${driveRows || `<p class="empty">${esc(t('local.checking'))}</p>`}</div>
     <form class="row own-read" data-bunker-form="dir"><input type="text" name="dir" placeholder="${esc(t('bunker.dirPh'))}" aria-label="${esc(t('bunker.dirPh'))}" value="${esc(v.dir || '')}" /><button type="submit">${esc(t('bunker.dirUse'))}</button></form>
+    ${copyBox(v)}
     ${v.dir ? `<small class="note">${esc(t('bunker.dirNow', { dir: v.dir }))}${v.space ? ` · ${esc(t('bunker.drive.free', { free: bkSize(v.space.free), total: bkSize(v.space.total) }))}` : ''}${v.spareDir ? ` · ${esc(t('bunker.spareNow', { dir: v.spareDir }))}` : ''}</small>` : ''}`;
   // the packs: the kit, and those added
   const added = new Map(v.packs.map((p) => [p.name, p]));
   const kit = state.bunkerKit;
-  const free = (v.space?.free || 0) + (v.spareSpace?.free || 0);
-  const chosen = kit?.items?.filter((i) => !added.has(i.name) && (state.bunkerPick ? state.bunkerPick.has(i.name) : i.pick)) || [];
+  // the room left once the packs already added are in (each with its part of the index), as the server counts it
+  const INDEX_SHARE = 0.35;
+  const toCome = v.packs.filter((p) => p.state !== 'ready').reduce((n, p) => n + Math.max(0, (p.size || 0) - (p.have || 0)) + (p.size || 0) * INDEX_SHARE, 0);
+  const free = Math.max(0, (v.space?.free || 0) + (v.spareSpace?.free || 0) - toCome);
+  const olderHere = (i) => v.packs.some((p) => p.book && p.book === i.book && (p.flavour || '') === (i.flavour || ''));
+  const chosen = kit?.items?.filter((i) => !added.has(i.name) && (state.bunkerPick ? state.bunkerPick.has(i.name) : i.pick && !olderHere(i))) || [];
   const chosenSize = chosen.reduce((n, i) => n + i.size, 0);
   const kitRows = (kit?.items || []).length ? PACK_GROUPS.map((g) => {
     const items = kit.items.filter((i) => i.group === g);
     if (!items.length) return '';
     return `<h4>${esc(t(`bunker.group.${g}`))}</h4>${items.map((i) => {
       const have = added.get(i.name);
-      const on = !have && (state.bunkerPick ? state.bunkerPick.has(i.name) : i.pick);
+      const older = !have && v.packs.find((p) => p.book && p.book === i.book && (p.flavour || '') === (i.flavour || ''));
+      const on = !have && (state.bunkerPick ? state.bunkerPick.has(i.name) : i.pick && !older);
       return `<label class="bk-pack${have ? ' have' : ''}"><input type="checkbox" data-bunker="pick" value="${esc(i.name)}" ${on ? 'checked' : ''} ${have ? 'disabled' : ''} />
         <span><b>${esc(i.title)}</b> <small>${esc(langName(i.language))}${i.flavour ? ` · ${esc(i.flavour)}` : ''}</small><small>${esc(t(`bunker.pack.${i.book}`, {}) !== `bunker.pack.${i.book}` ? t(`bunker.pack.${i.book}`) : i.description || '')}</small></span>
-        <span class="bk-size">${esc(bkSize(i.size))}${have ? `<small>${esc(t('bunker.added'))}</small>` : ''}</span></label>`;
+        <span class="bk-size">${esc(bkSize(i.size))}${have ? `<small>${esc(t('bunker.added'))}</small>` : older ? `<small>${esc(t('bunker.olderHere'))}</small>` : ''}</span></label>`;
     }).join('')}`;
   }).join('') : kit?.error ? `<p class="note">⚠️ ${esc(t(kit.error))}</p>` : `<p class="empty">${esc(t('local.checking'))}</p>`;
   const packsBox = `<h3>📦 ${esc(t('bunker.kit'))}</h3>
     <p class="note">${esc(t('bunker.kitHint'))}${kit?.offline ? ` ${esc(t('bunker.kitOffline'))}` : ''}</p>
     <div class="bk-kit">${kitRows}</div>
-    ${kit?.items?.length ? `<div class="row bk-kit-do"><span class="note" style="margin:0">${esc(t('bunker.chosen', { n: chosen.length, size: bkSize(chosenSize), free: v.dir ? bkSize(free) : '–' }))}${v.dir && chosenSize * 1.4 > free ? ` ⚠️ ${esc(t('bunker.tooBig'))}` : ''}</span>
+    ${kit?.items?.length ? `<div class="row bk-kit-do"><span class="note" style="margin:0">${esc(t('bunker.chosen', { n: chosen.length, size: bkSize(chosenSize), free: v.dir ? bkSize(free) : '–' }))}${v.dir && chosenSize * (1 + INDEX_SHARE) > free ? ` ⚠️ ${esc(t('bunker.tooBig'))}` : ''}</span>
       <button type="button" class="primary" data-bunker="download" ${!v.dir || !chosen.length ? 'disabled' : ''}>⬇️ ${esc(t('bunker.download'))}</button></div>${v.dir ? '' : `<small class="note">${esc(t('bunker.pickDriveFirst'))}</small>`}` : ''}
     <form class="row own-read" data-bunker-form="find"><input type="text" name="q" placeholder="${esc(t('bunker.findPh'))}" aria-label="${esc(t('bunker.findPh'))}" /><button type="submit">🔎 ${esc(t('bunker.find'))}</button></form>
     ${state.bunkerFind ? `<div class="bk-found">${state.bunkerFind.length ? state.bunkerFind.map((i) => `<div class="bk-pack"><span><b>${esc(i.title)}</b> <small>${esc(langName(i.language))}${i.flavour ? ` · ${esc(i.flavour)}` : ''} · ${esc(i.name)}</small><small>${esc(i.description)}</small></span><span class="bk-size">${esc(bkSize(i.size))}</span>${added.has(i.name) ? `<small>${esc(t('bunker.added'))}</small>` : `<button type="button" data-bunker="add" data-name="${esc(i.name)}" ${v.dir ? '' : 'disabled'}>➕</button>`}</div>`).join('') : `<p class="empty">${esc(t('bunker.foundNone'))}</p>`}</div>` : ''}`;
   const mine = v.packs.length ? `<h3>🗄️ ${esc(t('bunker.mine'))}</h3><div class="bk-mine">${v.packs.map((p) => {
     const st = packState(p);
     const going = ['downloading', 'queued', 'waiting', 'verifying', 'indexing', 'downloaded'].includes(p.state);
-    return `<div class="bk-row">
-      <div class="bk-row-head"><b>${esc(p.title)}</b><small>${esc(langName(p.language))} · ${esc(bkSize(p.size))}${p.spare ? ` · ${esc(t('bunker.drive.spare'))}` : ''}</small></div>
+    return `<div class="bk-row" data-name="${esc(p.name)}">
+      <div class="bk-row-head"><b>${esc(p.title)}</b><small>${esc(langName(p.language))} · ${esc(bkSize(p.size))}${p.spare ? ` · ${esc(t('bunker.drive.spare'))}` : ''}${editionOf(p.name) ? ` · ${esc(editionOf(p.name))}` : ''}</small>${p.newer ? `<span class="badge violet">🆕 ${esc(t('bunker.newer', { date: editionOf(p.newer.name) || '' }))}</span>` : ''}</div>
       <div class="bk-bar ${st.cls}"><span style="width:${st.pct}%"></span></div>
       <small class="bk-st ${st.cls}">${esc(st.text)}</small>
       <div class="row bk-row-do">
         ${going ? `<button type="button" class="ghost" data-bunker="pause" data-name="${esc(p.name)}">⏸️ ${esc(t('bunker.pause'))}</button>` : ''}
         ${['paused', 'error', 'waiting'].includes(p.state) ? `<button type="button" data-bunker="resume" data-name="${esc(p.name)}">▶️ ${esc(t('bunker.resume'))}</button>` : ''}
+        ${p.newer && !added.has(p.newer.name) ? `<button type="button" data-bunker="add" data-name="${esc(p.newer.name)}">🆕 ${esc(t('bunker.update', { size: bkSize(p.newer.size) }))}</button>` : ''}
         <button type="button" class="ghost danger" data-bunker="remove" data-name="${esc(p.name)}">🗑 ${esc(t('bunker.remove'))}</button>
       </div>
     </div>`;
@@ -3277,11 +3363,12 @@ function renderBunkerBody() {
     <div class="box bk-own">
       <p class="note">${esc(t('bunker.ownHint'))}</p>
       <label class="own-minutes">${esc(t('bunker.feed'))} <select data-bunker="feed">${FEEDS.map((n) => `<option value="${n}" ${n === o.library?.feed ? 'selected' : ''}>${esc(n ? t('bunker.feedN', { n: n / 1e6 }) : t('bunker.feed0'))}</option>`).join('')}</select></label>
-      <small class="note">${esc(o.library?.docs ? t('bunker.fed', { n: o.library.docs, tokens: (o.library.tokens / 1e6).toFixed(1) }) : t('bunker.notFed'))}</small>
+      <small class="note">${esc(o.library?.docs ? t('bunker.fed', { n: o.library.docs.toLocaleString(), tokens: (o.library.tokens / 1e6).toFixed(1) }) : t('bunker.notFed'))}${o.library?.whole ? ` ${esc(t('bunker.fedWhole'))}` : ''}</small>
       ${pj ? `<p class="note">📈 ${esc(t('bunker.grow', { stage: t(`own.stage.${pj.stageName}`), params: (pj.params / 1e6).toFixed(1), until: (pj.untilGrow / 1e6).toFixed(1), days1: days(pj.untilGrow, o.mind.tps) || '?', days2: days(pj.toLearn, pj.tps) || '?' }))}</p>` : ''}
       <p class="note bk-honest">ℹ️ ${esc(t('bunker.honest', { biggest: ((o.mind?.biggest || 32e6) / 1e6).toFixed((o.mind?.biggest || 32e6) < 10e6 ? 1 : 0) }))}</p>
     </div>` : '';
   setHtml(box, `${head}${drivesBox}${packsBox}${mine}${searchBox}${ownBox2}`);
+  state.bunkerShape = bunkerShape(v);
 }
 
 async function bunkerAction(el) {
@@ -3304,6 +3391,14 @@ async function bunkerAction(el) {
       state.bunker = res.view;
       state.bunkerPick = new Set();
       toast(t('bunker.queued', { n: res.added.length }), { gold: true });
+    }
+    if (what === 'copy') {
+      state.bunker = await api('/api/bunker/copy', { method: 'POST', body: {} });
+      toast(t('bunker.copy.started'));
+    }
+    if (what === 'use-copy') {
+      state.bunker = await api('/api/bunker', { method: 'PUT', body: { dir: state.bunker.copy.dir } });
+      toast(t('bunker.copy.using'), { gold: true });
     }
     if (what === 'add') {
       const res = await api('/api/bunker/packs', { method: 'POST', body: { names: [el.dataset.name] } });
@@ -3340,6 +3435,7 @@ document.addEventListener('change', async (e) => {
       return renderBunkerBody();
     }
     if (el.dataset.bunker === 'mode') state.bunker = await api('/api/bunker', { method: 'PUT', body: { mode: el.value } });
+    if (el.dataset.bunker === 'copy-auto') state.bunker = await api('/api/bunker', { method: 'PUT', body: { copyAuto: el.checked } });
     if (el.dataset.bunker === 'feed') {
       state.own = await api('/api/own', { method: 'PUT', body: { libraryFeed: Number(el.value) } });
       if (state.growth) state.growth.own = state.own;

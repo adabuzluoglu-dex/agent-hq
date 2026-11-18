@@ -1551,3 +1551,13 @@ button.rx-angle:hover { background: var(--surface-2); }
   .bk-pack { grid-template-columns: auto minmax(0, 1fr) auto; }
   .bk-found .bk-pack { grid-template-columns: minmax(0, 1fr) auto; }
 }
+
+/* the copy of the library on the spare drive */
+.bk-copy { display: grid; gap: 8px; margin-top: 10px; }
+.bk-copy .note { margin: 0; }
+.bk-copy-do { flex-wrap: wrap; justify-content: space-between; row-gap: 8px; }
+.bk-copy-do > button { font-size: 12.5px; }
+.bk-copy-st.live { color: var(--live); font-size: 12px; }
+.bk-usecopy { flex-wrap: wrap; gap: 8px; padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--warn) 10%, transparent); }
+.bk-status > *, .bk-copy > * { min-width: 0; }
+.bk-usecopy .note, .bk-copy .note, .bk-status small { overflow-wrap: anywhere; }

@@ -134,9 +134,15 @@ async function main() {
       }
       send({ ev: 'progress', step: 'text', done: indexed, total });
     }
-    // the index in one piece (faster searches)
+    // the index in one piece (faster searches). It needs room for a second
+    // copy of the index while it works: without that room, the index is left
+    // in pieces, which works too, a little slower.
     send({ ev: 'progress', step: 'optimize', done: 0, total: 1 });
-    db.exec("INSERT INTO fts (fts) VALUES ('optimize')");
+    try {
+      db.exec("INSERT INTO fts (fts) VALUES ('optimize')");
+    } catch {
+      // left as it is
+    }
     const articles = db.prepare("SELECT COUNT(*) AS n FROM docs WHERE pack = ? AND lead <> ''").get(packId).n;
     setPack(db, packId, { state: 'ready', phase: 'done', articles, error: '', detail: '' });
     send({ ev: 'done', articles });
@@ -149,6 +155,8 @@ async function main() {
 main()
   .then(() => process.exit(0))
   .catch((err) => {
-    send({ ev: 'error', error: err.key || 'bunker.indexFailed', detail: String(err.detail || err.message || err).slice(0, 300) });
+    // (a full drive says so: SQLite "database or disk is full", or ENOSPC)
+    const full = err.code === 'ENOSPC' || err.errcode === 13 || /disk is full|ENOSPC/i.test(String(err.message));
+    send({ ev: 'error', error: err.key || (full ? 'bunker.noSpace' : 'bunker.indexFailed'), detail: String(err.detail || err.message || err).slice(0, 300) });
     setTimeout(() => process.exit(1), 50);
   });

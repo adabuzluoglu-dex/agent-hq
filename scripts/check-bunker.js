@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import { Config } from '../server/config.js';
 import { Zim } from '../server/bunker/zim.js';
 import { searchTerms } from '../server/bunker/library.js';
+import { makeDir, makeDirSync } from '../server/safedir.js';
 
 let failures = 0;
 let checks = 0;
@@ -163,6 +164,23 @@ try {
   const zb = await Zim.open(path.join(tmp, 'bad.zim'));
   ok(!(await zb.verify()), 'a damaged file fails the checksum');
   await zb.close();
+  // making folders: a name Windows doesn't allow (or a system folder elsewhere)
+  // fails at once instead of looping forever, which froze the app
+  const odd = process.platform === 'win32' ? path.join(tmp, 'a?b', 'c') : process.platform === 'linux' ? '/proc/agenthq-check/x' : '';
+  if (odd) {
+    const t0 = Date.now();
+    const e1 = await makeDir(odd).catch((e) => e);
+    let e2 = null;
+    try {
+      makeDirSync(odd);
+    } catch (e) {
+      e2 = e;
+    }
+    ok(e1 instanceof Error && e2 instanceof Error && Date.now() - t0 < 5000, `a folder that can't be made says so at once (${e1?.code}, ${e2?.code})`);
+  }
+  await makeDir(path.join(tmp, 'x', 'y', 'z'));
+  makeDirSync(path.join(tmp, 'x', 'q'));
+  ok(fs.existsSync(path.join(tmp, 'x', 'y', 'z')) && fs.existsSync(path.join(tmp, 'x', 'q')), 'folders are made with the ones above them');
   fs.writeFileSync(path.join(tmp, 'not.zim'), 'hello');
   ok((await Zim.open(path.join(tmp, 'not.zim')).catch((e) => e)).message === 'bunker.notZim', 'a file that is not a ZIM is refused');
   ok(searchTerms('Yanık İLK yardımı "x" OR') + '' === '"yanik","ilk","yardimi","or"', 'search words are quoted, the Turkish ı written as i');
@@ -232,9 +250,39 @@ try {
     ok((await bunker.read('file:///etc/passwd')) === null, 'only library addresses are read');
     const sample = await bunker.sample(3);
     ok(sample.length >= 1 && sample.every((s) => s.text.length > 400), 'our own AI gets articles to read');
+    // our own AI's walk over the library: every article once
+    const seen = [];
+    for (let pos = 0, size = 1; pos < size;) {
+      const w = await bunker.walk(pos, 25);
+      seen.push(...w.docs.map((d) => d.key));
+      ({ next: pos, size } = w);
+      if (!size) break;
+    }
+    ok(seen.length >= 160 && new Set(seen).size === seen.length, `its walk over the library reads every article once (${seen.length})`);
+    // a copy on the spare drive, used when the library's drive is gone
+    const spare = path.join(tmp, 'spare');
+    fs.mkdirSync(spare);
+    await bunker.update({ spareDir: spare });
+    await bunker.askCopy();
+    const copied = await until(async () => {
+      await bunker.tick();
+      const v = await bunker.view();
+      return v.copy.at && !v.copy.running ? v : v.copy.error ? v : null;
+    });
+    ok(copied?.copy.here && copied.copy.packs === 1 && !copied.copy.error, `a copy on the spare drive${copied?.copy.error ? ` (${copied.copy.error.error} ${copied.copy.error.detail})` : ''}`);
+    await bunker.update({ dir: copied.copy.dir });
+    ok((await top('boil water safe')) === 'Water purification' && (await bunker.read(`bunker://${NAME}/Burn_(injury)`))?.text.includes('twenty minutes'), 'the copy works as the library');
+    // the library folder moved: its packs are found there
+    await bunker.update({ dir });
+    bunker.stop();
+    const moved = path.join(tmp, 'moved');
+    fs.renameSync(dir, moved);
+    await bunker.start();
+    await bunker.update({ dir: moved });
+    ok((await bunker.view()).ready && (await bunker.read(`bunker://${NAME}/Water_purification`))?.text.includes('rolling boil'), 'a library folder moved to another place still works');
     await bunker.remove(NAME);
     const after = await bunker.view();
-    ok(after.packs.length === 0 && !fs.readdirSync(path.join(dir, 'packs')).length && (await bunker.search('boil water')).length === 0, 'a pack removed: its file and its index are gone');
+    ok(after.packs.length === 0 && !fs.readdirSync(path.join(moved, 'packs')).length && (await bunker.search('boil water')).length === 0, 'a pack removed: its file and its index are gone');
   } finally {
     bunker.stop();
     server.close();
