@@ -37,6 +37,7 @@ import { SECTIONS, SectionDebugger } from './debugger.js';
 import { SpeedTuner } from './speed.js';
 import { COACH_PROVIDERS } from './config.js';
 import { Coach, CoachError } from './coach.js';
+import { Advisor } from './advisor.js';
 import { LEARN_MINUTES, LIBRARY_FEED, OWN_JOBS, OwnAI, WEB_PER_DAY } from './own/index.js';
 import { Bunker } from './bunker/index.js';
 
@@ -79,6 +80,9 @@ own.attachBunker(bunker);
 const runtime = new Runtime({
   store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own, bunker,
 });
+// "Best AI for this PC" on the Training page: Brain 1 or the local AI picks the model (advisor.js).
+const advisor = new Advisor({ config, store, host, runtime });
+runtime.advisor = advisor;
 
 // The one-click upgrade of the AI on this PC (upgrade.js).
 const upgrader = new Upgrader({ config, runtime, host });
@@ -738,6 +742,22 @@ async function api(req, res, url) {
   // the tuning — what they found (GET), and running them now.
   if (a === 'growth') {
     if (!b && method === 'GET') return send(res, 200, runtime.growthView());
+    // which AI suits this PC best: Brain 1 or the local AI looks (it answers by the 'growth' event)
+    if (b === 'advice' && method === 'POST') {
+      const body = await readJson(req);
+      const by = body.by === 'local' ? 'local' : 'coach';
+      if (advisor.running) return send(res, 409, { error: 'advice.busy' });
+      const why = by === 'coach' ? advisor.coachProblem() : advisor.localProblem();
+      if (why) return send(res, 409, { error: why });
+      advisor.ask(by).then((entry) => {
+        broadcast('growth', { advice: { at: entry.at, best: entry.best?.model || '' } });
+      }).catch((err) => {
+        runtime.adviceError = { at: Date.now(), by, error: err.key || 'advice.failed', detail: String(err.detail || err.message || '').slice(0, 200) };
+        broadcast('growth', { adviceError: runtime.adviceError });
+      });
+      runtime.adviceError = null;
+      return send(res, 202, { started: true, by });
+    }
     if (method === 'POST' && runtime.improving) return send(res, 409, { error: 'growth.busy' });
     if (b === 'exam' && method === 'POST') {
       const body = await readJson(req);

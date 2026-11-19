@@ -810,6 +810,7 @@ export class Runtime extends EventEmitter {
       running: this.improving,
       coach: this.coach ? { ...this.coach.view(), running: this.coaching } : null,
       own: this.own ? this.own.view() : null,
+      advice: this.advisor ? { ...this.advisor.view(), error: this.adviceError || null } : null,
       model,
       speed: {
         can: Boolean(this.speed && s?.kind === 'ollama'),

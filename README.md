@@ -183,7 +183,7 @@ What Brain 1 does (each can be switched off in its window):
 
 When Brain 1 can't answer (no internet, the day's limit reached, a declined question, the service busy), nothing stops: the answer reaches you as the local model wrote it, and the local AI reviews it itself later. **Offline mode** switches Brain 1 off too. With Claude, a question Claude's safety checks decline is answered by the model Anthropic recommends for it in the same call (server-side fallback).
 
-**What is sent to the service**, and only while Brain 1 is on: the task text and the local AI's answer (checks and second tries), an agent's lessons and the titles and scores of its checked work (playbooks), the local model's exam answers, scores, error counts and speed (check-ups), and what a screen or task shows (debugging). Never: your API keys, your uploaded files, the agents' memories and saved notes. **Disconnect and delete the keys** removes them from your PC.
+**What is sent to the service**, and only while Brain 1 is on: the task text and the local AI's answer (checks and second tries), an agent's lessons and the titles and scores of its checked work (playbooks), the local model's exam answers, scores, error counts and speed (check-ups), this PC's memory, graphics card, processor and disk with the names and measured numbers of its models (Best AI for this PC), and what a screen or task shows (debugging). Never: your API keys, your uploaded files, the agents' memories and saved notes. **Disconnect and delete the keys** removes them from your PC.
 
 ### 🌱 Our own AI: a small model of our own that learns on your PC
 
@@ -201,6 +201,15 @@ What it honestly is: tiny. It starts as a *seed* of about 170,000 numbers; `gemm
 **🌐 It reads the web.** Besides the team's work it learns from web pages: the text of every page your agents open, pages and topics you give it (*What it reads on the web* › paste an address or write a topic › **Read it**: it looks the topic up and reads the top pages), and, while the team is idle, the topics of your latest tasks, which it looks up by itself (up to 20 pages a day; *Looks up by itself* sets 0, 10, 20 or 50). Public web pages only, through the same reader the agents use (never your PC or your home network), at most 15,000 characters a page, the newest 1,500 pages kept. **Offline mode** stops all of it, and *Learn from the web* switches it off.
 
 **🎓 Training** › *Our own AI* shows all of it: its size and age, each job with its proof (*right 91% of its last 44 sure guesses*) and the time it saved, **Teach it now** (five minutes of learning), and a switch for each job and for the whole thing. Everything it keeps is in `data/own` (it's part of the backup) and never leaves your PC.
+
+### 🧭 Best AI for this PC
+
+**🎓 Training** › *Best AI for this PC* has an AI look at this PC and say which local model the team should use. It is given the PC's memory, graphics card (and its memory), processor and free disk; every model in the recommended list and every model already downloaded, each with its size, the memory it needs, whether it fits this PC and whether it can use tools; what was measured here (the speed test, the speed in real work, exam scores, the scores of checked work); and what the team worked on in the last 30 days. You choose who looks:
+
+- **Ask Brain 1** (Claude or Gemini, when connected): the strongest judge. It gets only those numbers and model names, never your tasks, results or files.
+- **Ask the local AI**: the team's own model answers, and nothing leaves the PC. A small model's answer is still used when it isn't the JSON it was asked for: the first model it names counts.
+
+The answer is checked against Agent HQ's own numbers: only a model from the list counts (a made-up name is left out, and said), and each pick shows whether it fits this PC, whether it's downloaded, and whether it can use tools. **Use for the team** (or **Download and use**) switches the team to it in one click; a model too big for this PC or one without tools gets no button. The answer also has other good choices with when each is better, tips for this PC, and Agent HQ's own pick by memory alone to compare.
 
 ### 🏋️ Training: agents practise their skills
 
@@ -637,6 +646,7 @@ server/
   local.js      Local AI on this PC: finds Ollama/LM Studio, downloads models, starts and installs Ollama
   improve.js    Getting better over time: review and playbook prompts, the exam and its scoring
   speed.js      Speed tuning: measures how a model runs fastest on this PC and keeps its speed profile
+  advisor.js    Best AI for this PC: the facts of this PC and its models, Brain 1's or the local AI's pick, checked
   coach.js      Brain 1: Agent HQ's own brain on Claude (the official SDK) or Gemini, which checks the
                 local AI's answers, sends weak work back once, writes playbooks and gives check-ups
   own/          Our own AI, written from scratch:

@@ -1561,3 +1561,23 @@ button.rx-angle:hover { background: var(--surface-2); }
 .bk-usecopy { flex-wrap: wrap; gap: 8px; padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--warn) 10%, transparent); }
 .bk-status > *, .bk-copy > * { min-width: 0; }
 .bk-usecopy .note, .bk-copy .note, .bk-status small { overflow-wrap: anywhere; }
+
+/* Best AI for this PC (the Training page) */
+.advice { display: grid; gap: 10px; }
+.advice .note { margin: 0; }
+.adv-asks { flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.adv-ask { display: grid; gap: 4px; flex: 1 1 200px; min-width: 0; }
+.adv-ask > button { white-space: normal; }
+.adv-ask small { color: var(--ink-soft); font-size: 11.5px; overflow-wrap: anywhere; }
+.adv-answer { display: grid; gap: 8px; min-width: 0; }
+.adv-answer h4 { margin: 4px 0 0; font: 700 12px var(--font-display); color: var(--ink-soft); }
+.adv-summary { margin: 0; font-size: 13.5px; overflow-wrap: anywhere; }
+.adv-model { display: grid; gap: 6px; padding: 9px 11px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); min-width: 0; }
+.adv-model.best { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.adv-model p { margin: 0; font-size: 12.5px; color: var(--ink-soft); overflow-wrap: anywhere; }
+.adv-name { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+.adv-name b { font: 700 14px var(--font-display); overflow-wrap: anywhere; }
+.adv-do { justify-content: flex-start; }
+.adv-do > button { font-size: 12.5px; }
+.adv-tips { margin: 0; padding-left: 18px; font-size: 12.5px; display: grid; gap: 3px; }
+.adv-do > .badge { flex: 0 0 auto; }

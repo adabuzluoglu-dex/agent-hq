@@ -92,6 +92,17 @@ can think do so at the start of a task and answer the steps after it straight
 away, which is much faster than thinking before every step. Double-click "Improve the local AI" to do a round of all
 of it at once (Agent HQ must be running).
 
+Best AI for this PC
+-------------------
+Training page, "Best AI for this PC": an AI looks at this PC (memory,
+graphics card, processor, disk), the models you have and could download,
+how fast and how well they ran here, and what the team works on, and says
+which model the team should use. Ask Brain 1 (Claude or Gemini: it gets only
+those numbers and model names, never your tasks or files) or the local AI
+itself (nothing leaves this PC). Its pick is checked: only models from the
+list, marked "fits this PC", "tight" or "too big". "Use for the team" (or
+"Download and use") switches the team to it in one click.
+
 Our own AI
 ----------
 Agent HQ has a small AI of its own, written from scratch and trained only on

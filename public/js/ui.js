@@ -2699,6 +2699,8 @@ function growthChanged(data) {
     const faster = s.from?.tps && s.tps > s.from.tps * 1.05;
     toast(`⚡ <b>${esc(faster ? t('speed.doneFaster', { model: modelName(s.model), from: s.from.tps, to: s.tps }) : t('speed.done', { model: modelName(s.model), tps: s.tps }))}</b>`, { gold: faster, html: true });
   }
+  if (data?.advice?.best) toast(`🧭 <b>${esc(t('advice.done', { model: modelName(data.advice.best) }))}</b>`, { gold: true, html: true });
+  if (data?.adviceError) toast(`⚠️ ${esc(t(data.adviceError.error))}`, { html: true });
   if (data?.speedFailed) toast(`⚠️ ${esc(t(data.speedFailed.error))}${data.speedFailed.detail ? ` (${esc(data.speedFailed.detail.slice(0, 120))})` : ''}`, { html: true });
   if ('running' in (data || {})) {
     const was = state.improving?.kind;
@@ -2722,6 +2724,55 @@ function sparkline(values, max = 10) {
     <polyline points="${pts.map((p) => p.join(',')).join(' ')}" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
     ${pts.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="2.4" fill="currentColor" />`).join('')}
   </svg>`;
+}
+
+// "Best AI for this PC": Brain 1 or the local AI picks the model (server/advisor.js).
+const PROVIDER_NAMES = { claude: 'Claude', gemini: 'Gemini', local: '' };
+function adviceWho(by, advisor) {
+  return by === 'local' ? t('advice.byLocal', { model: modelName(advisor) }) : `${PROVIDER_NAMES[by] || 'Brain 1'}${advisor ? ` (${advisor})` : ''}`;
+}
+function adviceModelHtml(m, { best = false } = {}) {
+  const fit = m.fit === 'yes' ? `<span class="badge ok">${esc(t('advice.fits'))}</span>` : m.fit === 'tight' ? `<span class="badge warn">${esc(t('advice.tight'))}</span>` : m.fit === 'no' ? `<span class="badge bad">${esc(t('advice.tooBig', { ram: m.ramGB }))}</span>` : '';
+  const here = m.installed ? `<span class="badge">${esc(t('advice.here'))}</span>` : `<span class="badge">${esc(t('advice.download', { size: m.sizeGB }))}</span>`;
+  const tools = m.tools === false ? `<span class="badge bad">${esc(t('advice.noTools'))}</span>` : '';
+  const action = m.team
+    ? `<span class="badge ok">✅ ${esc(t('advice.inUse'))}</span>`
+    : m.fit === 'no' || m.tools === false
+      ? '' // (a model this PC can't run, or one that can't use tools: not one click away)
+      : `<button type="button" class="${best ? 'primary' : ''}" data-growth="advice-use" data-model="${esc(m.model)}">${esc(m.installed ? t('advice.use') : t('advice.downloadUse', { size: m.sizeGB }))}</button>`;
+  return `<div class="adv-model${best ? ' best' : ''}">
+    <div class="adv-name"><b>${best ? '⭐ ' : ''}${esc(modelName(m.model))}</b>${fit}${here}${tools}</div>
+    ${m.why || m.when ? `<p>${esc(m.why || m.when)}</p>` : ''}
+    ${action ? `<div class="row adv-do">${action}</div>` : ''}
+  </div>`;
+}
+function adviceBox(g) {
+  const a = g.advice;
+  if (!a) return '';
+  const last = a.last;
+  const coachWho = PROVIDER_NAMES[a.coach.provider] || 'Brain 1';
+  const running = a.running ? `<div class="gx-running">⏳ ${esc(t(a.running.by === 'local' ? 'advice.runningLocal' : 'advice.runningCoach', { who: coachWho, model: modelName(a.local.model) }))}</div>` : '';
+  const err = a.error && !a.running && (!last || a.error.at > last.at) ? `<p class="note bad">⚠️ ${esc(t(a.error.error))}${a.error.detail ? ` (${esc(a.error.detail)})` : ''}</p>` : '';
+  const pc = last?.pc ? (last.pc.gpu && last.pc.vramGB ? t('advice.pc', { ram: last.pc.ramGB ?? '?', gpu: last.pc.gpu, vram: last.pc.vramGB }) : t('advice.pcNoGpu', { ram: last.pc.ramGB ?? '?', gpu: last.pc.gpu || t('advice.noGpu') })) : '';
+  const answer = last ? `<div class="adv-answer">
+      <small class="note">${esc(t('advice.from', { who: adviceWho(last.by, last.advisor), when: relTime(last.at) }))}${pc ? ` · ${esc(pc)}` : ''}</small>
+      ${last.summary ? `<p class="adv-summary">${esc(last.summary)}</p>` : ''}
+      ${last.best ? adviceModelHtml(last.best, { best: true }) : `<p class="note">${esc(t('advice.noPick'))}</p>`}
+      ${last.unknown ? `<p class="note">${esc(t('advice.unknown', { name: last.unknown }))}</p>` : ''}
+      ${last.alternatives?.length ? `<h4>${esc(t('advice.alternatives'))}</h4>${last.alternatives.map((m) => adviceModelHtml(m)).join('')}` : ''}
+      ${last.tips?.length ? `<h4>${esc(t('advice.tips'))}</h4><ul class="adv-tips">${last.tips.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      ${last.numbers ? `<small class="note">${esc(t('advice.numbers', { model: modelName(last.numbers) }))}</small>` : ''}
+    </div>` : `<p class="note" style="margin:0">${esc(t('advice.none'))}</p>`;
+  const ask = (by, label, problem) => `<div class="adv-ask"><button type="button" ${by === 'coach' ? 'class="primary"' : ''} data-growth="advice-${by}" ${problem || a.running ? 'disabled' : ''}>${label}</button>${problem ? `<small>${esc(t(problem))}${by === 'coach' ? ` <button type="button" class="link" data-growth="coach">${esc(t('advice.connect'))}</button>` : ''}</small>` : ''}</div>`;
+  return `<div class="box growth advice">
+    <div class="gx-top"><div><b>🧭 ${esc(t('advice.title'))}</b><small>${esc(t('advice.hint'))}</small></div></div>
+    <div class="row adv-asks">
+      ${ask('coach', `🧠 ${esc(t('advice.askCoach', { who: coachWho }))}`, a.coach.problem)}
+      ${ask('local', `🖥️ ${esc(t('advice.askLocal', { model: modelName(a.local.model) || '–' }))}`, a.local.problem)}
+    </div>
+    ${running}${err}${answer}
+    <small class="note">🔒 ${esc(t('advice.privacy'))}</small>
+  </div>`;
 }
 
 function renderGrowth() {
@@ -2754,7 +2805,7 @@ function renderGrowth() {
     </div>`;
   }).join('');
   const on = g.settings || {};
-  setHtml(box, `${brainsBox(g)}${ownBox(g)}${speedBox(g)}<div class="box growth">
+  setHtml(box, `${brainsBox(g)}${adviceBox(g)}${ownBox(g)}${speedBox(g)}<div class="box growth">
     <div class="gx-top"><div><b>📈 ${esc(t('growth.title'))}</b><small>${esc(t('growth.hint'))}</small></div>
       <div class="gx-team"><b>${g.team.reviews ? g.team.score : '–'}</b><small>${esc(t('growth.teamScore', { n: g.team.reviews }))}</small></div></div>
     ${progress}
@@ -2826,6 +2877,17 @@ async function growthClick(target) {
   if (what === 'coach') return openCoach();
   if (what.startsWith('own-')) return ownAction(what);
   try {
+    if (what === 'advice-coach' || what === 'advice-local') {
+      await api('/api/growth/advice', { method: 'POST', body: { by: what === 'advice-local' ? 'local' : 'coach' } });
+      toast(t(what === 'advice-local' ? 'advice.startedLocal' : 'advice.startedCoach'));
+      return loadGrowth();
+    }
+    if (what === 'advice-use') {
+      state.host = await api('/api/host/use', { method: 'POST', body: { model: target.dataset.model } });
+      toast(t('advice.using', { model: modelName(target.dataset.model) }), { gold: true });
+      renderTop();
+      return loadGrowth();
+    }
     if (what === 'checkup') {
       await api('/api/coach/checkup', { method: 'POST', body: {} });
       toast(t('brains.checkupStarted'));
