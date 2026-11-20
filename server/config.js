@@ -8,6 +8,8 @@ import { DEFAULT_HOURS, cleanHours } from '../public/js/hours.js';
 import { cleanGoal } from '../public/js/earnings.js';
 import { THEME_IDS } from '../public/js/themes.js';
 
+const OLD_THEMES = { pastel: 'cozy', peach: 'cozy', lavender: 'cozy', neon: 'cyber' };
+
 // Settings that can be changed from the in-game Settings window and the
 // Local AI page. Every agent works with the AI on this PC.
 const DEFAULTS = {
@@ -214,6 +216,9 @@ export class Config {
     if (!['', 'q8_0', 'q4_0', 'f16'].includes(this.data.localKvCache)) this.data.localKvCache = '';
     if (!KEEP_ALIVE.includes(this.data.localKeepAlive)) this.data.localKeepAlive = DEFAULTS.localKeepAlive;
     this.data.incomeGoal = cleanGoal(this.data.incomeGoal);
+    // the looks were colour schemes before they were kinds of games: the
+    // nearest new one, or none (the picker opens again)
+    if (!THEME_IDS.includes(this.data.theme)) this.data.theme = OLD_THEMES[this.data.theme] || '';
     if (!EFFORTS.includes(this.data.effort)) this.data.effort = this.data.effort === 'low' ? 'low' : 'auto';
     // "think at every step" was the only choice next to "never" before; the new default plans first, then works
     if (saved?.data && !saved.data.effortChoice) {

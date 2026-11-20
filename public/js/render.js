@@ -6,8 +6,8 @@ import { W, H, rooms, items, walls, wallDecor, lights } from './world.js';
 import { iso, glow } from './iso.js';
 import { drawFloor, drawRug, drawBackWall, drawInnerWall, drawWallDecorLive, drawRoomLabel, drawRunesGlow, BACK_H, wallHeight } from './art-room.js';
 import { STATIC, LIVE } from './art-items.js';
-import { coreColor, drawHallShadow, drawSky } from './atmosphere.js';
-import { themed } from './tint.js';
+import { coreColor, drawGround, drawSky } from './atmosphere.js';
+import { currentTheme, plain, themed } from './tint.js';
 
 
 const SPRITE_SCALE = 2; // cached art resolution (crisp on retina at zoom 1)
@@ -68,7 +68,7 @@ export class Renderer {
     const bg = canvas((b.maxX - b.minX) * SPRITE_SCALE, (b.maxY - b.minY) * SPRITE_SCALE);
     const g = themed(bg.getContext('2d'));
     g.setTransform(SPRITE_SCALE, 0, 0, SPRITE_SCALE, -b.minX * SPRITE_SCALE, -b.minY * SPRITE_SCALE);
-    // (transparent around the hall: the night sky shows there)
+    // (transparent around the hall: the sky, or the look's island, shows there)
     for (const room of rooms) drawFloor(g, room);
     for (const it of items) if (it.flat) drawRug(g, it, this.look);
     const backs = walls.filter((w) => w.kind === 'back').sort((p, q) => p.tx + p.ty - (q.tx + q.ty));
@@ -188,12 +188,13 @@ export class Renderer {
     if (!this.background) return;
     const { cam, dpr, width, height, scene } = view;
     const z = cam.zoom * dpr;
-    // the night sky behind the hall, and the shadow the hall casts on it
-    drawSky(ctx, width, height, scene.time, scene.lightTheme);
+    // the sky behind the hall, and the shadow the hall casts on it (or the island it floats on)
+    plain(ctx, () => drawSky(ctx, width, height, scene.time, scene.lightTheme));
     ctx.setTransform(z, 0, 0, z, cam.x * dpr, cam.y * dpr);
-    ctx.imageSmoothingEnabled = true;
+    // (the pixel look: every sprite shrunk without smoothing, as an old console drew it)
+    ctx.imageSmoothingEnabled = !view.pixel;
     ctx.imageSmoothingQuality = 'high';
-    drawHallShadow(ctx);
+    drawGround(ctx);
     const b = this.bounds;
     ctx.drawImage(this.background, b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY);
     const vis = { x0: -cam.x / cam.zoom, y0: -cam.y / cam.zoom, x1: (width / dpr - cam.x) / cam.zoom, y1: (height / dpr - cam.y) / cam.zoom };
@@ -231,8 +232,8 @@ export class Renderer {
       this.glowCanvas = canvas(lw, lh);
     }
     if (!this.lightCtx || this.lightCtx.raw !== this.lightCanvas.getContext('2d')) {
-      this.lightCtx = themed(this.lightCanvas.getContext('2d'));
-      this.glowCtx = themed(this.glowCanvas.getContext('2d'));
+      this.lightCtx = themed(this.lightCanvas.getContext('2d'), 'world', null, { fx: false });
+      this.glowCtx = themed(this.glowCanvas.getContext('2d'), 'world', null, { fx: false });
     }
     const l = this.lightCtx;
     const gl = this.glowCtx;
@@ -250,6 +251,7 @@ export class Renderer {
     gl.clearRect(0, 0, lw, lh);
     gl.globalCompositeOperation = 'lighter';
     const all = [...lights, ...view.lights];
+    const glowK = currentTheme().glow ?? 1; // (bright looks: lamps glow less, or the light would wash them out)
     for (const L of all) {
       if (L.when && !L.when(scene)) continue;
       const [wx, wy] = iso(L.x, L.y, L.z ? L.z * 0.35 : 0);
@@ -263,7 +265,7 @@ export class Renderer {
       const sx = wx * k + ox;
       const sy = wy * k + oy;
       const r = rx * k * flick;
-      for (const [c2d, alpha, color] of [[l, Math.min(1, 0.95 * strength), null], [gl, 0.22 * strength, core ? coreColor(scene.ai) : L.color]]) {
+      for (const [c2d, alpha, color] of [[l, Math.min(1, 0.95 * strength), null], [gl, 0.22 * strength * glowK, core ? coreColor(scene.ai) : L.color]]) {
         c2d.save();
         c2d.translate(sx, sy);
         c2d.scale(1, 0.62);
@@ -280,6 +282,7 @@ export class Renderer {
       }
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.imageSmoothingEnabled = true;
     ctx.drawImage(this.lightCanvas, 0, 0, width, height);
     ctx.globalCompositeOperation = 'lighter';
     ctx.drawImage(this.glowCanvas, 0, 0, width, height);

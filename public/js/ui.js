@@ -3,9 +3,10 @@ import { LANGUAGES, applyStatic, loadLanguage, t } from './i18n.js';
 import { api, features, subscribe, uploadFile, downloadFile, sendFile } from './transport.js';
 import { levelOf, modelName } from './models.js';
 import { markdown, esc } from './markdown.js';
-import { drawCharacter, portrait, setCute, skinOf } from './sprites.js';
-import { THEMES, themeById } from './themes.js';
-import { currentTheme, setTheme, themed } from './tint.js';
+import { charStyle, drawCharacter, portrait, setCharStyle, skinOf } from './sprites.js';
+import { THEMES, THEME_IDS, themeById } from './themes.js';
+import { plain, quantizeCanvas, setTheme, themed } from './tint.js';
+import { drawSkyLife, paintSky } from './atmosphere.js';
 import { play, setSound, soundOn, resumeIfOn } from './sound.js';
 import { SECTORS, ENGINE_JOBS, BUSINESS_FIELDS, runsPerDay } from './sectors.js';
 import { LOCAL_TYPES, localType, localTypeUrl } from './localtypes.js';
@@ -108,7 +109,7 @@ try {
   const saved = localStorage.getItem('hq-skin');
   if (saved) {
     document.documentElement.dataset.skin = themeById(saved).id;
-    setCute(themeById(saved).cute);
+    setCharStyle(themeById(saved));
     setTheme(saved);
   }
 } catch {
@@ -3149,10 +3150,22 @@ document.addEventListener('focusin', (e) => {
 // The hall, the agents and the interface in one style each: picked when
 // Agent HQ first opens, changed in Settings or with V.
 
+// The look's lettering in the hall: once its font file is loaded, the hall's
+// cached art is drawn again with it (canvas text can't wait for a font).
+const fontsLoaded = new Set();
+function loadLookFont(th) {
+  if (!th.font || fontsLoaded.has(th.font) || !document.fonts?.load) return;
+  fontsLoaded.add(th.font);
+  Promise.all([document.fonts.load(`400 16px ${th.font}`), document.fonts.load(`700 16px ${th.font}`)]).then(() => {
+    if (themeById(state.settings.theme || document.documentElement.dataset.skin).font === th.font) game.restyle();
+  }).catch(() => {});
+}
+
 function applyTheme(id) {
   const th = themeById(id || 'classic');
   document.documentElement.dataset.skin = th.id;
-  setCute(th.cute);
+  setCharStyle(th);
+  loadLookFont(th);
   try {
     localStorage.setItem('hq-skin', th.id);
   } catch {
@@ -3165,62 +3178,98 @@ function applyTheme(id) {
   renderPanel();
 }
 
-// A small picture of a look: a bit of floor and wall, a torch, three agents.
+// A small picture of a look, drawn the way the hall is in it: its sky, a
+// corner of the hall (floor, wall, a torch) on its island if it has one,
+// three agents in its style, what floats in its air.
 function drawLookPreview(canvas, th) {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const w = canvas.clientWidth || 220;
   const h = canvas.clientHeight || 120;
   canvas.width = Math.round(w * dpr);
   canvas.height = Math.round(h * dpr);
-  const ctx = themed(canvas.getContext('2d'), 'world', th);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const sky = ctx.createLinearGradient(0, 0, 0, h);
-  sky.addColorStop(0, '#0b0d1c');
-  sky.addColorStop(1, '#151a33');
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, w, h);
-  for (let i = 0; i < 24; i++) {
-    ctx.fillStyle = `rgba(220,230,255,${0.3 + ((i * 37) % 10) / 20})`;
-    ctx.fillRect((i * 53) % w, (i * 29) % (h * 0.45), 1.2, 1.2);
-  }
-  // the floor: a few iso tiles of wood and stone, and a rug
+  const px = th.render?.pixel || 0;
+  // (the pixel look: drawn small and blown up, as in the hall)
+  const target = px ? Object.assign(document.createElement('canvas'), { width: Math.ceil(w / px), height: Math.ceil(h / px) }) : canvas;
+  const k = px ? 1 / px : dpr;
+  const raw = target.getContext('2d', px ? { willReadFrequently: true } : undefined);
+  const sw = Math.ceil(w / (px || 1));
+  const sh = Math.ceil(h / (px || 1));
+  const sky = paintSky(th, sw, sh);
+  raw.drawImage(sky, 0, 0, target.width, target.height);
+  raw.setTransform(target.width / sw, 0, 0, target.height / sh, 0, 0);
+  drawSkyLife(raw, sw, sh, 40, th, sky.extra, raw, 0.3);
+  const ctx = themed(raw, 'world', th);
+  ctx.setTransform(k, 0, 0, k, 0, 0);
   const tw = 34;
   const th2 = 17;
   const ox = w / 2;
-  const oy = h * 0.52;
+  const oy = h * 0.5;
+  const at = (gx, gy) => [ox + (gx - gy) * (tw / 2), oy + (gx + gy) * (th2 / 2) - th2];
+  const poly = (pts, fill, stroke = 'rgba(16,10,8,0.7)', lw = 0.8) => {
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (stroke) {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = lw;
+      ctx.stroke();
+    }
+  };
+  if (th.ground === 'island') {
+    const [T, R, B, L] = [at(-0.6, -0.6), at(4.6, -0.6), at(4.6, 4.6), at(-0.6, 4.6)];
+    poly([L, [L[0], L[1] + 8], [B[0] - 12, B[1] + 30], [B[0], B[1] + 44], [B[0] + 14, B[1] + 28], [R[0], R[1] + 8], R, B], '#6e5444');
+    poly([L, B, [B[0], B[1] + 8], [L[0], L[1] + 8]], '#a8784c');
+    poly([B, R, [R[0], R[1] + 8], [B[0], B[1] + 8]], '#87603e');
+    poly([T, R, B, L], '#8ccf63');
+  } else {
+    plain(ctx, () => {
+      ctx.fillStyle = `rgba(0,0,0,${0.35 * (th.shadow ?? 1)})`;
+      ctx.beginPath();
+      ctx.ellipse(ox, oy + th2 * 1.8, tw * 2.6, th2 * 2, 0, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+  // the floor: a few iso tiles of wood and stone, and a rug
   const tiles = ['#6b4a2c', '#5a3e25', '#4f4a44', '#5d5750'];
   for (let gy = 0; gy < 4; gy++) {
     for (let gx = 0; gx < 4; gx++) {
-      const x = ox + (gx - gy) * (tw / 2);
-      const y = oy + (gx + gy) * (th2 / 2) - th2;
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(x + tw / 2, y + th2 / 2);
-      ctx.lineTo(x, y + th2);
-      ctx.lineTo(x - tw / 2, y + th2 / 2);
-      ctx.closePath();
-      ctx.fillStyle = (gx + gy) % 3 === 1 && gx > 0 && gy > 0 ? '#7a3030' : tiles[(gx * 3 + gy) % tiles.length];
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(16,10,8,0.5)';
-      ctx.lineWidth = 0.6;
-      ctx.stroke();
+      const [x, y] = at(gx, gy);
+      poly([[x, y], [x + tw / 2, y + th2 / 2], [x, y + th2], [x - tw / 2, y + th2 / 2]], (gx + gy) % 3 === 1 && gx > 0 && gy > 0 ? '#7a3030' : tiles[(gx * 3 + gy) % tiles.length], 'rgba(16,10,8,0.5)', 0.6);
     }
   }
-  // a torch on the wall behind, and its light
-  const tx0 = ox - tw * 1.6;
-  const ty0 = oy - th2 * 2.2;
-  const light = ctx.createRadialGradient(tx0, ty0, 0, tx0, ty0, 40);
-  light.addColorStop(0, 'rgba(255,180,90,0.55)');
-  light.addColorStop(1, 'rgba(255,180,90,0)');
-  ctx.fillStyle = light;
-  ctx.fillRect(tx0 - 40, ty0 - 40, 80, 80);
+  // the back wall along the far side, with a torch
+  const [wl, wt] = [at(0, 4), at(0, 0)];
+  const wallH = 30;
+  poly([wl, wt, [wt[0], wt[1] - wallH], [wl[0], wl[1] - wallH]], '#4d4852');
+  ctx.strokeStyle = 'rgba(16,10,8,0.45)';
+  ctx.lineWidth = 0.6;
+  for (let k2 = 1; k2 < 4; k2++) {
+    ctx.beginPath();
+    ctx.moveTo(wl[0], wl[1] - (wallH * k2) / 4);
+    ctx.lineTo(wt[0], wt[1] - (wallH * k2) / 4);
+    ctx.stroke();
+  }
+  poly([[wl[0], wl[1] - wallH], [wt[0], wt[1] - wallH], [wt[0] + 3, wt[1] - wallH - 2], [wl[0] + 3, wl[1] - wallH - 2]], '#6a6470');
+  const tx0 = (wl[0] + wt[0]) / 2;
+  const ty0 = (wl[1] + wt[1]) / 2 - wallH * 0.55;
+  plain(ctx, () => {
+    const light = ctx.createRadialGradient(tx0, ty0, 0, tx0, ty0, 40);
+    light.addColorStop(0, `rgba(255,180,90,${0.5 * (th.glow ?? 1)})`);
+    light.addColorStop(1, 'rgba(255,180,90,0)');
+    ctx.fillStyle = light;
+    ctx.fillRect(tx0 - 40, ty0 - 40, 80, 80);
+  });
+  ctx.fillStyle = '#3a2a1e';
+  ctx.fillRect(tx0 - 1, ty0 + 2, 2, 7);
   ctx.fillStyle = '#ffb347';
   ctx.beginPath();
-  ctx.ellipse(tx0, ty0, 3, 5, 0, 0, Math.PI * 2);
+  ctx.ellipse(tx0, ty0, 2.6, 4.4, 0, 0, Math.PI * 2);
   ctx.fill();
   // three agents, in the look's style
-  const was = currentTheme().cute;
-  setCute(th.cute);
+  const was = charStyle();
+  setCharStyle(th);
   ctx.tintMode = 'chars';
   const pick = (state.agents.length ? state.agents : []).slice(0, 3);
   pick.forEach((a, i) => {
@@ -3235,7 +3284,57 @@ function drawLookPreview(canvas, th) {
     ctx.restore();
   });
   ctx.tintMode = 'world';
-  setCute(was);
+  setCharStyle(was);
+  // what floats in the air
+  const spots = [[0.14, 0.3], [0.3, 0.16], [0.7, 0.24], [0.86, 0.42], [0.2, 0.7], [0.8, 0.72], [0.55, 0.12]];
+  plain(ctx, () => {
+    for (const [i, [fx, fy]] of spots.entries()) {
+      const x = fx * w;
+      const y = fy * h;
+      if (th.particles === 'sparkles') {
+        const s2 = 2 + (i % 3);
+        ctx.fillStyle = ['#ffc4dd', '#fff09a', '#bff2d6', '#d6c6ff'][i % 4];
+        ctx.beginPath();
+        ctx.moveTo(x, y - s2 * 2);
+        ctx.quadraticCurveTo(x, y, x + s2 * 2, y);
+        ctx.quadraticCurveTo(x, y, x, y + s2 * 2);
+        ctx.quadraticCurveTo(x, y, x - s2 * 2, y);
+        ctx.quadraticCurveTo(x, y, x, y - s2 * 2);
+        ctx.fill();
+      } else if (th.particles === 'bits') {
+        ctx.fillStyle = 'rgba(127,240,255,0.7)';
+        ctx.font = '600 8px ui-monospace, Menlo, Consolas, monospace';
+        ctx.fillText(i % 2 ? '1' : '0', x, y);
+      } else if (th.particles === 'dust') {
+        ctx.fillStyle = 'rgba(159,216,255,0.8)';
+        ctx.fillRect(x, y, 1.4, 1.4);
+      }
+    }
+  });
+  if (px) {
+    if (th.world?.palette) quantizeCanvas(target, th.world.palette);
+    const out = canvas.getContext('2d');
+    out.imageSmoothingEnabled = false;
+    out.drawImage(target, 0, 0, canvas.width, canvas.height);
+  }
+  const out = canvas.getContext('2d');
+  out.setTransform(1, 0, 0, 1, 0, 0);
+  if (th.particles === 'rain') {
+    out.strokeStyle = 'rgba(160,225,255,0.35)';
+    out.lineWidth = dpr;
+    out.beginPath();
+    for (let i = 0; i < 26; i++) {
+      const x = ((i * 47) % w) * dpr;
+      const y = ((i * 31) % h) * dpr;
+      out.moveTo(x, y);
+      out.lineTo(x + 2 * dpr, y - 10 * dpr);
+    }
+    out.stroke();
+  }
+  if (th.render?.scan) {
+    out.fillStyle = 'rgba(0,0,0,0.16)';
+    for (let y = 0; y < canvas.height; y += Math.round(3 * dpr)) out.fillRect(0, y, canvas.width, Math.round(dpr));
+  }
 }
 
 let looksPick = '';
@@ -3248,6 +3347,7 @@ function openLooks({ first = false } = {}) {
       <div class="looks-head"><h2>✨ ${esc(t(first ? 'looks.welcome' : 'looks.title'))}</h2><p class="hint">${esc(t('looks.hint'))}</p></div>
       <div class="looks-grid">${THEMES.map((th) => `<button type="button" class="look-card${th.id === looksPick ? ' on' : ''}" data-look="${th.id}" aria-pressed="${th.id === looksPick}">
         <canvas class="look-preview" data-preview="${th.id}" aria-hidden="true"></canvas>
+        <span class="look-genre">${esc(t(`looks.${th.id}.genre`))}</span>
         <span class="look-name"><b>${th.icon} ${esc(t(`looks.${th.id}`))}</b>${th.cute ? `<span class="badge">${esc(t('looks.cute'))}</span>` : ''}</span>
         <small>${esc(t(`looks.${th.id}.hint`))}</small>
         <span class="look-swatches">${th.swatch.map((c) => `<i style="background:${c}"></i>`).join('')}</span>
@@ -6690,7 +6790,7 @@ function connect() {
           renderPanel();
         }
         applyTheme(state.settings.theme);
-        if (firstLoad && !state.settings.theme) openLooks({ first: true });
+        if (firstLoad && !THEME_IDS.includes(state.settings.theme)) openLooks({ first: true });
         else if (firstLoad && features.setup && !state.aiReady) openSetup();
         break;
       }

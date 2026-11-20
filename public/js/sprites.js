@@ -19,12 +19,19 @@ export const CLASSES = {
 const DEFAULT = { hat: 'none', item: 'none' };
 const SKIN = ['#f1c9a5', '#e0ac69', '#c68642', '#8d5524', '#f5d0b5', '#d4a373', '#ffdbac', '#a0673c', '#e8b98a', '#b07a4f'];
 
-// The cute style of the pastel looks (themes.js): a big round head, a small
-// round body, big shiny eyes and rosy cheeks.
+// How the look (themes.js) draws the agents:
+//   cute    a big round head, a small round body, big shiny eyes, rosy cheeks
+//   helmet  a glass space helmet (and no hat under it)
+//   visor   a glowing visor across the eyes
 let CUTE = false;
-export function setCute(on) {
-  CUTE = Boolean(on);
+let HELMET = false;
+let VISOR = false;
+export function setCharStyle(style = {}) {
+  CUTE = Boolean(style.cute);
+  HELMET = Boolean(style.helmet);
+  VISOR = Boolean(style.visor);
 }
+export const charStyle = () => ({ cute: CUTE, helmet: HELMET, visor: VISOR });
 const HEAD_CUTE = 1.42;
 
 export function skinOf(index) {
@@ -324,6 +331,37 @@ function drawHead(ctx, a, cls, x, y, front, mood, t, asleep = false) {
   }
   drawHeadShape(ctx, a, cls, x, y, front, mood, t, asleep);
   if (CUTE) ctx.restore();
+  if (HELMET && !asleep) drawHelmet(ctx, x, y, t, CUTE ? HEAD_CUTE : 1);
+}
+
+// A glass bubble over the head, a collar, and a little antenna light.
+function drawHelmet(ctx, x, y, t, k) {
+  const r = 11.2 * k;
+  ctx.beginPath();
+  ctx.ellipse(x, y + r * 0.86, r * 0.72, r * 0.24, 0, 0, Math.PI * 2);
+  fillStroke(ctx, '#c9d2de', 0.8);
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(170,215,255,0.16)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(215,236,255,0.9)';
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+  ctx.lineWidth = 1.4 * k;
+  ctx.beginPath();
+  ctx.arc(x, y, r * 0.78, Math.PI * 1.1, Math.PI * 1.42);
+  ctx.stroke();
+  ctx.strokeStyle = '#9aa4b4';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x + r * 0.5, y - r * 0.86);
+  ctx.lineTo(x + r * 0.62, y - r * 1.28);
+  ctx.stroke();
+  ctx.fillStyle = Math.sin(t * 3) > 0 ? '#ff6a5a' : '#ffb0a6';
+  ctx.beginPath();
+  ctx.arc(x + r * 0.63, y - r * 1.32, 1.3, 0, Math.PI * 2);
+  ctx.fill();
 }
 
 function drawCuteEyes(ctx, x, y, closed) {
@@ -357,7 +395,7 @@ function drawHeadShape(ctx, a, cls, x, y, front, mood, t, asleep = false) {
   const skin = a.skin;
   const hair = a.hair || '#2b1d12';
   // hair behind the head
-  if (!front || cls.hat === 'none') {
+  if (!front || cls.hat === 'none' || HELMET) {
     ctx.beginPath();
     ctx.arc(x, y, 8, 0, Math.PI * 2);
     fillStroke(ctx, hair);
@@ -400,6 +438,21 @@ function drawHeadShape(ctx, a, cls, x, y, front, mood, t, asleep = false) {
         ctx.stroke();
       }
     }
+    if (VISOR && !asleep) {
+      // a glowing band across the eyes
+      const vg = ctx.createLinearGradient(x - 7, y, x + 7, y);
+      vg.addColorStop(0, 'rgba(56,242,255,0.95)');
+      vg.addColorStop(1, 'rgba(255,79,216,0.95)');
+      roundRect(ctx, x - 7.6, y - 0.4, 15.2, 3.8, 1.9);
+      ctx.fillStyle = vg;
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.fillRect(x - 5.5, y + 0.2, 3.2, 0.8);
+      glow(ctx, x, y + 1.5, 10, [80, 230, 255], 0.35);
+    }
     ctx.fillStyle = CUTE ? 'rgba(255,120,150,0.5)' : 'rgba(230,110,100,0.35)';
     ctx.beginPath();
     if (CUTE) {
@@ -426,7 +479,7 @@ function drawHeadShape(ctx, a, cls, x, y, front, mood, t, asleep = false) {
     ctx.arc(x, y + 0.5, 7.6, 0, Math.PI * 2);
     fillStroke(ctx, hair);
   }
-  drawHat(ctx, asleep ? 'nightcap' : cls.hat, x, y - 4.5, a.color, front, t);
+  drawHat(ctx, asleep ? 'nightcap' : HELMET ? 'none' : cls.hat, x, y - 4.5, a.color, front, t);
 }
 
 // ---------- the whole body ----------

@@ -1,9 +1,10 @@
-// Checks of the looks (public/js/themes.js, tint.js): 5 to 10 of them, each
-// named in every language, and their colour rules doing what they say.
+// Checks of the looks (public/js/themes.js, tint.js): 5 to 10 kinds of game,
+// each drawn its own way, named in every language, and their colour rules
+// doing what they say.
 // Run by `npm run check`.
 import fs from 'node:fs';
 import { THEMES, THEME_IDS, themeById } from '../public/js/themes.js';
-import { applyRule } from '../public/js/tint.js';
+import { applyRule, nearest, withFont } from '../public/js/tint.js';
 
 let failures = 0;
 const ok = (cond, what) => {
@@ -28,13 +29,6 @@ const lightness = (c) => {
   const [r, g, b] = c.match(/[\d.]+/g).map(Number);
   return (Math.max(r, g, b) + Math.min(r, g, b)) / 2 / 255;
 };
-const pastel = themeById('pastel');
-ok(applyRule(null, '#123456') === '#123456', 'no rule: the colour as it is');
-ok(lightness(applyRule(pastel.world, '#3a2a1e')) > 0.5, 'pastel: dark wood becomes light');
-ok(/^rgba\(118,86,112,/.test(applyRule(pastel.world, 'rgba(16,10,8,0.88)')), 'pastel: outlines become its soft ink');
-ok(/,0\.5\)$/.test(applyRule(pastel.world, 'rgba(255,0,0,0.5)')), 'the alpha is kept');
-ok(applyRule(pastel.world, 'transparent') === 'transparent', 'names it does not know are left alone');
-const neon = themeById('neon').world;
 const hueOf = (c) => {
   const [r, g, b] = c.match(/[\d.]+/g).map(Number);
   const max = Math.max(r, g, b);
@@ -44,10 +38,73 @@ const hueOf = (c) => {
   const h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
   return h * 60;
 };
-const warm = hueOf(applyRule(neon, '#d6a23a'));
-const cool = hueOf(applyRule(neon, '#3a9a5a'));
-ok(warm > 300 || warm < 30, `neon: a warm colour goes toward magenta (${Math.round(warm)})`);
-ok(cool > 140 && cool < 200, `neon: a green goes toward cyan (${Math.round(cool)})`);
 
-console.log(failures ? `${failures} checks of the looks failed` : `OK: looks (${THEMES.length}, their names, interface colours and colour rules)`);
+// every look is a kind of game: drawn its own way, in its own world
+const SKIES = ['night', 'day', 'space', 'paper', 'grid', 'city', 'retro'];
+for (const t of THEMES) {
+  ok(SKIES.includes(t.sky?.kind), `"${t.id}": a sky of a kind atmosphere.js paints (${t.sky?.kind})`);
+  ok(!t.particles || ['sparkles', 'dust', 'bits', 'rain'].includes(t.particles), `"${t.id}": particles game.js knows`);
+  ok(!t.ground || t.ground === 'island', `"${t.id}": a ground atmosphere.js paints`);
+  if (t.font) ok(css.includes(`font-family: '${t.font.replace(/"/g, '')}'`), `"${t.id}": its font ${t.font} is in style.css`);
+}
+ok(new Set(THEMES.map((t) => JSON.stringify([t.sky?.kind, t.render, t.ground, t.particles]))).size === THEMES.length, 'no two looks drawn the same way');
+ok(THEMES.some((t) => t.cute && t.ground === 'island' && t.sky.kind === 'day'), 'a cozy look: cute characters on a sunny island');
+ok(THEMES.some((t) => t.render?.pixel && t.world?.palette), 'a pixel-art look with its own palette');
+ok(THEMES.some((t) => t.render?.wobble && t.render?.hatch), 'a hand-drawn look');
+ok(THEMES.some((t) => t.render?.wire), 'a see-through hologram look');
+for (const code of ['en', 'tr']) {
+  const words = JSON.parse(fs.readFileSync(new URL(`../public/locales/${code}.json`, import.meta.url), 'utf8'));
+  for (const t of THEMES) ok(words[`looks.${t.id}.genre`], `${code}: the kind of game "${t.id}" is`);
+  for (const old of ['pastel', 'peach', 'lavender', 'forest', 'winter', 'desert', 'ocean', 'neon']) ok(!words[`looks.${old}`], `${code}: no words left for the old look "${old}"`);
+}
+
+const cozy = themeById('cozy');
+ok(applyRule(null, '#123456') === '#123456', 'no rule: the colour as it is');
+ok(lightness(applyRule(cozy.world, '#3a2a1e')) > 0.5, 'cozy: dark wood becomes light');
+ok(/^rgba\(118,86,112,/.test(applyRule(cozy.world, 'rgba(16,10,8,0.88)')), 'cozy: outlines become its soft ink');
+ok(/,0\.5\)$/.test(applyRule(cozy.world, 'rgba(255,0,0,0.5)')), 'the alpha is kept');
+ok(applyRule(cozy.world, 'transparent') === 'transparent', 'names it does not know are left alone');
+const cyber = themeById('cyber').world;
+const warm = hueOf(applyRule(cyber, '#d6a23a'));
+const cool = hueOf(applyRule(cyber, '#3a9a5a'));
+ok(warm > 300 || warm < 30, `cyber: a warm colour goes toward magenta (${Math.round(warm)})`);
+ok(cool > 140 && cool < 200, `cyber: a green goes toward cyan (${Math.round(cool)})`);
+// the pixel look: every colour one of its palette's
+const pixel = themeById('pixel');
+const inPalette = (c) => pixel.world.palette.some((p) => {
+  const [r, g, b] = c.match(/[\d.]+/g).map(Number);
+  return parseInt(p.slice(1, 3), 16) === r && parseInt(p.slice(3, 5), 16) === g && parseInt(p.slice(5, 7), 16) === b;
+});
+ok(['#6b4a2c', '#7a3030', '#3ddbd0', '#f4b740', 'rgba(16,10,8,0.88)'].every((c) => inPalette(applyRule(pixel.world, c))), 'pixel: colours snap to its palette');
+ok(nearest(pixel.world.palette, 250, 250, 250)[0] >= 240, 'pixel: white stays white');
+// cartoon: flat bands of light, not a smooth ramp
+const toon = themeById('cartoon').world;
+const bands = new Set(Array.from({ length: 40 }, (_, i) => Math.round(lightness(applyRule(toon, `rgb(${120 + i},${60 + i},${40 + i})`)) * 100)));
+ok(bands.size <= 3, `cartoon: shades fall into a few flat bands (${bands.size})`);
+// the hologram pulls everything to its cyan
+const holo = hueOf(applyRule(themeById('hologram').world, '#a03020'));
+ok(holo > 170 && holo < 205, `hologram: a red becomes cyan (${Math.round(holo)})`);
+// the look's lettering in canvas fonts
+ok(withFont('700 12px "Cinzel", Georgia, serif', '"Patrick Hand"') === '700 12px "Patrick Hand", "Cinzel", Georgia, serif', 'a canvas font gets the look\'s lettering first');
+ok(withFont('13px system-ui', null) === '13px system-ui', 'no lettering of its own: the font as it is');
+ok(withFont('600 10.5px/1.2 ui-monospace, Menlo', 'Nunito') === '600 10.5px/1.2 Nunito, ui-monospace, Menlo', 'a font with a line height keeps it');
+
+// the server: the old looks (colour schemes) become the nearest new one, or none
+const { Config } = await import('../server/config.js');
+const os = await import('node:os');
+const path = await import('node:path');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-looks-'));
+for (const [old, want] of [['pastel', 'cozy'], ['neon', 'cyber'], ['forest', ''], ['pixel', 'pixel'], ['', '']]) {
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ theme: old }));
+  let got;
+  try {
+    got = new Config(dir).data.theme;
+  } catch (err) {
+    got = `error: ${err.message}`;
+  }
+  ok(got === want, `an old saved look "${old}" becomes "${want}" (${got})`);
+}
+fs.rmSync(dir, { recursive: true, force: true });
+
+console.log(failures ? `${failures} checks of the looks failed` : `OK: looks (${THEMES.length} kinds of game: their worlds, names, interface colours and colour rules)`);
 process.exit(failures ? 1 : 0);

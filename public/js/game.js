@@ -3,7 +3,7 @@ import { Renderer, worldBounds, drawLightShafts } from './render.js';
 import { drawCoreRings, drawStreams, drawVignette, softShadow } from './atmosphere.js';
 import { iso, screenToGrid, glow, roundRect, parse } from './iso.js';
 import { drawCharacter, skinOf } from './sprites.js';
-import { currentTheme, inMode, themed } from './tint.js';
+import { currentTheme, inMode, plain, quantizeCanvas, themed } from './tint.js';
 import { levelOf } from './models.js';
 
 const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running', 'studying', 'asking', 'checking']);
@@ -431,6 +431,85 @@ export class Game {
     }
   }
 
+  // What floats in the air in some looks (themes.js particles): sparkles,
+  // drifting dust, rising bits of light. (Rain falls on the screen: drawWeather.)
+  emitAmbient(dt) {
+    const kind = currentTheme().particles;
+    if (!kind || kind === 'rain') return;
+    const rate = kind === 'bits' ? 7 : kind === 'dust' ? 5 : 6;
+    let n = rate * dt;
+    const vis = this.visibleWorld();
+    while (n > 0) {
+      if (Math.random() > n) break;
+      n -= 1;
+      const x = vis.x0 + Math.random() * (vis.x1 - vis.x0);
+      const y = vis.y0 + Math.random() * (vis.y1 - vis.y0);
+      if (kind === 'sparkles') this.spawn({ kind: 'sparkle', x, y, vx: (Math.random() - 0.5) * 6, vy: -5 - Math.random() * 6, g: 0, life: 2.2 + Math.random() * 1.6, max: 3.8, size: 1.6 + Math.random() * 2, color: ['#ffc4dd', '#fff09a', '#bff2d6', '#d6c6ff', '#ffffff'][Math.floor(Math.random() * 5)] });
+      else if (kind === 'dust') this.spawn({ kind: 'mote', x, y, vx: (Math.random() - 0.5) * 8, vy: (Math.random() - 0.5) * 5, g: 0, life: 4 + Math.random() * 3, max: 7, size: 0.8 + Math.random() * 1.2, color: Math.random() < 0.7 ? '#9fd8ff' : '#ffc08a' });
+      else if (kind === 'bits') this.spawn({ kind: 'bit', x, y, vx: 0, vy: -10 - Math.random() * 10, g: 0, life: 2 + Math.random() * 1.5, max: 3.5, size: 5 + Math.random() * 3, color: '#7ff0ff', text: Math.random() < 0.5 ? '0' : '1' });
+    }
+  }
+
+  // Rain on the screen (the cyberpunk look's wet neon night).
+  drawWeather(ctx, dpr) {
+    if (currentTheme().particles !== 'rain') {
+      this.rain = null;
+      return;
+    }
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    const count = Math.round(Math.min(260, (w * h) / (9000 * dpr * dpr)));
+    if (!this.rain || this.rain.length !== count) this.rain = Array.from({ length: count }, () => ({ x: Math.random() * w, y: Math.random() * h, len: (10 + Math.random() * 16) * dpr, speed: (500 + Math.random() * 400) * dpr }));
+    const dt = this.dt || 0.016;
+    const raw = ctx.raw || ctx;
+    raw.save();
+    raw.setTransform(1, 0, 0, 1, 0, 0);
+    raw.strokeStyle = 'rgba(160,225,255,0.3)';
+    raw.lineWidth = dpr;
+    raw.beginPath();
+    for (const d of this.rain) {
+      d.y += d.speed * dt;
+      d.x -= d.speed * dt * 0.18;
+      if (d.y > h + d.len) {
+        d.y = -d.len;
+        d.x = Math.random() * (w + h * 0.2);
+      }
+      raw.moveTo(d.x, d.y);
+      raw.lineTo(d.x + d.len * 0.18, d.y - d.len);
+    }
+    raw.stroke();
+    raw.restore();
+  }
+
+  // Lines across the screen, as on an old monitor or a hologram's projection.
+  drawScanlines(ctx, dpr) {
+    const raw = ctx.raw || ctx;
+    const step = Math.max(2, Math.round(3 * dpr));
+    if (!this.scanPattern || this.scanStep !== step) {
+      const c = document.createElement('canvas');
+      c.width = 4;
+      c.height = step;
+      const g = c.getContext('2d');
+      g.fillStyle = 'rgba(0,0,0,0.16)';
+      g.fillRect(0, 0, 4, Math.max(1, Math.round(dpr)));
+      this.scanPattern = raw.createPattern(c, 'repeat');
+      this.scanStep = step;
+    }
+    raw.save();
+    raw.setTransform(1, 0, 0, 1, 0, 0);
+    raw.fillStyle = this.scanPattern;
+    raw.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    // now and then a faint band rolls down the screen
+    const y = ((this.time * 70) % (this.canvas.height + 400)) - 200;
+    const g = raw.createLinearGradient(0, y - 80, 0, y + 80);
+    g.addColorStop(0, 'rgba(255,255,255,0)');
+    g.addColorStop(0.5, 'rgba(255,255,255,0.025)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    raw.fillStyle = g;
+    raw.fillRect(0, y - 80, this.canvas.width, 160);
+    raw.restore();
+  }
+
   updateParticles(dt) {
     for (const p of this.particles) {
       p.life -= dt;
@@ -461,6 +540,23 @@ export class Game {
         ctx.fillStyle = hexA(p.color, a);
         ctx.font = `700 ${p.size * (1.2 - a * 0.4)}px Georgia, serif`;
         ctx.fillText('z', p.x, p.y);
+      } else if (p.kind === 'sparkle') {
+        // a little four-pointed twinkle that fades in and out
+        const s = p.size * (0.6 + 0.4 * Math.sin((1 - a) * Math.PI));
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.fillStyle = hexA(p.color, Math.sin(a * Math.PI) * 0.95);
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y - s * 2);
+        ctx.quadraticCurveTo(p.x, p.y, p.x + s * 2, p.y);
+        ctx.quadraticCurveTo(p.x, p.y, p.x, p.y + s * 2);
+        ctx.quadraticCurveTo(p.x, p.y, p.x - s * 2, p.y);
+        ctx.quadraticCurveTo(p.x, p.y, p.x, p.y - s * 2);
+        ctx.fill();
+      } else if (p.kind === 'bit') {
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.fillStyle = hexA(p.color, Math.sin(a * Math.PI) * 0.7);
+        ctx.font = `600 ${p.size}px ui-monospace, Menlo, Consolas, monospace`;
+        ctx.fillText(p.text, p.x, p.y);
       } else {
         ctx.globalCompositeOperation = 'lighter';
         ctx.fillStyle = hexA(p.color, a);
@@ -846,7 +942,9 @@ export class Game {
     for (const r of this.residents.values()) this.updateResident(r, dt);
     this.updateCamera(dt);
     this.emit(dt);
+    this.emitAmbient(dt);
     this.updateParticles(dt);
+    this.dt = dt;
     this.draw();
     if (this.minimap && this.time - (this.minimapAt || 0) > 0.25) this.drawMinimap();
     requestAnimationFrame((t) => this.frame(t));
@@ -878,8 +976,33 @@ export class Game {
   }
 
   draw() {
-    const ctx = this.ctx;
-    const dpr = pixelRatio();
+    const th = currentTheme();
+    const fx = th.render || {};
+    const main = this.ctx;
+    const screenDpr = pixelRatio();
+    // The pixel look draws the scene on a small canvas (one of its pixels is
+    // fx.pixel pixels on screen) and blows it up without smoothing.
+    let ctx = main;
+    let dpr = screenDpr;
+    let width = this.canvas.width;
+    let height = this.canvas.height;
+    if (fx.pixel) {
+      const lw = Math.max(1, Math.ceil(this.canvas.clientWidth / fx.pixel));
+      const lh = Math.max(1, Math.ceil(this.canvas.clientHeight / fx.pixel));
+      if (!this.low || this.low.width !== lw || this.low.height !== lh) {
+        this.low = document.createElement('canvas');
+        this.low.width = lw;
+        this.low.height = lh;
+        this.lowCtx = themed(this.low.getContext('2d', { willReadFrequently: true }));
+      }
+      ctx = this.lowCtx;
+      dpr = 1 / fx.pixel;
+      width = lw;
+      height = lh;
+    } else if (this.low) {
+      this.low = null;
+      this.lowCtx = null;
+    }
     const scene = this.scene();
     const residents = [...this.residents.values()];
     const agents = residents.map((r) => {
@@ -895,28 +1018,42 @@ export class Game {
     this.renderer.draw(ctx, {
       cam: this.cam,
       dpr,
-      width: this.canvas.width,
-      height: this.canvas.height,
+      width,
+      height,
+      pixel: Boolean(fx.pixel),
       scene,
       labels: this.labels,
       agents,
       lights: this.liveLights(scene),
     });
     // after the lighting: daylight beams and glowing particles, in world space
+    // (light, not things: drawn as they are in every look)
     ctx.setTransform(this.cam.zoom * dpr, 0, 0, this.cam.zoom * dpr, this.cam.x * dpr, this.cam.y * dpr);
-    drawLightShafts(ctx, scene);
-    // the AI core's rings, and its streams of light to every agent at work
-    drawCoreRings(ctx, scene.ai, this.time);
-    drawStreams(ctx, scene.ai, this.time, residents.filter((r) => this.atWork(r) && r.status !== 'waiting').map((r) => ({
-      point: iso(r.x, r.y, r.z + 40),
-      color: r.data.color,
-      tps: r.activity?.tps || 0,
-      seed: r.index * 0.37,
-    })));
-    this.drawParticles(ctx);
+    plain(ctx, () => {
+      if ((th.glow ?? 1) > 0) drawLightShafts(ctx, scene);
+      // the AI core's rings, and its streams of light to every agent at work
+      drawCoreRings(ctx, scene.ai, this.time);
+      drawStreams(ctx, scene.ai, this.time, residents.filter((r) => this.atWork(r) && r.status !== 'waiting').map((r) => ({
+        point: iso(r.x, r.y, r.z + 40),
+        color: r.data.color,
+        tps: r.activity?.tps || 0,
+        seed: r.index * 0.37,
+      })));
+      this.drawParticles(ctx);
+    });
     // the edges of the screen fade into the night
-    drawVignette(ctx, this.canvas.width, this.canvas.height, scene.lightTheme ? 0.35 : 0.55);
-    this.drawOverlays(ctx);
+    drawVignette(ctx, width, height, th.vignette ?? (scene.lightTheme ? 0.35 : 0.55));
+    if (fx.pixel) {
+      if (th.world?.palette) quantizeCanvas(this.low, th.world.palette);
+      main.setTransform(1, 0, 0, 1, 0, 0);
+      main.imageSmoothingEnabled = false;
+      main.drawImage(this.low, 0, 0, width * fx.pixel * screenDpr, height * fx.pixel * screenDpr);
+      main.imageSmoothingEnabled = true;
+    }
+    this.drawWeather(main, screenDpr);
+    if (fx.scan) this.drawScanlines(main, screenDpr);
+    // name plates and bubbles: in the screen's own colours, to stay readable
+    inMode(main, 'ui', () => this.drawOverlays(main));
   }
 
   // ---------- minimap ----------
