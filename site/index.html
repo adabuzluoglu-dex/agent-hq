@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Agent HQ</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Ten AI agents that research, write, plan and build for you, on the AI running on your own PC. Private, nothing to pay per task, and fun to watch in a 2.5D guild hall.">
+<meta property="og:title" content="Agent HQ">
+<meta property="og:description" content="Your AI team, at work on your own PC. Ten agents, a local AI that runs itself, and a guild hall to watch them in.">
+<meta property="og:image" content="assets/hero.jpg">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2 30 16 16 30 2 16Z' fill='%23f4b740'/%3E%3Cpath d='M16 8 24 16 16 24 8 16Z' fill='%2307080d'/%3E%3Cpath d='M16 12 20 16 16 20 12 16Z' fill='%233ddbd0'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main" data-i18n="skip">Skip to content</a>
+
+<header class="nav" id="top">
+  <div class="wrap nav-row">
+    <a class="brand" href="#top" aria-label="Agent HQ">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2 30 16 16 30 2 16Z" fill="var(--gold)"/><path d="M16 8 24 16 16 24 8 16Z" fill="var(--bg)"/><path d="M16 12 20 16 16 20 12 16Z" fill="var(--teal)"/></svg>
+      <span>Agent HQ</span>
+      <span class="ver">v1.0</span>
+    </a>
+    <nav class="links" aria-label="Sections">
+      <a href="#features" data-i18n="nav.features">Features</a>
+      <a href="#local-ai" data-i18n="nav.localai">Local AI</a>
+      <a href="#looks" data-i18n="nav.looks">Looks</a>
+      <a href="#bunker" data-i18n="nav.bunker">Bunker</a>
+      <a href="#faq" data-i18n="nav.faq">FAQ</a>
+    </nav>
+    <div class="nav-tools">
+      <button type="button" class="chip-btn" id="lang" aria-label="Türkçe / English">TR</button>
+      <button type="button" class="chip-btn icon" id="theme" aria-label="Switch light or dark" data-i18n-label="theme">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path class="sun" d="M12 4V2m0 20v-2m8-8h2M2 12h2m13.66-5.66 1.41-1.41M4.93 19.07l1.41-1.41m0-11.32L4.93 4.93m14.14 14.14-1.41-1.41M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z"/><path class="moon" d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5Z"/></svg>
+      </button>
+      <a class="chip-btn icon" href="https://github.com/adabuzluoglu-dex/game-ai" aria-label="GitHub">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" stroke="none" d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.08.63-1.33-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.5 9.5 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg>
+      </a>
+      <a class="btn btn-primary btn-sm" href="#download" data-i18n="nav.download">Download</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero">
+  <div class="wrap hero-in">
+    <a class="announce" href="#looks"><span class="tag" data-i18n="hero.new">New</span><span data-i18n="hero.announce">Eight looks, one for every kind of game</span><span aria-hidden="true">→</span></a>
+    <h1><span data-i18n="hero.h1a">Your AI team,</span> <span class="grad" data-i18n="hero.h1b">at work on your own PC.</span></h1>
+    <p class="lede" data-i18n="hero.lede">Ten AI agents research, write, plan and build for you around the clock, on a local AI that Agent HQ installs, starts and keeps running. Nothing to pay per task, nothing leaves your PC, and you watch them work in a 2.5D guild hall.</p>
+    <div class="cta-row">
+      <a class="btn btn-primary" href="#download">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 19h16"/></svg>
+        <span data-i18n="hero.cta">Download for Windows</span>
+      </a>
+      <a class="btn btn-ghost" href="#features" data-i18n="hero.cta2">See what it does</a>
+    </div>
+    <div class="term" role="group" aria-label="Getting started">
+      <div class="term-tabs" role="tablist">
+        <button type="button" role="tab" aria-selected="true" data-term="win" id="term-win">Windows</button>
+        <button type="button" role="tab" aria-selected="false" data-term="src" id="term-src" data-i18n="term.src">From source</button>
+      </div>
+      <pre class="term-body" data-term-body="win"><code><span class="p">1</span> <span data-i18n="term.w1">Unzip</span> <b>AgentHQ-Windows-x64.zip</b>
+<span class="p">2</span> <span data-i18n="term.w2">Double-click</span> <b>Start Agent HQ</b>
+<span class="p">3</span> <span data-i18n="term.w3">Press</span> <b data-i18n="term.w3b">Install everything</b>
+<span class="ok">✓</span> <span class="dim" data-i18n="term.w4">Ollama installed · qwen3:8b loaded · 10 agents ready</span></code></pre>
+      <pre class="term-body" data-term-body="src" hidden><code><span class="p">$</span> npm install
+<span class="p">$</span> npm start
+<span class="ok">✓</span> <span class="dim" data-i18n="term.s3">Open http://localhost:3000 and pick a model</span></code></pre>
+    </div>
+  </div>
+  <div class="wrap shot-wrap">
+    <figure class="window">
+      <div class="window-bar" aria-hidden="true"><i></i><i></i><i></i><span>localhost:3000</span></div>
+      <img src="assets/hero.jpg" width="1440" height="900" alt="Agent HQ: six agents at work in the guild hall, streams of light running from the AI core to each of them, and the team panel showing what each one is writing.">
+    </figure>
+  </div>
+</section>
+
+<section class="works" aria-label="Works with">
+  <div class="wrap works-row">
+    <span class="works-label" data-i18n="works.label">Runs on</span>
+    <ul>
+      <li>Ollama</li><li>LM Studio</li><li>llama.cpp</li><li>Jan</li><li>Windows 10 / 11</li><li>macOS</li><li>Linux</li><li>iPad</li>
+    </ul>
+  </div>
+</section>
+
+<section class="stats" aria-label="At a glance">
+  <div class="wrap"><div class="stats-grid">
+    <div><b>10</b><span data-i18n="stat.agents">AI agents, each with a craft</span></div>
+    <div><b>35</b><span data-i18n="stat.missions">ready-made missions</span></div>
+    <div><b>8</b><span data-i18n="stat.looks">looks, from pixel art to hologram</span></div>
+    <div><b>$0</b><span data-i18n="stat.cost">per task: the AI runs on your PC</span></div>
+  </div></div>
+</section>
+
+<section class="section" id="features">
+  <div class="wrap">
+    <header class="sec-head">
+      <p class="eyebrow" data-i18n="feat.eyebrow">Features</p>
+      <h2 data-i18n="feat.h2">Everything a small team does, on one PC</h2>
+      <p class="sec-lede" data-i18n="feat.lede">Give an agent a task in plain words. It searches the web, reads pages, writes files, hands parts to teammates and brings back finished work with its sources.</p>
+    </header>
+    <div class="bento">
+      <article class="card c-wide c-art">
+        <div class="card-copy">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 20v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2m18 0v-2a4 4 0 0 0-3-3.87M14 3.13a4 4 0 0 1 0 7.75M10 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/></svg>
+          <h3 data-i18n="f.team.h">A team of ten</h3>
+          <p data-i18n="f.team.p">A researcher, a market analyst, a writer, an engineer, a marketer, a team lead, a designer, a finance expert, a news scout and a personal assistant. Each has its own room, memory, skills and playbook, and they work together on big tasks.</p>
+        </div>
+        <img src="assets/hall.jpg" width="1800" height="960" loading="lazy" alt="The guild hall up close: agents at their desks with labels saying what they are writing.">
+      </article>
+      <article class="card c-tall">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3m6-3v3M9 20v3m6-3v3M20 9h3m-3 5h3M1 9h3m-3 5h3"/></svg>
+        <h3 data-i18n="f.local.h">Local AI that runs itself</h3>
+        <p data-i18n="f.local.p">Installs Ollama, picks the model that fits your PC, loads it and restarts it if it crashes. Tasks wait in the queue instead of failing.</p>
+        <div class="mini" aria-hidden="true">
+          <div class="mini-row"><span class="dot"></span><b>qwen3:8b</b><span class="mini-dim" data-i18n="mini.loaded">loaded, 93% on the graphics card</span></div>
+          <div class="mini-bar"><i></i></div>
+          <div class="mini-row mini-dim"><span data-i18n="mini.speed">40 tokens a second</span><span>Ollama 0.30.1</span></div>
+        </div>
+      </article>
+      <article class="card c-tall">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+        <h3 data-i18n="f.private.h">Private by design</h3>
+        <p data-i18n="f.private.p">What the agents read and write stays on your PC. Only their web searches go out, and Offline mode stops those too. No API key needed.</p>
+        <ul class="mini mini-list">
+          <li><span data-i18n="mini.p1">Tasks, results and files</span><b class="stay" data-i18n="mini.stay">on your PC</b></li>
+          <li><span data-i18n="mini.p2">The agents' memory</span><b class="stay" data-i18n="mini.stay2">on your PC</b></li>
+          <li><span data-i18n="mini.p3">Web searches and pages</span><b class="out" data-i18n="mini.out">only these go out</b></li>
+        </ul>
+      </article>
+      <article class="card">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M18.09 10.37A6 6 0 1 1 10.34 18M7 6h1v4m8.71 3.88.7.71-2.82 2.82"/></svg>
+        <h3 data-i18n="f.money.h">Money engine</h3>
+        <p data-i18n="f.money.p">One click and each agent works its own online-income sector on a schedule: digital products, listings, articles, posts, client proposals. An earnings tracker shows what really sells.</p>
+      </article>
+      <article class="card">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.44 13.04a2 2 0 0 0 0-2.08l-.66-1.14a2 2 0 0 0-2.58-.8l-.56.26a7.9 7.9 0 0 0-1.06-.62L14.5 8a2 2 0 0 0-2-1.73h-1A2 2 0 0 0 9.5 8l-.08.66c-.37.17-.73.38-1.06.62l-.56-.26a2 2 0 0 0-2.58.8l-.66 1.14a2 2 0 0 0 0 2.08l.66 1.14a2 2 0 0 0 2.58.8l.56-.26c.33.24.69.45 1.06.62l.08.66A2 2 0 0 0 11.5 17.73h1A2 2 0 0 0 14.5 16l.08-.66c.37-.17.73-.38 1.06-.62l.56.26a2 2 0 0 0 2.58-.8Z"/><circle cx="12" cy="12" r="2"/></svg>
+        <h3 data-i18n="f.missions.h">35 missions</h3>
+        <p data-i18n="f.missions.p">Ready-made jobs in seven groups: launch a digital product, market research, a business plan, a CV, a trip, a meal plan. Answer a few questions and the right agents work through it in turn.</p>
+      </article>
+      <article class="card">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6m-5 0v6L4.5 19a1.5 1.5 0 0 0 1.3 2.25h12.4A1.5 1.5 0 0 0 19.5 19L14 9V3M7 15h10"/></svg>
+        <h3 data-i18n="f.research.h">Research Lab</h3>
+        <p data-i18n="f.research.p">One question, up to seven angles at once: facts, what's new, market numbers, what people say, costs. The team lead writes one report with every source.</p>
+      </article>
+      <article class="card">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+        <h3 data-i18n="f.live.h">Watch it happen</h3>
+        <p data-i18n="f.live.p">Labels over each agent say what it's doing right now. The live feed shows every search, page and file; every task keeps its timeline, sources and speed.</p>
+      </article>
+      <article class="card">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 10 12 5 2 10l10 5 10-5Z"/><path d="M6 12v5c3 2 9 2 12 0v-5"/></svg>
+        <h3 data-i18n="f.train.h">Gets better by itself</h3>
+        <p data-i18n="f.train.p">Speed tuning for your PC, a weekly exam, self-reviews, playbooks and practice sessions while the team is idle. You see the scores go up.</p>
+      </article>
+      <article class="card">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5l-8-3Z"/><path d="M9 12l2 2 4-4"/></svg>
+        <h3 data-i18n="f.bunker.h">Bunker mode</h3>
+        <p data-i18n="f.bunker.p">An offline library of Wikipedia, medical, survival and repair guides on a drive of yours. When the internet goes, the agents search and cite it instead.</p>
+      </article>
+      <article class="card">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M11 18h2"/></svg>
+        <h3 data-i18n="f.ipad.h">Play on your iPad</h3>
+        <p data-i18n="f.ipad.p">Scan a QR code and the guild hall opens on your iPad or phone over Wi-Fi, protected by a private access code. The PC keeps working while the iPad sleeps.</p>
+      </article>
+      <article class="card">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22c4-2 7-6 7-11a7 7 0 0 0-14 0c0 5 3 9 7 11Z"/><path d="M12 22V11m0 4 3-3m-3 0-3-3"/></svg>
+        <h3 data-i18n="f.own.h">An AI of our own</h3>
+        <p data-i18n="f.own.p">A small language model written from scratch learns on your PC while it's quiet, and earns small jobs that make the team faster, only once it has proven right often enough.</p>
+      </article>
+      <article class="card">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2v4m8-4v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="m9 16 2 2 4-4"/></svg>
+        <h3 data-i18n="f.more.h">Runs your day</h3>
+        <p data-i18n="f.more.p">Work hours, scheduled tasks, phone notifications, a daily summary, a monthly income goal, backups, trophies and keyboard shortcuts for every screen.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="section alt" id="local-ai">
+  <div class="wrap">
+    <div class="split">
+      <div class="split-copy">
+        <p class="eyebrow" data-i18n="la.eyebrow">The local AI</p>
+        <h2 data-i18n="la.h2">A local AI manager, not just a chat window</h2>
+        <p data-i18n="la.p">The Local AI page shows the engine, your PC's memory and graphics card, and every model on it with its size, speed and what it can do. Download, load, test and switch models in one click.</p>
+        <ul class="ticks">
+          <li data-i18n="la.l1">Starts with Agent HQ and keeps running: crashes are restarted, the task goes on</li>
+          <li data-i18n="la.l2">Recommends the model that fits your PC, marked fits, tight or too big</li>
+          <li data-i18n="la.l3">The doctor checks everything end to end and puts each fix one click away</li>
+          <li data-i18n="la.l4">Speed tuning measures how your PC runs the model, and loads it the fastest way</li>
+          <li data-i18n="la.l5">Optional Brain 1 on Claude or Gemini checks and coaches the local AI, and never does your tasks</li>
+        </ul>
+      </div>
+      <figure class="panel-shot"><img src="assets/p-local-ai.jpg" width="840" height="1760" loading="lazy" alt="The Local AI page: Ollama running with qwen3:8b loaded, the PC's memory and disk, and the models on this PC."></figure>
+    </div>
+
+    <div class="table-wrap">
+      <table class="models">
+        <caption data-i18n="mt.caption">Recommended models</caption>
+        <thead><tr><th>Model</th><th data-i18n="mt.dl">Download</th><th data-i18n="mt.pc">Your PC should have</th><th data-i18n="mt.good">Good for</th></tr></thead>
+        <tbody>
+          <tr><td><code>qwen3:4b</code></td><td>2.5 GB</td><td>8 GB RAM</td><td data-i18n="mt.r1">Light; fine for most tasks</td></tr>
+          <tr><td><code>bonsai-2:9b</code></td><td>3.2 GB</td><td>8 GB RAM</td><td data-i18n="mt.r2">Small and also reads images</td></tr>
+          <tr><td><code>qwen3:8b</code></td><td>5.2 GB</td><td>16 GB RAM</td><td data-i18n="mt.r3">Good balance</td></tr>
+          <tr><td><code>ornith-1.5:9b</code></td><td>6.6 GB</td><td>16 GB RAM</td><td data-i18n="mt.r4">Newer, also reads images</td></tr>
+          <tr><td><code>gemma4:12b</code></td><td>8.0 GB</td><td data-i18n="mt.pc5">16 GB RAM, best with a 12 GB graphics card</td><td data-i18n="mt.r5">Reads images, uses tools, thinks first</td></tr>
+          <tr><td><code>qwen3.8:27b</code></td><td>18 GB</td><td data-i18n="mt.pc6">32 GB RAM, or a 24 GB graphics card</td><td data-i18n="mt.r6">Strongest; writes the best work</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap">
+    <div class="split rev">
+      <div class="split-copy">
+        <p class="eyebrow" data-i18n="tr.eyebrow">Getting better over time</p>
+        <h2 data-i18n="tr.h2">Agents that train while you're away</h2>
+        <p data-i18n="tr.p">When an agent has nothing to do, it practises one of its skills and makes something reusable for the team: a checklist, a template, a short guide. Every finished task is reviewed, and the lessons become a playbook it follows from then on.</p>
+        <ul class="ticks">
+          <li data-i18n="tr.l1">A weekly exam of seven checked questions shows if a new model or setting made the team better</li>
+          <li data-i18n="tr.l2">Self-reviews score every result 1 to 10, with one lesson for next time</li>
+          <li data-i18n="tr.l3">Best AI for this PC: ask Brain 1 or the local AI which model your team should use</li>
+          <li data-i18n="tr.l4">Skills level up with every training, task and thumbs-up</li>
+        </ul>
+      </div>
+      <figure class="panel-shot"><img src="assets/p-training.jpg" width="840" height="1760" loading="lazy" alt="The Training page: who trains next, the Train everyone now button, and Brain 1."></figure>
+    </div>
+  </div>
+</section>
+
+<section class="section alt">
+  <div class="wrap">
+    <div class="trio">
+      <figure class="panel-shot sm"><img src="assets/p-money.jpg" width="840" height="1760" loading="lazy" alt="The Money engine: start button, runs per day and the earnings tracker."><figcaption><b data-i18n="trio.money">Money engine</b><span data-i18n="trio.money.p">Ten sectors on a schedule, about five runs a day, each ending with your next steps.</span></figcaption></figure>
+      <figure class="panel-shot sm"><img src="assets/p-missions.jpg" width="840" height="1760" loading="lazy" alt="The Missions catalogue with mission cards in groups."><figcaption><b data-i18n="trio.missions">Missions</b><span data-i18n="trio.missions.p">Pick a mission, answer a few questions, and agents hand the work along a chain.</span></figcaption></figure>
+      <figure class="panel-shot sm"><img src="assets/p-research.jpg" width="840" height="1760" loading="lazy" alt="The Research Lab: a question, how deep, and the angles each agent takes."><figcaption><b data-i18n="trio.research">Research Lab</b><span data-i18n="trio.research.p">Quick, standard or deep: one report with key findings, disagreements and every source.</span></figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="looks">
+  <div class="wrap">
+    <header class="sec-head">
+      <p class="eyebrow" data-i18n="looks.eyebrow">Looks</p>
+      <h2 data-i18n="looks.h2">Eight looks, each drawn as a different kind of game</h2>
+      <p class="sec-lede" data-i18n="looks.lede">Pick one when Agent HQ first opens, change it any time with V. Each has its own art style, world, effects and characters, and the screens are dressed to match.</p>
+    </header>
+    <div class="looks" data-looks>
+      <div class="look-tabs" role="tablist" aria-label="Looks">
+        <button type="button" role="tab" aria-selected="true" data-look="classic"><b data-i18n="lk.classic">Classic Dungeon</b><small data-i18n="lk.classic.g">Fantasy RPG</small></button>
+        <button type="button" role="tab" aria-selected="false" data-look="cozy"><b data-i18n="lk.cozy">Cozy Island</b><small data-i18n="lk.cozy.g">Life sim</small></button>
+        <button type="button" role="tab" aria-selected="false" data-look="pixel"><b data-i18n="lk.pixel">Retro Pixel</b><small data-i18n="lk.pixel.g">8-bit arcade</small></button>
+        <button type="button" role="tab" aria-selected="false" data-look="space"><b data-i18n="lk.space">Space Station</b><small data-i18n="lk.space.g">Sci-fi</small></button>
+        <button type="button" role="tab" aria-selected="false" data-look="sketch"><b data-i18n="lk.sketch">Sketchbook</b><small data-i18n="lk.sketch.g">Hand-drawn</small></button>
+        <button type="button" role="tab" aria-selected="false" data-look="cartoon"><b data-i18n="lk.cartoon">Cartoon Town</b><small data-i18n="lk.cartoon.g">Toon</small></button>
+        <button type="button" role="tab" aria-selected="false" data-look="hologram"><b data-i18n="lk.hologram">Hologram</b><small data-i18n="lk.hologram.g">Strategy screen</small></button>
+        <button type="button" role="tab" aria-selected="false" data-look="cyber"><b data-i18n="lk.cyber">Neon City</b><small data-i18n="lk.cyber.g">Cyberpunk</small></button>
+      </div>
+      <figure class="window look-view" role="tabpanel">
+        <div class="window-bar" aria-hidden="true"><i></i><i></i><i></i><span data-look-name>Classic Dungeon</span></div>
+        <img src="assets/look-classic.jpg" width="1440" height="900" alt="Agent HQ in the Classic Dungeon look." data-look-img>
+        <figcaption data-look-desc data-i18n="lkd.classic">Torch-lit stone halls under a starry night sky.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="section alt" id="bunker">
+  <div class="wrap">
+    <div class="split">
+      <div class="split-copy">
+        <p class="eyebrow" data-i18n="bk.eyebrow">Bunker mode</p>
+        <h2 data-i18n="bk.h2">Ready for the internet going away</h2>
+        <p data-i18n="bk.p">The local AI already runs without the internet. Bunker mode gives the agents a library to use instead of the web, downloaded once to a drive of yours while the internet still works.</p>
+        <ul class="ticks">
+          <li data-i18n="bk.l1">Measures your drives and recommends the fastest one: an M.2 NVMe SSD is best</li>
+          <li data-i18n="bk.l2">Health and survival guides, repair manuals, Wikipedia in English and Turkish: about 60 to 70 GB</li>
+          <li data-i18n="bk.l3">Downloads resume after anything, are checked, then indexed for searches in milliseconds</li>
+          <li data-i18n="bk.l4">When the network fails, searches answer from the library by themselves, with a copy on a spare drive</li>
+        </ul>
+      </div>
+      <figure class="panel-shot"><img src="assets/p-bunker.jpg" width="840" height="1760" loading="lazy" alt="The Bunker page: the readiness checklist and how the agents use the library."></figure>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="agents">
+  <div class="wrap">
+    <header class="sec-head">
+      <p class="eyebrow" data-i18n="ag.eyebrow">The team</p>
+      <h2 data-i18n="ag.h2">Meet the guild</h2>
+      <p class="sec-lede" data-i18n="ag.lede">Each agent has a class, a craft and a chamber of its own. Give any of them a task, or give the team a project and the lead splits it up.</p>
+    </header>
+    <ul class="roster">
+      <li><b>Nova</b><span data-i18n="ag.nova">Archmage · Researcher</span></li>
+      <li><b>Atlas</b><span data-i18n="ag.atlas">Alchemist · Market analyst</span></li>
+      <li><b>Quill</b><span data-i18n="ag.quill">Bard · Writer</span></li>
+      <li><b>Byte</b><span data-i18n="ag.byte">Artificer · Engineer</span></li>
+      <li><b>Echo</b><span data-i18n="ag.echo">Herald · Marketer</span></li>
+      <li><b>Sage</b><span data-i18n="ag.sage">Paladin · Strategist and team lead</span></li>
+      <li><b>Pixel</b><span data-i18n="ag.pixel">Illusionist · Designer</span></li>
+      <li><b>Ledger</b><span data-i18n="ag.ledger">Merchant · Finance</span></li>
+      <li><b>Scout</b><span data-i18n="ag.scout">Ranger · News scout</span></li>
+      <li><b>Hermes</b><span data-i18n="ag.hermes">Courier · Personal assistant</span></li>
+    </ul>
+  </div>
+</section>
+
+<section class="section alt" id="download">
+  <div class="wrap">
+    <header class="sec-head">
+      <p class="eyebrow" data-i18n="dl.eyebrow">Get started</p>
+      <h2 data-i18n="dl.h2">Up and running in three steps</h2>
+    </header>
+    <ol class="steps">
+      <li><span class="n">1</span><h3 data-i18n="st.1h">Download and unzip</h3><p data-i18n="st.1p">The Windows package includes everything it needs, Node.js too. Unzip it anywhere, for example to Documents.</p></li>
+      <li><span class="n">2</span><h3 data-i18n="st.2h">Start Agent HQ</h3><p data-i18n="st.2p">Double-click Start Agent HQ. The setup shows your PC and the model that suits it; Install everything does the rest, no administrator needed.</p></li>
+      <li><span class="n">3</span><h3 data-i18n="st.3h">Give a task</h3><p data-i18n="st.3p">Click an agent and write what you need. Or start the Money engine, a mission or a research, and watch the hall come alive.</p></li>
+    </ol>
+    <div class="dl-card">
+      <div>
+        <h3 data-i18n="dl.card.h">Agent HQ for Windows 10 and 11</h3>
+        <p data-i18n="dl.card.p">64-bit · about 34 MB · free, MIT license. On macOS and Linux, run it from source with Node.js 20 or newer.</p>
+      </div>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/adabuzluoglu-dex/game-ai/releases/latest">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 19h16"/></svg>
+          <span data-i18n="dl.btn">Download AgentHQ-Windows-x64.zip</span>
+        </a>
+        <a class="btn btn-ghost" href="https://github.com/adabuzluoglu-dex/game-ai" data-i18n="dl.src">Source on GitHub</a>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table class="reqs">
+        <caption data-i18n="rq.caption">PC requirements</caption>
+        <thead><tr><th></th><th data-i18n="rq.min">Minimum</th><th data-i18n="rq.rec">Recommended</th></tr></thead>
+        <tbody>
+          <tr><th data-i18n="rq.os">Operating system</th><td data-i18n="rq.os1">Windows 10 (64-bit), macOS 12 or Linux</td><td>Windows 11 (64-bit)</td></tr>
+          <tr><th data-i18n="rq.cpu">Processor</th><td data-i18n="rq.cpu1">2 cores, 2015 or newer</td><td data-i18n="rq.cpu2">4 cores or more</td></tr>
+          <tr><th data-i18n="rq.ram">Memory</th><td>8 GB</td><td data-i18n="rq.ram2">16 GB or more</td></tr>
+          <tr><th data-i18n="rq.gpu">Graphics</th><td data-i18n="rq.gpu1">Not needed: the processor can run the model</td><td data-i18n="rq.gpu2">8 GB+ graphics memory: many times faster</td></tr>
+          <tr><th data-i18n="rq.disk">Free disk space</th><td data-i18n="rq.disk1">6 GB</td><td data-i18n="rq.disk2">20 GB or more, for bigger models</td></tr>
+          <tr><th data-i18n="rq.net">Internet</th><td data-i18n="rq.net1">Only to download models and for web research</td><td data-i18n="rq.net2">Broadband</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="faq">
+  <div class="wrap narrow">
+    <header class="sec-head">
+      <p class="eyebrow" data-i18n="faq.eyebrow">FAQ</p>
+      <h2 data-i18n="faq.h2">Questions, answered</h2>
+    </header>
+    <div class="faq">
+      <details><summary data-i18n="q1">Is it really free to use?</summary><p data-i18n="a1">Yes. The AI runs on your PC, so there is nothing to pay per task; the cost is your PC's electricity while it works. Brain 1 is optional: if you connect it, Claude or Gemini is paid per question with your own key, up to a daily limit you set.</p></details>
+      <details><summary data-i18n="q2">Does my data leave my PC?</summary><p data-i18n="a2">What the agents read and write stays on your PC. Only their web searches and the pages they open go out, and Offline mode stops those. With Brain 1 on, the task and the local AI's answer are sent to the service you chose for checking; never your keys, files or the agents' memories.</p></details>
+      <details><summary data-i18n="q3">Do I need a graphics card?</summary><p data-i18n="a3">No. The processor can run the model; a graphics card with 8 GB of memory or more makes it many times faster. The Local AI page checks your PC and tells you which model fits.</p></details>
+      <details><summary data-i18n="q4">Can it earn money for me?</summary><p data-i18n="a4">The agents prepare the work: products, listings, articles, posts and proposals, each with your next steps. You publish, sell and get paid; they never spend your money or sign up for anything. Nobody can promise income.</p></details>
+      <details><summary data-i18n="q5">Windows says it protected my PC. Is that normal?</summary><p data-i18n="a5">Yes: the app isn't from the Microsoft Store. Click More info, then Run anyway. Every package is scanned with Microsoft Defender before it's published.</p></details>
+      <details><summary data-i18n="q6">Can I use it on my iPad or phone?</summary><p data-i18n="a6">Start it in iPad mode on your PC and scan the QR code. The guild hall opens in Safari; add it to your Home Screen and it opens full screen like an app.</p></details>
+      <details><summary data-i18n="q7">Does it work without the internet?</summary><p data-i18n="a7">The local AI does. For research, set up Bunker mode while you're online: the agents then search and read the offline library when the network is down.</p></details>
+    </div>
+  </div>
+</section>
+
+<section class="final">
+  <div class="wrap final-in">
+    <h2 data-i18n="final.h2">Open the guild hall.</h2>
+    <p data-i18n="final.p">Ten agents, a local AI that runs itself, and nothing to pay per task.</p>
+    <div class="cta-row center">
+      <a class="btn btn-primary" href="#download" data-i18n="final.cta">Download for Windows</a>
+      <a class="btn btn-ghost" href="https://github.com/adabuzluoglu-dex/game-ai#readme" data-i18n="final.docs">Read the docs</a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-row">
+    <div class="brand small">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2 30 16 16 30 2 16Z" fill="var(--gold)"/><path d="M16 8 24 16 16 24 8 16Z" fill="var(--bg)"/><path d="M16 12 20 16 16 20 12 16Z" fill="var(--teal)"/></svg>
+      <span>Agent HQ</span>
+    </div>
+    <p data-i18n="foot.p">Free, under the MIT license. Ollama, LM Studio, llama.cpp and Jan are the projects of their own makers.</p>
+    <nav class="foot-links" aria-label="Footer">
+      <a href="https://github.com/adabuzluoglu-dex/game-ai">GitHub</a>
+      <a href="https://github.com/adabuzluoglu-dex/game-ai#readme" data-i18n="foot.docs">Docs</a>
+      <a href="#top" data-i18n="foot.top">Back to top</a>
+    </nav>
+  </div>
+</footer>
+
+<script src="site.js"></script>
+</body>
+</html>
