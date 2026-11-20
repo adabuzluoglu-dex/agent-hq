@@ -135,8 +135,10 @@ function cloudSprite(sk, variant) {
   if (cloudSprites.has(key)) return cloudSprites.get(key);
   const cw = 220;
   const ch = 110;
-  const c = newCanvas(cw, ch);
+  // (room around the puffs and their outline: nothing cut off at the edges)
+  const c = newCanvas(cw + 24, ch + 50);
   const g = c.getContext('2d');
+  g.translate(12, 26);
   const sets = [
     [[0.25, 0.64, 0.17], [0.42, 0.45, 0.24], [0.62, 0.48, 0.2], [0.77, 0.64, 0.14], [0.5, 0.66, 0.2]],
     [[0.3, 0.6, 0.18], [0.5, 0.5, 0.2], [0.7, 0.62, 0.16], [0.45, 0.68, 0.17]],
