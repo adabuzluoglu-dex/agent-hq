@@ -5,6 +5,7 @@
 // each of them.
 import { W, H, items } from './world.js';
 import { iso, parse } from './iso.js';
+import { themed, themeVersion } from './tint.js';
 
 // ---------- the sky behind the hall ----------
 
@@ -24,7 +25,7 @@ function paintSky(w, h, light) {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
-  const g = c.getContext('2d');
+  const g = themed(c.getContext('2d'));
   const base = g.createLinearGradient(0, 0, 0, h);
   if (light) {
     base.addColorStop(0, '#2a2f46');
@@ -74,7 +75,7 @@ const twinkles = (() => {
 export function drawSky(ctx, width, height, time, light = false) {
   const w = Math.max(1, Math.round(width));
   const h = Math.max(1, Math.round(height));
-  if (!sky || sky.w !== w || sky.h !== h || sky.light !== light) sky = { canvas: paintSky(w, h, light), w, h, light };
+  if (!sky || sky.w !== w || sky.h !== h || sky.light !== light || sky.v !== themeVersion()) sky = { canvas: paintSky(w, h, light), w, h, light, v: themeVersion() };
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.drawImage(sky.canvas, 0, 0);
   for (const s of twinkles) {
@@ -87,6 +88,7 @@ export function drawSky(ctx, width, height, time, light = false) {
 // ---------- the hall's shadow on the sky ----------
 
 let hallShadow = null; // a blurred dark diamond, painted once, in world pixels
+let hallShadowV = -1; // (the look it was painted in)
 const SHADOW_PAD = 120;
 export function drawHallShadow(ctx) {
   const corners = [iso(0, 0), iso(W, 0), iso(W, H), iso(0, H)];
@@ -96,12 +98,13 @@ export function drawHallShadow(ctx) {
   const y0 = Math.min(...ys) - SHADOW_PAD;
   const w = Math.max(...xs) - Math.min(...xs) + SHADOW_PAD * 2;
   const h = Math.max(...ys) - Math.min(...ys) + SHADOW_PAD * 2;
-  if (!hallShadow) {
+  if (!hallShadow || hallShadowV !== themeVersion()) {
+    hallShadowV = themeVersion();
     const c = document.createElement('canvas');
     const k = 0.5; // half resolution is plenty for a blur
     c.width = Math.ceil(w * k);
     c.height = Math.ceil(h * k);
-    const g = c.getContext('2d');
+    const g = themed(c.getContext('2d'));
     g.scale(k, k);
     g.translate(-x0, -y0 + 26); // the shadow falls a little below the hall
     g.shadowColor = 'rgba(0,0,0,0.85)';

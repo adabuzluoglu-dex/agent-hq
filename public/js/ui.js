@@ -3,7 +3,9 @@ import { LANGUAGES, applyStatic, loadLanguage, t } from './i18n.js';
 import { api, features, subscribe, uploadFile, downloadFile, sendFile } from './transport.js';
 import { levelOf, modelName } from './models.js';
 import { markdown, esc } from './markdown.js';
-import { portrait, skinOf } from './sprites.js';
+import { drawCharacter, portrait, setCute, skinOf } from './sprites.js';
+import { THEMES, themeById } from './themes.js';
+import { currentTheme, setTheme, themed } from './tint.js';
 import { play, setSound, soundOn, resumeIfOn } from './sound.js';
 import { SECTORS, ENGINE_JOBS, BUSINESS_FIELDS, runsPerDay } from './sectors.js';
 import { LOCAL_TYPES, localType, localTypeUrl } from './localtypes.js';
@@ -101,6 +103,17 @@ const panelWrap = $('#panel-wrap');
 const SHEET_QUERY = matchMedia('(max-width: 760px), (orientation: portrait) and (max-width: 1100px)');
 
 const game = new Game($('#world'), { onSelect: (id) => openAgent(id) });
+// the look used last on this device, until the server says (no flash of the other colours)
+try {
+  const saved = localStorage.getItem('hq-skin');
+  if (saved) {
+    document.documentElement.dataset.skin = themeById(saved).id;
+    setCute(themeById(saved).cute);
+    setTheme(saved);
+  }
+} catch {
+  // (no storage here)
+}
 game.attachMinimap($('#minimap'));
 
 try {
@@ -3131,6 +3144,157 @@ document.addEventListener('focusin', (e) => {
   api(`/api/agents/${id}/ready`, { method: 'POST', body: {} }).catch(() => {});
 });
 
+// ---------- looks (themes.js, tint.js) ----------
+//
+// The hall, the agents and the interface in one style each: picked when
+// Agent HQ first opens, changed in Settings or with V.
+
+function applyTheme(id) {
+  const th = themeById(id || 'classic');
+  document.documentElement.dataset.skin = th.id;
+  setCute(th.cute);
+  try {
+    localStorage.setItem('hq-skin', th.id);
+  } catch {
+    // (only to paint the right colours before the server answers)
+  }
+  if (!setTheme(th.id)) return;
+  game.restyle();
+  state.portraits.clear();
+  renderTop();
+  renderPanel();
+}
+
+// A small picture of a look: a bit of floor and wall, a torch, three agents.
+function drawLookPreview(canvas, th) {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = canvas.clientWidth || 220;
+  const h = canvas.clientHeight || 120;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  const ctx = themed(canvas.getContext('2d'), 'world', th);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const sky = ctx.createLinearGradient(0, 0, 0, h);
+  sky.addColorStop(0, '#0b0d1c');
+  sky.addColorStop(1, '#151a33');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, w, h);
+  for (let i = 0; i < 24; i++) {
+    ctx.fillStyle = `rgba(220,230,255,${0.3 + ((i * 37) % 10) / 20})`;
+    ctx.fillRect((i * 53) % w, (i * 29) % (h * 0.45), 1.2, 1.2);
+  }
+  // the floor: a few iso tiles of wood and stone, and a rug
+  const tw = 34;
+  const th2 = 17;
+  const ox = w / 2;
+  const oy = h * 0.52;
+  const tiles = ['#6b4a2c', '#5a3e25', '#4f4a44', '#5d5750'];
+  for (let gy = 0; gy < 4; gy++) {
+    for (let gx = 0; gx < 4; gx++) {
+      const x = ox + (gx - gy) * (tw / 2);
+      const y = oy + (gx + gy) * (th2 / 2) - th2;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + tw / 2, y + th2 / 2);
+      ctx.lineTo(x, y + th2);
+      ctx.lineTo(x - tw / 2, y + th2 / 2);
+      ctx.closePath();
+      ctx.fillStyle = (gx + gy) % 3 === 1 && gx > 0 && gy > 0 ? '#7a3030' : tiles[(gx * 3 + gy) % tiles.length];
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(16,10,8,0.5)';
+      ctx.lineWidth = 0.6;
+      ctx.stroke();
+    }
+  }
+  // a torch on the wall behind, and its light
+  const tx0 = ox - tw * 1.6;
+  const ty0 = oy - th2 * 2.2;
+  const light = ctx.createRadialGradient(tx0, ty0, 0, tx0, ty0, 40);
+  light.addColorStop(0, 'rgba(255,180,90,0.55)');
+  light.addColorStop(1, 'rgba(255,180,90,0)');
+  ctx.fillStyle = light;
+  ctx.fillRect(tx0 - 40, ty0 - 40, 80, 80);
+  ctx.fillStyle = '#ffb347';
+  ctx.beginPath();
+  ctx.ellipse(tx0, ty0, 3, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // three agents, in the look's style
+  const was = currentTheme().cute;
+  setCute(th.cute);
+  ctx.tintMode = 'chars';
+  const pick = (state.agents.length ? state.agents : []).slice(0, 3);
+  pick.forEach((a, i) => {
+    ctx.save();
+    ctx.translate(ox + (i - 1) * 34, oy + th2 * 1.4 + (i === 1 ? 6 : 0));
+    ctx.scale(1.25, 1.25);
+    try {
+      drawCharacter(ctx, { ...a, skin: skinOf(i), index: i }, { x: 0, y: 0, pose: 'stand', front: true, dir: i === 2 ? -1 : 1, walk: 0, t: 0.6 + i, working: false, mood: i === 1 ? 'happy' : '' });
+    } catch {
+      // (a preview without its agents is still a preview)
+    }
+    ctx.restore();
+  });
+  ctx.tintMode = 'world';
+  setCute(was);
+}
+
+let looksPick = '';
+let looksFirst = false;
+function openLooks({ first = false } = {}) {
+  const dlg = $('#looks');
+  looksFirst = first;
+  looksPick = state.settings.theme || 'classic';
+  dlg.innerHTML = `<div class="dialog-body looks">
+      <div class="looks-head"><h2>✨ ${esc(t(first ? 'looks.welcome' : 'looks.title'))}</h2><p class="hint">${esc(t('looks.hint'))}</p></div>
+      <div class="looks-grid">${THEMES.map((th) => `<button type="button" class="look-card${th.id === looksPick ? ' on' : ''}" data-look="${th.id}" aria-pressed="${th.id === looksPick}">
+        <canvas class="look-preview" data-preview="${th.id}" aria-hidden="true"></canvas>
+        <span class="look-name"><b>${th.icon} ${esc(t(`looks.${th.id}`))}</b>${th.cute ? `<span class="badge">${esc(t('looks.cute'))}</span>` : ''}</span>
+        <small>${esc(t(`looks.${th.id}.hint`))}</small>
+        <span class="look-swatches">${th.swatch.map((c) => `<i style="background:${c}"></i>`).join('')}</span>
+      </button>`).join('')}</div>
+    </div>
+    <div class="dialog-foot"><small class="note" style="margin:0">${esc(t('looks.later'))}</small><button type="button" class="primary" data-look-ok>${esc(t('looks.choose'))}</button></div>`;
+  if (!dlg.open) dlg.showModal();
+  requestAnimationFrame(() => {
+    for (const c of dlg.querySelectorAll('[data-preview]')) drawLookPreview(c, themeById(c.dataset.preview));
+  });
+}
+
+async function chooseLook(id) {
+  const first = looksFirst;
+  looksFirst = false;
+  applyTheme(id);
+  try {
+    state.settings = await api('/api/settings', { method: 'PUT', body: { theme: id } });
+  } catch (err) {
+    toast(t(err.message));
+  }
+  if ($('#looks').open) $('#looks').close();
+  toast(t('looks.done', { name: t(`looks.${id}`) }), { gold: true });
+  if (first && features.setup && !state.aiReady) openSetup();
+}
+
+$('#looks').addEventListener('click', (e) => {
+  const card = e.target.closest('[data-look]');
+  if (card) {
+    looksPick = card.dataset.look;
+    applyTheme(looksPick); // (seen behind the window at once)
+    for (const b of $('#looks').querySelectorAll('[data-look]')) {
+      b.classList.toggle('on', b.dataset.look === looksPick);
+      b.setAttribute('aria-pressed', String(b.dataset.look === looksPick));
+    }
+    return;
+  }
+  if (e.target.closest('[data-look-ok]')) chooseLook(looksPick);
+});
+// closed without choosing: the first time, what's picked is kept; later, the look goes back
+$('#looks').addEventListener('cancel', (e) => {
+  if (looksFirst) {
+    e.preventDefault();
+    chooseLook(looksPick);
+  } else applyTheme(state.settings.theme || 'classic');
+});
+
 // ---------- bunker mode (server/bunker) ----------
 //
 // Ready for the internet going away: an offline library (Wikipedia, medical
@@ -4670,7 +4834,7 @@ function openHelp() {
     ...(features.research ? [['S', 'help.k.research']] : []), ...(features.training ? [['P', 'help.k.training']] : []), ...(features.usage ? [['A', 'help.k.usage']] : []),
     ['D', 'help.k.results'], ['L', 'help.k.questlog'], ['B', 'help.k.library'],
     ['R', 'help.k.records'], ['T', 'help.k.trophies'], ['F', 'help.k.follow'], ['+ / −', 'help.k.zoom'], ['C', 'help.k.recenter'],
-    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ...(features.bunker ? [['G', 'help.k.bunker']] : []), ...(features.upgrade ? [['U', 'help.k.upgrade']] : []), ['?', 'help.k.help'],
+    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ...(features.bunker ? [['G', 'help.k.bunker']] : []), ['V', 'help.k.looks'], ...(features.upgrade ? [['U', 'help.k.upgrade']] : []), ['?', 'help.k.help'],
   ];
   dlg.innerHTML = `
     <div class="dialog-body">
@@ -5039,6 +5203,7 @@ const TOOLS = {
   research: () => (features.research ? openResearch() : null),
   training: () => (features.training ? openTraining() : null),
   bunker: () => (features.bunker ? openBunker() : null),
+  looks: () => openLooks(),
   usage: () => (features.usage ? openUsage() : null),
   bubbles: toggleBubbles,
   engine: () => (features.engine ? openEngine() : null),
@@ -5128,7 +5293,7 @@ document.addEventListener('keydown', (e) => {
     if (a) openAgent(a.id);
     return;
   }
-  const map = { g: 'bunker', o: 'localai', h: 'team', w: 'live', i: 'missions', s: 'research', p: 'training', a: 'usage', d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
+  const map = { v: 'looks', g: 'bunker', o: 'localai', h: 'team', w: 'live', i: 'missions', s: 'research', p: 'training', a: 'usage', d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
   if (map[key] || map[e.key]) {
     e.preventDefault();
     TOOLS[map[key] || map[e.key]]();
@@ -5160,6 +5325,7 @@ function openSettings() {
         <div class="row head-row"><h2>⚙️ ${esc(t('settings.title'))}</h2>${debugBtn('settings')}</div>
         ${features.connections ? `<div class="box row" style="margin-top:12px"><span class="note" style="margin:0">${esc(t('settings.connectionsHint'))}</span><button type="button" data-settings-action="connections">🔌 ${esc(t('conn.title'))}</button></div>` : ''}
         ${features.coach ? `<div class="box row" style="margin-top:8px"><span class="note" style="margin:0">${esc(t('settings.coachHint'))}</span><button type="button" data-settings-action="coach">🧠 ${esc(t('brains.settings'))}</button></div>` : ''}
+        <div class="box row" style="margin-top:8px"><span class="note" style="margin:0">${esc(t('looks.settings', { name: `${themeById(s.theme).icon} ${t(`looks.${themeById(s.theme).id}`)}` }))}</span><button type="button" data-settings-action="looks">✨ ${esc(t('looks.change'))}</button></div>
         ${localSettings(s)}
         ${features.workHours ? workHoursSettings(s) : ''}
         ${features.notify ? notifySettings(s) : ''}
@@ -5939,6 +6105,10 @@ function bindSettingsForm(dlg) {
       dlg.close();
       openSetup({ step: 'connect' });
     }
+    if (action === 'looks') {
+      $('#settings').close();
+      return openLooks();
+    }
     if (action === 'coach') {
       dlg.close();
       openCoach();
@@ -6519,7 +6689,9 @@ function connect() {
           renderTop();
           renderPanel();
         }
-        if (firstLoad && features.setup && !state.aiReady) openSetup();
+        applyTheme(state.settings.theme);
+        if (firstLoad && !state.settings.theme) openLooks({ first: true });
+        else if (firstLoad && features.setup && !state.aiReady) openSetup();
         break;
       }
       case 'agent': {

@@ -3,6 +3,7 @@ import { Renderer, worldBounds, drawLightShafts } from './render.js';
 import { drawCoreRings, drawStreams, drawVignette, softShadow } from './atmosphere.js';
 import { iso, screenToGrid, glow, roundRect, parse } from './iso.js';
 import { drawCharacter, skinOf } from './sprites.js';
+import { currentTheme, inMode, themed } from './tint.js';
 import { levelOf } from './models.js';
 
 const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running', 'studying', 'asking', 'checking']);
@@ -64,7 +65,7 @@ class Resident {
 export class Game {
   constructor(canvas, { onSelect }) {
     this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
+    this.ctx = themed(canvas.getContext('2d'));
     this.onSelect = onSelect;
     this.renderer = new Renderer();
     this.residents = new Map();
@@ -111,6 +112,11 @@ export class Game {
     const look = {};
     for (const a of agents) look[a.office] = { color: a.color, emoji: a.emoji, name: a.name };
     this.renderer.setLook({ office: (i) => look[i] || { color: '#888888', emoji: '⭐' } }, JSON.stringify(Object.entries(look).map(([k, v]) => [k, v.color, v.emoji])));
+  }
+
+  // The look changed (themes.js): the cached art is drawn again in it.
+  restyle() {
+    if (this.renderer.look) this.renderer.build();
   }
 
   // aiState: the local AI — ok (ready) | busy (starting, loading) | down | none (no model)
@@ -524,9 +530,9 @@ export class Game {
     ctx.save();
     ctx.translate(px, py);
     ctx.scale(CHAR_SCALE, CHAR_SCALE);
-    drawCharacter(ctx, { ...r.data, skin: r.skin, index: r.index }, {
+    inMode(ctx, 'chars', () => drawCharacter(ctx, { ...r.data, skin: r.skin, index: r.index }, {
       x: 0, y: 0, pose: this.residentPose(r), front: r.front, dir: r.dir, walk: r.walk, t: this.time, working: this.atWork(r), mood, bob,
-    });
+    }));
     ctx.restore();
   }
 
@@ -791,7 +797,7 @@ export class Game {
       if (r.status === 'running') forgeBusy = true;
     }
     return {
-      time: this.time, hour, minute, daylight, darkness: 0.7 - daylight * 0.22,
+      time: this.time, hour, minute, daylight, darkness: (0.7 - daylight * 0.22) * currentTheme().dark,
       workingOffices, workingCount, asking, forgeBusy,
       aiState: this.world.aiState,
       // the AI core: the local AI's state, how many agents it serves, and whether its model is loaded
@@ -949,7 +955,8 @@ export class Game {
       c.width = Math.round(c.clientWidth * dpr);
       c.height = Math.round(c.clientHeight * dpr);
     }
-    const ctx = c.getContext('2d');
+    if (!this.miniCtx || this.miniCtx.raw !== c.getContext('2d')) this.miniCtx = themed(c.getContext('2d'));
+    const ctx = this.miniCtx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, c.width, c.height);
     const m = this.minimapTransform();

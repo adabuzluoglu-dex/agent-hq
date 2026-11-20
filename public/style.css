@@ -36,6 +36,22 @@
   unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
+/* The cute looks' round lettering (Nunito, SIL Open Font License) */
+@font-face {
+  font-family: 'Nunito';
+  src: url('/fonts/nunito-latin.woff2') format('woff2');
+  font-weight: 500 900;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Nunito';
+  src: url('/fonts/nunito-latin-ext.woff2') format('woff2');
+  font-weight: 500 900;
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 /* ---------- design tokens: night glass first ---------- */
 
 :root {
@@ -1581,3 +1597,126 @@ button.rx-angle:hover { background: var(--surface-2); }
 .adv-do > button { font-size: 12.5px; }
 .adv-tips { margin: 0; padding-left: 18px; font-size: 12.5px; display: grid; gap: 3px; }
 .adv-do > .badge { flex: 0 0 auto; }
+
+/* ==========================================================================
+   Looks (public/js/themes.js): each one's interface colours. The hall and
+   the agents are drawn in the same palette (tint.js). "classic" is the
+   night glass above, and follows the system's light or dark setting.
+   ========================================================================== */
+:root[data-skin="pastel"], :root[data-skin="peach"] {
+  --radius: 20px; --radius-sm: 14px; --radius-xs: 10px;
+  --font-display: 'Nunito', 'Segoe UI', system-ui, sans-serif;
+  --font-body: 'Nunito', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color-scheme: light;
+}
+:root[data-skin="pastel"] {
+  --ground: #f7e8f0;
+  --glass: rgba(255, 249, 252, 0.9); --glass-solid: #fff8fb;
+  --surface: rgba(170, 100, 150, 0.06); --surface-2: rgba(170, 100, 150, 0.11); --inset: rgba(170, 100, 150, 0.07);
+  --line: rgba(170, 100, 150, 0.16); --line-strong: rgba(170, 100, 150, 0.28);
+  --ink: #4a3647; --ink-soft: #7d6478; --ink-faint: #a8909f;
+  --accent: #ef7fa8; --accent-2: #ffbcd3; --on-accent: #4a1830;
+  --live: #3fae9c; --info: #6f9de0; --violet: #a585e0; --ok: #3f9e6a; --warn: #d08a2e; --bad: #df5470;
+  --toast-bg: #4a3647; --toast-ink: #fff6fa;
+  --shadow: 0 18px 44px rgba(190, 110, 160, 0.22), 0 2px 6px rgba(190, 110, 160, 0.12);
+}
+:root[data-skin="peach"] {
+  --ground: #fbeadc;
+  --glass: rgba(255, 250, 245, 0.9); --glass-solid: #fff7f0;
+  --surface: rgba(190, 110, 70, 0.06); --surface-2: rgba(190, 110, 70, 0.11); --inset: rgba(190, 110, 70, 0.07);
+  --line: rgba(190, 110, 70, 0.17); --line-strong: rgba(190, 110, 70, 0.3);
+  --ink: #4d3328; --ink-soft: #84604f; --ink-faint: #b08f7e;
+  --accent: #f4845f; --accent-2: #ffc4a6; --on-accent: #4a1e0e;
+  --live: #3aa58c; --info: #5f91d6; --violet: #a07ad6; --ok: #3c9a5f; --warn: #cf8a22; --bad: #dc5a54;
+  --toast-bg: #4d3328; --toast-ink: #fff6ef;
+  --shadow: 0 18px 44px rgba(200, 120, 80, 0.22), 0 2px 6px rgba(200, 120, 80, 0.12);
+}
+:root[data-skin="lavender"] {
+  --radius: 20px; --radius-sm: 14px; --radius-xs: 10px;
+  --font-display: 'Nunito', 'Segoe UI', system-ui, sans-serif;
+  --font-body: 'Nunito', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --ground: #120e22;
+  --glass: rgba(32, 24, 56, 0.86); --glass-solid: #211a3a;
+  --surface: rgba(220, 200, 255, 0.06); --surface-2: rgba(220, 200, 255, 0.11); --inset: rgba(0, 0, 0, 0.25);
+  --line: rgba(220, 200, 255, 0.12); --line-strong: rgba(220, 200, 255, 0.22);
+  --ink: #f3ecff; --ink-soft: #c2b4e2; --ink-faint: #8e80b0;
+  --accent: #c9aaff; --accent-2: #e8d9ff; --on-accent: #2a1650;
+  --live: #7fe3d6; --info: #8fb6ff; --violet: #d4b8ff; --ok: #7fe0a6; --warn: #ffcf86; --bad: #ff8fa8;
+  --toast-bg: #f3ecff; --toast-ink: #241640;
+  color-scheme: dark;
+}
+:root[data-skin="forest"] {
+  --ground: #08100a;
+  --glass: rgba(14, 24, 16, 0.86); --glass-solid: #111d13;
+  --surface: rgba(220, 255, 210, 0.045); --surface-2: rgba(220, 255, 210, 0.085); --inset: rgba(0, 0, 0, 0.3);
+  --line: rgba(220, 255, 210, 0.1); --line-strong: rgba(220, 255, 210, 0.18);
+  --ink: #e9f3e4; --ink-soft: #a8c2a2; --ink-faint: #71886c;
+  --accent: #a3d46b; --accent-2: #cdeea0; --on-accent: #142609;
+  --live: #6fd9c0; --info: #8cc0ff; --violet: #c0a7f5; --ok: #8be08a; --warn: #f0c060; --bad: #ff8070;
+  --toast-bg: #e9f3e4; --toast-ink: #13200f;
+  color-scheme: dark;
+}
+:root[data-skin="winter"] {
+  --ground: #e3eef8;
+  --glass: rgba(248, 252, 255, 0.9); --glass-solid: #f6fbff;
+  --surface: rgba(40, 90, 150, 0.05); --surface-2: rgba(40, 90, 150, 0.09); --inset: rgba(40, 90, 150, 0.06);
+  --line: rgba(40, 90, 150, 0.14); --line-strong: rgba(40, 90, 150, 0.24);
+  --ink: #16263a; --ink-soft: #4b607a; --ink-faint: #7d90a6;
+  --accent: #3d8fd6; --accent-2: #9fcbf0; --on-accent: #ffffff;
+  --live: #1f9e9a; --info: #2f6fd0; --violet: #7a62d0; --ok: #23864f; --warn: #b8741c; --bad: #cc3d4c;
+  --toast-bg: #16263a; --toast-ink: #f2f8ff;
+  --shadow: 0 18px 44px rgba(40, 90, 150, 0.2), 0 2px 6px rgba(40, 90, 150, 0.1);
+  color-scheme: light;
+}
+:root[data-skin="desert"] {
+  --ground: #efdcc2;
+  --glass: rgba(255, 249, 240, 0.9); --glass-solid: #fff7ec;
+  --surface: rgba(150, 90, 30, 0.06); --surface-2: rgba(150, 90, 30, 0.1); --inset: rgba(150, 90, 30, 0.07);
+  --line: rgba(150, 90, 30, 0.16); --line-strong: rgba(150, 90, 30, 0.28);
+  --ink: #3d2414; --ink-soft: #7a5638; --ink-faint: #a8866a;
+  --accent: #d0662c; --accent-2: #f2b27c; --on-accent: #ffffff;
+  --live: #2f9a8e; --info: #3b74c4; --violet: #8a5ec4; --ok: #3b8a3e; --warn: #b8741c; --bad: #c63d2e;
+  --toast-bg: #3d2414; --toast-ink: #fff5ea;
+  --shadow: 0 18px 44px rgba(150, 90, 30, 0.22), 0 2px 6px rgba(150, 90, 30, 0.12);
+  color-scheme: light;
+}
+:root[data-skin="ocean"] {
+  --ground: #031217;
+  --glass: rgba(6, 30, 38, 0.86); --glass-solid: #072530;
+  --surface: rgba(190, 250, 255, 0.05); --surface-2: rgba(190, 250, 255, 0.09); --inset: rgba(0, 0, 0, 0.3);
+  --line: rgba(190, 250, 255, 0.11); --line-strong: rgba(190, 250, 255, 0.2);
+  --ink: #e3f7f8; --ink-soft: #9cc8cc; --ink-faint: #64959a;
+  --accent: #3fd6c8; --accent-2: #9df2e8; --on-accent: #032a26;
+  --live: #ffb38a; --info: #7cc4ff; --violet: #b7a2ff; --ok: #6fe0a0; --warn: #ffcb6b; --bad: #ff7d7d;
+  --toast-bg: #e3f7f8; --toast-ink: #062026;
+  color-scheme: dark;
+}
+:root[data-skin="neon"] {
+  --ground: #05030c;
+  --glass: rgba(14, 8, 28, 0.86); --glass-solid: #120a24;
+  --surface: rgba(255, 120, 240, 0.05); --surface-2: rgba(255, 120, 240, 0.09); --inset: rgba(0, 0, 0, 0.35);
+  --line: rgba(255, 120, 240, 0.14); --line-strong: rgba(120, 240, 255, 0.28);
+  --ink: #f6eeff; --ink-soft: #c6b2e6; --ink-faint: #8a76ab;
+  --accent: #ff4fd8; --accent-2: #ffa3ee; --on-accent: #2a0424;
+  --live: #38f2ff; --info: #6aa6ff; --violet: #b18cff; --ok: #5dffa8; --warn: #ffd84a; --bad: #ff5a7a;
+  --toast-bg: #f6eeff; --toast-ink: #1a0b2e;
+  --glow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), 0 0 28px color-mix(in srgb, var(--accent) 35%, transparent);
+  color-scheme: dark;
+}
+
+/* the window that picks a look */
+#looks { width: min(980px, 96vw); }
+.looks { display: grid; gap: 14px; }
+.looks-head h2 { margin: 0 0 4px; }
+.looks-head .hint { margin: 0; }
+.looks-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 10px; }
+.look-card { display: grid; gap: 6px; padding: 8px; text-align: left; font-weight: 400; white-space: normal; border-radius: var(--radius-sm); border: 2px solid var(--line); background: var(--surface); min-width: 0; }
+.look-card:hover { border-color: var(--line-strong); background: var(--surface-2); }
+.look-card.on { border-color: var(--accent); box-shadow: var(--glow); }
+.look-preview { width: 100%; height: 120px; border-radius: calc(var(--radius-sm) - 4px); display: block; background: var(--inset); }
+.look-name { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.look-name b { font: 700 14px var(--font-display); }
+.look-card small { color: var(--ink-soft); font-size: 12px; }
+.look-swatches { display: flex; gap: 4px; }
+.look-swatches i { width: 16px; height: 16px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.15); }
+#looks .dialog-foot { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }

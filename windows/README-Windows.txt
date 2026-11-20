@@ -199,6 +199,14 @@ right now (the speech-bubble button in the map controls turns the labels off).
 Keys: H team, W live, I missions, S research, P training, O local AI,
 A AI usage, G bunker.
 
+Looks
+-----
+When Agent HQ first opens, pick its look (Settings > Look, or the V key,
+changes it later): Classic Dungeon, Pastel Town, Peach Morning and Lavender
+Night (cute, round little characters with big shiny eyes), Forest Cabin,
+Winter Tale, Desert Sun, Deep Sea or Neon City. Each restyles the guild
+hall, the agents and every screen at once.
+
 Live: what they're doing
 ------------------------
 Live shows every agent at work: what it's doing, which step it's on, how fast

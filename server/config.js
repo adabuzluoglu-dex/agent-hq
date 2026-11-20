@@ -6,6 +6,7 @@ import { LOCAL_TYPES } from '../public/js/localtypes.js';
 import { readJsonFile, writeJsonFile } from './safefile.js';
 import { DEFAULT_HOURS, cleanHours } from '../public/js/hours.js';
 import { cleanGoal } from '../public/js/earnings.js';
+import { THEME_IDS } from '../public/js/themes.js';
 
 // Settings that can be changed from the in-game Settings window and the
 // Local AI page. Every agent works with the AI on this PC.
@@ -75,6 +76,7 @@ const DEFAULTS = {
   publishMode: 'ask', // ask: the user approves each post | auto
   workFolder: '', // agents' files are also copied here (e.g. a OneDrive folder)
   language: 'en',
+  theme: '', // the look (public/js/themes.js); '' until it's picked when Agent HQ first opens
   askTimeoutHours: 24, // how long an agent waits for your answer before it carries on
   // Messages to your phone or chat app when something happens (see notify.js),
   // and a summary of the day at notifyDailyAt (local time)
@@ -277,6 +279,8 @@ export class Config {
         if (['builtin', 'brave', 'tavily'].includes(value)) this.data.searchProvider = value;
       } else if (key === 'publishMode') {
         if (['ask', 'auto'].includes(value)) this.data.publishMode = value;
+      } else if (key === 'theme') {
+        if (THEME_IDS.includes(value)) this.data.theme = value;
       } else if (key === 'workFolder') {
         if (typeof value === 'string') this.data.workFolder = value.trim().replace(/^"(.*)"$/, '$1');
       } else if (key === 'offline' || key === 'localWebBoost' || key === 'autoUpgrade' || key === 'localAutoStart' || key === 'localPreload' || key === 'localFlash') {

@@ -24,7 +24,23 @@ The screen is a command centre laid over the guild hall:
 - **Above every working agent on the map** a label says what it is doing right now ("🔎 etsy planner trends 2026", "📝 writing…"), with a thin bar for the steps it has used. 💬 in the map controls turns the labels off.
 - **The map controls** (above the minimap): follow an agent, zoom, the whole map, the activity labels, the minimap, sound, iPad and help.
 
-The interface comes in a dark glass look and a light one; it follows your system's setting.
+### 🎨 Looks
+
+When Agent HQ first opens, you pick its look; **Settings** › *Look* (or `V`) changes it any time. Each look restyles the whole thing at once: the guild hall, the agents and every screen.
+
+| | Look | |
+|---|---|---|
+| 🏰 | **Classic Dungeon** | torch-lit stone halls under a starry night (dark glass or light, as your system is set) |
+| 🍡 | **Pastel Town** | soft pinks and mint, and **cute characters**: round little agents with big heads, big shiny eyes and rosy cheeks |
+| 🍑 | **Peach Morning** | warm peach and cream, with the cute characters |
+| 🌙 | **Lavender Night** | a dreamy lilac night, with the cute characters |
+| 🌲 | **Forest Cabin** | mossy greens and warm wood |
+| ❄️ | **Winter Tale** | snowy whites and icy blues |
+| 🏜️ | **Desert Sun** | sand, terracotta and warm light |
+| 🐚 | **Deep Sea** | teal depths and glowing coral |
+| 🌃 | **Neon City** | magenta and cyan city lights |
+
+The picker shows each one drawn live with your agents; a click tries it on the whole app behind the window. The cute looks use rounder corners and the round Nunito lettering.
 
 ## 📡 See what they're doing, and what they did
 
@@ -502,7 +518,8 @@ In ⚙️ **Settings › Phone notifications**, paste a link and your phone gets
 | `H` | The team | | `W` | Live |
 | `I` | Missions | | `S` | Research Lab |
 | `P` | Training | | `A` | AI usage |
-| `G` | Bunker | | `?` | Help |
+| `G` | Bunker | | `V` | Looks |
+| `?` | Help | | | |
 
 ### AI debugger
 
@@ -696,7 +713,9 @@ public/
   js/iso.js     Isometric geometry and drawing helpers
   js/art-room.js   Floors, stone walls, rugs, banners, torches
   js/art-items.js  Furniture and props, still and animated (fire, crystals, forge)
-  js/sprites.js    The agents as fantasy adventurers, and their portraits
+  js/sprites.js    The agents as fantasy adventurers (or cute round characters), and their portraits
+  js/themes.js     The looks: each one's colour rules, night darkness and character style
+  js/tint.js       Draws every canvas in the chosen look (colours turned into its palette on the way in)
   js/render.js  The renderer: cached sprites, depth sorting, light and shadow
   js/atmosphere.js The sky, the hall's shadow, the AI core's rings and light streams, the vignette
   js/game.js    Agent movement and behaviour, chats, camera, minimap
@@ -706,7 +725,7 @@ public/
   js/journal.js    An agent's journal of the last week (shared)
   js/markdown.js   Safe Markdown for agents' answers
   js/sound.js   Sound effects and ambience (Web Audio, no files)
-  fonts/        Cinzel, the title font (SIL Open Font License)
+  fonts/        Cinzel, Space Grotesk and Nunito (SIL Open Font License)
   js/models.js  Model names, file kinds, levels
   js/sectors.js The Money engine: each agent's sector, jobs, schedules and rules
   js/transport.js  Connection to the server (REST and live updates)

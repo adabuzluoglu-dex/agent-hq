@@ -1,6 +1,7 @@
 // The agents as little fantasy adventurers, one class per craft. Drawn with
 // paths every frame (they move), and as portraits for the side panel.
 import { shade, mix, INK, roundRect, glow } from './iso.js';
+import { themed } from './tint.js';
 
 // What each agent wears and carries.
 export const CLASSES = {
@@ -17,6 +18,14 @@ export const CLASSES = {
 };
 const DEFAULT = { hat: 'none', item: 'none' };
 const SKIN = ['#f1c9a5', '#e0ac69', '#c68642', '#8d5524', '#f5d0b5', '#d4a373', '#ffdbac', '#a0673c', '#e8b98a', '#b07a4f'];
+
+// The cute style of the pastel looks (themes.js): a big round head, a small
+// round body, big shiny eyes and rosy cheeks.
+let CUTE = false;
+export function setCute(on) {
+  CUTE = Boolean(on);
+}
+const HEAD_CUTE = 1.42;
 
 export function skinOf(index) {
   return SKIN[index % SKIN.length];
@@ -307,6 +316,44 @@ function drawHat(ctx, kind, x, hy, color, front, t) {
 // ---------- head ----------
 
 function drawHead(ctx, a, cls, x, y, front, mood, t, asleep = false) {
+  if (CUTE) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(HEAD_CUTE, HEAD_CUTE);
+    ctx.translate(-x, -y);
+  }
+  drawHeadShape(ctx, a, cls, x, y, front, mood, t, asleep);
+  if (CUTE) ctx.restore();
+}
+
+function drawCuteEyes(ctx, x, y, closed) {
+  if (closed) {
+    ctx.strokeStyle = '#1b130e';
+    ctx.lineWidth = 0.8;
+    ctx.lineCap = 'round';
+    for (const ex of [-3, 3]) {
+      ctx.beginPath();
+      ctx.arc(x + ex, y + 1.2, 1.5, 0.15 * Math.PI, 0.85 * Math.PI);
+      ctx.stroke();
+    }
+    return;
+  }
+  for (const ex of [-3, 3]) {
+    ctx.fillStyle = '#1b130e';
+    ctx.beginPath();
+    ctx.ellipse(x + ex, y + 1.6, 1.45, 1.95, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
+    ctx.beginPath();
+    ctx.arc(x + ex - 0.5, y + 0.8, 0.62, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x + ex + 0.55, y + 2.5, 0.32, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawHeadShape(ctx, a, cls, x, y, front, mood, t, asleep = false) {
   const skin = a.skin;
   const hair = a.hair || '#2b1d12';
   // hair behind the head
@@ -333,7 +380,8 @@ function drawHead(ctx, a, cls, x, y, front, mood, t, asleep = false) {
     }
     // face
     ctx.fillStyle = '#1b130e';
-    if (asleep || mood === 'blink') {
+    if (CUTE) drawCuteEyes(ctx, x, y, asleep || mood === 'blink');
+    else if (asleep || mood === 'blink') {
       ctx.fillRect(x - 4, y + 1.6, 2.6, 0.9);
       ctx.fillRect(x + 1.4, y + 1.6, 2.6, 0.9);
     } else {
@@ -352,10 +400,15 @@ function drawHead(ctx, a, cls, x, y, front, mood, t, asleep = false) {
         ctx.stroke();
       }
     }
-    ctx.fillStyle = 'rgba(230,110,100,0.35)';
+    ctx.fillStyle = CUTE ? 'rgba(255,120,150,0.5)' : 'rgba(230,110,100,0.35)';
     ctx.beginPath();
-    ctx.arc(x - 5, y + 4, 1.5, 0, Math.PI * 2);
-    ctx.arc(x + 5, y + 4, 1.5, 0, Math.PI * 2);
+    if (CUTE) {
+      ctx.ellipse(x - 5.2, y + 4.2, 1.9, 1.15, 0, 0, Math.PI * 2);
+      ctx.ellipse(x + 5.2, y + 4.2, 1.9, 1.15, 0, 0, Math.PI * 2);
+    } else {
+      ctx.arc(x - 5, y + 4, 1.5, 0, Math.PI * 2);
+      ctx.arc(x + 5, y + 4, 1.5, 0, Math.PI * 2);
+    }
     ctx.fill();
     if (mood === 'happy') {
       ctx.strokeStyle = '#1b130e';
@@ -404,8 +457,8 @@ export function drawCharacter(ctx, a, s) {
   const sit = s.pose === 'sit';
   const bob = s.bob || 0;
   const breathe = walking ? 0 : Math.sin(t * 2.2 + (a.index || 0)) * 0.5;
-  const legH = sit ? 4 : 9;
-  const bodyH = 15;
+  const legH = CUTE ? (sit ? 3 : 6) : sit ? 4 : 9;
+  const bodyH = CUTE ? 11 : 15;
   const bodyTop = -legH - bodyH - bob;
   const swing = walking ? Math.sin(s.walk) : 0;
 
@@ -458,7 +511,7 @@ export function drawCharacter(ctx, a, s) {
     ctx.fillStyle = shade(color, -0.25);
     ctx.fillRect(-1, bodyTop + 2, 2, bodyH + legH - 4);
   } else {
-    rr(ctx, -8, bodyTop + breathe * 0.3, 16, bodyH + 1, 5, color);
+    rr(ctx, -8, bodyTop + breathe * 0.3, 16, bodyH + 1, CUTE ? 7 : 5, color);
     ctx.fillStyle = 'rgba(255,255,255,0.16)';
     roundRect(ctx, -8, bodyTop, 16, 5, 4);
     ctx.fill();
@@ -515,12 +568,13 @@ export function drawCharacter(ctx, a, s) {
   // arms
   const typing = s.working && sit ? Math.sin(t * 16) * 1.3 : 0;
   const armSwing = walking ? swing * 3.2 : typing;
-  rr(ctx, -12, bodyTop + 2.5 + armSwing, 4.6, 11, 2.3, shade(color, -0.12), 0.8);
-  rr(ctx, 7.4, bodyTop + 2.5 - armSwing, 4.6, 11, 2.3, shade(color, -0.12), 0.8);
+  const armH = CUTE ? 8 : 11;
+  rr(ctx, -12, bodyTop + 2.5 + armSwing, 4.6, armH, 2.3, shade(color, -0.12), 0.8);
+  rr(ctx, 7.4, bodyTop + 2.5 - armSwing, 4.6, armH, 2.3, shade(color, -0.12), 0.8);
   ctx.fillStyle = a.skin;
   ctx.beginPath();
-  ctx.arc(-9.7, bodyTop + 13.5 + armSwing, 2, 0, Math.PI * 2);
-  ctx.arc(9.7, bodyTop + 13.5 - armSwing, 2, 0, Math.PI * 2);
+  ctx.arc(-9.7, bodyTop + armH + 2.5 + armSwing, CUTE ? 2.3 : 2, 0, Math.PI * 2);
+  ctx.arc(9.7, bodyTop + armH + 2.5 - armSwing, CUTE ? 2.3 : 2, 0, Math.PI * 2);
   ctx.fill();
 
   // cape over the back when facing away
@@ -542,9 +596,9 @@ export function drawCharacter(ctx, a, s) {
   }
 
   // the item in the right hand (or at the hip)
-  if (s.front && cls.item !== 'bow' && cls.item !== 'satchel') drawItem(ctx, cls.item, cls.item === 'sword' ? 6 : 10, bodyTop + 12 - armSwing, color, t, s.working);
+  if (s.front && cls.item !== 'bow' && cls.item !== 'satchel') drawItem(ctx, cls.item, cls.item === 'sword' ? 6 : 10, bodyTop + (CUTE ? 10 : 12) - armSwing, color, t, s.working);
 
-  drawHead(ctx, a, cls, 0, bodyTop - 6.5 + breathe * 0.2, s.front, s.mood, t);
+  drawHead(ctx, a, cls, 0, bodyTop - (CUTE ? 8.6 : 6.5) + breathe * 0.2, s.front, s.mood, t);
   ctx.restore();
 }
 
@@ -553,7 +607,7 @@ export function portrait(a, size = 96) {
   const c = document.createElement('canvas');
   c.width = size;
   c.height = size;
-  const ctx = c.getContext('2d');
+  const ctx = themed(c.getContext('2d'), 'chars');
   const g = ctx.createRadialGradient(size / 2, size * 0.4, 4, size / 2, size / 2, size * 0.7);
   g.addColorStop(0, mix(a.color, '#ffffff', 0.25));
   g.addColorStop(1, shade(a.color, -0.55));

@@ -7,6 +7,7 @@ import { iso, glow } from './iso.js';
 import { drawFloor, drawRug, drawBackWall, drawInnerWall, drawWallDecorLive, drawRoomLabel, drawRunesGlow, BACK_H, wallHeight } from './art-room.js';
 import { STATIC, LIVE } from './art-items.js';
 import { coreColor, drawHallShadow, drawSky } from './atmosphere.js';
+import { themed } from './tint.js';
 
 
 const SPRITE_SCALE = 2; // cached art resolution (crisp on retina at zoom 1)
@@ -65,7 +66,7 @@ export class Renderer {
     this.bounds = b;
     // ---- the background: floors, rugs and the tall back walls
     const bg = canvas((b.maxX - b.minX) * SPRITE_SCALE, (b.maxY - b.minY) * SPRITE_SCALE);
-    const g = bg.getContext('2d');
+    const g = themed(bg.getContext('2d'));
     g.setTransform(SPRITE_SCALE, 0, 0, SPRITE_SCALE, -b.minX * SPRITE_SCALE, -b.minY * SPRITE_SCALE);
     // (transparent around the hall: the night sky shows there)
     for (const room of rooms) drawFloor(g, room);
@@ -145,7 +146,7 @@ export class Renderer {
     if (d.sprite) return d.sprite;
     const bb = d.bounds;
     const c = canvas((bb.x1 - bb.x0) * SPRITE_SCALE, (bb.y1 - bb.y0) * SPRITE_SCALE);
-    const ctx = c.getContext('2d');
+    const ctx = themed(c.getContext('2d'));
     ctx.setTransform(SPRITE_SCALE, 0, 0, SPRITE_SCALE, -bb.x0 * SPRITE_SCALE, -bb.y0 * SPRITE_SCALE);
     try {
       if (d.type === 'wall') drawInnerWall(ctx, d.ref);
@@ -229,8 +230,12 @@ export class Renderer {
       this.lightCanvas = canvas(lw, lh);
       this.glowCanvas = canvas(lw, lh);
     }
-    const l = this.lightCanvas.getContext('2d');
-    const gl = this.glowCanvas.getContext('2d');
+    if (!this.lightCtx || this.lightCtx.raw !== this.lightCanvas.getContext('2d')) {
+      this.lightCtx = themed(this.lightCanvas.getContext('2d'));
+      this.glowCtx = themed(this.glowCanvas.getContext('2d'));
+    }
+    const l = this.lightCtx;
+    const gl = this.glowCtx;
     const k = (cam.zoom * dpr) / LIGHT_RES;
     const ox = (cam.x * dpr) / LIGHT_RES;
     const oy = (cam.y * dpr) / LIGHT_RES;
