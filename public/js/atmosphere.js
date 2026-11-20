@@ -412,9 +412,9 @@ function paintCity(g, w, h, r) {
   g.fillRect(0, 0, w, h);
   stars(g, w, h, r, 120, { maxY: 0.45, cross: false });
   const m = Math.min(w, h);
-  const mx = w * 0.76;
-  const my = h * 0.22;
-  const mr = m * 0.1;
+  const mx = w * 0.56;
+  const my = h * 0.15;
+  const mr = m * 0.09;
   g.fillStyle = radial(g, mx, my, mr * 0.8, mr * 3.2, [[0, 'rgba(255,80,200,0.35)'], [1, 'rgba(255,80,200,0)']]);
   g.fillRect(0, 0, w, h);
   g.fillStyle = vertical(g, my + mr, [[0, '#ffe0f6'], [1, '#ff5fc8']], my - mr);
@@ -490,10 +490,10 @@ function paintRetro(g, w, h, r) {
       g.fillRect(sx, sy - u, u, u * 3);
     }
   }
-  // the sun, with gaps across its lower half
-  const cx = w * 0.5;
-  const cy = h * 0.8;
-  const sr = Math.min(w, h) * 0.2;
+  // the sun, with gaps across its lower half (high in the sky, where the hall doesn't hide it)
+  const cx = w * 0.6;
+  const cy = h * 0.2;
+  const sr = Math.min(w, h) * 0.12;
   g.save();
   g.beginPath();
   g.arc(cx, cy, sr, 0, Math.PI * 2);
@@ -506,7 +506,7 @@ function paintRetro(g, w, h, r) {
   g.fillRect(cx - sr, cy, sr * 2, sr);
   g.restore();
   for (let k = 0; k < 6; k++) {
-    g.fillStyle = '#b84c5c';
+    g.fillStyle = '#141028';
     g.fillRect(cx - sr, cy + sr * (0.08 + k * 0.15), sr * 2, Math.max(u, sr * (0.02 + k * 0.012)));
   }
   // jagged mountains in steps of whole pixels

@@ -1750,7 +1750,7 @@ button.rx-angle:hover { background: var(--surface-2); }
 .looks-head h2 { margin: 0 0 4px; }
 .looks-head .hint { margin: 0; }
 .looks-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 10px; }
-.look-card { display: grid; gap: 6px; padding: 8px; text-align: left; font-weight: 400; white-space: normal; border-radius: var(--radius-sm); border: 2px solid var(--line); background: var(--surface); min-width: 0; }
+.look-card { display: grid; align-content: start; gap: 6px; padding: 8px; text-align: left; font-weight: 400; white-space: normal; border-radius: var(--radius-sm); border: 2px solid var(--line); background: var(--surface); min-width: 0; }
 .look-card:hover { border-color: var(--line-strong); background: var(--surface-2); }
 .look-card.on { border-color: var(--accent); box-shadow: var(--glow); }
 .look-preview { width: 100%; height: 120px; border-radius: calc(var(--radius-sm) - 4px); display: block; background: var(--inset); }

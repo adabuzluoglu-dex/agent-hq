@@ -202,10 +202,18 @@ A AI usage, G bunker.
 Looks
 -----
 When Agent HQ first opens, pick its look (Settings > Look, or the V key,
-changes it later): Classic Dungeon, Pastel Town, Peach Morning and Lavender
-Night (cute, round little characters with big shiny eyes), Forest Cabin,
-Winter Tale, Desert Sun, Deep Sea or Neon City. Each restyles the guild
-hall, the agents and every screen at once.
+changes it later). Each draws the guild hall as a different kind of game,
+with its own art style, world, effects and characters:
+  Classic Dungeon  fantasy RPG: torch-lit stone halls under a starry night
+  Cozy Island      life sim: a sunny floating island, pastels, sparkles and
+                   cute round characters with big shiny eyes
+  Retro Pixel      8-bit arcade: chunky pixel art in an old console's colours
+  Space Station    sci-fi: stars, a ringed planet, the crew in space helmets
+  Sketchbook       hand-drawn: pencil lines and shading on a notebook page
+  Cartoon Town     toon: thick outlines, bold colours, cute characters
+  Hologram         strategy screen: a see-through projection over a grid
+  Neon City        cyberpunk: rain, neon and a skyline; glowing visors
+The screens are dressed to match. Retro Pixel is the lightest on the PC.
 
 Live: what they're doing
 ------------------------

@@ -5,7 +5,7 @@
 //   lw      outlines thicker or thinner (only the dark outline strokes)
 //   wobble  hand-drawn lines: every line a little bent, every point a little off
 //   hatch   pencil shading over the darker fills
-//   wire    see-through fills with bright edges (hologram)
+//   wire    see-through fills with bright edges (hologram; the agents stay solid)
 //   font    the look's own lettering
 // The drawing code keeps its own colours and shapes; every look covers all of it.
 //
@@ -188,7 +188,7 @@ export function withFont(font, family) {
 
 // The pixel look: every colour on a (small) canvas snapped to the look's
 // palette, with a little ordered dithering where colours meet.
-const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => Math.round((v / 16 - 0.47) * 26));
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => Math.round((v / 16 - 0.47) * 12));
 const luts = new WeakMap(); // palette -> { lut, pal }
 export function quantizeCanvas(canvas, palette) {
   let q = luts.get(palette);
@@ -289,20 +289,20 @@ export function themed(ctx, mode = 'world', fixed = null, opts = {}) {
   // a see-through fill and a bright edge in its colour
   const wire = (target, fillFn, strokeFn) => {
     target.save();
-    target.globalAlpha *= 0.2;
+    target.globalAlpha *= 0.14;
     fillFn();
     target.restore();
     target.save();
     target.strokeStyle = target.fillStyle;
     target.lineWidth = 0.7;
-    target.globalAlpha *= 0.9;
+    target.globalAlpha *= 0.65;
     strokeFn();
     target.restore();
   };
   const wrap = {
     fill: (target, v) => (...args) => {
       const r = fx();
-      if (r?.wire) {
+      if (r?.wire && st.mode === 'world') {
         const p = args[0] instanceof Path2D ? [args[0]] : [];
         return wire(target, () => v.apply(target, args), () => target.stroke(...p));
       }
@@ -311,7 +311,7 @@ export function themed(ctx, mode = 'world', fixed = null, opts = {}) {
     },
     fillRect: (target, v) => (x, y, w, h) => {
       const r = fx();
-      if (r?.wire && Math.abs(w) > 1.5 && Math.abs(h) > 1.5) return wire(target, () => v.call(target, x, y, w, h), () => target.strokeRect(x, y, w, h));
+      if (r?.wire && st.mode === 'world' && Math.abs(w) > 1.5 && Math.abs(h) > 1.5) return wire(target, () => v.call(target, x, y, w, h), () => target.strokeRect(x, y, w, h));
       v.call(target, x, y, w, h);
       if (r?.hatch && Math.abs(w) > 2 && Math.abs(h) > 2) shade(target, () => v.call(target, x, y, w, h));
     },

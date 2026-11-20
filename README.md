@@ -26,21 +26,20 @@ The screen is a command centre laid over the guild hall:
 
 ### 🎨 Looks
 
-When Agent HQ first opens, you pick its look; **Settings** › *Look* (or `V`) changes it any time. Each look restyles the whole thing at once: the guild hall, the agents and every screen.
+When Agent HQ first opens, you pick its look; **Settings** › *Look* (or `V`) changes it any time. Each look draws the guild hall as a **different kind of game**, with its own art style, its own world around the hall, its own effects and characters, and dresses every screen to match.
 
-| | Look | |
-|---|---|---|
-| 🏰 | **Classic Dungeon** | torch-lit stone halls under a starry night (dark glass or light, as your system is set) |
-| 🍡 | **Pastel Town** | soft pinks and mint, and **cute characters**: round little agents with big heads, big shiny eyes and rosy cheeks |
-| 🍑 | **Peach Morning** | warm peach and cream, with the cute characters |
-| 🌙 | **Lavender Night** | a dreamy lilac night, with the cute characters |
-| 🌲 | **Forest Cabin** | mossy greens and warm wood |
-| ❄️ | **Winter Tale** | snowy whites and icy blues |
-| 🏜️ | **Desert Sun** | sand, terracotta and warm light |
-| 🐚 | **Deep Sea** | teal depths and glowing coral |
-| 🌃 | **Neon City** | magenta and cyan city lights |
+| | Look | Kind of game | What you see |
+|---|---|---|---|
+| 🏰 | **Classic Dungeon** | fantasy RPG | torch-lit stone halls under a starry night (dark glass or light, as your system is set) |
+| 🏡 | **Cozy Island** | life sim | the hall on a sunny **floating island** of grass, clouds drifting by, sparkles in the air, soft pastels and **cute characters**: round little agents with big heads, big shiny eyes and rosy cheeks |
+| 👾 | **Retro Pixel** | 8-bit arcade | real **pixel art**: the hall drawn small and blown up in chunky pixels, every colour from an old console's palette, under a striped pixel sunset; pixel lettering |
+| 🚀 | **Space Station** | sci-fi | steel and blue lights among the stars, a ringed planet, shooting stars; the crew in **glass space helmets**; screen lines |
+| ✏️ | **Sketchbook** | hand-drawn | a notebook page with ruled lines and doodles; every line drawn by hand (a little bent), dark parts **shaded in pencil**; handwriting |
+| 🎨 | **Cartoon Town** | toon | **thick black outlines**, bold flat colours in a few bands of light and shade, a sunny sky with a cartoon sun, the hall on a grassy island; cute characters |
+| 💠 | **Hologram** | strategy screen | the hall as a **see-through projection**: glowing cyan edges over a grid that runs to the horizon, bits of light rising, a scan line passing |
+| 🌃 | **Neon City** | cyberpunk | **rain** and neon over a city skyline at night, blinking antennas, flying cars; agents with **glowing visors** |
 
-The picker shows each one drawn live with your agents; a click tries it on the whole app behind the window. The cute looks use rounder corners and the round Nunito lettering.
+The picker shows each one drawn in its own style with your agents; a click tries it on the whole app behind the window. Retro Pixel is the lightest on the PC (it draws a smaller picture).
 
 ## 📡 See what they're doing, and what they did
 
@@ -713,11 +712,13 @@ public/
   js/iso.js     Isometric geometry and drawing helpers
   js/art-room.js   Floors, stone walls, rugs, banners, torches
   js/art-items.js  Furniture and props, still and animated (fire, crystals, forge)
-  js/sprites.js    The agents as fantasy adventurers (or cute round characters), and their portraits
-  js/themes.js     The looks: each one's colour rules, night darkness and character style
-  js/tint.js       Draws every canvas in the chosen look (colours turned into its palette on the way in)
+  js/sprites.js    The agents as fantasy adventurers (cute round characters, space helmets, visors), and their portraits
+  js/themes.js     The looks, each a kind of game: colour rules, drawing effects, sky, ground, particles, characters
+  js/tint.js       Draws every canvas in the chosen look: colours into its palette, and its effects (outlines,
+                   hand-drawn lines, pencil shading, see-through hologram, the pixel palette)
   js/render.js  The renderer: cached sprites, depth sorting, light and shadow
-  js/atmosphere.js The sky, the hall's shadow, the AI core's rings and light streams, the vignette
+  js/atmosphere.js The skies (night, day, space, paper, grid, city, retro), the hall's shadow or its island,
+                   the AI core's rings and light streams, the vignette
   js/game.js    Agent movement and behaviour, chats, camera, minimap
   js/ui.js      The interface: rail, panel views, the Local AI page, live feed, missions, research,
                 training and getting better, AI usage, settings
@@ -725,7 +726,7 @@ public/
   js/journal.js    An agent's journal of the last week (shared)
   js/markdown.js   Safe Markdown for agents' answers
   js/sound.js   Sound effects and ambience (Web Audio, no files)
-  fonts/        Cinzel, Space Grotesk and Nunito (SIL Open Font License)
+  fonts/        Cinzel, Space Grotesk, Nunito, Pixelify Sans and Patrick Hand (SIL Open Font License)
   js/models.js  Model names, file kinds, levels
   js/sectors.js The Money engine: each agent's sector, jobs, schedules and rules
   js/transport.js  Connection to the server (REST and live updates)

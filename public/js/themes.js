@@ -111,7 +111,7 @@ export const THEMES = [
     id: 'hologram',
     icon: '💠',
     dark: 0,
-    world: { hue: 188, mono: true, sat: 0.9, satAdd: 0.25, lmin: 0.42, lmax: 0.92, ink: [150, 240, 255], inkA: 0.9 },
+    world: { hue: 188, mono: true, sat: 0.9, satAdd: 0.25, lmin: 0.32, lmax: 0.84, ink: [150, 240, 255], inkA: 0.9 },
     chars: { hue: 188, pull: 0.6, sat: 0.9, lmin: 0.42, lmax: 0.95, ink: [170, 245, 255], inkA: 0.9 },
     render: { wire: true, scan: true },
     sky: { kind: 'grid', base: '#02131a', line: '63,224,255' },
