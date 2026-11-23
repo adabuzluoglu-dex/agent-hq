@@ -1796,3 +1796,32 @@ button.rx-angle:hover { background: var(--surface-2); }
 button.small, .ghost.small { padding: 5px 10px; font-size: 12.5px; min-height: 0; }
 .docs-suggest .chip { font: 600 12px var(--font-display); padding: 5px 10px; cursor: pointer; }
 .docs-suggest .chip:hover { border-color: var(--line-strong); }
+
+/* ==========================================================================
+   Voice (voice.js): 🎤 in the task boxes, the voice command, reading out
+   ========================================================================== */
+.mic-wrap { position: relative; }
+.mic-wrap > textarea { padding-right: 44px; width: 100%; }
+.mic {
+  position: absolute; right: 6px; bottom: 6px; width: 32px; height: 32px; min-height: 0; padding: 0;
+  display: grid; place-items: center; border-radius: 50%; font-size: 15px; line-height: 1;
+  background: var(--surface-2); border: 1px solid var(--line);
+}
+.mic:hover { border-color: var(--line-strong); }
+.mic.on { background: var(--bad); border-color: var(--bad); animation: mic-pulse 1.2s ease-in-out infinite; }
+@keyframes mic-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--bad) 55%, transparent); } 50% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--bad) 0%, transparent); } }
+#btn-voice { padding-inline: 10px; }
+#voice-cmd {
+  position: fixed; z-index: 60; left: 50%; top: calc(var(--sat) + 78px); transform: translateX(-50%);
+  width: min(560px, calc(100vw - 24px)); padding: 14px 16px; border-radius: var(--radius); background: var(--glass); box-shadow: var(--shadow);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+}
+.vc-listen { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+.vc-listen b { display: block; font: 700 14px var(--font-display); }
+.vc-listen small { color: var(--ink-soft); }
+.vc-dot { width: 14px; height: 14px; border-radius: 50%; background: var(--bad); animation: mic-pulse 1.2s ease-in-out infinite; }
+.vc-text { margin: 6px 0 0; min-height: 1.4em; font-size: 15px; }
+.vc-confirm { display: grid; gap: 10px; }
+.vc-to { font: 700 13px var(--font-display); color: var(--accent); }
+.vc-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+@media (prefers-reduced-motion: reduce) { .mic.on, .vc-dot { animation: none; } }

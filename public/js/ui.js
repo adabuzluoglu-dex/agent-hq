@@ -12,6 +12,7 @@ import { SECTORS, ENGINE_JOBS, BUSINESS_FIELDS, runsPerDay } from './sectors.js'
 import { LOCAL_TYPES, localType, localTypeUrl } from './localtypes.js';
 import { CURRENCIES, EARNING_SOURCES, earningsCsv } from './earnings.js';
 import { MISSIONS, MISSION_CATS, missionById, missionSteps } from './missions.js';
+import { canListen, canSpeak, listen, onSpeaking, parseCommand, saveVoicePrefs, speak, speakingId, stopSpeaking, voicePrefs, voices } from './voice.js';
 
 const REPEATS = [0, 15, 60, 360, 1440, 10080];
 const CLOCK_SCHEDULES = ['daily', 'weekdays', 'weekly'];
@@ -1621,6 +1622,7 @@ function renderTaskDetails({ ifChanged = false } = {}) {
     features.priority && summary.status === 'queued' ? `<select data-action-priority aria-label="${esc(t('compose.priority'))}" style="width:auto">${PRIORITIES.map((p) => `<option value="${p}" ${summary.priority === p ? 'selected' : ''}>${esc(t(`priority.${p}`))}</option>`).join('')}</select>` : '',
     !running && features.debugger ? `<button data-action="debug-task" class="${summary.status === 'failed' ? 'primary' : ''}" ${state.debugPending === summary.id ? 'disabled' : ''}>🐞 ${esc(t('debug.button'))}</button>` : '',
     full.result && !running && !summary.digest ? `<button data-action="copy-result">📋 ${esc(t('task.copy'))}</button>` : '',
+    full.result && !running && canSpeak ? speakButton(summary.id) : '',
     full.result && !running && !summary.digest && features.download ? `<button data-action="download-result">⬇️ ${esc(t('task.download'))}</button>` : '',
     `<button class="danger" data-action="delete-task">🗑 ${esc(t('task.delete'))}</button>`,
   ].join('');
@@ -1731,6 +1733,7 @@ function resultHero(task) {
     <div class="rh-actions">
       <button type="button" data-action="read-result">📖 ${esc(t('results.read'))}</button>
       <button type="button" data-action="copy-result">📋 ${esc(t('task.copy'))}</button>
+      ${canSpeak ? speakButton(task.id) : ''}
       ${features.download ? `<button type="button" data-action="download-result">⬇️ ${esc(t('task.download'))}</button>` : ''}
       <button type="button" class="${task.starred ? 'on' : ''}" data-action="star" aria-pressed="${Boolean(task.starred)}" title="${esc(t('results.starHint'))}">${task.starred ? '⭐' : '☆'} ${esc(t(task.starred ? 'results.starred' : 'results.star'))}</button>
       <span class="spacer"></span>
@@ -5069,7 +5072,7 @@ function openHelp() {
     ...(features.research ? [['S', 'help.k.research']] : []), ...(features.training ? [['P', 'help.k.training']] : []), ...(features.usage ? [['A', 'help.k.usage']] : []),
     ['D', 'help.k.results'], ['L', 'help.k.questlog'], ['B', 'help.k.library'],
     ['R', 'help.k.records'], ['T', 'help.k.trophies'], ['F', 'help.k.follow'], ['+ / −', 'help.k.zoom'], ['C', 'help.k.recenter'],
-    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ...(features.bunker ? [['G', 'help.k.bunker']] : []), ['V', 'help.k.looks'], ...(features.upgrade ? [['U', 'help.k.upgrade']] : []), ['?', 'help.k.help'],
+    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ...(features.bunker ? [['G', 'help.k.bunker']] : []), ['V', 'help.k.looks'], ...(canListen ? [['J', 'help.k.voice']] : []), ...(features.upgrade ? [['U', 'help.k.upgrade']] : []), ['?', 'help.k.help'],
   ];
   dlg.innerHTML = `
     <div class="dialog-body">
@@ -5300,6 +5303,14 @@ panel.addEventListener('click', async (e) => {
     if (action === 'local-ais') openLocalAis();
     if (action === 'cancel-task') await api(`/api/tasks/${state.view.id}/cancel`, { method: 'POST', body: {} });
     if (action === 'retry-task') await api(`/api/tasks/${state.view.id}/retry`, { method: 'POST', body: {} });
+    if (action === 'speak-result') {
+      const id = state.view.id;
+      if (speakingId() === id) return stopSpeaking();
+      const full = state.openTask?.id === id ? state.openTask : await api(`/api/tasks/${id}`);
+      const a = agentById(full.agentId);
+      if (!speak(full.result, { id, agentIndex: state.agents.indexOf(a) })) toast(t('voice.nothing'));
+      return;
+    }
     if (action === 'copy-result') {
       const full = state.openTask?.id === state.view.id ? state.openTask : await api(`/api/tasks/${state.view.id}`);
       try {
@@ -5442,6 +5453,7 @@ const TOOLS = {
   research: () => (features.research ? openResearch() : null),
   training: () => (features.training ? openTraining() : null),
   bunker: () => (features.bunker ? openBunker() : null),
+  voice: () => (canListen ? openVoiceCommand() : null),
   looks: () => openLooks(),
   usage: () => (features.usage ? openUsage() : null),
   bubbles: toggleBubbles,
@@ -5532,7 +5544,7 @@ document.addEventListener('keydown', (e) => {
     if (a) openAgent(a.id);
     return;
   }
-  const map = { v: 'looks', g: 'bunker', o: 'localai', h: 'team', w: 'live', i: 'missions', s: 'research', p: 'training', a: 'usage', d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
+  const map = { j: 'voice', v: 'looks', g: 'bunker', o: 'localai', h: 'team', w: 'live', i: 'missions', s: 'research', p: 'training', a: 'usage', d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
   if (map[key] || map[e.key]) {
     e.preventDefault();
     TOOLS[map[key] || map[e.key]]();
@@ -5543,6 +5555,242 @@ document.addEventListener('keydown', (e) => {
     game.panBy(...pan);
   }
 });
+
+// ---------- voice (voice.js) ----------
+//
+// Say a task instead of typing it (a 🎤 in every task box, and a voice
+// command: J, or the 🎤 in the top bar), and hear results read out.
+
+const speechLang = () => (document.documentElement.lang === 'tr' ? 'tr-TR' : 'en-US');
+const micBlocked = () => Boolean(state.settings.offline);
+
+function speakButton(taskId) {
+  const on = speakingId() === taskId;
+  return `<button type="button" data-action="speak-result" data-speak-id="${esc(taskId)}" aria-pressed="${on}">${on ? '⏹' : '🔊'} ${esc(t(on ? 'voice.stop' : 'voice.read'))}</button>`;
+}
+// (the buttons follow the reading: Stop while it reads, Read aloud after)
+onSpeaking(() => {
+  for (const b of document.querySelectorAll('[data-speak-id]')) b.outerHTML = speakButton(b.dataset.speakId);
+});
+
+function voiceError(code) {
+  if (!code || code === 'no-speech' || code === 'aborted') return code === 'no-speech' ? toast(t('voice.err.no-speech')) : null;
+  toast(t(`voice.err.${['not-allowed', 'service-not-allowed', 'network', 'audio-capture', 'unsupported', 'language-not-supported'].includes(code) ? code : 'failed'}`));
+}
+
+// A 🎤 next to the task boxes: what you say is written into the box.
+let dictation = null; // { stop, box, button }
+function addMics(root = document) {
+  if (!canListen) return;
+  for (const box of root.querySelectorAll('form.composer textarea[name="prompt"], form.composer textarea[name="answer"], form.composer textarea[name="question"], #answer-text')) {
+    if (box.dataset.mic) continue;
+    box.dataset.mic = '1';
+    const wrap = document.createElement('div');
+    wrap.className = 'mic-wrap';
+    box.replaceWith(wrap);
+    wrap.append(box);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mic';
+    btn.dataset.mic = '1';
+    btn.textContent = '🎤';
+    btn.title = t(micBlocked() ? 'voice.offline' : 'voice.dictate');
+    btn.setAttribute('aria-label', t('voice.dictate'));
+    wrap.append(btn);
+  }
+}
+new MutationObserver(() => addMics(panel)).observe(panel, { childList: true, subtree: true });
+
+function stopDictation() {
+  dictation?.stop();
+}
+
+function dictate(btn) {
+  const box = btn.parentElement.querySelector('textarea');
+  if (dictation) {
+    const same = dictation.button === btn;
+    stopDictation();
+    if (same) return;
+  }
+  if (micBlocked()) return toast(t('voice.offline'));
+  const base = box.value.replace(/\s+$/, '');
+  const sep = base ? ' ' : '';
+  btn.classList.add('on');
+  const session = listen({
+    lang: speechLang(),
+    onText: (final, interim) => {
+      box.value = `${base}${sep}${[final, interim].filter(Boolean).join(' ')}`;
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    },
+    onEnd: (err, final) => {
+      btn.classList.remove('on');
+      box.value = `${base}${final ? sep + final : ''}`;
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      if (dictation?.button === btn) dictation = null;
+      voiceError(err);
+      box.focus();
+    },
+  });
+  dictation = { stop: () => session.stop(), box, button: btn };
+}
+panel.addEventListener('click', (e) => {
+  const mic = e.target.closest('button.mic');
+  if (!mic) return;
+  e.preventDefault();
+  e.stopPropagation();
+  dictate(mic);
+}, true);
+
+// The voice command: "Nova, research the best-selling planners" (or, with no
+// name, to the agent on screen or the whole team). It's shown before it's sent.
+let voiceCmd = null;
+function openVoiceCommand() {
+  if (!canListen) return toast(t('voice.err.unsupported'));
+  if (micBlocked()) return toast(t('voice.offline'));
+  if (voiceCmd?.session) return voiceCmd.session.stop();
+  stopSpeaking();
+  const box = $('#voice-cmd');
+  const onScreen = state.view.name === 'agent' ? state.view.id : state.view.name === 'task' ? state.tasks.get(state.view.id)?.agentId : null;
+  voiceCmd = { onScreen, text: '' };
+  box.hidden = false;
+  box.innerHTML = `<div class="vc-listen"><span class="vc-dot" aria-hidden="true"></span><div><b>${esc(t('voice.listening'))}</b><small>${esc(t('voice.say'))}</small><p class="vc-text" id="vc-text" aria-live="polite"></p></div><button type="button" class="ghost" data-vc="stop">${esc(t('voice.done'))}</button></div>`;
+  voiceCmd.session = listen({
+    lang: speechLang(),
+    continuous: false,
+    onText: (final, interim) => {
+      voiceCmd.text = final;
+      const el = $('#vc-text');
+      if (el) el.textContent = [final, interim].filter(Boolean).join(' ');
+    },
+    onEnd: (err, final) => {
+      if (!voiceCmd) return;
+      voiceCmd.session = null;
+      if (!final) {
+        box.hidden = true;
+        voiceCmd = null;
+        return voiceError(err || 'no-speech');
+      }
+      showVoiceCommand(final);
+    },
+  });
+}
+
+function showVoiceCommand(text) {
+  const box = $('#voice-cmd');
+  const cmd = parseCommand(text, state.agents.map((a) => ({ id: a.id, name: a.name })));
+  const agentId = cmd.agentId || voiceCmd.onScreen || null;
+  const to = agentId ? agentById(agentId) : null;
+  voiceCmd = { ...voiceCmd, agentId, prompt: cmd.prompt };
+  box.innerHTML = `<div class="vc-confirm">
+      <div class="vc-to">${to ? `${esc(to.emoji)} ${esc(t('voice.to', { name: to.name }))}` : `👥 ${esc(t('voice.toTeam'))}`}</div>
+      <textarea id="vc-prompt" rows="2" aria-label="${esc(t('voice.task'))}">${esc(cmd.prompt)}</textarea>
+      <div class="vc-actions">
+        <button type="button" class="ghost" data-vc="cancel">${esc(t('voice.cancel'))}</button>
+        <button type="button" data-vc="again">🎤 ${esc(t('voice.again'))}</button>
+        <button type="button" class="primary" data-vc="send">${esc(t('voice.send'))}</button>
+      </div>
+    </div>`;
+  $('#vc-prompt').focus();
+}
+
+async function sendVoiceCommand() {
+  const prompt = $('#vc-prompt')?.value.trim();
+  if (!prompt) return toast(t('voice.nothing'));
+  const { agentId } = voiceCmd;
+  try {
+    const task = agentId
+      ? await api(`/api/agents/${agentId}/tasks`, { method: 'POST', body: { prompt } })
+      : await api('/api/team/tasks', { method: 'POST', body: { prompt } });
+    if (task?.id) state.tasks.set(task.id, task);
+    toast(t('toast.assigned', { name: agentId ? agentById(agentId).name : t('team.whole') }));
+    play('assign');
+    closeVoiceCommand();
+  } catch (err) {
+    toast(t(err.message));
+  }
+}
+
+function closeVoiceCommand() {
+  voiceCmd?.session?.abort?.();
+  voiceCmd = null;
+  $('#voice-cmd').hidden = true;
+}
+
+$('#voice-cmd').addEventListener('click', (e) => {
+  const what = e.target.closest('[data-vc]')?.dataset.vc;
+  if (what === 'stop') voiceCmd?.session?.stop();
+  if (what === 'cancel') closeVoiceCommand();
+  if (what === 'again') {
+    closeVoiceCommand();
+    openVoiceCommand();
+  }
+  if (what === 'send') sendVoiceCommand();
+});
+$('#voice-cmd').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeVoiceCommand();
+  if (e.key === 'Enter' && !e.shiftKey && e.target.id === 'vc-prompt') {
+    e.preventDefault();
+    sendVoiceCommand();
+  }
+});
+if (canListen) {
+  $('#btn-voice').hidden = false;
+  $('#btn-voice').addEventListener('click', () => openVoiceCommand());
+}
+
+// Reading out by itself (Settings › Voice): finished work and agents' questions.
+async function readOutDone(task) {
+  if (!canSpeak || !voicePrefs().auto) return;
+  try {
+    const full = await api(`/api/tasks/${task.id}`);
+    const a = agentById(task.agentId);
+    const head = t('voice.finished', { name: a?.name || '' });
+    const body = String(full.digest?.summary || full.result || '').slice(0, 900);
+    speak(`${head}. ${task.digest?.title || ''}. ${body}`, { id: task.id, agentIndex: state.agents.indexOf(a) });
+  } catch {
+    // (nothing to read)
+  }
+}
+function readOutQuestion(a, text) {
+  if (!canSpeak || !voicePrefs().auto) return;
+  speak(`${t('ask.title', { name: a.name })}. ${text}`, { agentIndex: state.agents.indexOf(a) });
+}
+
+// Settings › Voice (this device's own: voices differ from one device to the next).
+function voiceSettings() {
+  if (!canListen && !canSpeak) return '';
+  const p = voicePrefs();
+  const lang = document.documentElement.lang === 'tr' ? 'tr' : 'en';
+  const list = voices().slice().sort((x, y) => Number(!x.lang.toLowerCase().startsWith(lang)) - Number(!y.lang.toLowerCase().startsWith(lang)) || x.name.localeCompare(y.name));
+  const rates = [0.8, 0.9, 1, 1.1, 1.25, 1.5];
+  return `
+        <h3>🎙️ ${esc(t('voice.title'))}</h3>
+        <p class="note" style="margin-top:0">${esc(canListen ? t('voice.listenHint') : t('voice.err.unsupported'))}</p>
+        ${canSpeak ? `<div class="row">
+          <div><label for="set-voice">${esc(t('voice.voice'))}</label><select id="set-voice" data-voice-pref="voice">
+            <option value="">${esc(t('voice.auto'))}</option>
+            ${list.map((v) => `<option value="${esc(v.voiceURI)}" ${v.voiceURI === p.voice ? 'selected' : ''}>${esc(v.name)} · ${esc(v.lang)}${v.localService === false ? ` · ${esc(t('voice.online'))}` : ''}</option>`).join('')}
+          </select></div>
+          <div><label for="set-voice-rate">${esc(t('voice.rate'))}</label><select id="set-voice-rate" data-voice-pref="rate">${rates.map((r) => `<option value="${r}" ${Number(p.rate) === r ? 'selected' : ''}>${r}×</option>`).join('')}</select></div>
+        </div>
+        <label class="ability" style="margin-top:6px"><input type="checkbox" id="set-voice-auto" data-voice-pref="auto" ${p.auto ? 'checked' : ''} /><span>${esc(t('voice.autoRead'))}<small>${esc(t('voice.autoReadHint'))}</small></span></label>
+        <label class="ability"><input type="checkbox" id="set-voice-agents" data-voice-pref="perAgent" ${p.perAgent ? 'checked' : ''} /><span>${esc(t('voice.perAgent'))}<small>${esc(t('voice.perAgentHint'))}</small></span></label>
+        <label class="ability"><input type="checkbox" id="set-voice-online" data-voice-pref="onlineVoices" ${p.onlineVoices ? 'checked' : ''} /><span>${esc(t('voice.onlineVoices'))}<small>${esc(t('voice.onlineVoicesHint'))}</small></span></label>
+        <div class="row"><span class="note" style="margin:0">${esc(t('voice.deviceOnly'))}</span><button type="button" data-voice-test>🔊 ${esc(t('voice.test'))}</button></div>` : ''}`;
+}
+document.addEventListener('change', (e) => {
+  const el = e.target.closest?.('[data-voice-pref]');
+  if (!el) return;
+  const key = el.dataset.voicePref;
+  saveVoicePrefs({ [key]: el.type === 'checkbox' ? el.checked : key === 'rate' ? Number(el.value) : el.value });
+});
+document.addEventListener('click', (e) => {
+  if (!e.target.closest?.('[data-voice-test]')) return;
+  if (speakingId() === 'test') return stopSpeaking();
+  speak(t('voice.sample'), { id: 'test', lang: document.documentElement.lang === 'tr' ? 'tr' : 'en' });
+});
+// (the voices arrive a moment after the page loads)
+if (canSpeak) window.speechSynthesis.addEventListener?.('voiceschanged', () => {});
 
 // ---------- settings dialog ----------
 
@@ -5570,6 +5818,7 @@ function openSettings() {
         ${features.notify ? notifySettings(s) : ''}
         ${features.templates ? templateSettings(s) : ''}
         ${features.backup ? backupSettings() : ''}
+        ${voiceSettings()}
         ${requirementsSection()}
       </div>
       <div class="dialog-foot">
@@ -6954,6 +7203,7 @@ function connect() {
         }
         if (data.status === 'asking' && !wasAsking) {
           play('question');
+          readOutQuestion(a, data.activity || '');
           notify(t('ask.title', { name: a.name }), data.activity || '');
         }
         game.setStatus(a.id, data.status);
@@ -6988,6 +7238,7 @@ function connect() {
               notify(t('toast.done', { name: agentName }), title, task.id);
             }
             play('done');
+            if (!task.parentId) readOutDone(task);
           }
           if (finished && task.lastOutcome === 'failed') {
             toast(t('toast.failed', { name: agentName }), { action: watching ? null : { label: t('results.open'), run: () => openTask(task.id) } });

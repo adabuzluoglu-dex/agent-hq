@@ -30,10 +30,14 @@
     </div>
     <div class="actions">
       <select id="lang" aria-label="Language"></select>
+      <button id="btn-voice" class="ghost icon" hidden data-i18n-title="voice.command" aria-label="Voice command"><span aria-hidden="true">🎤</span></button>
       <button id="btn-pause" class="ghost"></button>
       <button id="btn-settings" class="primary"><span aria-hidden="true">⚙️</span> <span class="label" data-i18n="top.settings">Settings</span></button>
     </div>
   </header>
+
+  <!-- the voice command: listening, then the task to send (voice.js) -->
+  <div id="voice-cmd" class="frame" role="dialog" aria-live="polite" hidden></div>
 
   <!-- the navigation rail: every place in the HQ, with its name -->
   <nav id="toolbar" class="frame" aria-label="Places">
