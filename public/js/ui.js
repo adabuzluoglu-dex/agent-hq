@@ -20,7 +20,7 @@ const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'readin
 // How a model answers: it thinks first (medium), or answers straight away (low, faster).
 const EFFORTS = ['auto', 'medium', 'low'];
 const ABILITIES = [
-  ['web', '🌐'], ['watch', '🔔'], ['files', '📎'], ['library', '📚'], ['team', '🤝'], ['memory', '🧠'], ['calc', '🧮'], ['ask', '❓'], ['apps', '⚒️'], ['publish', '📤'], ['earnings', '💵'],
+  ['web', '🌐'], ['watch', '🔔'], ['files', '📎'], ['library', '📚'], ['team', '🤝'], ['memory', '🧠'], ['calc', '🧮'], ['ask', '❓'], ['apps', '⚒️'], ['publish', '📤'], ['earnings', '💵'], ['documents', '📂'], ['images', '🎨'],
 ];
 const MAX_CHAIN_STEPS = 3;
 const PAGE = { results: 60, quest: 100, agent: 60 }; // rows a long list shows before "Show more"
@@ -2198,6 +2198,19 @@ function setFeedOpen(open) {
   layout();
 }
 panel.addEventListener('submit', (e) => {
+  const docsForm = e.target.closest('[data-docs-form]');
+  if (docsForm) {
+    e.preventDefault();
+    const dir = docsForm.path.value.trim();
+    if (dir) addDocsFolder(dir);
+    return;
+  }
+  const docsSearch = e.target.closest('[data-docs-search]');
+  if (docsSearch) {
+    e.preventDefault();
+    searchDocs(docsSearch.q.value);
+    return;
+  }
   const form = e.target.closest('[data-try]');
   if (!form) return;
   e.preventDefault();
@@ -4706,6 +4719,8 @@ async function renderLibrary() {
     <div class="topnav"><button class="ghost" data-action="team">${esc(t('agent.back'))}</button>${debugBtn('library')}</div>
     <h2 style="margin-top:8px">📚 ${esc(t('library.title'))}</h2>
     <p class="hint">${esc(t('library.hint'))}</p>
+    ${features.documents ? `<section class="box docs" id="docs-box"><p class="empty">…</p></section>` : ''}
+    <h3>${esc(t('library.team'))}</h3>
     <div id="library-list"><p class="empty">…</p></div>
     <h3>${esc(t('library.new'))}</h3>
     <form id="library-form" class="box composer">
@@ -4728,6 +4743,126 @@ async function renderLibrary() {
     }
   });
   loadLibraryList();
+  if (features.documents) loadDocs();
+}
+
+// ---------- the documents folder (server/documents.js) ----------
+//
+// Folders of the user's own documents (PDF, Word, Excel, PowerPoint, text)
+// that the agents may search and read, on this PC.
+
+state.docs = null; // GET /api/documents
+state.docsSearch = { q: '', results: null };
+const DOC_KIND_ICON = { pdf: '📕', office: '📘', html: '🌐', text: '📄' };
+
+async function loadDocs() {
+  try {
+    state.docs = await api('/api/documents');
+  } catch (err) {
+    state.docs = { error: err.message };
+  }
+  renderDocs();
+}
+
+function renderDocs() {
+  const box = $('#docs-box');
+  const v = state.docs;
+  if (!box || !v) return;
+  if (v.error) {
+    box.innerHTML = `<p class="empty">${esc(t(v.error))}</p>`;
+    return;
+  }
+  const kinds = Object.entries(v.kinds || {}).map(([k, n]) => `${DOC_KIND_ICON[k] || '📄'} ${n}`).join(' · ');
+  const scanning = v.scanning
+    ? `<div class="docs-scan"><div class="bar"><i style="width:${v.progress.total ? Math.round((v.progress.done / v.progress.total) * 100) : 4}%"></i></div><small>${esc(v.progress.total ? t('docs.reading', { done: v.progress.done, total: v.progress.total, name: v.progress.current || '' }) : t('docs.looking'))}</small></div>`
+    : '';
+  const why = (note) => t(`docs.note.${note}`);
+  const focusSearch = document.activeElement?.id === 'docs-q';
+  box.innerHTML = `
+    <div class="docs-head"><h3>📂 ${esc(t('docs.title'))}</h3>${v.folders.length ? `<button class="ghost small" data-docs="scan" ${v.scanning ? 'disabled' : ''}>🔄 ${esc(t('docs.scan'))}</button>` : ''}</div>
+    <p class="hint">${esc(t('docs.hint'))}</p>
+    ${v.folders.length ? `<ul class="docs-folders">${v.folders.map((f) => `<li><span class="docs-path" title="${esc(f.path)}">📁 ${esc(f.path)}</span><small>${esc(f.problem ? t(f.problem) : t('docs.inFolder', { n: f.files }))}</small><button class="ghost small" data-docs="remove" data-path="${esc(f.path)}" aria-label="${esc(t('docs.remove'))}">✕</button></li>`).join('')}</ul>` : ''}
+    <form class="docs-add" data-docs-form>
+      <input id="docs-path" name="path" autocomplete="off" spellcheck="false" placeholder="${esc(t('docs.pathPlaceholder'))}" aria-label="${esc(t('docs.pathLabel'))}" />
+      <button class="${v.folders.length ? '' : 'primary'}" type="submit">${esc(t('docs.add'))}</button>
+    </form>
+    ${v.suggest?.length ? `<div class="docs-suggest"><small>${esc(t('docs.suggest'))}</small>${v.suggest.map((x) => `<button class="chip" data-docs="add" data-path="${esc(x.path)}">📁 ${esc(x.name)}</button>`).join('')}</div>` : ''}
+    ${scanning}
+    ${v.folders.length ? `<p class="docs-stat">${esc(t('docs.stat', { files: v.files, pages: v.pages }))}${kinds ? ` <span class="muted">· ${esc(kinds)}</span>` : ''}${v.lastScan && !v.scanning ? ` <span class="muted">· ${esc(t('docs.scanned', { time: relTime(v.lastScan) }))}</span>` : ''}</p>` : ''}
+    ${v.skipped?.length ? `<details class="docs-skipped"><summary>${esc(t('docs.skipped', { n: v.skipped.length }))}</summary><ul>${v.skipped.map((x) => `<li><span title="${esc(x.path)}">${esc(x.name)}</span><small>${esc(why(x.note))}</small></li>`).join('')}</ul></details>` : ''}
+    ${v.files ? `<form class="docs-search" data-docs-search role="search">
+      <input id="docs-q" name="q" type="search" value="${esc(state.docsSearch.q)}" placeholder="${esc(t('docs.searchPlaceholder'))}" aria-label="${esc(t('docs.searchLabel'))}" />
+      <button type="submit">🔎 ${esc(t('docs.search'))}</button>
+    </form>
+    <div id="docs-results">${docsResults()}</div>
+    <p class="note">${esc(t('docs.agents'))}</p>` : ''}`;
+  if (focusSearch) $('#docs-q')?.focus();
+}
+
+function docsResults() {
+  const r = state.docsSearch.results;
+  if (!r) return '';
+  if (!r.length) return `<p class="empty">${esc(t('docs.none', { q: state.docsSearch.q }))}</p>`;
+  return `<div class="task-list">${r.map((h) => `<button class="file docs-hit" data-docs="open" data-id="${h.id}" data-page="${h.page || 0}"><span>📄 ${esc(h.name)}${h.page ? ` <span class="docs-pagelabel">· ${esc(t('docs.page', { n: h.page }))}</span>` : ''}</span><small>${esc(h.snippet)}</small></button>`).join('')}</div>`;
+}
+
+async function openDocText(id, page = 0) {
+  try {
+    const d = await api(`/api/documents/file?id=${encodeURIComponent(id)}&page=${page || 0}`);
+    const where = d.paged ? t('docs.fromPage', { n: d.from, of: d.pages || '?' }) : t('docs.fromPart', { n: d.from, of: d.parts });
+    const text = esc(d.text || t('docs.noText')).replace(/^\[Page (\d+)\]$/gm, (m, n) => `<b class="docs-pg">${esc(t('docs.pageHead', { n }))}</b>`);
+    const body = `<p class="note" style="margin-top:0">${esc(d.path)} · ${esc(where)}</p><div class="docs-text">${text}</div>`;
+    const foot = d.next ? `<button class="primary" data-docs-next="${d.id}" data-page="${d.next}">${esc(t(d.paged ? 'docs.nextPage' : 'docs.nextPart', { n: d.next }))} →</button>` : '';
+    showViewer(`📄 ${d.name}`, body, foot);
+  } catch (err) {
+    toast(t(err.message));
+  }
+}
+
+async function docsAction(btn) {
+  const what = btn.dataset.docs;
+  try {
+    if (what === 'scan') {
+      state.docs = await api('/api/documents/scan', { method: 'POST', body: {} });
+      renderDocs();
+    } else if (what === 'remove') {
+      state.docs = await api('/api/documents/folders', { method: 'DELETE', body: { path: btn.dataset.path } });
+      toast(t('docs.removed'));
+      renderDocs();
+    } else if (what === 'add') {
+      await addDocsFolder(btn.dataset.path);
+    } else if (what === 'open') {
+      openDocText(btn.dataset.id, Number(btn.dataset.page) || 0);
+    }
+  } catch (err) {
+    toast(t(err.message));
+  }
+}
+
+async function addDocsFolder(dir) {
+  try {
+    state.docs = await api('/api/documents/folders', { method: 'POST', body: { path: dir } });
+    toast(t('docs.added'), { gold: true });
+    renderDocs();
+  } catch (err) {
+    toast(t(err.message));
+  }
+}
+
+async function searchDocs(q) {
+  state.docsSearch.q = q;
+  if (!q.trim()) {
+    state.docsSearch.results = null;
+  } else {
+    try {
+      state.docsSearch.results = (await api(`/api/documents/search?q=${encodeURIComponent(q)}`)).results;
+    } catch (err) {
+      toast(t(err.message));
+      return;
+    }
+  }
+  const box = $('#docs-results');
+  if (box) box.innerHTML = docsResults();
 }
 
 async function loadLibraryList() {
@@ -5007,6 +5142,8 @@ panel.addEventListener('change', async (e) => {
 });
 
 panel.addEventListener('click', async (e) => {
+  const docsBtn = e.target.closest('[data-docs]');
+  if (docsBtn) return docsAction(docsBtn);
   const idea = e.target.closest('[data-idea]')?.dataset.idea;
   if (idea) {
     const box = $('#agent-prompt');
@@ -5226,6 +5363,8 @@ panel.addEventListener('click', async (e) => {
 // ---------- the viewer's buttons (library docs, files) ----------
 
 $('#viewer').addEventListener('click', async (e) => {
+  const docsNext = e.target.closest('[data-docs-next]');
+  if (docsNext) return openDocText(docsNext.dataset.docsNext, Number(docsNext.dataset.page) || 0);
   const file = e.target.closest('[data-reader-file]');
   if (file) return openFile(file.dataset.agentId, file.dataset.readerFile);
   const b = e.target.closest('[data-doc-action],[data-viewer-download]');
@@ -6911,6 +7050,11 @@ function connect() {
         break;
       case 'bunker':
         bunkerEvent(data);
+        break;
+      case 'documents':
+        // the documents folder: a scan's progress, folders added or removed
+        state.docs = data.view;
+        if (state.view.name === 'library') renderDocs();
         break;
       case 'own':
         ownEvent(data);

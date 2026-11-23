@@ -67,6 +67,7 @@ const DEFAULTS = {
   // drive for big packs (spareDir), when the agents use it ('auto': when the internet
   // is down or Offline mode is on; 'always'; 'off'), and the drives' measured speed
   bunker: { dir: '', spareDir: '', mode: 'auto', measured: {} },
+  documents: { folders: [] }, // the user's documents the agents may search (documents.js)
   // web: it learns from the web pages the team reads; webPerDay: pages it reads by itself a day
   // libraryFeed: tokens of the bunker library's articles it learns from (0 = none)
   own: { on: true, learnMinutes: 60, jobs: { plan: true, ready: true, lane: true }, web: true, webPerDay: 20, libraryFeed: 20_000_000 },
@@ -106,7 +107,7 @@ const MAX_TEMPLATES = 60;
 
 // What an agent is allowed to do. Each ability switches a group of tools on
 // or off (see tools.js); all are on unless the user turns one off.
-export const ABILITIES = ['web', 'watch', 'files', 'library', 'team', 'memory', 'calc', 'ask', 'apps', 'publish', 'earnings'];
+export const ABILITIES = ['web', 'watch', 'files', 'library', 'team', 'memory', 'calc', 'ask', 'apps', 'publish', 'earnings', 'documents', 'images'];
 
 // Self-training settings: on/off and how many a day per agent (1-5).
 function cleanTraining(raw) {
@@ -166,6 +167,16 @@ export function cleanBunker(raw, before = {}) {
   return { dir: dir(pick('dir')), spareDir: dir(pick('spareDir')), mode: ['auto', 'always', 'off'].includes(pick('mode')) ? pick('mode') : 'auto', measured, copy };
 }
 
+// The documents folder (documents.js): the folders of the user's own
+// documents that the agents may search and read.
+export function cleanDocuments(raw, before = {}) {
+  const t = raw && typeof raw === 'object' ? raw : {};
+  const was = before && typeof before === 'object' ? before : {};
+  const list = Array.isArray(t.folders) ? t.folders : Array.isArray(was.folders) ? was.folders : [];
+  const folders = [...new Set(list.filter((f) => typeof f === 'string' && f.trim()).map((f) => f.trim().slice(0, 500)))].slice(0, 10);
+  return { folders };
+}
+
 // Our own AI's switches (own/index.js).
 export function cleanOwn(raw, before = {}) {
   const t = raw && typeof raw === 'object' ? raw : {};
@@ -211,6 +222,7 @@ export class Config {
     this.data.coach = cleanCoach(this.data.coach);
     this.data.own = cleanOwn(this.data.own);
     this.data.bunker = cleanBunker(this.data.bunker);
+    this.data.documents = cleanDocuments(this.data.documents);
     if (!this.data.modelBench || typeof this.data.modelBench !== 'object' || Array.isArray(this.data.modelBench)) this.data.modelBench = {};
     if (!this.data.modelSpeed || typeof this.data.modelSpeed !== 'object' || Array.isArray(this.data.modelSpeed)) this.data.modelSpeed = {};
     if (!['', 'q8_0', 'q4_0', 'f16'].includes(this.data.localKvCache)) this.data.localKvCache = '';
@@ -300,6 +312,8 @@ export class Config {
         // written by the server itself, not from Settings
       } else if (key === 'bunker') {
         if (value && typeof value === 'object') this.data.bunker = cleanBunker(value, this.data.bunker);
+      } else if (key === 'documents') {
+        if (value && typeof value === 'object') this.data.documents = cleanDocuments(value, this.data.documents);
       } else if (key === 'own') {
         if (value && typeof value === 'object') this.data.own = cleanOwn(value, this.data.own);
       } else if (key === 'coach') {

@@ -40,6 +40,7 @@ import { Coach, CoachError } from './coach.js';
 import { Advisor } from './advisor.js';
 import { LEARN_MINUTES, LIBRARY_FEED, OWN_JOBS, OwnAI, WEB_PER_DAY } from './own/index.js';
 import { Bunker } from './bunker/index.js';
+import { Documents } from './documents.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -77,8 +78,10 @@ const own = new OwnAI({ config, store, dataDir: DATA_DIR, appRoot: ROOT, agents:
 // Bunker mode: an offline library on a drive the user picks, for when the internet is gone (bunker/).
 const bunker = new Bunker({ config, dataDir: DATA_DIR });
 own.attachBunker(bunker);
+// The documents folder: the user's own documents, which the agents may search and read (documents.js).
+const documents = new Documents({ config, dataDir: DATA_DIR });
 const runtime = new Runtime({
-  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own, bunker,
+  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own, bunker, documents,
 });
 // "Best AI for this PC" on the Training page: Brain 1 or the local AI picks the model (advisor.js).
 const advisor = new Advisor({ config, store, host, runtime });
@@ -116,6 +119,18 @@ bunker.on('bunker', () => {
   }, 1000);
   bunkerTimer.unref?.();
 });
+// the documents folder: a scan's progress (at most once a second), and when it's done
+let docsTimer = null;
+const tellDocs = () => broadcast('documents', { view: documents.view() });
+documents.on('progress', () => {
+  if (docsTimer) return;
+  docsTimer = setTimeout(() => {
+    docsTimer = null;
+    tellDocs();
+  }, 1000);
+  docsTimer.unref?.();
+});
+documents.on('changed', tellDocs);
 bunker.on('ready', ({ name, articles }) => {
   runtime.unlock('bunker_ready');
   broadcast('bunker', { packReady: { name, articles } });
@@ -211,6 +226,7 @@ function snapshot() {
     coach: coachView(), // Brain 1: Agent HQ's own brain on Claude or Gemini (coach.js)
     own: { on: own.enabled, learning: own.learning }, // our own AI (own/index.js); the Training page asks for the rest
     bunker: { set: Boolean(config.data.bunker?.dir), ready: bunker.ready, online: bunker.net.online, mode: config.data.bunker?.mode || 'auto', trouble: bunker.trouble }, // bunker mode (bunker/)
+    documents: { folders: documents.folders.length, files: documents.count() }, // the documents folder (documents.js)
     host: host.status(), // the local AI: starting, loading, ready… (host.js)
     hours: runtime.hoursState(), // work hours: { on, from, to, open, next }
     feed: runtime.feed.slice(-80), // the team's latest steps (live activity feed)
@@ -953,6 +969,41 @@ async function api(req, res, url) {
   // Debug with AI for a screen: GET the latest reports (and what's running),
   // POST /api/debug/<screen> { agentId, ai } to start one (the report comes as a "debug" event).
   // Bunker mode: the drives, the folder, the packs, searching and reading the library.
+  // the documents folder (documents.js)
+  if (a === 'documents') {
+    const fail = (err) => send(res, 400, { error: /^docs\./.test(err.message) ? err.message : 'docs.failed', detail: /^docs\./.test(err.message) ? '' : String(err.message).slice(0, 200) });
+    await documents.open().catch(() => {});
+    if (!b && method === 'GET') return send(res, 200, documents.view());
+    if (b === 'folders' && method === 'POST') {
+      try {
+        const view = await documents.addFolder((await readJson(req)).path);
+        broadcast('snapshot', snapshot());
+        return send(res, 200, view);
+      } catch (err) {
+        return fail(err);
+      }
+    }
+    if (b === 'folders' && method === 'DELETE') {
+      try {
+        const view = await documents.removeFolder((await readJson(req)).path);
+        broadcast('snapshot', snapshot());
+        return send(res, 200, view);
+      } catch (err) {
+        return fail(err);
+      }
+    }
+    if (b === 'scan' && method === 'POST') {
+      documents.scan().catch(() => {});
+      return send(res, 202, documents.view());
+    }
+    if (b === 'search' && method === 'GET') return send(res, 200, { results: documents.search(url.searchParams.get('q') || '', { limit: 20 }) });
+    if (b === 'file' && method === 'GET') {
+      const r = documents.readText(url.searchParams.get('id') || '', Number(url.searchParams.get('page')) || 0);
+      if (!r) return send(res, 404, { error: 'docs.missing' });
+      return send(res, 200, { id: r.file.id, name: r.file.name, path: r.file.path, pages: r.file.pages, note: r.file.note, paged: r.paged, from: r.from, next: r.next, parts: r.parts, text: r.text });
+    }
+  }
+
   if (a === 'bunker') {
     const fail = (status, err) => {
       const key = /^bunker\./.test(err.message) ? err.message : /disk is full|ENOSPC/i.test(err.message) ? 'bunker.noSpace' : 'bunker.failed';
@@ -1452,6 +1503,7 @@ server.listen(PORT, HOST, async () => {
   listening = true;
   runtime.start();
   bunker.start().catch((err) => console.warn(`Bunker: ${err.message}`));
+  documents.open().then(() => documents.start()).catch((err) => console.warn(`Documents: ${err.message}`));
   // the local AI comes up now: started if it isn't running, the team's model loaded into memory
   host.start();
   setInterval(() => upgrader.maybeRunWeekly(), 15 * 60_000);
@@ -1477,6 +1529,7 @@ async function shutdown() {
   runtime.stop();
   own.shutdown();
   bunker.stop();
+  documents.stop().catch(() => {});
   store.flush();
   await Promise.race([host.shutdown(), new Promise((r) => setTimeout(r, 6000))]).catch(() => {});
   process.exit(0);

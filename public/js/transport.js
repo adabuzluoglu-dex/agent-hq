@@ -40,6 +40,7 @@ export const features = {
   coach: true, // Brain 1: Agent HQ's own brain on Claude or Gemini, which checks and improves the local AI
   own: true, // our own AI: a small model of our own that learns on this PC and takes over small decisions
   bunker: true, // bunker mode: an offline library on a drive of the user's, for when the internet is gone
+  documents: true, // the documents folder: the user's own documents, searched and read by the agents on this PC
   hintKey: 'team.hint',
 };
 
@@ -107,7 +108,7 @@ export async function sendFile(path, file) {
   return data;
 }
 
-const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'draft', 'achievement', 'library', 'local', 'upgrade', 'earnings', 'health', 'hours', 'training', 'host', 'growth', 'debug', 'coach', 'own', 'bunker'];
+const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'draft', 'achievement', 'library', 'local', 'upgrade', 'earnings', 'health', 'hours', 'training', 'host', 'growth', 'debug', 'coach', 'own', 'bunker', 'documents', 'images'];
 
 // Calls on(name, data) for every live event, plus 'connected'/'disconnected'.
 export function subscribe(on) {

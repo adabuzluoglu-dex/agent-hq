@@ -1,0 +1,301 @@
+// Checks of reading PDFs (server/pdf.js) and of the documents folder
+// (server/documents.js). The PDFs are made here, byte by byte, so every way
+// a PDF can hold its text is covered without any file from outside.
+// Run by `npm run check`.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
+import { zipSync, strToU8 } from 'fflate';
+import { pdfText } from '../server/pdf.js';
+import { Documents, splitParts, snippetOf } from '../server/documents.js';
+
+let failures = 0;
+const ok = (cond, what) => {
+  if (!cond) {
+    failures++;
+    console.error(`FAILED: ${what}`);
+  }
+};
+
+// ---------- making PDFs ----------
+
+// objects: [{ dict: 'string of the dict', stream?: Buffer }] numbered from 1; root is the catalog's number
+function pdf(objects, { root = 1, trailerExtra = '', noTrailer = false } = {}) {
+  const parts = [Buffer.from('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n', 'latin1')];
+  const offsets = [];
+  let size = parts[0].length;
+  objects.forEach((o, i) => {
+    offsets.push(size);
+    const head = Buffer.from(`${i + 1} 0 obj\n${o.dict}${o.stream ? `\nstream\n` : ''}`, 'latin1');
+    const tail = Buffer.from(`${o.stream ? '\nendstream' : ''}\nendobj\n`, 'latin1');
+    const chunk = o.stream ? Buffer.concat([head, o.stream, tail]) : Buffer.concat([head, tail]);
+    parts.push(chunk);
+    size += chunk.length;
+  });
+  if (!noTrailer) {
+    const xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`;
+    parts.push(Buffer.from(`${xref}trailer\n<< /Size ${objects.length + 1} /Root ${root} 0 R ${trailerExtra}>>\nstartxref\n${size}\n%%EOF\n`, 'latin1'));
+  }
+  return Buffer.concat(parts);
+}
+const flate = (s) => zlib.deflateSync(Buffer.isBuffer(s) ? s : Buffer.from(s, 'latin1'));
+const streamObj = (extra, data, compress = true) => {
+  const body = compress ? flate(data) : Buffer.from(data, 'latin1');
+  return { dict: `<< /Length ${body.length}${compress ? ' /Filter /FlateDecode' : ''} ${extra}>>`, stream: body };
+};
+const pageTree = (contents, fonts, extraRes = '') => [
+  { dict: '<< /Type /Catalog /Pages 2 0 R >>' },
+  { dict: `<< /Type /Pages /Kids [${contents.map((_, i) => `${3 + i} 0 R`).join(' ')}] /Count ${contents.length} >>` },
+  ...contents.map((_, i) => ({ dict: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << ${fonts} >> ${extraRes}>> /Contents ${3 + contents.length + i} 0 R >>` })),
+];
+
+// 1. a standard font, plain 8-bit text, a TJ with a word gap, two lines, a Differences entry
+{
+  const content = 'BT /F1 12 Tf 72 760 Td (Invoice INV-42  Total: 1,250.00 EUR) Tj 0 -16 Td [(Caf) 0 (\\351 cr\\350me)] TJ 0 -16 Td [(Hello) -600 (World)] TJ 0 -16 Td (Price: \\200 9 \\201) Tj ET';
+  const objs = [
+    ...pageTree([content], '/F1 5 0 R'),
+    streamObj('', content),
+  ];
+  objs.splice(4, 0, { dict: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [129 /gbreve] >> >>' });
+  // (objects: 1 catalog, 2 pages, 3 page, 4 content… fix the order: content is 4, font 5)
+  const fixed = [objs[0], objs[1], { dict: '<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>' }, streamObj('', content), objs[4]];
+  const r = pdfText(pdf(fixed));
+  ok(r.pages === 1 && r.textPages === 1, 'a simple PDF: one page with text');
+  ok(r.text.includes('Invoice INV-42') && r.text.includes('1,250.00 EUR'), `plain text comes through (${JSON.stringify(r.text.slice(0, 80))})`);
+  ok(r.text.includes('Café crème'), 'WinAnsi letters (é, è) come through');
+  ok(r.text.includes('Hello World'), 'a gap in a TJ array is a space');
+  ok(r.text.includes('Price: € 9 ğ'), `€ from WinAnsi, ğ from a Differences glyph name (${JSON.stringify(r.text.split('\n').pop())})`);
+  ok(/EUR\nCafé/.test(r.text), 'a new line where the text moves down');
+}
+
+// 2. a composite font (two-byte codes) with a ToUnicode table: Turkish, compressed, two pages
+const turkishFont = () => {
+  // codes 1..12 for the letters of "Şişli Ağaç ığ", via bfchar and bfrange
+  const cmap = `/CIDInit /ProcSet findresource begin 12 dict begin begincmap
+1 begincodespacerange <0000> <FFFF> endcodespacerange
+6 beginbfchar
+<0001> <015E> <0002> <0069> <0003> <015F> <0004> <006C> <0005> <0020> <0006> <0041>
+endbfchar
+2 beginbfrange
+<0007> <0008> <011F>
+<0009> <000C> [<0061> <00E7> <0131> <0130>]
+endbfrange
+endcmap CMapName currentdict /CMap defineresource pop end end`;
+  return cmap;
+};
+// Şişli Ağaç ığ İ  ->  codes
+const TR = { Ş: 1, i: 2, ş: 3, l: 4, ' ': 5, A: 6, ğ: 7, a: 9, ç: 10, ı: 11, İ: 12 };
+const hex2 = (s) => [...s].map((ch) => TR[ch].toString(16).padStart(4, '0')).join('');
+const type0Pdf = (pages) => {
+  const n = pages.length;
+  const objs = pageTree(pages, '/T0 99 0 R');
+  pages.forEach((c) => objs.push(streamObj('', c)));
+  const fontNum = objs.length + 1;
+  objs.push({ dict: `<< /Type /Font /Subtype /Type0 /BaseFont /DejaVu /Encoding /Identity-H /DescendantFonts [${fontNum + 1} 0 R] /ToUnicode ${fontNum + 2} 0 R >>` });
+  objs.push({ dict: '<< /Type /Font /Subtype /CIDFontType2 /BaseFont /DejaVu /DW 600 /W [1 [700 300]] >>' });
+  objs.push(streamObj('', turkishFont()));
+  // (pages point at the font's real number)
+  for (let i = 0; i < n; i++) objs[2 + i].dict = objs[2 + i].dict.replace('99 0 R', `${fontNum} 0 R`);
+  return pdf(objs);
+};
+{
+  const p1 = `BT /T0 14 Tf 1 0 0 1 72 760 Tm <${hex2('Şişli Ağaç')}> Tj 1 0 0 1 72 740 Tm <${hex2('ığ İ')}> Tj ET`;
+  const p2 = `BT /T0 14 Tf 72 700 Td <${hex2('Ağ')}> Tj ET`;
+  const r = pdfText(type0Pdf([p1, p2]));
+  ok(r.pages === 2 && r.textPages === 2, `two pages of a composite font (${r.pages}, ${r.textPages})`);
+  ok(r.text.includes('Şişli Ağaç'), `Turkish letters through ToUnicode (${JSON.stringify(r.text.slice(0, 60))})`);
+  ok(r.text.includes('ığ İ'), 'bfrange (incrementing and as a list) reads too');
+  ok(/\[Page 1\][\s\S]*\[Page 2\]\nAğ/.test(r.text), 'each page is marked');
+}
+
+// 3. objects packed in an object stream, with a cross-reference stream (no "trailer")
+{
+  const content = 'BT /F1 11 Tf 50 700 Td (Packed in an object stream) Tj ET';
+  const inner = [
+    [1, '<< /Type /Catalog /Pages 2 0 R >>'],
+    [2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'],
+    [3, '<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>'],
+    [4, '<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>'],
+  ];
+  let body = '';
+  const index = [];
+  for (const [num, d] of inner) {
+    index.push(`${num} ${body.length}`);
+    body += `${d}\n`;
+  }
+  const head = `${index.join(' ')}\n`;
+  const objStm = streamObj(`/Type /ObjStm /N ${inner.length} /First ${head.length} `, head + body);
+  const objs = [{ dict: 'null' }, { dict: 'null' }, { dict: 'null' }, { dict: 'null' }, streamObj('', content), objStm, streamObj('/Type /XRef /Root 1 0 R /Size 7 ', Buffer.alloc(8))];
+  // (objects 1-4 live only in the object stream: their plain slots are left out)
+  const file = pdf(objs, { noTrailer: true }).toString('latin1').replace(/\n[1-4] 0 obj\nnull\nendobj(?=\n)/g, '');
+  const r = pdfText(Buffer.from(file, 'latin1'));
+  ok(r.text.includes('Packed in an object stream'), `objects in an object stream, root from the XRef stream (${JSON.stringify(r.text)})`);
+}
+
+// 4. encrypted with AES-128 (revision 4), opened with the empty password; and one that needs a password
+const PAD = Buffer.from('28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a', 'hex');
+function rc4(key, data) {
+  const s = [...Array(256).keys()];
+  for (let i = 0, j = 0; i < 256; i++) {
+    j = (j + s[i] + key[i % key.length]) & 255;
+    [s[i], s[j]] = [s[j], s[i]];
+  }
+  const out = Buffer.alloc(data.length);
+  for (let k = 0, i = 0, j = 0; k < data.length; k++) {
+    i = (i + 1) & 255;
+    j = (j + s[i]) & 255;
+    [s[i], s[j]] = [s[j], s[i]];
+    out[k] = data[k] ^ s[(s[i] + s[j]) & 255];
+  }
+  return out;
+}
+function encryptedPdf({ userPassword = '' } = {}) {
+  const id = crypto.randomBytes(16);
+  const O = crypto.randomBytes(32);
+  const P = -1028;
+  const pw = Buffer.concat([Buffer.from(userPassword, 'latin1'), PAD]).subarray(0, 32);
+  const p = Buffer.alloc(4);
+  p.writeInt32LE(P);
+  let key = crypto.createHash('md5').update(Buffer.concat([pw, O, p, id])).digest();
+  for (let i = 0; i < 50; i++) key = crypto.createHash('md5').update(key).digest();
+  let u = rc4(key, crypto.createHash('md5').update(Buffer.concat([PAD, id])).digest());
+  for (let i = 1; i <= 19; i++) u = rc4(Buffer.from(key.map((b) => b ^ i)), u);
+  const U = Buffer.concat([u, crypto.randomBytes(16)]);
+  const content = 'BT /F1 12 Tf 72 700 Td (Secret but readable: owner password only) Tj ET';
+  const objKey = crypto.createHash('md5').update(Buffer.concat([key, Buffer.from([4, 0, 0, 0, 0]), Buffer.from('sAlT')])).digest();
+  const iv = crypto.randomBytes(16);
+  const c = crypto.createCipheriv('aes-128-cbc', objKey, iv);
+  const enc = Buffer.concat([iv, c.update(flate(content)), c.final()]);
+  const objs = [
+    { dict: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { dict: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+    { dict: '<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>' },
+    { dict: `<< /Length ${enc.length} /Filter /FlateDecode >>`, stream: enc },
+    { dict: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>' },
+    { dict: `<< /Filter /Standard /V 4 /R 4 /Length 128 /CF << /StdCF << /CFM /AESV2 /Length 16 /AuthEvent /DocOpen >> >> /StmF /StdCF /StrF /StdCF /O <${O.toString('hex')}> /U <${U.toString('hex')}> /P ${P} >>` },
+  ];
+  return pdf(objs, { trailerExtra: `/Encrypt 6 0 R /ID [<${id.toString('hex')}> <${id.toString('hex')}>] ` });
+}
+{
+  const r = pdfText(encryptedPdf());
+  ok(r.encrypted && !r.needsPassword, 'an AES-128 PDF with only an owner password opens');
+  ok(r.text.includes('Secret but readable'), `its text is decrypted (${JSON.stringify(r.text.slice(0, 60))})`);
+  const locked = pdfText(encryptedPdf({ userPassword: 'hunter2' }));
+  ok(locked.needsPassword && !locked.text, 'a PDF that needs a password says so, and gives no text');
+}
+
+// 5. a page with no text (a scan); a form with text; an inline image in the way
+{
+  const scan = pdfText(pdf([...pageTree(['q 595 0 0 842 0 0 cm /Im1 Do Q'], ''), streamObj('', 'q 595 0 0 842 0 0 cm /Im1 Do Q')]));
+  ok(scan.scanned && scan.textPages === 0, 'a page of pictures only is a scanned PDF');
+  const content = 'BI /W 2 /H 2 /BPC 8 /CS /G ID \x00\xffEI\xff\x00 EI q /Fm1 Do Q';
+  const form = 'BT /F1 10 Tf 10 10 Td (Inside a form) Tj ET';
+  const objs = [
+    { dict: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { dict: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+    { dict: '<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm1 5 0 R >> /Font << /F1 6 0 R >> >> /Contents 4 0 R >>' },
+    streamObj('', content, false),
+    streamObj('/Type /XObject /Subtype /Form /BBox [0 0 100 100] ', form),
+    { dict: '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>' },
+  ];
+  const r = pdfText(pdf(objs));
+  ok(r.text.includes('Inside a form'), `text in a form object, past an inline image (${JSON.stringify(r.text)})`);
+}
+
+// 6. not a PDF; a damaged stream doesn't stop the other pages
+{
+  let threw = false;
+  try {
+    pdfText(Buffer.from('hello world'));
+  } catch {
+    threw = true;
+  }
+  ok(threw, 'something that is not a PDF is refused');
+  const good = 'BT /F1 12 Tf 72 700 Td (Page that is fine) Tj ET';
+  const objs = [
+    { dict: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { dict: '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>' },
+    { dict: '<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 7 0 R >> >> /Contents 5 0 R >>' },
+    { dict: '<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R >>' },
+    { dict: '<< /Length 20 /Filter /FlateDecode >>', stream: Buffer.from('this is not deflate!') },
+    streamObj('', good),
+    { dict: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>' },
+  ];
+  const r = pdfText(pdf(objs));
+  ok(r.pages === 2 && r.text.includes('Page that is fine'), 'a damaged page leaves the others readable');
+}
+
+// ---------- splitting and snippets ----------
+
+{
+  const parts = splitParts('[Page 1]\nShort first page.\n\n[Page 2]\n' + 'A sentence that goes on. '.repeat(200) + '\n\n[Page 3]\n(no text on this page)');
+  ok(parts[0].page === 1 && parts[0].text === 'Short first page.', 'a page is a part of its own');
+  ok(parts.filter((p) => p.page === 2).length >= 2 && parts.every((p) => p.text.length <= 1800 * 1.25), 'a long page is cut into parts');
+  ok(!parts.some((p) => p.page === 3), 'an empty page has no part');
+  const plain = splitParts('No pages here.\n\nJust text.');
+  ok(plain.length === 1 && plain[0].page === 0, 'a document without pages is one part');
+  ok(snippetOf('Kira Sözleşmesi: kiracı Ayşe, Şişli', 'sozlesme sisli').includes('Sözleşmesi'), 'a snippet finds words without their marks');
+}
+
+// ---------- the documents folder ----------
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-docs-'));
+const folder = path.join(tmp, 'Belgeler');
+fs.mkdirSync(path.join(folder, 'Faturalar'), { recursive: true });
+fs.mkdirSync(path.join(folder, '.gizli'));
+fs.writeFileSync(path.join(folder, 'toplantı notları.txt'), 'Toplantı — Kasım\n\nKarar: bütçe 120.000 TL olarak onaylandı.');
+fs.writeFileSync(path.join(folder, 'Faturalar', 'kira.pdf'), type0Pdf([`BT /T0 14 Tf 72 760 Td <${hex2('Şişli Ağaç')}> Tj ET`]));
+fs.writeFileSync(path.join(folder, 'kilitli.pdf'), encryptedPdf({ userPassword: 'x' }));
+fs.writeFileSync(path.join(folder, '.gizli', 'sır.txt'), 'gizli bilgi');
+fs.writeFileSync(path.join(folder, '~$geçici.docx'), 'lock file');
+fs.writeFileSync(path.join(folder, 'resim.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+fs.writeFileSync(path.join(folder, 'teklif.docx'), zipSync({
+  '[Content_Types].xml': strToU8('<Types/>'),
+  'word/document.xml': strToU8('<w:document><w:body><w:p><w:r><w:t>Proje teklifi: toplam bedel 85.000 TL, teslim Ocak 2027.</w:t></w:r></w:p></w:body></w:document>'),
+}));
+const config = {
+  data: { documents: { folders: [] } },
+  update(patch) {
+    Object.assign(this.data, patch);
+  },
+};
+const docs = new Documents({ config, dataDir: tmp });
+await docs.open();
+let refused = '';
+try {
+  await docs.addFolder(path.join(tmp, 'yok'));
+} catch (err) {
+  refused = err.message;
+}
+ok(refused === 'docs.notFound', `a folder that isn't there is refused (${refused})`);
+await docs.addFolder(folder);
+await docs.scan();
+let v = docs.view();
+ok(v.folders.length === 1 && v.files === 3, `the folder's documents are read: txt, pdf, docx (${v.files})`);
+ok(v.skipped.length === 1 && v.skipped[0].note === 'password', `a PDF needing a password is listed as skipped (${JSON.stringify(v.skipped.map((s) => s.note))})`);
+ok(!docs.search('gizli').length, 'hidden folders are left out');
+const hits = docs.search('sisli agac');
+ok(hits.length === 1 && hits[0].name === 'kira.pdf' && hits[0].page === 1, `a search without Turkish letters finds the PDF and its page (${JSON.stringify(hits.map((h) => [h.name, h.page]))})`);
+ok(docs.search('butce onaylandi')[0]?.name === 'toplantı notları.txt', 'a text file is found');
+ok(docs.search('teklif bedel')[0]?.name === 'teklif.docx', 'a Word document is found');
+const agentText = docs.searchText('teklif');
+ok(/\[document \d+\] teklif\.docx/.test(agentText), 'the agents get the document number with each result');
+const id = docs.search('teklif')[0].id;
+ok(docs.readForAgent(String(id)).includes('85.000 TL'), 'read_document reads it by its number');
+ok(docs.readForAgent('teklif.docx').includes('85.000 TL'), 'and by its name');
+ok(/no document/.test(docs.readForAgent('999')), 'an unknown document is said so');
+// changes: a file deleted is forgotten, a new one is read, a changed one again
+fs.rmSync(path.join(folder, 'toplantı notları.txt'));
+fs.writeFileSync(path.join(folder, 'yeni.md'), '# Yeni\nMarmaris tatil planı');
+await docs.scan();
+ok(!docs.search('butce').length && docs.search('marmaris').length === 1, 'a scan forgets deleted documents and reads new ones');
+// a folder taken off the list: its documents are forgotten
+await docs.removeFolder(folder);
+ok(docs.view().files === 0 && !docs.search('teklif').length, 'a folder taken off the list is forgotten');
+await docs.stop();
+fs.rmSync(tmp, { recursive: true, force: true });
+
+console.log(failures ? `${failures} checks of documents failed` : 'OK: reading PDFs and the documents folder');
+process.exit(failures ? 1 : 0);

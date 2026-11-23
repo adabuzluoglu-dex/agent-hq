@@ -10,6 +10,7 @@ import { calculate } from './calc.js';
 import { comparePage, describeComparison } from './watch.js';
 import { binaryNote, decodeText, imageType, kindOf, officeText } from '../public/js/extract.js';
 import { EARNING_SOURCES, cleanEarning } from '../public/js/earnings.js';
+import { pdfText } from './pdf.js';
 
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36 AgentHQ/1.0';
 const MAX_BODY = 3 * 1024 * 1024;
@@ -65,19 +66,36 @@ export async function safeFetch(rawUrl, { signal, headers = {} } = {}) {
   throw new Error('Too many redirects');
 }
 
-async function readLimited(res) {
+async function readLimited(res, limit = MAX_BODY, raw = false) {
   const reader = res.body?.getReader();
-  if (!reader) return '';
+  if (!reader) return raw ? Buffer.alloc(0) : '';
   const chunks = [];
   let size = 0;
-  while (size < MAX_BODY) {
+  while (size < limit) {
     const { done, value } = await reader.read();
     if (done) break;
     chunks.push(value);
     size += value.length;
   }
   reader.cancel().catch(() => {});
-  return Buffer.concat(chunks).toString('utf8');
+  const buf = Buffer.concat(chunks);
+  return raw ? buf : buf.toString('utf8');
+}
+
+// A PDF on the web, as its text (server/pdf.js).
+const MAX_PDF_BODY = 20 * 1024 * 1024;
+async function pdfPage(res, finalUrl) {
+  const buf = await readLimited(res, MAX_PDF_BODY, true);
+  let r;
+  try {
+    r = pdfText(buf);
+  } catch {
+    return `Fetched ${finalUrl}, a PDF that couldn't be read (it may be damaged, or cut off at ${MAX_PDF_BODY / 1024 / 1024} MB).`;
+  }
+  if (r.needsPassword) return `Fetched ${finalUrl}, a PDF that needs a password to open; its text can't be read.`;
+  if (r.scanned) return `Fetched ${finalUrl}, a scanned PDF (${r.pages} page${r.pages === 1 ? '' : 's'} of pictures, no text to read).`;
+  const clipped = r.text.length > MAX_PAGE_CHARS * 2 ? r.text.slice(0, MAX_PAGE_CHARS * 2) + '\n…[the rest of the PDF is cut off]' : r.text;
+  return `URL: ${finalUrl}\nA PDF of ${r.pages} page${r.pages === 1 ? '' : 's'}\n\n${clipped}`;
 }
 
 function decodeEntities(s) {
@@ -285,6 +303,7 @@ async function fetchFromWeb({ url }, { signal }) {
   const { res, url: finalUrl } = await safeFetch(url, { signal });
   if (!res.ok) return `HTTP ${res.status} when fetching ${finalUrl}`;
   const type = res.headers.get('content-type') || '';
+  if (/application\/pdf/i.test(type) || (/octet-stream/i.test(type) && /\.pdf(\?|#|$)/i.test(finalUrl))) return pdfPage(res, finalUrl);
   const body = await readLimited(res);
   if (!/html|xml|text|json/.test(type)) return `Fetched ${finalUrl} but its content type (${type}) is not readable text.`;
   const { title, text } = /html/.test(type) ? htmlToText(body) : { title: '', text: body };
@@ -546,6 +565,31 @@ const DEFINITIONS = {
       ctx.onLibraryChanged?.();
       return `${append ? 'Added to' : 'Saved'} ${saved.name} in the team library (${saved.size} bytes).`;
     },
+  },
+  search_documents: {
+    ability: 'documents',
+    status: 'studying',
+    description: "Search the user's own documents on this PC (the folders they chose: PDFs, Word, Excel, PowerPoint, text). Works without the internet. Use it when a task is about the user's contracts, invoices, reports, notes or anything they may have on file. Returns the best matches with their document number, page and a snippet.",
+    schema: {
+      type: 'object',
+      properties: { query: { type: 'string', description: 'Words that would be in the document: names, numbers, topics' } },
+      required: ['query'],
+    },
+    run: ({ query }, ctx) => (ctx.documents ? ctx.documents.searchText(query) : "The user hasn't chosen a documents folder."),
+  },
+  read_document: {
+    ability: 'documents',
+    status: 'reading',
+    description: "Read one of the user's documents found with search_documents, by its number. Long documents come in pieces: give the page to go on from. Say which document and page each fact comes from.",
+    schema: {
+      type: 'object',
+      properties: {
+        document: { type: 'string', description: 'The document number from search_documents (or its file name)' },
+        page: { type: 'number', description: 'The page (or part) to start at; leave out for the beginning' },
+      },
+      required: ['document'],
+    },
+    run: ({ document, page }, ctx) => (ctx.documents ? ctx.documents.readForAgent(document, page) : "The user hasn't chosen a documents folder."),
   },
   delegate_task: {
     ability: 'team',

@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { unzipSync } from 'fflate';
 import { fileKind } from '../public/js/models.js';
 import { binaryNote, decodeText, imageType, kindOf, officeText, readZip, sizeLabel } from '../public/js/extract.js';
+import { pdfText } from './pdf.js';
 
 // Files the user gives an agent: any type, zips included. The agent gets all
 // of them with every task. Stored as data/uploads/<agent>/<id>--<name>.
@@ -98,10 +99,7 @@ function digestOne(name, data) {
       if (data.length > MAX_IMAGE_BYTES) return [{ name, kind: 'listed', note: `${sizeLabel(data.length)} image, too large to show the AI (max ${sizeLabel(MAX_IMAGE_BYTES)})` }];
       return [{ name, kind: 'image', mime: imageType(data), data }];
     }
-    if (kind === 'pdf') {
-      if (data.length > MAX_PDF_BYTES) return [{ name, kind: 'listed', note: `${sizeLabel(data.length)} PDF, too large to show the AI (max ${sizeLabel(MAX_PDF_BYTES)})` }];
-      return [{ name, kind: 'pdf', data }];
-    }
+    if (kind === 'pdf') return pdfParts(name, data);
     if (kind === 'office') return [{ name, kind: 'text', text: clipText(officeText(name, data, unzipSync)) }];
     if (kind === 'archive') {
       const { entries, skipped } = readZip(data, unzipSync);
@@ -114,6 +112,15 @@ function digestOne(name, data) {
     return [{ name, kind: 'listed', note: `${sizeLabel(data.length)}, couldn't be opened (the file may be damaged or password-protected)` }];
   }
   return [{ name, kind: 'listed', note: binaryNote(name, data.length) }];
+}
+
+// A PDF as its text, page by page (server/pdf.js): the local models can't open PDFs themselves.
+function pdfParts(name, data) {
+  if (data.length > MAX_PDF_BYTES) return [{ name, kind: 'listed', note: `${sizeLabel(data.length)} PDF, too large to read (max ${sizeLabel(MAX_PDF_BYTES)})` }];
+  const r = pdfText(data);
+  if (r.needsPassword) return [{ name, kind: 'listed', note: 'a PDF that needs a password to open: open it, print it to a new PDF ("Microsoft Print to PDF") and add that one' }];
+  if (r.scanned) return [{ name, kind: 'listed', note: `a scanned PDF of ${r.pages} page${r.pages === 1 ? '' : 's'}: its pages are pictures, there is no text in it to read` }];
+  return [{ name, kind: 'text', text: clipText(`(A PDF of ${r.pages} page${r.pages === 1 ? '' : 's'}${r.textPages < r.pages ? `; ${r.pages - r.textPages} of them scanned, without text` : ''})\n\n${r.text}`) }];
 }
 
 // Zips and office files take a while to unpack, so results are kept until the file changes.

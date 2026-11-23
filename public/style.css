@@ -1761,3 +1761,38 @@ button.rx-angle:hover { background: var(--surface-2); }
 .look-swatches { display: flex; gap: 4px; }
 .look-swatches i { width: 16px; height: 16px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.15); }
 #looks .dialog-foot { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+
+/* ==========================================================================
+   The documents folder (Library page): your own documents for the agents
+   ========================================================================== */
+.docs { display: grid; gap: 10px; margin: 10px 0 18px; }
+.docs-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.docs-head h3 { margin: 0; }
+.docs .hint { margin: 0; }
+.docs-folders { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.docs-folders li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 7px 10px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); }
+.docs-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 12.5px var(--font-mono); }
+.docs-folders small { color: var(--ink-soft); white-space: nowrap; }
+.docs-add, .docs-search { display: flex; gap: 8px; }
+.docs-add input, .docs-search input { flex: 1 1 auto; min-width: 0; }
+.docs-suggest { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.docs-suggest small { color: var(--ink-soft); }
+.docs-scan { display: grid; gap: 4px; }
+.docs-scan .bar { height: 6px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
+.docs-scan .bar i { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width 0.4s ease; }
+.docs-scan small { color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.docs-stat { margin: 0; font-size: 13px; }
+.docs-stat .muted { color: var(--ink-soft); }
+.docs-skipped summary { cursor: pointer; color: var(--ink-soft); font-size: 13px; }
+.docs-skipped ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; max-height: 200px; overflow: auto; }
+.docs-skipped li { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; }
+.docs-skipped li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.docs-skipped li small { color: var(--ink-faint); white-space: nowrap; }
+.docs-hit { display: grid; gap: 3px; }
+.docs-hit small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.docs-text { white-space: pre-wrap; overflow-wrap: anywhere; font: 13.5px/1.6 var(--font-body); max-height: 62vh; overflow: auto; padding: 12px 14px; border-radius: 10px; background: var(--inset); border: 1px solid var(--line); }
+.docs-text .docs-pg { display: block; margin: 8px 0 2px; font: 700 12px var(--font-display); letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+.docs-pagelabel { color: var(--ink-soft); font-weight: 400; font-size: 12px; }
+button.small, .ghost.small { padding: 5px 10px; font-size: 12.5px; min-height: 0; }
+.docs-suggest .chip { font: 600 12px var(--font-display); padding: 5px 10px; cursor: pointer; }
+.docs-suggest .chip:hover { border-color: var(--line-strong); }

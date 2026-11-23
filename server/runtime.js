@@ -46,10 +46,12 @@ function libraryArticle(url) {
 // 'notes' (an agent's workspace changed),
 // 'draft' (the answer being written), 'achievement' (unlocked), 'library'.
 export class Runtime extends EventEmitter {
-  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir, host = null, speed = null, coach = null, own = null, bunker = null }) {
+  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir, host = null, speed = null, coach = null, own = null, bunker = null, documents = null }) {
     super();
     // bunker mode (bunker/index.js): the offline library the agents use when the internet is down
     this.bunker = bunker;
+    // the user's own documents the agents may search (documents.js)
+    this.documents = documents;
     // our own AI (own/index.js): a small model of our own that learns on this PC
     // and takes small decisions off the big model's hands once it has earned them
     this.own = own;
@@ -951,7 +953,7 @@ export class Runtime extends EventEmitter {
   // watching (unless it repeats or is about changes), and recording earnings
   // (unless it's about money coming in). Every tool still works when asked for.
   focusFor(task, agent, abilities) {
-    if (this.config.data.localLeanTools === false) return abilities;
+    if (this.config.data.localLeanTools === false) return { ...abilities, documents: abilities.documents && (this.documents?.count() || 0) > 0 };
     const earlier = task.followUpOf && this.store.tasks.get(task.followUpOf);
     const text = `${task.prompt}\n${earlier?.prompt || ''}`.slice(0, 6000);
     const has = (re) => re.test(text);
@@ -962,6 +964,8 @@ export class Runtime extends EventEmitter {
       team: abilities.team && (Boolean(task.team) || agent.id === LEAD || mate || has(/\bteam\b|teammate|delegate|hand (it )?(over|off)|together with|ekip|takım|arkadaş/i)),
       earnings: abilities.earnings && (Boolean(task.engine) || agent.id === 'ledger' || has(/\bsold\b|\bsale|earn|income|\bpaid\b|payment|revenue|invoice|satt|satış|kazan|gelir|ödeme|fatura/i)),
       watch: abilities.watch && (Boolean(task.repeatMinutes || task.schedule) || has(/watch|monitor|track|chang|price|alert|notify me|let me know when|izle|takip|değiş|fiyat|haber ver/i)),
+      // the user's documents: when there are some, and the task may be about them
+      documents: abilities.documents && (this.documents?.count() || 0) > 0 && (Boolean(task.research) || has(/document|\bfiles?\b|pdf|contract|invoice|receipt|report|statement|letter|notes|manual|policy|my (cv|resume)|belge|doküman|döküman|dosya|evrak|sözleşme|fatura|makbuz|rapor|ekstre|dekont|mektup|not(lar|um)|kılavuz|poliçe|özgeçmiş/i)),
     };
   }
 
@@ -1771,6 +1775,7 @@ export class Runtime extends EventEmitter {
       workspaceDir: this.workspaceDir,
       watchDir: this.watchDir,
       library: this.library,
+      documents: this.documents,
       apps: this.apps(agent.id),
       signal: controller.signal,
       maxSteps: task.maxSteps || this.config.data.maxSteps,
