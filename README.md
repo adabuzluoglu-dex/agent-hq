@@ -291,7 +291,7 @@ Good to know:
 
 - **Speed** depends on your PC. A graphics card makes models many times faster. The Local AI page sets how many agents use the model at the same time (2 by default; the others wait their turn) and how much text it reads at once (16K tokens; more needs more memory).
 - **Research still uses the internet** (web search and page reading) so the Money engine has current prices and trends. Turn on **Offline mode** in Settings and nothing leaves your PC: the agents then work from what the model knows.
-- **Files:** models read text, Office documents and zips; photos only with a model that reads images; PDFs only by name.
+- **Files:** models read text, PDFs (Agent HQ reads them for the model), Office documents and zips; photos only with a model that reads images.
 - **One model for everyone is fastest.** Agents can have a model of their own (**AI brain** tab), but different models take turns in the PC's memory.
 
 ### 📈 AI usage and speed tests
@@ -438,7 +438,7 @@ Open an agent, go to the **Files** tab and tap **Add files**. Any file can be ad
 | File | What the agent gets |
 |---|---|
 | Photos (JPG, PNG, GIF, WebP) | The picture itself, with a model that can see pictures (the Local AI page marks them 👁️). Other models get the file's name |
-| PDF | Its name only: local models can't open PDFs. Save it as .docx or .txt to give the agent its text |
+| PDF | Its text, page by page: Agent HQ reads PDFs itself (Turkish letters, compressed and copy-protected PDFs included). A scanned PDF (pages that are pictures) or one that needs a password to open is named, with why |
 | Word, Excel, PowerPoint (.docx, .xlsx, .pptx) and OpenDocument | Their text. Excel sheets become tables |
 | Text and code (.txt, .csv, .json, .md, .py, …), and any other file that contains text | The text |
 | **.zip** | Its list of files, and every file inside it read as above (up to 500 files and 200 MB unpacked) |
@@ -463,6 +463,8 @@ In ⚙️ **Settings** (or the **🖥️ Local AI** page) pick the team's model.
 - 🧮 **Calculate** exactly (sums, percentages, loans, unit prices) instead of guessing
 - ❓ **Ask you a question** when they can't decide alone (see below)
 - ⚙️ **Run your own apps** (`.bat`, `.exe`, …) that you added in their **Apps** tab
+- 📂 **Search and read your documents**: the folders you chose in the Library (see *Your documents* below)
+- 🎨 **Make pictures** with the image AI on this PC (see *Pictures* below)
 
 Each agent's **AI brain** tab has an **Abilities** list: switch off what you don't want that agent to do, for example the web for an agent that should only work from your files.
 
@@ -479,6 +481,37 @@ When an agent needs something only you know ("Which color should the logo be?"),
 - **📜 Quest log** lists every task of the whole team. Filter it (active, needs you, done, failed, recurring), pick one agent, or search all tasks and answers. Clear finished tasks there or in an agent's task list.
 - **📊 Records** shows the last 30 days: tasks done per day, the AI's tokens and time per day, the success rate and each agent's totals, also as a table.
 - **🏆 Trophies**: the guild wins 26 trophies along the way, like *First Quest*, *Chain Reaction*, *First Coin*, *On Target*, *Practice Makes Perfect*, *Deep Diver*, *Mission Complete* and *Living Legend*.
+
+### 📂 Your documents
+
+**📚 Library** › *Your documents* takes folders of your own documents: PDFs, Word, Excel, PowerPoint, OpenDocument, text, Markdown, CSV and web pages. Write a folder's path (or tap one of the usual ones, such as Documents) and **Add the folder**: Agent HQ reads every document in it and its subfolders into a word index on this PC (`data/documents.db`), a page at a time. The agents then **search them and read them by themselves** when a task is about your documents ("What's the deposit in my rental contract?", "Sum up last quarter's invoices"), and say which document and page each fact comes from. It works without the internet.
+
+- The documents are only read, never changed, and never leave the PC. Hidden folders, temporary Office files and program folders are skipped.
+- The folders are checked when Agent HQ starts, every 15 minutes and with **Scan again**: new and changed documents are read, deleted ones forgotten. A folder on a drive that isn't plugged in keeps its documents until the drive is back.
+- Reading happens in the background, one document at a time, so the app stays quick.
+- **Couldn't be read** lists the scanned PDFs (pictures of pages, no text), the ones that need a password, and any that are damaged.
+- The search box on the page finds the same as the agents do, and opens each document at the right page.
+- Up to 10 folders and 20,000 documents. Switch it off for an agent in its **Abilities** (📂 Your documents).
+
+### 🎨 Pictures
+
+Agents can make real pictures with an **image AI on this PC**, the way the local AI writes their text. Install a free image app and start it:
+
+- **ComfyUI** (the desktop app from comfy.org), at `http://127.0.0.1:8188`, or
+- **Stable Diffusion WebUI**: Forge, AUTOMATIC1111 or SD.Next, started with `--api`, at `http://127.0.0.1:7860`.
+
+Agent HQ finds it by itself (checking again every few minutes) and uses the model you downloaded in it. **🔌 Connections** › *Pictures* shows what it found, lets you pick the model or another address, and makes a **test picture**. From then on **Pixel** can always make pictures, and every other agent when a task asks for one (a cover, a product mockup, a social post, a logo idea). The picture is drawn at the size its model is made for (SDXL 1024 px, SD 1.5 512 px; square, portrait, landscape, 9:16 or 16:9), with few steps for quick "turbo" models, saved as PNG in the agent's **Files** (and your work folder), and shown on the result. While it draws, the agent sits at its desk with 🎨. Nothing goes online. A graphics card with 8 GB or more makes it quick; on a processor it takes minutes.
+
+(Ollama's own image generation is only on macOS so far and has no documented API for apps, so Agent HQ uses ComfyUI or the WebUI.)
+
+### 🎙️ Voice
+
+- **Say it instead of typing it.** Every task box has a 🎤: what you say is written into the box.
+- **Voice command:** press `J` (or 🎤 in the top bar) and say an agent's name and the task: "Nova, find the best-selling planners this month" (or in Turkish, "Nova'ya bu ay en çok satan ajandaları bul"). The task is shown to check, then **Send**. With no name it goes to the agent on screen, or to the whole team.
+- **Read aloud.** 🔊 on every result reads it with the voices installed on the PC (Turkish ones included), without the formatting.
+- ⚙️ **Settings › Voice**: the voice and speed, read finished work and agents' questions aloud by themselves, a slightly different voice for each agent, and whether Edge's online voices may be used. These settings are each device's own.
+
+Listening uses the browser's speech recognition: Edge and Chrome send the sound to their makers' speech services to turn it into text, so it needs the internet and is off in **Offline mode**. Reading aloud works offline with the PC's own voices. Agent HQ never records anything.
 
 ### Phone notifications
 
@@ -518,7 +551,7 @@ In ⚙️ **Settings › Phone notifications**, paste a link and your phone gets
 | `I` | Missions | | `S` | Research Lab |
 | `P` | Training | | `A` | AI usage |
 | `G` | Bunker | | `V` | Looks |
-| `?` | Help | | | |
+| `J` | Voice command | | `?` | Help |
 
 ### AI debugger
 
@@ -706,6 +739,9 @@ server/
   store.js      Tasks, AI usage and the growth record (data/state.json)
   connect.js    iPad mode: access code, Wi-Fi addresses, QR codes
   uploads.js    Files given to agents: storage, and what each task gets
+  pdf.js        Reads PDFs without a library: text page by page, fonts' Unicode tables, copy-protected PDFs
+  documents.js  Your documents: folders of PDFs, Word, Excel… read into a word index the agents search (and its worker)
+  images.js     Pictures: ComfyUI or a Stable Diffusion WebUI on this PC, found by itself, and the agents' generate_image
   system.js     PC check: memory, graphics card and disk; opening the browser
 public/
   js/world.js   Floor plan: rooms, doors, furniture, hangout spots, pathfinding
@@ -713,6 +749,7 @@ public/
   js/art-room.js   Floors, stone walls, rugs, banners, torches
   js/art-items.js  Furniture and props, still and animated (fire, crystals, forge)
   js/sprites.js    The agents as fantasy adventurers (cute round characters, space helmets, visors), and their portraits
+  js/voice.js      Voice: tasks said out loud (the browser's speech recognition) and results read aloud
   js/themes.js     The looks, each a kind of game: colour rules, drawing effects, sky, ground, particles, characters
   js/tint.js       Draws every canvas in the chosen look: colours into its palette, and its effects (outlines,
                    hand-drawn lines, pencil shading, see-through hologram, the pixel palette)

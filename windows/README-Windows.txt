@@ -215,6 +215,32 @@ with its own art style, world, effects and characters:
   Neon City        cyberpunk: rain, neon and a skyline; glowing visors
 The screens are dressed to match. Retro Pixel is the lightest on the PC.
 
+Your documents
+--------------
+Library > Your documents: add folders of your own PDFs, Word, Excel,
+PowerPoint and text files. Agent HQ reads them into an index on this PC and
+the agents search and read them by themselves when a task is about your
+documents, saying which document and page each fact comes from. They are
+only read, never changed, never sent anywhere. Scanned PDFs (pictures of
+pages) and PDFs that need a password are listed as not readable.
+PDFs you give an agent (Files tab) are read as text too now.
+
+Pictures
+--------
+Install a free image app and start it: ComfyUI (comfy.org) or Stable
+Diffusion WebUI Forge / AUTOMATIC1111 (with --api). Agent HQ finds it by
+itself; Connections > Pictures shows it and makes a test picture. Pixel (and
+any agent asked for a picture) then makes real images, saved as PNG in its
+files. Nothing goes online.
+
+Voice
+-----
+The microphone button in every task box writes what you say. Press J (or
+the microphone at the top) and say "Nova, ..." to give a task out loud.
+The speaker button on a result reads it aloud with Windows' own voices.
+Settings > Voice: the voice, the speed, and reading finished work aloud.
+Speech-to-text uses the browser's online speech service (Edge, Chrome).
+
 Live: what they're doing
 ------------------------
 Live shows every agent at work: what it's doing, which step it's on, how fast

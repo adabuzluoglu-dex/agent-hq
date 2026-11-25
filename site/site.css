@@ -363,7 +363,6 @@ td code { color: var(--gold-2); font-size: 13.5px; white-space: nowrap; }
   .links { display: none; }
   .bento { grid-template-columns: repeat(2, 1fr); }
   .c-wide { grid-column: span 2; grid-row: auto; }
-  .bento > .card:last-child { grid-column: span 2; }
   .split { grid-template-columns: 1fr; gap: 36px; }
   .split.rev .split-copy { order: 0; }
   .trio { grid-template-columns: 1fr; max-width: 460px; margin-inline: auto; }
@@ -378,7 +377,7 @@ td code { color: var(--gold-2); font-size: 13.5px; white-space: nowrap; }
   .hero { padding-block: 44px 0; }
   .hero .window { transform: none; margin-bottom: -24px; }
   .bento { grid-template-columns: 1fr; }
-  .c-wide, .bento > .card:last-child { grid-column: auto; }
+  .c-wide { grid-column: auto; }
   .look-tabs { grid-template-columns: repeat(2, 1fr); }
   .section { padding-block: 68px; }
   .window-bar span { padding-right: 0; }
