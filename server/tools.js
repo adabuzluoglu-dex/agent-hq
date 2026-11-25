@@ -375,6 +375,14 @@ export async function noteForViewer(workspaceDir, agentId, name, unzipSync) {
       // fall through to the description
     }
   }
+  if (kind === 'pdf') {
+    try {
+      const r = pdfText(data);
+      if (r.text && !r.needsPassword && !r.scanned) return { name: file.name, kind: 'text', content: r.text.slice(0, 400_000) };
+    } catch {
+      // fall through to the description
+    }
+  }
   return { name: file.name, kind: 'other', note: binaryNote(file.name, data.length) };
 }
 
@@ -590,6 +598,57 @@ const DEFINITIONS = {
       required: ['document'],
     },
     run: ({ document, page }, ctx) => (ctx.documents ? ctx.documents.readForAgent(document, page) : "The user hasn't chosen a documents folder."),
+  },
+  generate_image: {
+    ability: 'images',
+    status: 'painting',
+    description: "Make a picture with the image AI on this PC (a cover, a product mockup, an illustration, a social post, a logo idea). Write the prompt in English, as a description of the picture: subject, style, colours, light, composition (e.g. \"flat illustration of a cozy reading nook, warm pastel colours, soft light\"). The pictures are saved in your files as PNG; name them in your answer. Takes from seconds to a few minutes.",
+    schema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'What the picture shows, in English, as a description' },
+        negative: { type: 'string', description: 'What should not be in it (optional)' },
+        shape: { type: 'string', enum: ['square', 'portrait', 'landscape', 'tall', 'wide'], description: 'square (posts), portrait, landscape, tall (stories, 9:16), wide (banners, 16:9)' },
+        count: { type: 'number', description: '1 to 4 pictures (default 1)' },
+        name: { type: 'string', description: 'File name without extension, e.g. "planner-cover"' },
+      },
+      required: ['prompt'],
+    },
+    run: async ({ prompt, negative, shape, count, name }, ctx) => {
+      if (!ctx.images) return 'There is no image AI on this PC yet (the user can connect ComfyUI or Stable Diffusion WebUI in Connections). Describe the picture in words instead.';
+      let pics;
+      try {
+        pics = await ctx.images.generate({ prompt, negative, shape, count }, {
+          signal: ctx.signal,
+          onProgress: (p) => ctx.setStatus?.('painting', { text: `🎨 ${String(prompt).slice(0, 60)}`, step: Math.round(p * 100), max: 100 }),
+        });
+      } catch (err) {
+        if (ctx.signal?.aborted) throw err;
+        return `The image AI couldn't make the picture (${err.detail || err.message}). Describe it in words instead, or try a simpler prompt.`;
+      }
+      const dir = agentDir(ctx.workspaceDir, ctx.agent.id);
+      await fs.mkdir(dir, { recursive: true });
+      const base = (noteName(name || String(prompt).split(/[,.]/)[0].slice(0, 40)).replace(/\.[^.]+$/, '') || 'picture').replace(/\s+/g, '-');
+      const saved = [];
+      for (const [i, pic] of pics.entries()) {
+        let file = `${base}${pics.length > 1 ? `-${i + 1}` : ''}.png`;
+        for (let n = 2; await fs.stat(path.join(dir, file)).then(() => true, () => false); n++) file = `${base}${pics.length > 1 ? `-${i + 1}` : ''}-${n}.png`;
+        await fs.writeFile(path.join(dir, file), pic.png);
+        ctx.onFileSaved?.(file);
+        saved.push(`${file} (${pic.width}×${pic.height})`);
+        if (ctx.workFolder) {
+          try {
+            const folder = String(ctx.agentName || '').replace(/[^\p{L}\p{N} _-]+/gu, '_').trim() || ctx.agent.id;
+            await makeDir(path.join(ctx.workFolder, folder));
+            await fs.writeFile(path.join(ctx.workFolder, folder, file), pic.png);
+          } catch {
+            // (the copy is a convenience)
+          }
+        }
+      }
+      ctx.onNotesChanged?.();
+      return `Made ${saved.length} picture${saved.length === 1 ? '' : 's'} with ${pics[0].model} and saved ${saved.length === 1 ? 'it' : 'them'} in your files: ${saved.join(', ')}. Mention the file names in your answer so the user can open them.`;
+    },
   },
   delegate_task: {
     ability: 'team',

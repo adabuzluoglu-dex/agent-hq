@@ -68,6 +68,7 @@ const DEFAULTS = {
   // is down or Offline mode is on; 'always'; 'off'), and the drives' measured speed
   bunker: { dir: '', spareDir: '', mode: 'auto', measured: {} },
   documents: { folders: [] }, // the user's documents the agents may search (documents.js)
+  images: { kind: 'auto', url: '', model: '' }, // the image app on this PC the agents make pictures with (images.js)
   // web: it learns from the web pages the team reads; webPerDay: pages it reads by itself a day
   // libraryFeed: tokens of the bunker library's articles it learns from (0 = none)
   own: { on: true, learnMinutes: 60, jobs: { plan: true, ready: true, lane: true }, web: true, webPerDay: 20, libraryFeed: 20_000_000 },
@@ -177,6 +178,17 @@ export function cleanDocuments(raw, before = {}) {
   return { folders };
 }
 
+// Pictures (images.js): which image app on this PC, at what address, which model.
+export function cleanImages(raw, before = {}) {
+  const t = raw && typeof raw === 'object' ? raw : {};
+  const was = before && typeof before === 'object' ? before : {};
+  const pick = (k) => (k in t ? t[k] : was[k]);
+  const kind = ['auto', 'comfyui', 'a1111', 'off'].includes(pick('kind')) ? pick('kind') : 'auto';
+  const url = typeof pick('url') === 'string' ? pick('url').trim().slice(0, 200) : '';
+  const model = typeof pick('model') === 'string' ? pick('model').slice(0, 300) : '';
+  return { kind, url, model };
+}
+
 // Our own AI's switches (own/index.js).
 export function cleanOwn(raw, before = {}) {
   const t = raw && typeof raw === 'object' ? raw : {};
@@ -223,6 +235,7 @@ export class Config {
     this.data.own = cleanOwn(this.data.own);
     this.data.bunker = cleanBunker(this.data.bunker);
     this.data.documents = cleanDocuments(this.data.documents);
+    this.data.images = cleanImages(this.data.images);
     if (!this.data.modelBench || typeof this.data.modelBench !== 'object' || Array.isArray(this.data.modelBench)) this.data.modelBench = {};
     if (!this.data.modelSpeed || typeof this.data.modelSpeed !== 'object' || Array.isArray(this.data.modelSpeed)) this.data.modelSpeed = {};
     if (!['', 'q8_0', 'q4_0', 'f16'].includes(this.data.localKvCache)) this.data.localKvCache = '';
@@ -314,6 +327,8 @@ export class Config {
         if (value && typeof value === 'object') this.data.bunker = cleanBunker(value, this.data.bunker);
       } else if (key === 'documents') {
         if (value && typeof value === 'object') this.data.documents = cleanDocuments(value, this.data.documents);
+      } else if (key === 'images') {
+        if (value && typeof value === 'object') this.data.images = cleanImages(value, this.data.images);
       } else if (key === 'own') {
         if (value && typeof value === 'object') this.data.own = cleanOwn(value, this.data.own);
       } else if (key === 'coach') {

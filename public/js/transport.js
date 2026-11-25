@@ -41,6 +41,7 @@ export const features = {
   own: true, // our own AI: a small model of our own that learns on this PC and takes over small decisions
   bunker: true, // bunker mode: an offline library on a drive of the user's, for when the internet is gone
   documents: true, // the documents folder: the user's own documents, searched and read by the agents on this PC
+  images: true, // pictures: the agents make images with the image app on this PC (ComfyUI, a Stable Diffusion WebUI)
   hintKey: 'team.hint',
 };
 

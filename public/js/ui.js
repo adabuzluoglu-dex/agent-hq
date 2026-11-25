@@ -1622,7 +1622,7 @@ function renderTaskDetails({ ifChanged = false } = {}) {
     features.priority && summary.status === 'queued' ? `<select data-action-priority aria-label="${esc(t('compose.priority'))}" style="width:auto">${PRIORITIES.map((p) => `<option value="${p}" ${summary.priority === p ? 'selected' : ''}>${esc(t(`priority.${p}`))}</option>`).join('')}</select>` : '',
     !running && features.debugger ? `<button data-action="debug-task" class="${summary.status === 'failed' ? 'primary' : ''}" ${state.debugPending === summary.id ? 'disabled' : ''}>🐞 ${esc(t('debug.button'))}</button>` : '',
     full.result && !running && !summary.digest ? `<button data-action="copy-result">📋 ${esc(t('task.copy'))}</button>` : '',
-    full.result && !running && canSpeak ? speakButton(summary.id) : '',
+    full.result && !running && !summary.digest && canSpeak ? speakButton(summary.id) : '',
     full.result && !running && !summary.digest && features.download ? `<button data-action="download-result">⬇️ ${esc(t('task.download'))}</button>` : '',
     `<button class="danger" data-action="delete-task">🗑 ${esc(t('task.delete'))}</button>`,
   ].join('');
@@ -1729,7 +1729,7 @@ function resultHero(task) {
       <div class="progress" aria-hidden="true"><span style="width:${pct}%"></span></div>
       <ul>${steps.map((step, i) => `<li><label class="step${checked.has(i) ? ' done' : ''}"><input type="checkbox" data-step-check="${i}" ${checked.has(i) ? 'checked' : ''} /><span>${esc(step)}</span></label></li>`).join('')}</ul>
     </div>` : ''}
-    ${files.length ? `<div class="rh-files"><span class="note" style="margin:0">${esc(t('results.made', { name: a?.name || '' }))}</span>${files.map((f) => `<button type="button" class="file-chip" ${features.files ? `data-result-file="${esc(f)}" data-agent-id="${esc(task.agentId)}"` : 'disabled'}>📄 ${esc(f)}</button>`).join('')}</div>` : ''}
+    ${files.length ? `<div class="rh-files"><span class="note" style="margin:0">${esc(t('results.made', { name: a?.name || '' }))}</span>${files.map((f) => `<button type="button" class="file-chip${/\.(png|jpe?g|webp)$/i.test(f) ? ' pic' : ''}" ${features.files ? `data-result-file="${esc(f)}" data-agent-id="${esc(task.agentId)}"` : 'disabled'}>${/\.(png|jpe?g|webp)$/i.test(f) && features.files ? `<img alt="" data-thumb="${esc(f)}" data-thumb-agent="${esc(task.agentId)}" />` : '📄 '}${esc(f)}</button>`).join('')}</div>` : ''}
     <div class="rh-actions">
       <button type="button" data-action="read-result">📖 ${esc(t('results.read'))}</button>
       <button type="button" data-action="copy-result">📋 ${esc(t('task.copy'))}</button>
@@ -5599,7 +5599,31 @@ function addMics(root = document) {
     wrap.append(btn);
   }
 }
-new MutationObserver(() => addMics(panel)).observe(panel, { childList: true, subtree: true });
+new MutationObserver(() => {
+  addMics(panel);
+  loadThumbs(panel);
+}).observe(panel, { childList: true, subtree: true });
+
+// Small pictures of the images an agent made, on its result (kept, so a
+// result redrawn every second while the team works doesn't ask again).
+const thumbs = new Map(); // agent|file -> data URL (or a promise of one)
+function loadThumbs(root) {
+  for (const img of root.querySelectorAll('img[data-thumb]:not([src])')) {
+    const key = `${img.dataset.thumbAgent}|${img.dataset.thumb}`;
+    if (typeof thumbs.get(key) === 'string') {
+      img.src = thumbs.get(key);
+      continue;
+    }
+    if (!thumbs.has(key)) {
+      thumbs.set(key, api(`/api/agents/${img.dataset.thumbAgent}/notes/${encodeURIComponent(img.dataset.thumb)}`)
+        .then((n) => {
+          thumbs.set(key, n.dataUrl || '');
+          for (const el of panel.querySelectorAll('img[data-thumb]:not([src])')) if (`${el.dataset.thumbAgent}|${el.dataset.thumb}` === key && n.dataUrl) el.src = n.dataUrl;
+        })
+        .catch(() => thumbs.delete(key)));
+    }
+  }
+}
 
 function stopDictation() {
   dictation?.stop();
@@ -6000,7 +6024,8 @@ async function loadConnections(open = null) {
   if (open) opened.add(`conn-${open}`);
   const c = connStatus;
   const s = state.settings;
-  const cards = [connAI(c), connSearch(c, s), connNotify(c, s), connPublish(c, s), connFolder(c, s), features.apps ? connApps(c) : '', connDevices(c), connAutostart(c)];
+  if (features.images) c.images = await api('/api/images').catch(() => null);
+  const cards = [connAI(c), connSearch(c, s), connNotify(c, s), connPublish(c, s), connFolder(c, s), features.images && c.images ? connImages(c.images) : '', features.apps ? connApps(c) : '', connDevices(c), connAutostart(c)];
   box.innerHTML = cards.join('');
   for (const id of opened) document.getElementById(id)?.setAttribute('open', '');
 }
@@ -6088,6 +6113,25 @@ function connFolder(c, s) {
     </form>`);
 }
 
+// Pictures: the image app on this PC (server/images.js).
+function connImages(v) {
+  const app = (k) => t(`conn.images.app.${k}`);
+  const status = v.kind === 'off' ? t('conn.off') : v.ready ? `${app(v.found.kind)} · ${v.model}` : v.found ? t('conn.images.noModel') : t('conn.images.notFound');
+  const models = v.found?.models || [];
+  return connCard('images', '🎨', v.ready, status, `
+    <form data-conn="images">
+      <p class="note" style="margin-top:0">${esc(t(v.ready ? 'conn.images.ready' : 'conn.images.hint'))}</p>
+      <div class="row">
+        <div><label for="img-kind">${esc(t('conn.images.kind'))}</label><select id="img-kind" name="kind">${['auto', 'comfyui', 'a1111', 'off'].map((k) => `<option value="${k}" ${v.kind === k ? 'selected' : ''}>${esc(t(`conn.images.kind.${k}`))}</option>`).join('')}</select></div>
+        <div><label for="img-url">${esc(t('conn.images.url'))}</label><input id="img-url" name="url" value="${esc(v.url || '')}" spellcheck="false" placeholder="${esc(v.found?.url || 'http://127.0.0.1:8188')}" /></div>
+      </div>
+      ${models.length ? `<label for="img-model">${esc(t('conn.images.model'))}</label><select id="img-model" name="model"><option value="">${esc(t('conn.images.firstModel', { name: models[0] }))}</option>${models.map((m) => `<option value="${esc(m)}" ${v.chosen === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>` : ''}
+      <div class="row" style="margin-top:8px"><span></span><button type="button" data-images="detect">🔄 ${esc(t('conn.images.look'))}</button><button type="button" data-images="test" ${v.ready ? '' : 'disabled'}>🖼️ ${esc(t('conn.images.test'))}</button><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
+      ${connResult}
+      <div class="img-test" hidden></div>
+    </form>`);
+}
+
 function connApps(c) {
   return connCard('apps', '⚒️', c.apps.count > 0, c.apps.count ? t('conn.apps.count', { n: c.apps.count, agents: c.apps.agents }) : t('conn.notSet'), `
     <p class="note" style="margin-top:0">${esc(t('conn.apps.hint'))}</p>
@@ -6130,6 +6174,10 @@ function bindConnections(dlg) {
     el.classList.toggle('bad', bad);
   };
   const save = async (form) => {
+    if (form.dataset.conn === 'images') {
+      await api('/api/images', { method: 'PUT', body: { kind: form.kind.value, url: form.url.value, model: form.model?.value || '' } });
+      return;
+    }
     state.settings = await api('/api/settings', { method: 'PUT', body: connBody(form.dataset.conn, form) });
   };
   dlg.addEventListener('change', (e) => {
@@ -6151,6 +6199,25 @@ function bindConnections(dlg) {
     }
   });
   dlg.addEventListener('click', async (e) => {
+    const img = e.target.closest('[data-images]');
+    if (img) {
+      const form = img.closest('form');
+      if (img.dataset.images === 'detect') {
+        result(form, t('conn.testing'));
+        await api('/api/images/detect', { method: 'POST', body: {} }).catch(() => null);
+        return loadConnections('images');
+      }
+      result(form, t('conn.images.making'));
+      img.disabled = true;
+      const r = await api('/api/images/test', { method: 'POST', body: {} }).catch((err) => ({ ok: false, error: err.message }));
+      img.disabled = false;
+      if (!r.ok) return result(form, `⚠️ ${t(r.error)}${r.detail ? ` (${r.detail})` : ''}`, true);
+      result(form, `✅ ${t('conn.images.made', { model: r.model, w: r.width, h: r.height })}`);
+      const box = form.querySelector('.img-test');
+      box.innerHTML = `<img src="${esc(r.dataUrl)}" alt="${esc(t('conn.images.test'))}" />`;
+      box.hidden = false;
+      return;
+    }
     const test = e.target.closest('[data-conn-test]');
     const action = e.target.closest('[data-conn-action]');
     if (test) {

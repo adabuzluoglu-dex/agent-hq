@@ -46,12 +46,14 @@ function libraryArticle(url) {
 // 'notes' (an agent's workspace changed),
 // 'draft' (the answer being written), 'achievement' (unlocked), 'library'.
 export class Runtime extends EventEmitter {
-  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir, host = null, speed = null, coach = null, own = null, bunker = null, documents = null }) {
+  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir, host = null, speed = null, coach = null, own = null, bunker = null, documents = null, images = null }) {
     super();
     // bunker mode (bunker/index.js): the offline library the agents use when the internet is down
     this.bunker = bunker;
     // the user's own documents the agents may search (documents.js)
     this.documents = documents;
+    // the image app on this PC the agents make pictures with (images.js)
+    this.images = images;
     // our own AI (own/index.js): a small model of our own that learns on this PC
     // and takes small decisions off the big model's hands once it has earned them
     this.own = own;
@@ -953,7 +955,7 @@ export class Runtime extends EventEmitter {
   // watching (unless it repeats or is about changes), and recording earnings
   // (unless it's about money coming in). Every tool still works when asked for.
   focusFor(task, agent, abilities) {
-    if (this.config.data.localLeanTools === false) return { ...abilities, documents: abilities.documents && (this.documents?.count() || 0) > 0 };
+    if (this.config.data.localLeanTools === false) return { ...abilities, documents: abilities.documents && (this.documents?.count() || 0) > 0, images: abilities.images && Boolean(this.images?.ready) };
     const earlier = task.followUpOf && this.store.tasks.get(task.followUpOf);
     const text = `${task.prompt}\n${earlier?.prompt || ''}`.slice(0, 6000);
     const has = (re) => re.test(text);
@@ -965,6 +967,8 @@ export class Runtime extends EventEmitter {
       earnings: abilities.earnings && (Boolean(task.engine) || agent.id === 'ledger' || has(/\bsold\b|\bsale|earn|income|\bpaid\b|payment|revenue|invoice|satt|satış|kazan|gelir|ödeme|fatura/i)),
       watch: abilities.watch && (Boolean(task.repeatMinutes || task.schedule) || has(/watch|monitor|track|chang|price|alert|notify me|let me know when|izle|takip|değiş|fiyat|haber ver/i)),
       // the user's documents: when there are some, and the task may be about them
+      // pictures: when an image app answers, for the designer, or a task that asks for one
+      images: abilities.images && Boolean(this.images?.ready) && (agent.id === 'pixel' || has(/image|picture|photo|illustrat|drawing|draw |logo|poster|cover|thumbnail|banner|mockup|artwork|wallpaper|icon|görsel|resim|fotoğraf|illüstrasyon|çizim|çiz |afiş|kapak|küçük resim|afiş|banner|maket|ikon|duvar kağıdı/i)),
       documents: abilities.documents && (this.documents?.count() || 0) > 0 && (Boolean(task.research) || has(/document|\bfiles?\b|pdf|contract|invoice|receipt|report|statement|letter|notes|manual|policy|my (cv|resume)|belge|doküman|döküman|dosya|evrak|sözleşme|fatura|makbuz|rapor|ekstre|dekont|mektup|not(lar|um)|kılavuz|poliçe|özgeçmiş/i)),
     };
   }
@@ -1776,6 +1780,7 @@ export class Runtime extends EventEmitter {
       watchDir: this.watchDir,
       library: this.library,
       documents: this.documents,
+      images: this.images?.ready ? this.images : null,
       apps: this.apps(agent.id),
       signal: controller.signal,
       maxSteps: task.maxSteps || this.config.data.maxSteps,
@@ -1849,7 +1854,7 @@ export class Runtime extends EventEmitter {
       onPageChanged: () => this.unlock('watchman'),
       onAppRun: () => this.unlock('tinkerer'),
       callTool: async (name, input) => {
-        const detail = input?.app || input?.query || input?.url || input?.filename || input?.name || input?.agent_id || input?.note || input?.question || input?.expression || '';
+        const detail = input?.app || input?.query || input?.url || input?.filename || (name === 'generate_image' ? input?.prompt : '') || input?.name || input?.agent_id || input?.note || input?.question || input?.expression || input?.document || '';
         // (the offline library: 📚 on the map, and an article's name rather than its bunker:// address)
         const fromLibrary = ['web_search', 'fetch_url'].includes(name) && ctx.library && (ctx.library.only || ctx.library.downNow() || /^bunker:\/\//i.test(String(input?.url || '')));
         this.setLive(agent.id, fromLibrary ? 'studying' : toolStatus(name), fromLibrary && input?.url ? libraryArticle(input.url) : detail);

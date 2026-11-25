@@ -1825,3 +1825,8 @@ button.small, .ghost.small { padding: 5px 10px; font-size: 12.5px; min-height: 0
 .vc-to { font: 700 13px var(--font-display); color: var(--accent); }
 .vc-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 @media (prefers-reduced-motion: reduce) { .mic.on, .vc-dot { animation: none; } }
+
+/* pictures (images.js): thumbnails on a result, the test picture in Connections */
+.file-chip.pic { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px 4px 4px; }
+.file-chip.pic img { width: 44px; height: 44px; border-radius: 7px; object-fit: cover; background: var(--inset); }
+.img-test img { display: block; max-width: min(320px, 100%); margin-top: 8px; border-radius: 10px; border: 1px solid var(--line); }
