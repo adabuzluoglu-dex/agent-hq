@@ -1,6 +1,6 @@
 import { Game } from './game.js';
 import { LANGUAGES, applyStatic, loadLanguage, t } from './i18n.js';
-import { api, features, subscribe, uploadFile, downloadFile, sendFile } from './transport.js';
+import { api, apiStream, features, subscribe, uploadFile, downloadFile, sendFile } from './transport.js';
 import { levelOf, modelName } from './models.js';
 import { markdown, esc } from './markdown.js';
 import { charStyle, drawCharacter, portrait, setCharStyle, skinOf } from './sprites.js';
@@ -5448,6 +5448,8 @@ function toggleFollow() {
 const TOOLS = {
   team: () => backToTeam(),
   localai: () => openLocalAi(),
+  terminal: () => openTerminal(),
+  chat: () => openChat(),
   live: () => openLive(),
   missions: () => openMissions(),
   research: () => (features.research ? openResearch() : null),
@@ -5483,7 +5485,7 @@ for (const bar of [$('#toolbar'), $('#mapdock')]) {
 $('#btn-ipad').hidden = !features.ipad;
 $('#chip-done').addEventListener('click', openResults);
 $('#chip-host').addEventListener('click', () => openLocalAi());
-for (const [tool, flag] of [['localai', 'host'], ['engine', 'engine'], ['connections', 'connections'], ['upgrade', 'upgrade'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog'], ['research', 'research'], ['training', 'training'], ['usage', 'usage'], ['bunker', 'bunker']]) {
+for (const [tool, flag] of [['localai', 'host'], ['engine', 'engine'], ['connections', 'connections'], ['upgrade', 'upgrade'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog'], ['research', 'research'], ['training', 'training'], ['usage', 'usage'], ['bunker', 'bunker'], ['terminal', 'terminal'], ['chat', 'chat']]) {
   $(`#toolbar [data-tool="${tool}"]`).hidden = !features[flag];
 }
 
@@ -6751,6 +6753,737 @@ function bindSettingsForm(dlg) {
 }
 $('#btn-settings').addEventListener('click', openSettings);
 
+// ---------- the Terminal: commands on this PC (server/terminal.js) ----------
+//
+// Each command runs on its own in PowerShell (Windows) or bash, in the folder
+// the last one ended in. The output streams in while it runs; Stop (or
+// Ctrl+C) ends it. Only the PC itself can use it, not the iPad.
+
+const term = {
+  info: null, // { shell, home, platform, here, quick }
+  cwd: '',
+  blocks: [], // [{ id, command, cwd, out, code, ms, running, stopped, error }]
+  run: null, // { id, controller } while a command runs
+  history: [],
+  hist: -1, // where ↑/↓ is in the history (-1: the line being typed)
+};
+const TERM_MAX_BLOCKS = 80;
+const TERM_MAX_OUT = 300_000; // characters shown of one command
+try {
+  term.history = JSON.parse(localStorage.getItem('hq-term-history') || '[]').slice(-100);
+  term.cwd = localStorage.getItem('hq-term-cwd') || '';
+} catch {
+  // (no storage here)
+}
+
+function openTerminal() {
+  if (!features.terminal) return;
+  openView('terminal');
+}
+
+// What a terminal shows: "\r" goes back to the start of the line (progress bars).
+const screenOf = (raw) =>
+  raw
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => (line.includes('\r') ? line.split('\r').filter(Boolean).pop() || '' : line))
+    .join('\n');
+
+const termPrompt = (cwd) => (term.info?.shell === 'PowerShell' ? `PS ${cwd}>` : `${cwd.replace(term.info?.home || '\u0000', '~')} $`);
+
+function termBlock(b) {
+  const end = b.running
+    ? `<span class="term-live">⏳ ${esc(t('term.running'))}</span>`
+    : b.error
+      ? `<span class="term-bad">⚠️ ${esc(t(b.error))}</span>`
+      : `<span class="${b.code ? 'term-bad' : 'term-ok'}">${b.stopped ? `⏹ ${esc(t('term.stopped'))}` : b.code ? `✗ ${esc(t('term.exit', { code: b.code }))}` : '✓'}</span> · ${esc(secondsText(b.ms))}`;
+  return `<div class="term-block" id="tb-${esc(b.id)}">
+    <div class="term-cmd"><span class="term-prompt">${esc(termPrompt(b.cwd))}</span> <span class="term-typed">${esc(b.command)}</span><button type="button" class="term-copy" data-term="again" data-id="${esc(b.id)}" title="${esc(t('term.again'))}" aria-label="${esc(t('term.again'))}">↻</button></div>
+    <pre class="term-text">${esc(screenOf(b.out))}</pre>
+    <div class="term-end">${end}</div>
+  </div>`;
+}
+const secondsText = (ms) => (ms < 1000 ? `${Math.max(0, Math.round(ms || 0))} ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`);
+
+function renderTerminal() {
+  const info = term.info;
+  panel.innerHTML = `${viewHead('⌨️', t('term.title'), t('term.hint'))}
+    <div class="term" id="term">
+      <div class="term-bar"><span class="term-shell">${esc(info ? `${info.shell} · ${term.cwd || info.home}` : t('local.checking'))}</span>
+        <span style="flex:1"></span>
+        <button type="button" class="ghost small" data-term="home" title="${esc(t('term.homeTip'))}">🏠</button>
+        <button type="button" class="ghost small" data-term="clear">${esc(t('term.clear'))}</button></div>
+      <div class="term-out" id="term-out" role="log" aria-live="off">${term.blocks.length ? term.blocks.map(termBlock).join('') : `<p class="term-welcome">${esc(t('term.welcome'))}</p>`}</div>
+      ${info && !info.here ? `<p class="note term-only">🔒 ${esc(t('term.onlyHere'))}</p>` : `<form class="term-in" id="term-form" autocomplete="off">
+        <label class="term-prompt" for="term-input">${esc(termPrompt(term.cwd || info?.home || ''))}</label>
+        <textarea id="term-input" rows="1" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="${esc(t('term.inputLabel'))}" placeholder="${esc(t('term.placeholder'))}"></textarea>
+        <button type="submit" class="primary" ${term.run ? 'hidden' : ''}>${esc(t('term.run'))}</button>
+        <button type="button" class="danger" data-term="stop" ${term.run ? '' : 'hidden'}>⏹ ${esc(t('term.stop'))}</button>
+      </form>`}
+      ${info?.quick?.length ? `<div class="term-quick"><small>${esc(t('term.quick'))}</small>${info.quick.map((q) => `<button type="button" class="chip" data-term="quick" data-command="${esc(q.command)}" title="${esc(q.command)}">${esc(q.label)}</button>`).join('')}</div>` : ''}
+      <p class="note" style="margin:8px 0 0">${esc(t(info?.shell === 'PowerShell' ? 'term.notePs' : 'term.note'))}</p>
+    </div>`;
+  scrollTerm();
+  if (!info) loadTerminal();
+}
+
+async function loadTerminal() {
+  try {
+    term.info = await api('/api/terminal');
+    if (!term.cwd) term.cwd = term.info.home;
+  } catch (err) {
+    toast(t(err.message));
+    return;
+  }
+  if (state.view.name === 'terminal') renderPanel();
+}
+
+function scrollTerm() {
+  const out = $('#term-out');
+  if (out) out.scrollTop = out.scrollHeight;
+}
+
+// The running command's block, redrawn at most once a frame.
+let termPaint = 0;
+function paintBlock(b) {
+  if (termPaint) return;
+  termPaint = requestAnimationFrame(() => {
+    termPaint = 0;
+    const el = document.getElementById(`tb-${b.id}`);
+    if (!el) return;
+    const out = $('#term-out');
+    const atEnd = out && out.scrollHeight - out.scrollTop - out.clientHeight < 40;
+    el.outerHTML = termBlock(b);
+    if (atEnd) scrollTerm();
+  });
+}
+
+async function runTerminal(command) {
+  const text = String(command || '').trim();
+  if (!text || term.run) return;
+  if (text === 'clear' || text === 'cls') return clearTerminal();
+  term.history = [...term.history.filter((h) => h !== text), text].slice(-100);
+  term.hist = -1;
+  try {
+    localStorage.setItem('hq-term-history', JSON.stringify(term.history));
+  } catch {
+    // (kept for this visit)
+  }
+  const b = { id: `b${Date.now().toString(36)}`, command: text, cwd: term.cwd || term.info?.home || '', out: '', code: 0, ms: 0, running: true };
+  term.blocks = [...term.blocks, b].slice(-TERM_MAX_BLOCKS);
+  const controller = new AbortController();
+  term.run = { id: '', controller, block: b };
+  const started = Date.now();
+  if (state.view.name === 'terminal') {
+    renderPanel();
+    $('#term-input')?.focus();
+  }
+  try {
+    await apiStream('/api/terminal/run', { command: text, cwd: b.cwd }, (m) => {
+      if (m.t === 'start') term.run.id = m.id;
+      if (m.t === 'out') {
+        if (b.out.length < TERM_MAX_OUT) b.out += m.d;
+        if (b.out.length >= TERM_MAX_OUT && !b.cut) {
+          b.cut = true;
+          b.out += `\n${t('term.cut')}\n`;
+        }
+      }
+      if (m.t === 'end') Object.assign(b, { code: m.code, ms: m.ms, stopped: m.stopped });
+      if (m.t === 'end' && m.cwd) term.cwd = m.cwd;
+      if (m.t === 'error') b.error = m.error;
+      paintBlock(b);
+    }, { signal: controller.signal });
+  } catch (err) {
+    if (!controller.signal.aborted) b.error = err.message;
+    else b.stopped = true;
+  }
+  b.running = false;
+  b.ms ||= Date.now() - started;
+  term.run = null;
+  try {
+    localStorage.setItem('hq-term-cwd', term.cwd);
+  } catch {
+    // (kept for this visit)
+  }
+  if (state.view.name === 'terminal') {
+    const keep = $('#term-input')?.value || '';
+    const focused = document.activeElement?.id === 'term-input';
+    renderPanel();
+    const box = $('#term-input');
+    if (box) {
+      box.value = keep;
+      if (focused || !SHEET_QUERY.matches) box.focus();
+    }
+  }
+}
+
+async function stopTerminal() {
+  const run = term.run;
+  if (!run) return;
+  if (run.id) await api('/api/terminal/stop', { method: 'POST', body: { id: run.id } }).catch(() => run.controller.abort());
+  else run.controller.abort();
+}
+
+function clearTerminal() {
+  term.blocks = term.blocks.filter((b) => b.running);
+  if (state.view.name === 'terminal') renderPanel();
+  $('#term-input')?.focus();
+}
+
+panel.addEventListener('submit', (e) => {
+  if (e.target.id !== 'term-form') return;
+  e.preventDefault();
+  const box = $('#term-input');
+  const text = box.value;
+  box.value = '';
+  runTerminal(text);
+});
+panel.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-term]');
+  if (!b) return;
+  const what = b.dataset.term;
+  if (what === 'stop') stopTerminal();
+  if (what === 'clear') clearTerminal();
+  if (what === 'home') {
+    term.cwd = term.info?.home || '';
+    renderPanel();
+  }
+  if (what === 'quick') runTerminal(b.dataset.command);
+  if (what === 'again') {
+    const block = term.blocks.find((x) => x.id === b.dataset.id);
+    const box = $('#term-input');
+    if (block && box) {
+      box.value = block.command;
+      box.focus();
+    }
+  }
+});
+panel.addEventListener('keydown', (e) => {
+  if (e.target.id !== 'term-input') return;
+  const box = e.target;
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    box.form.requestSubmit();
+    return;
+  }
+  // Ctrl+C with nothing selected stops the command, as in a terminal
+  if (e.key === 'c' && (e.ctrlKey || e.metaKey) && term.run && box.selectionStart === box.selectionEnd) {
+    e.preventDefault();
+    stopTerminal();
+    return;
+  }
+  if (e.key === 'l' && e.ctrlKey) {
+    e.preventDefault();
+    clearTerminal();
+    return;
+  }
+  const oneLine = !box.value.includes('\n');
+  if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && oneLine && term.history.length) {
+    e.preventDefault();
+    if (e.key === 'ArrowUp') term.hist = term.hist < 0 ? term.history.length - 1 : Math.max(0, term.hist - 1);
+    else term.hist = term.hist < 0 ? -1 : term.hist + 1 >= term.history.length ? -1 : term.hist + 1;
+    box.value = term.hist < 0 ? '' : term.history[term.hist];
+    box.setSelectionRange(box.value.length, box.value.length);
+  }
+});
+panel.addEventListener('input', (e) => {
+  if (e.target.id !== 'term-input') return;
+  // (the box grows with a command of several lines)
+  e.target.style.height = 'auto';
+  e.target.style.height = `${Math.min(160, e.target.scrollHeight)}px`;
+});
+
+// ---------- the Chat: talk with a local AI of your choice (server/chat.js) ----------
+//
+// Like a chat with Claude: the AI's thinking shows as it thinks (then folds
+// into "Thought for 8 s"), the answer is written in as it comes, and when it
+// wants to run a command in the terminal, the command is shown with Allow /
+// Always / Deny (on this PC only). Chats are kept on the server.
+
+const chat = {
+  list: null, // [{ id, title, updatedAt, model, url, count, busy }]
+  here: true, // this page runs on the PC itself (the terminal is allowed)
+  current: '', // the chat on screen ('' = a new one, not started yet)
+  chats: new Map(), // id -> the whole chat
+  ais: null, // the local AIs and their models: [{ url, name, type, kind, running, models, main }]
+  aisAt: 0,
+  draft: { url: '', model: '', think: true, terminal: 'ask' }, // for a new chat
+  open: new Set(), // thinking and command parts the user opened (message id:part index)
+  closed: new Set(), // …and the ones they closed while they were still live
+  listShown: false, // the chat list over the conversation (narrow panels)
+  editing: '', // the chat whose name is being changed
+};
+try {
+  Object.assign(chat.draft, JSON.parse(localStorage.getItem('hq-chat-draft') || '{}'));
+} catch {
+  // (the defaults)
+}
+const saveChatDraft = () => {
+  try {
+    localStorage.setItem('hq-chat-draft', JSON.stringify(chat.draft));
+  } catch {
+    // (for this visit)
+  }
+};
+
+function openChat(chatId) {
+  if (!features.chat) return;
+  if (typeof chatId === 'string') chat.current = chatId;
+  openView('chat');
+  if (SHEET_QUERY.matches) setSheet('expanded');
+}
+
+// The settings of the chat on screen (or of the new one).
+const chatSettings = () => (chat.current && chat.chats.get(chat.current)) || chat.draft;
+
+async function loadChats() {
+  try {
+    const r = await api('/api/chat');
+    chat.list = r.list;
+    chat.here = r.here;
+  } catch (err) {
+    toast(t(err.message));
+    chat.list = [];
+  }
+  if (chat.current && !chat.chats.has(chat.current)) await loadChat(chat.current);
+  if (state.view.name === 'chat') renderChatParts();
+}
+
+async function loadChat(chatId) {
+  try {
+    chat.chats.set(chatId, await api(`/api/chat/${encodeURIComponent(chatId)}`));
+  } catch {
+    if (chat.current === chatId) chat.current = '';
+  }
+}
+
+async function loadChatAis(force = false) {
+  if (!force && chat.ais && Date.now() - chat.aisAt < 30_000) return;
+  try {
+    const r = await api('/api/chat/ais');
+    chat.ais = r.ais;
+    chat.aisAt = Date.now();
+    // a new chat starts with the team's AI and model, until another is picked
+    const d = chat.draft;
+    const main = r.ais.find((x) => x.main);
+    const has = (url, model) => r.ais.some((x) => x.url === url && x.models.includes(model));
+    if (!d.url || !has(d.url, d.model)) {
+      d.url = main?.url || '';
+      d.model = main?.models.includes(r.teamModel) ? r.teamModel : main?.models[0] || r.teamModel || '';
+    }
+  } catch (err) {
+    chat.ais = chat.ais || [];
+  }
+  if (state.view.name === 'chat') renderChatParts();
+}
+
+function renderChat() {
+  panel.innerHTML = `<div class="chat${chat.listShown ? ' list-shown' : ''}" id="chat">
+      <aside class="chat-side" id="chat-side" aria-label="${esc(t('chat.list'))}"></aside>
+      <section class="chat-main">
+        <div class="chat-top">
+          <button type="button" class="ghost small chat-back" data-action="team">${esc(t('agent.back'))}</button>
+          <button type="button" class="ghost small chat-listbtn" data-chat="list" aria-label="${esc(t('chat.list'))}" title="${esc(t('chat.list'))}">☰</button>
+          <div class="chat-pickers" id="chat-pickers"></div>
+        </div>
+        <div class="chat-log" id="chat-log" role="log" aria-live="polite"></div>
+        <form class="composer chat-composer" id="chat-form" autocomplete="off">
+          <textarea id="chat-input" name="prompt" rows="1" aria-label="${esc(t('chat.inputLabel'))}"></textarea>
+          <div class="chat-send"><button type="submit" class="primary" id="chat-go" aria-label="${esc(t('chat.send'))}" title="${esc(t('chat.sendTip'))}">↑</button><button type="button" class="danger" id="chat-stop" data-chat="stop" aria-label="${esc(t('chat.stop'))}" title="${esc(t('chat.stop'))}" hidden>■</button></div>
+        </form>
+        <p class="chat-foot" id="chat-foot"></p>
+      </section>
+    </div>`;
+  renderChatParts({ scroll: true });
+  if (!chat.list) loadChats();
+  loadChatAis();
+}
+
+// The parts of the chat page, each drawn only when it changed.
+function renderChatParts({ scroll = false } = {}) {
+  if (state.view.name !== 'chat' || !$('#chat')) return;
+  $('#chat').classList.toggle('list-shown', chat.listShown);
+  $('#chat').classList.toggle('narrow', panel.clientWidth < 640);
+  setHtml($('#chat-side'), chatListHtml());
+  setHtml($('#chat-pickers'), chatPickersHtml());
+  const c = chat.current ? chat.chats.get(chat.current) : null;
+  const log = $('#chat-log');
+  const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  if (setHtml(log, c?.messages.length ? c.messages.map(chatMessageHtml).join('') : chatWelcomeHtml())) {
+    if (scroll || atEnd) log.scrollTop = log.scrollHeight;
+  }
+  const busy = Boolean(c?.busy);
+  $('#chat-go').hidden = busy;
+  $('#chat-stop').hidden = !busy;
+  const s = chatSettings();
+  $('#chat-input').placeholder = t('chat.placeholder', { model: modelName(s.model) || t('chat.noModel') });
+  const ai = chat.ais?.find((x) => x.url === s.url);
+  setHtml($('#chat-foot'), ai && !ai.running ? `⚠️ ${esc(t('chat.aiDown', { name: chatAiName(ai) }))} <button type="button" class="link" data-chat="localai">${esc(t('chat.openLocalAi'))}</button>` : esc(t(chat.here ? 'chat.footnote' : 'chat.footnoteRemote')));
+  renderChatBadge();
+}
+
+const chatAiName = (ai) => ai.name || localType(ai.type).name || ai.url;
+
+function chatListHtml() {
+  if (!chat.list) return `<p class="empty">${esc(t('local.checking'))}</p>`;
+  const lang = document.documentElement.lang || undefined;
+  const day = (ms) => {
+    const d = new Date(ms);
+    const today = new Date();
+    if (d.toDateString() === today.toDateString()) return d.toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit' });
+    return d.toLocaleDateString(lang, { day: 'numeric', month: 'short' });
+  };
+  return `<button type="button" class="primary chat-new" data-chat="new">＋ ${esc(t('chat.new'))}</button>
+    ${chat.list.length ? `<ol class="chat-list">${chat.list.map((c) => `<li class="${c.id === chat.current ? 'on' : ''}">
+      ${chat.editing === c.id
+        ? `<input class="chat-rename" id="chat-rename" data-id="${esc(c.id)}" value="${esc(c.title)}" maxlength="120" aria-label="${esc(t('chat.rename'))}" />`
+        : `<button type="button" class="chat-item" data-chat="open" data-id="${esc(c.id)}"><span>${c.busy ? '<i class="chat-dot" aria-hidden="true"></i>' : ''}${esc(c.title || t('chat.untitled'))}</span><small>${esc(day(c.updatedAt))} · ${esc(modelName(c.model))}</small></button>
+        <span class="chat-item-acts"><button type="button" class="ghost small" data-chat="rename" data-id="${esc(c.id)}" title="${esc(t('chat.rename'))}" aria-label="${esc(t('chat.rename'))}">✏️</button><button type="button" class="ghost small" data-chat="delete" data-id="${esc(c.id)}" title="${esc(t('chat.delete'))}" aria-label="${esc(t('chat.delete'))}">${state.armed.has(`chat-del-${c.id}`) ? '❓' : '🗑'}</button></span>`}
+    </li>`).join('')}</ol>` : `<p class="empty">${esc(t('chat.none'))}</p>`}`;
+}
+
+function chatPickersHtml() {
+  const s = chatSettings();
+  const ais = chat.ais || [];
+  const options = ais
+    .filter((ai) => ai.running && ai.models.length)
+    .map((ai) => `<optgroup label="${esc(`${localType(ai.type).icon} ${chatAiName(ai)}`)}">${ai.models.map((m) => `<option value="${esc(`${ai.url}|${m}`)}" ${ai.url === s.url && m === s.model ? 'selected' : ''}>${esc(modelName(m))}</option>`).join('')}</optgroup>`)
+    .join('');
+  const known = ais.some((ai) => ai.url === s.url && ai.models.includes(s.model));
+  return `<label class="chat-model"><span class="sr-only">${esc(t('chat.model'))}</span><select id="chat-model" data-chat-set="model" aria-label="${esc(t('chat.model'))}">
+      ${!known && s.model ? `<option value="${esc(`${s.url}|${s.model}`)}" selected>${esc(modelName(s.model))}</option>` : ''}
+      ${options || (chat.ais ? `<option value="">${esc(t('chat.noAi'))}</option>` : `<option value="">${esc(t('local.checking'))}</option>`)}
+    </select></label>
+    <button type="button" class="ghost small" data-chat="ais" title="${esc(t('chat.findAi'))}" aria-label="${esc(t('chat.findAi'))}">🔍</button>
+    <button type="button" class="chip-toggle" data-chat="think" aria-pressed="${s.think ? 'true' : 'false'}" title="${esc(t('chat.thinkTip'))}" aria-label="${esc(t('chat.think'))}">💭<span class="ct-label"> ${esc(t('chat.think'))}</span></button>
+    <label class="chat-term" title="${esc(t('chat.terminalTip'))}"><span aria-hidden="true">⌨️</span><select id="chat-terminal" data-chat-set="terminal" aria-label="${esc(t('chat.terminal'))}" ${chat.here ? '' : 'disabled'}>
+      ${['off', 'ask', 'auto'].map((v) => `<option value="${v}" ${s.terminal === v ? 'selected' : ''}>${esc(t(`chat.terminal.${v}`))}</option>`).join('')}
+    </select></label>`;
+}
+
+function chatWelcomeHtml() {
+  const ideas = ['chat.idea.explain', 'chat.idea.disk', 'chat.idea.models', 'chat.idea.email'];
+  return `<div class="chat-welcome">
+    <div class="chat-hello" aria-hidden="true">💬</div>
+    <h2>${esc(t('chat.hello'))}</h2>
+    <p class="hint">${esc(t('chat.helloHint'))}</p>
+    <div class="chat-ideas">${ideas.map((k) => `<button type="button" class="chip" data-chat="idea" data-text="${esc(t(k))}">${esc(t(k))}</button>`).join('')}</div>
+  </div>`;
+}
+
+const secondsOf = (ms) => (ms < 1000 ? t('chat.lessThanSecond') : t('chat.seconds', { n: Math.round(ms / 1000) }));
+
+function chatMessageHtml(m) {
+  if (m.role === 'user') {
+    return `<div class="cm user" id="cm-${esc(m.id)}"><div class="cm-bubble">${esc(m.text)}</div></div>`;
+  }
+  const live = m.status === 'streaming';
+  const parts = m.parts.map((p, i) => chatPartHtml(m, p, i, live)).join('');
+  const waiting = live && !m.parts.some((p) => (p.type === 'text' && p.text) || (p.type === 'thinking' && !p.done) || (p.type === 'tool' && p.status !== 'done' && p.status !== 'denied'));
+  const answer = m.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n\n');
+  const speaking = speakingId() === `chat-${m.id}`;
+  const lastReply = chat.chats.get(chat.current)?.messages.at(-1)?.id === m.id;
+  const stats = m.stats?.tps ? `${t('chat.tps', { n: m.stats.tps })} · ${secondsOf(m.stats.ms)}` : m.stats?.ms ? secondsOf(m.stats.ms) : '';
+  return `<div class="cm ai${live ? ' live' : ''}" id="cm-${esc(m.id)}">
+    <div class="cm-who"><span aria-hidden="true">✨</span> ${esc(modelName(m.model))}</div>
+    ${parts}
+    ${waiting ? `<div class="cm-dots" aria-label="${esc(t('chat.writing'))}"><i></i><i></i><i></i></div>` : ''}
+    ${m.terminal === 'unsupported' ? `<p class="cm-note">⌨️ ${esc(t('chat.noTools'))}</p>` : ''}
+    ${m.status === 'error' ? `<div class="cm-error">⚠️ ${esc(t(m.error || 'chat.err.ai', { url: m.url }))}${m.detail ? `<small>${esc(m.detail)}</small>` : ''}</div>` : ''}
+    ${m.status === 'stopped' ? `<p class="cm-note">⏹ ${esc(t('chat.stopped'))}</p>` : ''}
+    ${!live ? `<div class="cm-acts">
+      ${answer ? `<button type="button" class="ghost small" data-chat="copy" data-id="${esc(m.id)}" title="${esc(t('chat.copy'))}">📋 <span>${esc(t('chat.copy'))}</span></button>` : ''}
+      ${answer && canSpeak ? `<button type="button" class="ghost small" data-chat="speak" data-id="${esc(m.id)}" aria-pressed="${speaking}">${speaking ? '⏹' : '🔊'} <span>${esc(t(speaking ? 'voice.stop' : 'voice.read'))}</span></button>` : ''}
+      ${lastReply ? `<button type="button" class="ghost small" data-chat="retry" title="${esc(t('chat.retryTip'))}">↻ <span>${esc(t('chat.retry'))}</span></button>` : ''}
+      ${stats ? `<small class="cm-stats">${esc(stats)}</small>` : ''}
+    </div>` : ''}
+  </div>`;
+}
+
+function chatPartHtml(m, p, i, live) {
+  const key = `${m.id}:${i}`;
+  if (p.type === 'thinking') {
+    // open while it thinks (unless closed), folded once done (unless opened)
+    const open = p.done ? chat.open.has(key) : !chat.closed.has(key);
+    const label = p.done ? t('chat.thought', { time: secondsOf(p.ms) }) : t('chat.thinking');
+    return `<details class="cm-think${p.done ? '' : ' live'}" data-key="${esc(key)}" ${open ? 'open' : ''}><summary><span aria-hidden="true">💭</span> ${esc(label)}</summary><div class="cm-think-text">${esc(p.text)}</div></details>`;
+  }
+  if (p.type === 'text') return `<div class="cm-text md">${codeCopies(markdown(p.text))}${live && i === m.parts.length - 1 ? '<span class="cm-caret" aria-hidden="true"></span>' : ''}</div>`;
+  if (p.type === 'tool') {
+    const status = {
+      asking: `<span class="cm-tool-st ask">⏸ ${esc(t('chat.tool.asking'))}</span>`,
+      running: `<span class="cm-tool-st run">⏳ ${esc(t('chat.tool.running'))}</span>`,
+      done: `<span class="cm-tool-st ${p.code ? 'bad' : 'ok'}">${p.code ? `✗ ${esc(t('term.exit', { code: p.code }))}` : '✓'} · ${esc(secondsText(p.ms))}</span>`,
+      denied: `<span class="cm-tool-st bad">🚫 ${esc(t('chat.tool.denied'))}</span>`,
+      stopped: `<span class="cm-tool-st bad">⏹ ${esc(t('term.stopped'))}</span>`,
+    }[p.status] || '';
+    const shown = p.output ? screenOf(p.output) : '';
+    const open = p.status === 'running' ? !chat.closed.has(key) : chat.open.has(key);
+    return `<div class="cm-tool ${esc(p.status)}${p.risky ? ' risky' : ''}">
+      <div class="cm-tool-head"><span aria-hidden="true">⌨️</span> <b>${esc(p.why || t('chat.tool.title'))}</b>${status}</div>
+      <pre class="cm-tool-cmd"><span class="term-prompt">${esc(term.info?.shell === 'PowerShell' ? 'PS>' : '$')}</span> ${esc(p.command)}</pre>
+      ${p.risky && p.status === 'asking' ? `<p class="cm-risky">⚠️ ${esc(t('chat.tool.risky'))}</p>` : ''}
+      ${p.status === 'asking' ? (chat.here ? `<div class="cm-ask">
+        <button type="button" class="primary small" data-chat="allow" data-tool="${esc(p.id)}">✓ ${esc(t('chat.tool.allow'))}</button>
+        ${p.risky ? '' : `<button type="button" class="small" data-chat="always" data-tool="${esc(p.id)}">${esc(t('chat.tool.always'))}</button>`}
+        <button type="button" class="ghost small" data-chat="deny" data-tool="${esc(p.id)}">${esc(t('chat.tool.deny'))}</button>
+      </div>` : `<p class="cm-note">🔒 ${esc(t('chat.tool.onlyHere'))}</p>`) : ''}
+      ${shown ? `<details class="cm-tool-out" data-key="${esc(key)}" ${open ? 'open' : ''}><summary>${esc(t('chat.tool.output', { n: shown.split('\n').length }))}</summary><pre>${esc(shown.slice(-40_000))}</pre></details>` : ''}
+    </div>`;
+  }
+  return '';
+}
+
+// A "copy" button on each code block of an answer.
+const codeCopies = (html) => html.replace(/<pre data-lang="([^"]*)"><code>/g, (m, lang) => `<pre data-lang="${lang}"><button type="button" class="code-copy" data-chat="code" aria-label="${esc(t('chat.copy'))}">📋</button><code>`).replace(/<pre><code>/g, `<pre><button type="button" class="code-copy" data-chat="code" aria-label="${esc(t('chat.copy'))}">📋</button><code>`);
+
+function renderChatBadge() {
+  const busy = (chat.list || []).filter((c) => c.busy).length;
+  const asking = [...chat.chats.values()].some((c) => c.messages.at(-1)?.parts?.some((p) => p.type === 'tool' && p.status === 'asking'));
+  const el = $('#count-chat');
+  if (!el) return;
+  el.hidden = !busy && !asking;
+  el.textContent = asking ? '?' : busy ? String(busy) : '';
+  el.classList.toggle('bad', asking);
+}
+
+// ---------- sending, and what comes back ----------
+
+async function sendChat(text) {
+  const said = String(text || '').trim();
+  if (!said) return;
+  const s = chatSettings();
+  if (!s.model) return toast(t('chat.err.noModel'));
+  try {
+    let id = chat.current;
+    if (!id) {
+      const created = await api('/api/chat', { method: 'POST', body: { url: s.url, model: s.model, think: s.think, terminal: s.terminal } });
+      chat.chats.set(created.id, created);
+      chat.current = id = created.id;
+    }
+    const updated = await api(`/api/chat/${encodeURIComponent(id)}/send`, { method: 'POST', body: { text: said } });
+    chat.chats.set(id, updated);
+    chat.listShown = false;
+    renderChatParts({ scroll: true });
+  } catch (err) {
+    toast(t(err.message));
+    $('#chat-input').value = said; // (not lost)
+  }
+}
+
+// A 'chat' event: the list, a chat's settings, or a message as it grows.
+function chatEvent(data) {
+  if (data.list) {
+    chat.list = data.list;
+    for (const c of data.list) {
+      const full = chat.chats.get(c.id);
+      if (full) full.busy = c.busy;
+    }
+  }
+  if (data.chatId && data.settings) {
+    const c = chat.chats.get(data.chatId);
+    if (c) Object.assign(c, data.settings);
+  }
+  if (data.chatId && data.message) {
+    const c = chat.chats.get(data.chatId);
+    if (c) {
+      const at = c.messages.findIndex((m) => m.id === data.message.id);
+      if (at >= 0) c.messages[at] = data.message;
+      else c.messages.push(data.message);
+      c.busy = data.message.role === 'assistant' ? data.message.status === 'streaming' : c.busy;
+      // a question while the chat isn't on screen: say so
+      const asking = data.message.parts?.some((p) => p.type === 'tool' && p.status === 'asking');
+      if (asking && (state.view.name !== 'chat' || chat.current !== data.chatId) && !c.toldAsk) {
+        c.toldAsk = true;
+        toast(t('chat.tool.waiting', { title: c.title || t('chat.untitled') }), { action: { label: t('chat.open'), run: () => openChat(data.chatId) } });
+      }
+      if (!asking) c.toldAsk = false;
+    }
+  }
+  if (state.view.name === 'chat') renderChatParts();
+  else renderChatBadge();
+}
+
+// The thinking and output boxes keep the way the user left them. (Their
+// clicks are what count: a box drawn open fires a 'toggle' of its own.)
+panel.addEventListener('click', (e) => {
+  const sum = e.target.closest('.cm-think > summary, .cm-tool-out > summary');
+  const d = sum?.parentElement;
+  if (!d?.dataset.key) return;
+  const opening = !d.open;
+  const live = d.classList.contains('live') || d.closest('.cm-tool')?.classList.contains('running');
+  if (opening) {
+    chat.open.add(d.dataset.key);
+    chat.closed.delete(d.dataset.key);
+  } else {
+    chat.open.delete(d.dataset.key);
+    if (live) chat.closed.add(d.dataset.key);
+  }
+  // (so the next update draws it the way it is now)
+  requestAnimationFrame(() => {
+    const log = $('#chat-log');
+    if (log) log._html = log.innerHTML === log._html ? log._html : null;
+  });
+});
+
+panel.addEventListener('submit', (e) => {
+  if (e.target.id !== 'chat-form') return;
+  e.preventDefault();
+  const box = $('#chat-input');
+  const text = box.value;
+  if (!text.trim() || chatSettings().busy) return;
+  box.value = '';
+  box.style.height = '';
+  sendChat(text);
+});
+panel.addEventListener('keydown', (e) => {
+  if (e.target.id === 'chat-input' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    if (!chat.chats.get(chat.current)?.busy) e.target.form.requestSubmit();
+  }
+  if (e.target.id === 'chat-rename') {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      renameChat(e.target.dataset.id, e.target.value);
+    }
+    if (e.key === 'Escape') {
+      chat.editing = '';
+      renderChatParts();
+    }
+  }
+});
+panel.addEventListener('focusout', (e) => {
+  if (e.target.id === 'chat-rename') renameChat(e.target.dataset.id, e.target.value);
+});
+panel.addEventListener('input', (e) => {
+  if (e.target.id !== 'chat-input') return;
+  e.target.style.height = 'auto';
+  e.target.style.height = `${Math.min(220, e.target.scrollHeight)}px`;
+});
+panel.addEventListener('change', async (e) => {
+  const what = e.target.dataset?.chatSet;
+  if (!what) return;
+  const patch = {};
+  if (what === 'model') {
+    const [url, ...rest] = e.target.value.split('|');
+    patch.url = url;
+    patch.model = rest.join('|');
+  }
+  if (what === 'terminal') patch.terminal = e.target.value;
+  await changeChat(patch);
+});
+
+async function changeChat(patch) {
+  Object.assign(chat.draft, patch);
+  saveChatDraft();
+  if (chat.current) {
+    try {
+      chat.chats.set(chat.current, await api(`/api/chat/${encodeURIComponent(chat.current)}`, { method: 'PUT', body: patch }));
+    } catch (err) {
+      toast(t(err.message));
+    }
+  }
+  renderChatParts();
+}
+
+async function renameChat(chatId, title) {
+  if (chat.editing !== chatId) return;
+  chat.editing = '';
+  try {
+    if (title.trim()) await api(`/api/chat/${encodeURIComponent(chatId)}`, { method: 'PUT', body: { title } });
+  } catch (err) {
+    toast(t(err.message));
+  }
+  renderChatParts();
+}
+
+panel.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-chat]');
+  if (!b || !panel.contains(b)) return;
+  const what = b.dataset.chat;
+  const c = chat.current ? chat.chats.get(chat.current) : null;
+  try {
+    if (what === 'new') {
+      chat.current = '';
+      chat.listShown = false;
+      renderChatParts({ scroll: true });
+      $('#chat-input')?.focus();
+    }
+    if (what === 'open') {
+      chat.current = b.dataset.id;
+      chat.listShown = false;
+      if (!chat.chats.has(chat.current)) await loadChat(chat.current);
+      renderChatParts({ scroll: true });
+    }
+    if (what === 'list') {
+      chat.listShown = !chat.listShown;
+      renderChatParts();
+    }
+    if (what === 'rename') {
+      chat.editing = b.dataset.id;
+      renderChatParts();
+      const box = $('#chat-rename');
+      box?.focus();
+      box?.select();
+    }
+    if (what === 'delete') {
+      const key = `chat-del-${b.dataset.id}`;
+      if (!state.armed.has(key)) {
+        state.armed.set(key, setTimeout(() => {
+          state.armed.delete(key);
+          renderChatParts();
+        }, 3000));
+        toast(t('chat.deleteAgain'));
+        return renderChatParts();
+      }
+      clearTimeout(state.armed.get(key));
+      state.armed.delete(key);
+      await api(`/api/chat/${encodeURIComponent(b.dataset.id)}`, { method: 'DELETE' });
+      chat.chats.delete(b.dataset.id);
+      if (chat.current === b.dataset.id) chat.current = '';
+      chat.list = chat.list.filter((x) => x.id !== b.dataset.id);
+      renderChatParts();
+    }
+    if (what === 'think') await changeChat({ think: !chatSettings().think });
+    if (what === 'ais') {
+      await loadChatAis(true);
+      toast(t('chat.aisFound', { n: (chat.ais || []).filter((x) => x.running).length }));
+    }
+    if (what === 'localai') openLocalAis();
+    if (what === 'idea') {
+      const box = $('#chat-input');
+      box.value = b.dataset.text;
+      box.focus();
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (what === 'stop' && c) await api(`/api/chat/${encodeURIComponent(c.id)}/stop`, { method: 'POST', body: {} });
+    if (what === 'retry' && c) chat.chats.set(c.id, await api(`/api/chat/${encodeURIComponent(c.id)}/retry`, { method: 'POST', body: {} }));
+    if ((what === 'allow' || what === 'always' || what === 'deny') && c) {
+      b.disabled = true;
+      await api(`/api/chat/${encodeURIComponent(c.id)}/decide`, { method: 'POST', body: { toolId: b.dataset.tool, decision: what } });
+    }
+    if (what === 'copy' || what === 'speak') {
+      const m = c?.messages.find((x) => x.id === b.dataset.id);
+      const text = m ? m.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n\n') : '';
+      if (what === 'copy') {
+        await navigator.clipboard.writeText(text);
+        toast(t('chat.copied'));
+      } else if (speakingId() === `chat-${m.id}`) stopSpeaking();
+      else speak(text, { id: `chat-${m.id}` });
+    }
+    if (what === 'code') {
+      await navigator.clipboard.writeText(b.parentElement.querySelector('code')?.textContent || '');
+      toast(t('chat.copied'));
+    }
+  } catch (err) {
+    toast(t(err.message));
+  }
+});
+// (the Read aloud buttons follow the reading)
+onSpeaking(() => {
+  if (state.view.name === 'chat') renderChatParts();
+});
+
 // ---------- Local AIs: other local AI apps, scanned, added, given out ----------
 
 let laiType = 'lmstudio'; // the kind picked in "Add a local AI"
@@ -7175,6 +7908,8 @@ function renderPanel() {
     else if (state.view.name === 'bunker') renderBunker();
     else if (state.view.name === 'usage') renderUsage();
     else if (state.view.name === 'localai') renderLocalAi();
+    else if (state.view.name === 'terminal') renderTerminal();
+    else if (state.view.name === 'chat') renderChat();
   };
   const key = `${state.view.name}:${state.view.id || ''}`;
   if (key === shownView) {
@@ -7191,7 +7926,10 @@ function renderPanel() {
   }
   applyStatic(panel);
   markPlace();
+  // the Chat and the Terminal get a wider panel
+  document.documentElement.toggleAttribute('data-wide-panel', WIDE_VIEWS.has(state.view.name));
 }
+const WIDE_VIEWS = new Set(['chat', 'terminal']);
 
 // Live events come in bursts while the team works (several a second): they
 // redraw at most once per frame.
@@ -7393,6 +8131,10 @@ function connect() {
       case 'own':
         ownEvent(data);
         break;
+      case 'chat':
+        // a reply as it's written, a question about a command, the list of chats
+        chatEvent(data);
+        break;
       case 'host':
         // the local AI: starting, loading, ready, a download's progress…
         state.host = data;
@@ -7480,6 +8222,8 @@ function layout() {
 }
 window.addEventListener('resize', layout);
 new ResizeObserver(layout).observe(panelWrap);
+// (the chat lays itself out for the panel's width)
+new ResizeObserver(() => $('#chat')?.classList.toggle('narrow', panel.clientWidth < 640)).observe(panel);
 new ResizeObserver(layout).observe($('#topbar'));
 new ResizeObserver(layout).observe($('#toolbar'));
 new ResizeObserver(layout).observe($('#feed'));

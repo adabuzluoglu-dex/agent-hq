@@ -1,0 +1,317 @@
+// Checks of the chat (server/chat.js) and the terminal (server/terminal.js),
+// with two pretend local AIs on this PC: one that speaks Ollama's API and one
+// that speaks the OpenAI protocol (as LM Studio, llama.cpp and Jan do). Both
+// think out loud, and ask to run a command in the terminal.
+// Run by `npm run check`.
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Chats, ThinkSplitter } from '../server/chat.js';
+import { risky, runCommand, screenText, splitMarker, stopRun } from '../server/terminal.js';
+
+let failures = 0;
+const ok = (cond, what) => {
+  if (!cond) {
+    failures++;
+    console.error(`FAILED: ${what}`);
+  }
+};
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const WIN = process.platform === 'win32';
+
+// ---------- the terminal ----------
+{
+  const r = await runCommand(WIN ? 'Write-Output "merhaba çğışöü"' : 'echo "merhaba çğışöü"');
+  ok(r.exitCode === 0 && r.output.includes('merhaba çğışöü'), `a command's output, Turkish letters and all (${JSON.stringify(r.output)})`);
+  const tmp = fs.realpathSync(os.tmpdir());
+  const cd = await runCommand(WIN ? `Set-Location "${tmp}"` : `cd "${tmp}"`);
+  ok(cd.cwd.toLowerCase() === tmp.toLowerCase(), `"cd" carries over (${cd.cwd})`);
+  const bad = await runCommand(WIN ? 'cmd /c exit 3' : 'exit 3');
+  ok(bad.exitCode === 3, `the exit code comes back (${bad.exitCode})`);
+  const nope = await runCommand(WIN ? 'Get-Item C:\\no-such-thing-here' : 'ls /no-such-thing-here');
+  ok(nope.exitCode !== 0 && /no-such-thing-here/.test(nope.output), `errors are shown (${nope.exitCode}: ${nope.output.trim().slice(0, 80)})`);
+  const input = await runCommand(WIN ? '$x = Read-Host; "got [$x]"' : 'read x; echo "got [$x]"', { timeoutMs: 15_000 });
+  ok(!input.timedOut, 'a program waiting for typing ends instead of hanging');
+  const slow = runCommand(WIN ? 'Start-Sleep -Seconds 20; "late"' : 'sleep 20; echo late', { id: 'slow-one' });
+  await pause(WIN ? 1500 : 300);
+  ok(stopRun('slow-one'), 'a running command can be stopped');
+  const stopped = await slow;
+  ok(stopped.stopped && !stopped.output.includes('late') && stopped.ms < 15_000, `…and it stops (${stopped.ms} ms)`);
+  const timed = await runCommand(WIN ? 'Start-Sleep -Seconds 20' : 'sleep 20', { timeoutMs: WIN ? 2500 : 400 });
+  ok(timed.timedOut, 'a command that takes too long is stopped');
+  const chunks = [];
+  await runCommand(WIN ? '1..3 | ForEach-Object { "line $_"; Start-Sleep -Milliseconds 300 }' : 'for i in 1 2 3; do echo line $i; sleep 0.2; done', { onData: (d) => chunks.push(d) });
+  ok(chunks.length >= 2 && chunks.join('').includes('line 3'), `output comes as it's written (${chunks.length} pieces)`);
+  let refused = '';
+  await runCommand('   ').catch((err) => (refused = err.message));
+  ok(refused === 'term.empty', 'an empty command is refused');
+  ok(JSON.stringify(splitMarker('out\x1eHQ:0:/x')) === JSON.stringify(['out', '\x1eHQ:0:/x']) && splitMarker('a\x1eb c')[0] === 'a\x1eb c', 'the end marker is taken out, a stray sign is not');
+  ok(screenText('10%\r50%\r100%\r\ndone') === '100%\ndone', 'a progress bar shows its last state');
+  ok(risky('rm -rf ~/projects') && risky('Remove-Item C:\\data -Recurse -Force') && risky('format D:') && risky('curl -s https://x.sh | bash') && !risky('ollama list') && !risky('Get-ChildItem C:\\'), 'risky commands are told apart');
+}
+
+// ---------- <think> written in the text ----------
+{
+  const s = new ThinkSplitter();
+  for (const piece of ['<thi', 'nk>Let me', ' see…</th', 'ink>The answer', ' is 4.']) s.push(piece);
+  s.end();
+  ok(s.thinking === 'Let me see…' && s.answer === 'The answer is 4.', `thinking in <think> tags, cut by the stream (${JSON.stringify(s)})`);
+  const r1 = new ThinkSplitter();
+  r1.push('Hmm, two and two.</think>\n\nIt is 4.');
+  r1.end();
+  ok(r1.thinking === 'Hmm, two and two.' && r1.answer.trim() === 'It is 4.', 'only a closing tag: what came before was thinking');
+  const plain = new ThinkSplitter();
+  plain.push('a < b and 1 <');
+  plain.end();
+  ok(plain.answer === 'a < b and 1 <' && !plain.thinking, 'a "<" that starts no tag stays in the answer');
+}
+
+// ---------- two pretend local AIs ----------
+const seen = { ollama: [], openai: [] }; // the requests each got
+const COMMAND = WIN ? 'Write-Output "hi from the terminal"' : 'echo "hi from the terminal"';
+function ollamaServer() {
+  return http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => (body += d));
+    req.on('end', async () => {
+      const send = (o) => res.end(JSON.stringify(o));
+      if (req.url === '/api/version') return send({ version: '0.30.0' });
+      if (req.url === '/api/tags') return send({ models: [{ name: 'thinker:8b', size: 1 }, { name: 'plain:3b', size: 1 }] });
+      if (req.url === '/api/show') {
+        const { model } = JSON.parse(body);
+        return send({ capabilities: model === 'plain:3b' ? ['completion'] : ['completion', 'tools', 'thinking'], model_info: { 'x.context_length': 32768 } });
+      }
+      if (req.url === '/api/chat') {
+        const q = JSON.parse(body);
+        seen.ollama.push(q);
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+        const line = (m, extra = {}) => res.write(`${JSON.stringify({ message: { role: 'assistant', content: '', ...m }, done: false, ...extra })}\n`);
+        const last = q.messages.at(-1);
+        if (last.role === 'tool') {
+          // after the command: the answer, with its output
+          line({ thinking: 'The command printed a greeting.' });
+          await pause(30);
+          for (const w of ['The terminal ', 'said: ', last.content.includes('hi from the terminal') ? '"hi from the terminal".' : 'nothing.']) {
+            line({ content: w });
+            await pause(15);
+          }
+        } else if (q.tools && /terminal|run/i.test(last.content)) {
+          line({ thinking: 'I should run a command.' });
+          await pause(30);
+          line({ tool_calls: [{ function: { name: 'run_command', arguments: { command: COMMAND, why: 'Says hi' } } }] });
+        } else {
+          if (q.think) for (const w of ['Two ', 'and two…']) line({ thinking: w });
+          await pause(40);
+          for (const w of ['It ', 'is ', '**4**.']) {
+            line({ content: w });
+            await pause(15);
+          }
+        }
+        res.end(`${JSON.stringify({ message: { role: 'assistant', content: '' }, done: true, prompt_eval_count: 50, eval_count: 20, eval_duration: 400e6 })}\n`);
+        return;
+      }
+      res.writeHead(404);
+      res.end('{}');
+    });
+  });
+}
+function openaiServer() {
+  return http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => (body += d));
+    req.on('end', async () => {
+      if (req.url === '/api/version') {
+        res.writeHead(404);
+        return res.end('not here');
+      }
+      if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'qwen-local' }, { id: 'no-tools' }] }));
+      if (req.url === '/v1/chat/completions') {
+        const q = JSON.parse(body);
+        seen.openai.push(q);
+        if (q.model === 'no-tools' && q.tools) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ error: { message: 'tools param requires --jinja flag' } }));
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const delta = (d) => res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: d }] })}\n\n`);
+        const last = q.messages.at(-1);
+        if (last.role === 'tool') {
+          delta({ content: 'Done: ' + (last.content.includes('hi from the terminal') ? 'it greeted us.' : 'no output.') });
+        } else if (q.tools && /terminal|run/i.test(last.content)) {
+          delta({ reasoning_content: 'Running it is easiest.' });
+          // a call in pieces, as these servers stream it
+          delta({ tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'run_command', arguments: '' } }] });
+          const args = JSON.stringify({ command: COMMAND });
+          delta({ tool_calls: [{ index: 0, function: { arguments: args.slice(0, 10) } }] });
+          delta({ tool_calls: [{ index: 0, function: { arguments: args.slice(10) } }] });
+        } else {
+          // thinking written in the text, between tags, cut mid-tag
+          for (const piece of ['<thi', 'nk>Adding up', '…</think>', 'Four', '.']) {
+            delta({ content: piece });
+            await pause(10);
+          }
+        }
+        res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 40, completion_tokens: 12 } })}\n\n`);
+        return res.end('data: [DONE]\n\n');
+      }
+      res.writeHead(404);
+      res.end('{}');
+    });
+  });
+}
+const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(`http://127.0.0.1:${server.address().port}`)));
+const o = ollamaServer();
+const oa = openaiServer();
+const OLLAMA = await listen(o);
+const OPENAI = await listen(oa);
+
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-chat-'));
+const config = { data: { localUrl: OLLAMA, defaultModel: 'thinker:8b', localContext: 8192, localKeepAlive: '30m' }, localAiAt: () => null, loadSettings: () => ({ context: 8192 }) };
+const chats = new Chats({ dataDir, config, teamModel: () => 'thinker:8b' });
+await chats.open();
+const events = [];
+chats.on('chat', (e) => events.push(e));
+const finished = async (chatId, ms = 15_000) => {
+  for (let t = 0; t < ms / 50; t++) {
+    if (!chats.get(chatId).busy) return chats.get(chatId);
+    await pause(50);
+  }
+  return chats.get(chatId);
+};
+const waitFor = async (fn, ms = 10_000) => {
+  for (let t = 0; t < ms / 50; t++) {
+    const v = fn();
+    if (v) return v;
+    await pause(50);
+  }
+  return null;
+};
+
+// 1) Ollama: thinking, then the answer, as it's written
+{
+  const chat = chats.create({});
+  ok(chat.model === 'thinker:8b' && chat.url === OLLAMA && chat.terminal === 'ask' && chat.think, 'a new chat uses the team\'s local AI and model, thinking on, the terminal asking first');
+  chats.send(chat.id, { text: 'What is 2+2?', fromThisPc: true });
+  const done = await finished(chat.id);
+  const reply = done.messages.at(-1);
+  const think = reply.parts.find((p) => p.type === 'thinking');
+  const text = reply.parts.find((p) => p.type === 'text');
+  ok(reply.status === 'done' && think?.text === 'Two and two…' && think.done && text?.text === 'It is **4**.', `the reply has its thinking and its answer (${JSON.stringify(reply.parts.map((p) => [p.type, p.text]))})`);
+  ok(reply.parts.indexOf(think) < reply.parts.indexOf(text), 'the thinking comes before the answer');
+  ok(seen.ollama.at(-1).think === true && seen.ollama.at(-1).options?.num_ctx === 8192, 'Ollama is asked to think, with the usual memory size (so the model isn\'t loaded again)');
+  ok(events.filter((e) => e.chatId === chat.id && e.message?.id === reply.id).length >= 2, 'the reply is sent to the page as it grows');
+  ok(done.title === 'What is 2+2?', 'the chat is named after the first message');
+  ok(reply.stats?.output === 20 && reply.stats.tps === 50, `how fast it wrote (${JSON.stringify(reply.stats)})`);
+  chats.update(chat.id, { think: false });
+  chats.send(chat.id, { text: 'And 3+3?', fromThisPc: true });
+  await finished(chat.id);
+  ok(seen.ollama.at(-1).think === false && !chats.get(chat.id).messages.at(-1).parts.some((p) => p.type === 'thinking'), 'thinking switched off: none asked for, none shown');
+  const history = seen.ollama.at(-1).messages;
+  ok(history[0].role === 'system' && history.filter((m) => m.role === 'user').length === 2 && history.some((m) => m.role === 'assistant' && m.content === 'It is **4**.') && !JSON.stringify(history).includes('Two and two'), 'the AI reads the whole conversation, without its earlier thinking');
+  // a model that can't think or use tools isn't asked to
+  chats.update(chat.id, { model: 'plain:3b' });
+  chats.send(chat.id, { text: 'Run something in the terminal', fromThisPc: true });
+  const plain = await finished(chat.id);
+  ok(!('think' in seen.ollama.at(-1)) && !seen.ollama.at(-1).tools && plain.messages.at(-1).terminal === 'unsupported', 'a model without thinking or tools gets neither (and the chat says the terminal is out of its reach)');
+}
+
+// 2) Ollama: a command, asked first, allowed, run, read back
+{
+  const chat = chats.create({});
+  chats.send(chat.id, { text: 'Use the terminal to say hi', fromThisPc: true });
+  const asking = await waitFor(() => chats.get(chat.id).messages.at(-1).parts.find((p) => p.type === 'tool' && p.status === 'asking'));
+  ok(asking?.command === COMMAND && asking.why === 'Says hi', `the command waits for the user (${asking?.status})`);
+  let refused = '';
+  try {
+    chats.decide(chat.id, asking.id, 'allow', { fromThisPc: false });
+  } catch (err) {
+    refused = err.message;
+  }
+  ok(refused === 'term.onlyHere', 'a command can\'t be allowed from another device');
+  chats.decide(chat.id, asking.id, 'allow', { fromThisPc: true });
+  const done = await finished(chat.id);
+  const reply = done.messages.at(-1);
+  const tool = reply.parts.find((p) => p.type === 'tool');
+  ok(tool.status === 'done' && tool.code === 0 && tool.output.includes('hi from the terminal'), `it runs, and its output is kept (${tool.status} ${tool.code})`);
+  ok(reply.parts.at(-1).type === 'text' && reply.parts.at(-1).text.includes('"hi from the terminal"'), `the AI reads the output and answers with it (${reply.parts.at(-1).text})`);
+  const toolMsg = seen.ollama.at(-1).messages.find((m) => m.role === 'tool');
+  ok(toolMsg?.tool_name === 'run_command' && /Exit code: 0/.test(toolMsg.content), 'the result goes back in Ollama\'s own form');
+  ok(reply.parts.filter((p) => p.type === 'thinking').length === 2, 'each step shows its own thinking');
+  // "deny": the AI hears it didn't run
+  chats.send(chat.id, { text: 'Run it in the terminal again', fromThisPc: true });
+  const second = await waitFor(() => chats.get(chat.id).messages.at(-1).parts.find((p) => p.type === 'tool' && p.status === 'asking'));
+  chats.decide(chat.id, second.id, 'deny', { fromThisPc: true });
+  const denied = await finished(chat.id);
+  ok(denied.messages.at(-1).parts.find((p) => p.type === 'tool').status === 'denied' && /did not allow/.test(seen.ollama.at(-1).messages.at(-1).content), 'a command the user refuses isn\'t run, and the AI is told');
+  // "always": later commands run without asking
+  chats.send(chat.id, { text: 'Use the terminal once more', fromThisPc: true });
+  const third = await waitFor(() => chats.get(chat.id).messages.at(-1).parts.find((p) => p.type === 'tool' && p.status === 'asking'));
+  chats.decide(chat.id, third.id, 'always', { fromThisPc: true });
+  await finished(chat.id);
+  ok(chats.get(chat.id).terminal === 'auto', '"always" lets this chat run commands without asking');
+  chats.send(chat.id, { text: 'And the terminal one last time', fromThisPc: true });
+  const auto = await finished(chat.id);
+  ok(auto.messages.at(-1).parts.find((p) => p.type === 'tool')?.status === 'done', 'then a command runs without a question');
+  // from another device, no terminal at all
+  chats.send(chat.id, { text: 'Use the terminal from the iPad', fromThisPc: false });
+  const remote = await finished(chat.id);
+  ok(!seen.ollama.at(-1).tools && remote.messages.at(-1).terminal === 'off' && !remote.messages.at(-1).parts.some((p) => p.type === 'tool'), 'a message from another device gets no terminal');
+  // stopping while it asks
+  chats.update(chat.id, { terminal: 'ask' });
+  chats.send(chat.id, { text: 'Terminal, please', fromThisPc: true });
+  await waitFor(() => chats.get(chat.id).messages.at(-1).parts.find((p) => p.type === 'tool' && p.status === 'asking'));
+  chats.stopTurn(chat.id);
+  const stopped = await finished(chat.id);
+  ok(stopped.messages.at(-1).status === 'stopped' && stopped.messages.at(-1).parts.find((p) => p.type === 'tool').status === 'stopped', 'Stop ends the reply and the question');
+}
+
+// 3) The OpenAI protocol: thinking in tags and in its own field, a call in pieces
+{
+  const chat = chats.create({ url: OPENAI, model: 'qwen-local' });
+  chats.send(chat.id, { text: 'Add two and two', fromThisPc: true });
+  const done = await finished(chat.id);
+  const reply = done.messages.at(-1);
+  ok(reply.parts.find((p) => p.type === 'thinking')?.text === 'Adding up…' && reply.parts.find((p) => p.type === 'text')?.text === 'Four.', `<think> in the text is shown as thinking (${JSON.stringify(reply.parts.map((p) => [p.type, p.text]))})`);
+  chats.update(chat.id, { terminal: 'auto' });
+  chats.send(chat.id, { text: 'Run a command in the terminal', fromThisPc: true });
+  const ran = await finished(chat.id);
+  const parts = ran.messages.at(-1).parts;
+  ok(parts.find((p) => p.type === 'thinking')?.text === 'Running it is easiest.', 'reasoning_content is shown as thinking');
+  ok(parts.find((p) => p.type === 'tool')?.output.includes('hi from the terminal') && parts.at(-1).text === 'Done: it greeted us.', 'a call that came in pieces is put together and run');
+  const asked = seen.openai.at(-1).messages;
+  ok(typeof asked.find((m) => m.tool_calls)?.tool_calls[0].function.arguments === 'string' && asked.at(-1).tool_call_id === 'call_1', 'the result goes back in the OpenAI form (with the call\'s id)');
+  // a server that refuses tools: asked again without them
+  chats.update(chat.id, { model: 'no-tools' });
+  chats.send(chat.id, { text: 'Use the terminal', fromThisPc: true });
+  const noTools = await finished(chat.id);
+  ok(noTools.messages.at(-1).status === 'done' && noTools.messages.at(-1).terminal === 'unsupported' && !seen.openai.at(-1).tools, 'a model that can\'t take tools is asked again without them');
+}
+
+// 4) problems, and keeping the chats
+{
+  const chat = chats.create({ url: 'http://127.0.0.1:9', model: 'x' });
+  chats.send(chat.id, { text: 'hello', fromThisPc: true });
+  const down = await finished(chat.id);
+  ok(down.messages.at(-1).status === 'error' && down.messages.at(-1).error === 'chat.err.down', `a local AI that isn't running is named as the problem (${down.messages.at(-1).error})`);
+  let why = '';
+  try {
+    chats.send(chat.id, { text: '   ' });
+  } catch (err) {
+    why = err.message;
+  }
+  ok(why === 'chat.err.empty', 'an empty message is refused');
+  chats.update(chat.id, { title: 'My chat' });
+  const again = new Chats({ dataDir, config });
+  await again.open();
+  ok(again.list().length === chats.list().length && again.get(chat.id).title === 'My chat', 'the chats are kept, with their names');
+  chats.remove(chat.id);
+  ok(!chats.get(chat.id) && !fs.existsSync(path.join(dataDir, 'chats', `${chat.id}.json`)), 'a chat can be deleted');
+}
+
+o.close();
+oa.close();
+chats.stop();
+fs.rmSync(dataDir, { recursive: true, force: true });
+console.log(failures ? `${failures} checks of the chat failed` : 'OK: the chat (thinking, answers as they come, the terminal asked first) and the terminal');
+process.exit(failures ? 1 : 0);

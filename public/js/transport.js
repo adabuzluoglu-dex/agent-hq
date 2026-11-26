@@ -42,6 +42,8 @@ export const features = {
   bunker: true, // bunker mode: an offline library on a drive of the user's, for when the internet is gone
   documents: true, // the documents folder: the user's own documents, searched and read by the agents on this PC
   images: true, // pictures: the agents make images with the image app on this PC (ComfyUI, a Stable Diffusion WebUI)
+  chat: true, // the chat: talk with a local AI of your choice, see its thinking, let it use the terminal
+  terminal: true, // the terminal: commands on this PC (only from the PC itself)
   hintKey: 'team.hint',
 };
 
@@ -66,6 +68,33 @@ export async function api(path, { method = 'GET', body } = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { vars: data.vars, detail: data.detail });
   return data;
+}
+
+// A request whose answer comes as lines of JSON while the server works
+// (the terminal's output): onItem(object) for each line, as it arrives.
+export async function apiStream(path, body, onItem, { signal } = {}) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(TOKEN ? { 'X-Access-Token': TOKEN } : {}) },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || res.statusText);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let rest = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    rest += decoder.decode(value || new Uint8Array(), { stream: !done });
+    const lines = rest.split('\n');
+    rest = lines.pop();
+    for (const line of lines) if (line.trim()) onItem(JSON.parse(line));
+    if (done) break;
+  }
+  if (rest.trim()) onItem(JSON.parse(rest));
 }
 
 // Sends a file's raw bytes (any type, up to features.uploadMax).
@@ -109,7 +138,7 @@ export async function sendFile(path, file) {
   return data;
 }
 
-const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'draft', 'achievement', 'library', 'local', 'upgrade', 'earnings', 'health', 'hours', 'training', 'host', 'growth', 'debug', 'coach', 'own', 'bunker', 'documents', 'images'];
+const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'draft', 'achievement', 'library', 'local', 'upgrade', 'earnings', 'health', 'hours', 'training', 'host', 'growth', 'debug', 'coach', 'own', 'bunker', 'documents', 'images', 'chat'];
 
 // Calls on(name, data) for every live event, plus 'connected'/'disconnected'.
 export function subscribe(on) {

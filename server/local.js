@@ -413,7 +413,7 @@ async function startNow(url, { logFile = '', parallel = 0, waitMs = 60_000, onWa
 }
 
 // Ends a process and the processes it started.
-function killTree(pid) {
+export function killTree(pid) {
   return new Promise((resolve) => {
     try {
       if (process.platform === 'win32') {

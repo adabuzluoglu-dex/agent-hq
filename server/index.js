@@ -42,6 +42,8 @@ import { LEARN_MINUTES, LIBRARY_FEED, OWN_JOBS, OwnAI, WEB_PER_DAY } from './own
 import { Bunker } from './bunker/index.js';
 import { Documents } from './documents.js';
 import { ImageAI } from './images.js';
+import { homeDir, quickCommands, runCommand, shell, startFolder, stopRun } from './terminal.js';
+import { Chats } from './chat.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -83,6 +85,8 @@ own.attachBunker(bunker);
 const documents = new Documents({ config, dataDir: DATA_DIR });
 // Pictures: the image app on this PC (ComfyUI, or a Stable Diffusion WebUI) the agents make images with (images.js).
 const images = new ImageAI({ config });
+// The chat: the user talks with a local AI of their choice, which may use the terminal when allowed (chat.js).
+const chats = new Chats({ config, dataDir: DATA_DIR, teamModel: () => host.teamModel() });
 const runtime = new Runtime({
   store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own, bunker, documents, images,
 });
@@ -136,6 +140,8 @@ documents.on('progress', () => {
 documents.on('changed', tellDocs);
 // the image app: found, gone, busy
 images.on('changed', () => broadcast('images', { view: images.view() }));
+chats.on('chat', (e) => broadcast('chat', e));
+chats.on('list', () => broadcast('chat', { list: chats.list() }));
 bunker.on('ready', ({ name, articles }) => {
   runtime.unlock('bunker_ready');
   broadcast('bunker', { packReady: { name, articles } });
@@ -331,6 +337,13 @@ function guard(req, url) {
   }
   if (ACCESS_TOKEN && givenToken(req, url) !== ACCESS_TOKEN) return 'Access token required';
   return null;
+}
+
+// A request from this PC itself (not another device on the Wi-Fi): only
+// these may run commands.
+function fromThisPc(req) {
+  const ip = String(req.socket.remoteAddress || '');
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 }
 
 function givenToken(req, url) {
@@ -1001,6 +1014,72 @@ async function api(req, res, url) {
   }
 
   // the documents folder (documents.js)
+  // The chat: conversations with a local AI the user picks (any of the local
+  // AI apps Agent HQ knows), its thinking and answers streaming in as 'chat'
+  // events. The AI may use the terminal only for messages sent on this PC.
+  if (a === 'chat') {
+    const here = fromThisPc(req);
+    const chatError = (err) => send(res, err.message === 'chat.err.notFound' ? 404 : 400, { error: err.message, detail: err.detail || '' });
+    try {
+      if (!b && method === 'GET') return send(res, 200, { list: chats.list(), here });
+      if (!b && method === 'POST') return send(res, 201, chats.create(await readJson(req)));
+      // the local AIs and their models, to pick from
+      if (b === 'ais' && method === 'GET') {
+        const main = localBase(config.data.localUrl);
+        const all = [{ url: main, name: config.localAiAt(main)?.name || '', type: config.localAiAt(main)?.type || '' }, ...config.data.localAis.filter((x) => x.url !== main).map((x) => ({ url: x.url, name: x.name, type: x.type }))];
+        const probed = await Promise.all(all.map(async (x) => ({ ...x, ...(await probeLocal(x.url, { apiKey: config.localAiAt(x.url)?.apiKey })) })));
+        return send(res, 200, { ais: probed.map((x) => ({ ...x, type: x.type || guessType(x.url, x.kind), main: x.url === main })), teamModel: host.teamModel() });
+      }
+      const chat = b ? chats.get(b) : null;
+      if (!chat) return send(res, 404, { error: 'chat.err.notFound' });
+      if (!c && method === 'GET') return send(res, 200, chat);
+      if (!c && method === 'PUT') return send(res, 200, chats.update(b, await readJson(req)));
+      if (!c && method === 'DELETE') return send(res, 200, { deleted: chats.remove(b) });
+      if (c === 'send' && method === 'POST') return send(res, 202, chats.send(b, { text: (await readJson(req)).text, fromThisPc: here }));
+      if (c === 'retry' && method === 'POST') return send(res, 202, chats.retry(b, { fromThisPc: here }));
+      if (c === 'stop' && method === 'POST') return send(res, 200, { stopped: chats.stopTurn(b) });
+      if (c === 'decide' && method === 'POST') {
+        const body = await readJson(req);
+        return send(res, 200, { ok: chats.decide(b, String(body.toolId || ''), String(body.decision || ''), { fromThisPc: here }) });
+      }
+    } catch (err) {
+      return chatError(err);
+    }
+  }
+
+  // The terminal: commands on this PC, typed in the Terminal page. Only the
+  // PC itself may use it (not the iPad, whatever its access token). The
+  // output streams back as lines of JSON while the command runs.
+  if (a === 'terminal') {
+    if (method === 'GET' && !b) return send(res, 200, { shell: shell(), home: homeDir(), platform: process.platform, here: fromThisPc(req), quick: quickCommands() });
+    if (!fromThisPc(req)) return send(res, 403, { error: 'term.onlyHere' });
+    if (b === 'run' && method === 'POST') {
+      const body = await readJson(req);
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+      const line = (o) => res.write(`${JSON.stringify(o)}\n`);
+      const id = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      line({ t: 'start', id, cwd: startFolder(body.cwd) });
+      let ended = false;
+      // (the page closed or reloaded while it ran: the command stops too)
+      res.on('close', () => {
+        if (!ended) stopRun(id);
+      });
+      try {
+        const r = await runCommand(body.command, { cwd: body.cwd, id, onData: (d) => line({ t: 'out', d }) });
+        ended = true;
+        line({ t: 'end', code: r.exitCode, cwd: r.cwd, ms: r.ms, stopped: r.stopped, truncated: r.truncated });
+      } catch (err) {
+        ended = true;
+        line({ t: 'error', error: err.message });
+      }
+      return res.end();
+    }
+    if (b === 'stop' && method === 'POST') {
+      const body = await readJson(req);
+      return send(res, 200, { stopped: stopRun(String(body.id || '')) });
+    }
+  }
+
   if (a === 'documents') {
     const fail = (err) => send(res, 400, { error: /^docs\./.test(err.message) ? err.message : 'docs.failed', detail: /^docs\./.test(err.message) ? '' : String(err.message).slice(0, 200) });
     await documents.open().catch(() => {});
@@ -1536,6 +1615,7 @@ server.listen(PORT, HOST, async () => {
   bunker.start().catch((err) => console.warn(`Bunker: ${err.message}`));
   documents.open().then(() => documents.start()).catch((err) => console.warn(`Documents: ${err.message}`));
   images.start();
+  chats.open().catch((err) => console.warn(`Chat: ${err.message}`));
   // the local AI comes up now: started if it isn't running, the team's model loaded into memory
   host.start();
   setInterval(() => upgrader.maybeRunWeekly(), 15 * 60_000);
@@ -1563,6 +1643,7 @@ async function shutdown() {
   bunker.stop();
   documents.stop().catch(() => {});
   images.stop();
+  chats.stop();
   store.flush();
   await Promise.race([host.shutdown(), new Promise((r) => setTimeout(r, 6000))]).catch(() => {});
   process.exit(0);
