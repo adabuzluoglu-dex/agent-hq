@@ -326,7 +326,15 @@ ok(docs.view().files === 0 && !docs.search('teklif').length, 'a folder taken off
 // reader ending must not touch the new reader's work
 const big = path.join(tmp, 'big.txt');
 fs.writeFileSync(big, 'word '.repeat(200_000));
-const slow = await docs.reader.read(big, 'text', 'big.txt', 1);
+// (a PDF of 1500 pages takes the reader a good half second, far longer than
+// the 1 ms it is given, even where timers are coarse, as on Windows)
+const slowPdf = path.join(tmp, 'slow.pdf');
+{
+  const content = `BT /F1 11 Tf 72 760 Td ${Array.from({ length: 120 }, (_, i) => `(Line ${i} of a long report) Tj 0 -6 Td`).join(' ')} ET`;
+  const pages = Array(1500).fill(content);
+  fs.writeFileSync(slowPdf, pdf([...pageTree(pages, ''), ...pages.map((c) => streamObj('', c))]));
+}
+const slow = await docs.reader.read(slowPdf, 'pdf', 'slow.pdf', 1);
 const next = await docs.reader.read(big, 'text', 'big.txt');
 ok(slow.note === 'too-slow' && next.note === '' && next.text.length > 100_000, `after a reading that took too long, the next one works (${slow.note} / ${next.note || 'read'})`);
 const third = await docs.reader.read(big, 'text', 'big.txt');
