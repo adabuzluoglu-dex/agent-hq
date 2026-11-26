@@ -5640,19 +5640,25 @@ function dictate(btn) {
   const base = box.value.replace(/\s+$/, '');
   const sep = base ? ' ' : '';
   btn.classList.add('on');
+  box.focus();
+  // (the box may be drawn again while listening, e.g. the answer box of a
+  // task that updates: what's heard goes to the one on screen)
+  const target = () => (box.isConnected ? box : (box.id && document.getElementById(box.id)) || box);
   const session = listen({
     lang: speechLang(),
     onText: (final, interim) => {
-      box.value = `${base}${sep}${[final, interim].filter(Boolean).join(' ')}`;
-      box.dispatchEvent(new Event('input', { bubbles: true }));
+      const el = target();
+      el.value = `${base}${sep}${[final, interim].filter(Boolean).join(' ')}`;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
     },
     onEnd: (err, final) => {
       btn.classList.remove('on');
-      box.value = `${base}${final ? sep + final : ''}`;
-      box.dispatchEvent(new Event('input', { bubbles: true }));
+      const el = target();
+      el.value = `${base}${final ? sep + final : ''}`;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
       if (dictation?.button === btn) dictation = null;
       voiceError(err);
-      box.focus();
+      el.focus();
     },
   });
   dictation = { stop: () => session.stop(), box, button: btn };
@@ -5750,6 +5756,13 @@ $('#voice-cmd').addEventListener('click', (e) => {
   }
   if (what === 'send') sendVoiceCommand();
 });
+// Esc stops the voice command wherever the focus is
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && voiceCmd && !$('#voice-cmd').hidden) {
+    e.stopImmediatePropagation();
+    closeVoiceCommand();
+  }
+}, true);
 $('#voice-cmd').addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeVoiceCommand();
   if (e.key === 'Enter' && !e.shiftKey && e.target.id === 'vc-prompt') {

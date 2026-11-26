@@ -2244,5 +2244,7 @@
   "img.failed": "Görsel uygulaması resmi yaparken durdu",
   "img.empty": "Görsel uygulaması resim döndürmedi",
   "img.timeout": "Resim çok uzun sürdü",
-  "img.http": "Görsel uygulaması bir hatayla yanıt verdi"
+  "img.http": "Görsel uygulaması bir hatayla yanıt verdi",
+  "docs.notAbsolute": "Klasörün tam yolunu yaz, ör. C:\\Users\\sen\\Belgeler.",
+  "docs.system": "Bu bir belge klasörü değil; sistemin, programların ya da Agent HQ'nun kendi klasörü."
 }

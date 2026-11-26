@@ -24,6 +24,22 @@ import { foldText, loadSqlite, searchTerms } from './bunker/library.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
+// Folder names: on Windows C:\Docs and c:\docs are the same folder.
+const key = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+const inside = (child, parent) => key(child).startsWith(key(parent) + path.sep);
+
+// Folders that hold the system or programs, not anyone's documents.
+function systemFolder(dir) {
+  const k = key(dir);
+  const under = (p) => k === key(p) || k.startsWith(key(p) + path.sep);
+  if (process.platform === 'win32') {
+    const env = process.env;
+    return [env.SystemRoot || 'C:\\Windows', env.ProgramFiles || 'C:\\Program Files', env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', env.ProgramData || 'C:\\ProgramData', env.APPDATA, env.LOCALAPPDATA]
+      .filter(Boolean).some(under);
+  }
+  return ['/proc', '/sys', '/dev', '/etc', '/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/boot', '/run', '/var', '/opt', '/srv', '/System', '/Library', '/Applications', '/private', '/cores'].some(under);
+}
+
 // What can be read, by extension.
 export const DOC_KINDS = {
   pdf: 'pdf',
@@ -120,28 +136,32 @@ class Reader {
   }
 
   start() {
-    this.worker = new Worker(path.join(HERE, 'documents-worker.js'));
-    this.worker.unref();
-    this.worker.on('message', (msg) => {
-      const w = this.waiting.get(msg.id);
-      if (!w) return;
+    // (each worker's events concern only that worker: one given up on, and
+    // ending a moment later, mustn't touch the next one's documents)
+    const w = new Worker(path.join(HERE, 'documents-worker.js'));
+    this.worker = w;
+    w.unref();
+    w.on('message', (msg) => {
+      const entry = this.waiting.get(msg.id);
+      if (!entry || entry.w !== w) return;
       this.waiting.delete(msg.id);
-      clearTimeout(w.timer);
-      w.resolve(msg);
+      clearTimeout(entry.timer);
+      entry.resolve(msg);
     });
     const fail = (err) => {
-      for (const w of this.waiting.values()) {
-        clearTimeout(w.timer);
-        w.resolve({ text: '', pages: 0, note: 'unreadable', error: String(err?.message || 'the reader stopped') });
+      for (const [id, entry] of this.waiting) {
+        if (entry.w !== w) continue;
+        this.waiting.delete(id);
+        clearTimeout(entry.timer);
+        entry.resolve({ text: '', pages: 0, note: 'unreadable', error: String(err?.message || 'the reader stopped') });
       }
-      this.waiting.clear();
-      this.worker = null;
+      if (this.worker === w) this.worker = null;
     };
-    this.worker.on('error', fail);
-    this.worker.on('exit', () => fail(new Error('the reader stopped')));
+    w.on('error', fail);
+    w.on('exit', () => fail(new Error('the reader stopped')));
   }
 
-  read(file, kind, name) {
+  read(file, kind, name, timeout = FILE_TIMEOUT) {
     if (!this.worker) this.start();
     const id = ++this.n;
     return new Promise((resolve) => {
@@ -152,8 +172,8 @@ class Reader {
         const w = this.worker;
         this.worker = null;
         w?.terminate().catch(() => {});
-      }, FILE_TIMEOUT);
-      this.waiting.set(id, { resolve, timer });
+      }, timeout);
+      this.waiting.set(id, { resolve, timer, w: this.worker });
       this.worker.postMessage({ id, file, kind, name });
     });
   }
@@ -169,6 +189,7 @@ export class Documents extends EventEmitter {
   constructor({ config, dataDir }) {
     super();
     this.config = config;
+    this.dataDir = path.resolve(dataDir);
     this.file = path.join(dataDir, 'documents.db');
     this.db = null;
     this.reader = new Reader();
@@ -226,8 +247,14 @@ export class Documents extends EventEmitter {
   // ---------- the folders ----------
 
   async addFolder(raw) {
-    const dir = path.resolve(String(raw || '').trim().replace(/^"(.*)"$/, '$1'));
-    if (!String(raw || '').trim()) throw new Error('docs.noFolder');
+    const given = (typeof raw === 'string' ? raw : '').trim().replace(/^"(.*)"$/, '$1');
+    if (!given) throw new Error('docs.noFolder');
+    // "~" and "~/Documents" mean the user's own home, as in a terminal
+    const home = /^~(?=$|[\\/])/.test(given) ? os.homedir() + given.slice(1) : given;
+    // (a whole path: ".." or a bare name would mean somewhere next to Agent HQ itself)
+    if (!path.isAbsolute(home) || home.includes('\0')) throw new Error('docs.notAbsolute');
+    const dir = path.resolve(home);
+    if (systemFolder(dir) || key(dir) === key(this.dataDir) || inside(dir, this.dataDir)) throw new Error('docs.system');
     let st;
     try {
       st = await fs.promises.stat(dir);
@@ -237,11 +264,11 @@ export class Documents extends EventEmitter {
     if (!st.isDirectory()) throw new Error('docs.notFolder');
     if (path.parse(dir).root === dir) throw new Error('docs.wholeDrive');
     const folders = this.folders;
-    if (folders.some((f) => path.resolve(f) === dir)) return this.view();
-    if (folders.some((f) => dir.startsWith(path.resolve(f) + path.sep))) throw new Error('docs.inside');
+    if (folders.some((f) => key(f) === key(dir))) return this.view();
+    if (folders.some((f) => inside(dir, f))) throw new Error('docs.inside');
     if (folders.length >= 10) throw new Error('docs.tooMany');
     // (a folder that holds folders already added takes their place)
-    const kept = folders.filter((f) => !path.resolve(f).startsWith(dir + path.sep));
+    const kept = folders.filter((f) => !inside(f, dir));
     this.config.update({ documents: { folders: [...kept, dir] } });
     this.emit('changed');
     this.scan().catch(() => {});
@@ -250,9 +277,10 @@ export class Documents extends EventEmitter {
 
   async removeFolder(raw) {
     const dir = path.resolve(String(raw || ''));
-    this.config.update({ documents: { folders: this.folders.filter((f) => path.resolve(f) !== dir) } });
+    const removed = this.folders.filter((f) => key(f) === key(dir)).map((f) => path.resolve(f));
+    this.config.update({ documents: { folders: this.folders.filter((f) => key(f) !== key(dir)) } });
     await this.open();
-    const gone = this.db.prepare('SELECT id FROM files WHERE folder = ?').all(dir);
+    const gone = removed.flatMap((f) => this.db.prepare('SELECT id FROM files WHERE folder = ?').all(f));
     this.forget(gone.map((r) => r.id));
     this.emit('changed');
     return this.view();
@@ -296,7 +324,8 @@ export class Documents extends EventEmitter {
         if (out.length >= MAX_FILES) return;
         const full = path.join(dir, e.name);
         if (e.isDirectory()) {
-          if (!SKIP_DIR.test(e.name)) await visit(full, depth + 1);
+          // (Agent HQ's own data, when it's inside a folder of documents: not the user's documents)
+          if (!SKIP_DIR.test(e.name) && key(full) !== key(this.dataDir)) await visit(full, depth + 1);
           continue;
         }
         if (!e.isFile() || e.name.startsWith('~$') || e.name.startsWith('.')) continue;
@@ -366,6 +395,8 @@ export class Documents extends EventEmitter {
     this.emit('changed');
     for (const f of todo) {
       if (!this.db) return;
+      // (a folder taken off the list meanwhile: its documents aren't read)
+      if (!this.folders.some((x) => key(x) === key(f.folder))) continue;
       this.progress.current = f.name;
       this.emit('progress');
       await this.index(f);

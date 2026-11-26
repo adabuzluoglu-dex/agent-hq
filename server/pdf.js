@@ -568,14 +568,15 @@ class Doc {
   }
 
   // The streams a value refers to (one ref or an array of refs), joined.
-  contents(v) {
+  contents(v, depth = 0) {
     const list = Array.isArray(v) ? v : [v];
     const bufs = [];
+    if (depth > 8) return Buffer.alloc(0);
     for (const item of list) {
       const ref = Array.isArray(this.resolve(item)) ? null : item;
       if (ref?.ref === undefined) {
         const inner = this.resolve(item);
-        if (Array.isArray(inner)) bufs.push(this.contents(inner));
+        if (Array.isArray(inner)) bufs.push(this.contents(inner, depth + 1));
         continue;
       }
       try {

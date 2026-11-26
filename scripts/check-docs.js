@@ -261,7 +261,9 @@ const config = {
     Object.assign(this.data, patch);
   },
 };
-const docs = new Documents({ config, dataDir: tmp });
+const dataDir = path.join(tmp, 'data');
+fs.mkdirSync(dataDir);
+const docs = new Documents({ config, dataDir });
 await docs.open();
 let refused = '';
 try {
@@ -270,6 +272,15 @@ try {
   refused = err.message;
 }
 ok(refused === 'docs.notFound', `a folder that isn't there is refused (${refused})`);
+for (const [bad, want] of [['..', 'docs.notAbsolute'], ['Belgeler', 'docs.notAbsolute'], ['~/agent-hq-not-here-' + process.pid, 'docs.notFound'], ['~x', 'docs.notAbsolute'], [dataDir, 'docs.system'], [path.join(dataDir, 'sub'), 'docs.system'], [process.platform === 'win32' ? (process.env.SystemRoot || 'C:\\Windows') : '/etc', 'docs.system']]) {
+  let why = '';
+  try {
+    await docs.addFolder(bad);
+  } catch (err) {
+    why = err.message;
+  }
+  ok(why === want, `"${bad}" is refused: ${want} (${why || 'accepted'})`);
+}
 await docs.addFolder(folder);
 await docs.scan();
 let v = docs.view();
@@ -294,6 +305,31 @@ ok(!docs.search('butce').length && docs.search('marmaris').length === 1, 'a scan
 // a folder taken off the list: its documents are forgotten
 await docs.removeFolder(folder);
 ok(docs.view().files === 0 && !docs.search('teklif').length, 'a folder taken off the list is forgotten');
+// Agent HQ's own data inside a folder of documents is left out
+{
+  const home = path.join(tmp, 'Home');
+  const ownData = path.join(home, 'AgentHQ', 'data');
+  fs.mkdirSync(ownData, { recursive: true });
+  fs.writeFileSync(path.join(ownData, 'state-notes.md'), 'agent hq internal zebra');
+  fs.writeFileSync(path.join(home, 'mine.txt'), 'my own zebra notes');
+  const own = new Documents({ config: { data: { documents: { folders: [] } }, update(p) { Object.assign(this.data, p); } }, dataDir: ownData });
+  await own.open();
+  await own.addFolder(home);
+  await own.scan();
+  const found = own.search('zebra').map((h) => h.name);
+  ok(found.length === 1 && found[0] === 'mine.txt', `Agent HQ's data folder isn't read as documents (${found.join(', ')})`);
+  await own.stop();
+}
+
+// a document given up on (too slow) doesn't spoil the next one: the old
+// reader ending must not touch the new reader's work
+const big = path.join(tmp, 'big.txt');
+fs.writeFileSync(big, 'word '.repeat(200_000));
+const slow = await docs.reader.read(big, 'text', 'big.txt', 1);
+const next = await docs.reader.read(big, 'text', 'big.txt');
+ok(slow.note === 'too-slow' && next.note === '' && next.text.length > 100_000, `after a reading that took too long, the next one works (${slow.note} / ${next.note || 'read'})`);
+const third = await docs.reader.read(big, 'text', 'big.txt');
+ok(third.note === '' && third.text.length > 100_000, 'and the one after it');
 await docs.stop();
 fs.rmSync(tmp, { recursive: true, force: true });
 

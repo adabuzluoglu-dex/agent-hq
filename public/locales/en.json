@@ -2244,5 +2244,7 @@
   "img.failed": "The image app stopped while making the picture",
   "img.empty": "The image app gave no picture back",
   "img.timeout": "The picture took too long",
-  "img.http": "The image app answered with an error"
+  "img.http": "The image app answered with an error",
+  "docs.notAbsolute": "Write the folder's full path, e.g. C:\\Users\\you\\Documents.",
+  "docs.system": "That's a folder of the system, of programs or of Agent HQ itself, not of documents."
 }
