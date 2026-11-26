@@ -529,7 +529,8 @@ export class Chats extends EventEmitter {
           step--;
           continue;
         }
-        if (nothingYet && think !== null && err instanceof ChatError && thinkUnsupported(err)) {
+        // (or, for the other apps, a server that refuses the "don't think" field, however it says so)
+        if (nothingYet && think !== null && err instanceof ChatError && (thinkUnsupported(err) || (kind !== 'ollama' && think === false && err.status === 400))) {
           this.noThink.add(key);
           think = null;
           step--;

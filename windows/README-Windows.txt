@@ -233,6 +233,26 @@ itself; Connections > Pictures shows it and makes a test picture. Pixel (and
 any agent asked for a picture) then makes real images, saved as PNG in its
 files. Nothing goes online.
 
+Chat
+----
+Chat (Q) talks with the local AI on this PC, like a chat with Claude: pick
+any local AI app and model at the top. Its thinking shows as it thinks,
+then folds ("Thought for 6 s"). With "Terminal: ask me" it may ask to run a
+command in PowerShell: you see it and choose Allow, Always allow in this
+chat, or Don't run. Risky commands always ask. Chats are kept in data\chats.
+
+Terminal
+--------
+Terminal (X) runs PowerShell commands on this PC for any adjustment
+(ollama list, nvidia-smi, environment variables...). cd carries over,
+Up/Down bring back earlier commands, Ctrl+C stops one. Only on the PC itself.
+
+Finding your local AI
+---------------------
+Local AIs > Search this PC asks every program listening on the PC whether
+it's a local AI (any port), lists the AI apps installed but not running
+(Start starts Ollama or LM Studio), and counts the models on disk.
+
 Voice
 -----
 The microphone button in every task box writes what you say. Press J (or

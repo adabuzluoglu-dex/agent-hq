@@ -2248,9 +2248,9 @@
   "docs.notAbsolute": "Write the folder's full path, e.g. C:\\Users\\you\\Documents.",
   "docs.system": "That's a folder of the system, of programs or of Agent HQ itself, not of documents.",
   "nav.terminal": "Terminal",
-  "tool.terminal": "Terminal: commands on this PC",
+  "tool.terminal": "Terminal: commands on this PC (X)",
   "nav.chat": "Chat",
-  "tool.chat": "Chat with your local AI",
+  "tool.chat": "Chat with your local AI (Q)",
   "term.title": "Terminal",
   "term.hint": "Commands on this PC, for any adjustment: the local AI, its models, settings. What you run here can change your PC, so run only what you understand.",
   "term.welcome": "Type a command below and press Enter. ↑ and ↓ bring back earlier ones, Ctrl+C stops the one running, Ctrl+L clears.",
@@ -2352,5 +2352,7 @@
   "finder.notStarted": "{name} didn't start. Open it yourself and turn on its server.",
   "finder.files": "{name}: {n} model files ({size})",
   "finder.ollamaFiles": "{name}: {n} models downloaded",
-  "finder.cantStart": "Agent HQ can't start that app; open it yourself."
+  "finder.cantStart": "Agent HQ can't start that app; open it yourself.",
+  "help.k.chat": "Chat with your local AI",
+  "help.k.terminal": "Terminal"
 }

@@ -18,7 +18,7 @@ When agents are idle they wander: they warm up by the fire, have an ale in the t
 
 The screen is a command centre laid over the guild hall:
 
-- **The rail on the left** has a labelled button for every place: 🏠 **Team**, 📡 **Live**, 📬 **Results**, 📜 **Quests**, 🧩 **Missions**, 🔬 **Research**, 💰 **Money**, 🎓 **Training**, 📈 **AI usage**, 📚 **Library**, 📊 **Records**, 🏆 **Trophies**, 🛡️ **Bunker**, 🔌 **Connect** and ⚡ **Upgrade**. Counters show new results, agents at work and tasks in progress. On a phone or a portrait iPad the rail runs across the top.
+- **The rail on the left** has a labelled button for every place: 🏠 **Team**, 💬 **Chat**, 📡 **Live**, 📬 **Results**, 📜 **Quests**, 🧩 **Missions**, 🔬 **Research**, 💰 **Money**, 🎓 **Training**, 📈 **AI usage**, 📚 **Library**, 📊 **Records**, 🏆 **Trophies**, 🛡️ **Bunker**, 🔌 **Connect**, ⚡ **Upgrade** and ⌨️ **Terminal**. Counters show new results, agents at work and tasks in progress. On a phone or a portrait iPad the rail runs across the top.
 - **The panel on the right** holds whatever is open; on phones and iPads it's a sheet you pull up or down.
 - **The live feed** along the bottom shows the team's newest step as it happens (a search, a page read, a file saved, a finished result); open it for the last 40 steps, and tap a step to open its task.
 - **Above every working agent on the map** a label says what it is doing right now ("🔎 etsy planner trends 2026", "📝 writing…"), with a thin bar for the steps it has used. 💬 in the map controls turns the labels off.
@@ -240,7 +240,7 @@ Rules: one training at a time for the team, never while real work waits, and at 
 
 Besides Ollama, Agent HQ works with any AI app that runs on your PC or your home network. Open **🧩 Local AIs** (the Local AI page, ⚙️ Settings, the AI card in 🔌 Connections, or *Use another local AI app* in the setup):
 
-- **Scan this PC** finds the AI apps running at their usual addresses; **Add** puts one in your list.
+- **Search this PC** asks every program listening on the PC whether it's a local AI, on any port (not only the usual ones), and names the program; **Add** puts one in your list. It also lists the AI apps that are installed but not running (**Start** starts Ollama, or LM Studio through its `lms` command), and how many models each keeps on disk.
 - Or pick a kind and add it yourself: the address is filled in and the window says how to start it. A server started with an API key (vLLM, LocalAI) takes its key here; it stays on this PC.
 
 | App | Address | |
@@ -503,6 +503,20 @@ Agents can make real pictures with an **image AI on this PC**, the way the local
 Agent HQ finds it by itself (checking again every few minutes) and uses the model you downloaded in it. **🔌 Connections** › *Pictures* shows what it found, lets you pick the model or another address, and makes a **test picture**. From then on **Pixel** can always make pictures, and every other agent when a task asks for one (a cover, a product mockup, a social post, a logo idea). The picture is drawn at the size its model is made for (SDXL 1024 px, SD 1.5 512 px; square, portrait, landscape, 9:16 or 16:9), with few steps for quick "turbo" models, saved as PNG in the agent's **Files** (and your work folder), and shown on the result. While it draws, the agent sits at its desk with 🎨. Nothing goes online. A graphics card with 8 GB or more makes it quick; on a processor it takes minutes.
 
 (Ollama's own image generation is only on macOS so far and has no documented API for apps, so Agent HQ uses ComfyUI or the WebUI.)
+
+### 💬 Chat with your local AI
+
+**💬 Chat** on the rail (or `Q`) is a chat with the local AI on your PC, the way a chat with Claude looks. Pick any local AI app and model at the top: the team's, the ones in **🧩 Local AIs**, or one **🔍 Search this PC** just found (Ollama, LM Studio, llama.cpp, Jan, vLLM, KoboldCpp… anything that speaks Ollama's API or the OpenAI protocol).
+
+- The answer is written in as it comes, with Markdown, tables and code blocks (each with a copy button).
+- **💭 Thinking**: models that can think first (Qwen 3, DeepSeek R1, Gemma…) show their thinking as they think; it folds into *Thought for 6 s* once the answer begins, and opens with a click. Switch it off for quicker answers. Thinking sent in its own field (Ollama, LM Studio, llama.cpp) and inside `<think>` tags both work.
+- **⌨️ The terminal**: with *Terminal: ask me* (the default), the AI can ask to run a command on the PC. You see the command and why, and choose **Allow**, **Always allow in this chat** or **Don't run**; its output is shown, the AI reads it and carries on. *Terminal: just run* runs them without asking, except risky ones (deleting many files, formatting, shutting down, piping a download into a shell), which always ask. *No terminal* switches it off. Models that can't use tools answer in words.
+- Copy, read aloud, **Again** (a new answer), **Stop**; chats are kept in `data/chats/`, named after their first message, and can be renamed or deleted.
+- Only the PC itself can let the AI use the terminal: a message sent from the iPad gets no terminal, and commands can't be allowed from another device.
+
+### ⌨️ Terminal
+
+**⌨️ Terminal** on the rail (or `X`) runs commands on the PC, for any adjustment: `ollama list`, `ollama ps`, `nvidia-smi`, environment variables, ports. Commands run in PowerShell on Windows (bash elsewhere), each in the folder the last one ended in, so `cd` carries over. The output comes in as it's written; `↑`/`↓` bring back earlier commands, `Ctrl+C` (or **Stop**) stops one, `Ctrl+L` clears. There's no keyboard input: a program that waits for typing ends instead of hanging. It works only on the PC itself, never from another device.
 
 ### 🎙️ Voice
 

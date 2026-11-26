@@ -2248,9 +2248,9 @@
   "docs.notAbsolute": "Klasörün tam yolunu yaz, ör. C:\\Users\\sen\\Belgeler.",
   "docs.system": "Bu bir belge klasörü değil; sistemin, programların ya da Agent HQ'nun kendi klasörü.",
   "nav.terminal": "Terminal",
-  "tool.terminal": "Terminal: bu bilgisayarda komutlar",
+  "tool.terminal": "Terminal: bu bilgisayarda komutlar (X)",
   "nav.chat": "Sohbet",
-  "tool.chat": "Yerel yapay zekânla sohbet et",
+  "tool.chat": "Yerel yapay zekânla sohbet et (Q)",
   "term.title": "Terminal",
   "term.hint": "Her türlü ayar için bu bilgisayarda komutlar: yerel yapay zekâ, modelleri, ayarlar. Burada çalıştırdıkların bilgisayarını değiştirebilir; yalnızca anladığın komutları çalıştır.",
   "term.welcome": "Aşağıya bir komut yaz ve Enter'a bas. ↑ ve ↓ öncekileri geri getirir, Ctrl+C çalışanı durdurur, Ctrl+L temizler.",
@@ -2352,5 +2352,7 @@
   "finder.notStarted": "{name} başlamadı. Kendin aç ve sunucusunu başlat.",
   "finder.files": "{name}: {n} model dosyası ({size})",
   "finder.ollamaFiles": "{name}: {n} model indirilmiş",
-  "finder.cantStart": "Agent HQ bu uygulamayı başlatamıyor; kendin aç."
+  "finder.cantStart": "Agent HQ bu uygulamayı başlatamıyor; kendin aç.",
+  "help.k.chat": "Yerel yapay zekânla sohbet",
+  "help.k.terminal": "Terminal"
 }

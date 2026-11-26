@@ -1041,7 +1041,13 @@ async function api(req, res, url) {
     const chatError = (err) => send(res, err.message === 'chat.err.notFound' ? 404 : 400, { error: err.message, detail: err.detail || '' });
     try {
       if (!b && method === 'GET') return send(res, 200, { list: chats.list(), here });
-      if (!b && method === 'POST') return send(res, 201, chats.create(await readJson(req)));
+      // (whether the AI may use the terminal is set on the PC itself only)
+      const settings = async () => {
+        const body = await readJson(req);
+        if (!here) delete body.terminal;
+        return body;
+      };
+      if (!b && method === 'POST') return send(res, 201, chats.create(await settings()));
       // the local AIs and their models, to pick from
       if (b === 'ais' && method === 'GET') {
         const main = localBase(config.data.localUrl);
@@ -1060,7 +1066,7 @@ async function api(req, res, url) {
       const chat = b ? chats.get(b) : null;
       if (!chat) return send(res, 404, { error: 'chat.err.notFound' });
       if (!c && method === 'GET') return send(res, 200, chat);
-      if (!c && method === 'PUT') return send(res, 200, chats.update(b, await readJson(req)));
+      if (!c && method === 'PUT') return send(res, 200, chats.update(b, await settings()));
       if (!c && method === 'DELETE') return send(res, 200, { deleted: chats.remove(b) });
       if (c === 'send' && method === 'POST') return send(res, 202, chats.send(b, { text: (await readJson(req)).text, fromThisPc: here }));
       if (c === 'retry' && method === 'POST') return send(res, 202, chats.retry(b, { fromThisPc: here }));

@@ -5072,7 +5072,7 @@ function openHelp() {
     ...(features.research ? [['S', 'help.k.research']] : []), ...(features.training ? [['P', 'help.k.training']] : []), ...(features.usage ? [['A', 'help.k.usage']] : []),
     ['D', 'help.k.results'], ['L', 'help.k.questlog'], ['B', 'help.k.library'],
     ['R', 'help.k.records'], ['T', 'help.k.trophies'], ['F', 'help.k.follow'], ['+ / −', 'help.k.zoom'], ['C', 'help.k.recenter'],
-    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ...(features.bunker ? [['G', 'help.k.bunker']] : []), ['V', 'help.k.looks'], ...(canListen ? [['J', 'help.k.voice']] : []), ...(features.upgrade ? [['U', 'help.k.upgrade']] : []), ['?', 'help.k.help'],
+    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ...(features.bunker ? [['G', 'help.k.bunker']] : []), ['V', 'help.k.looks'], ...(features.chat ? [['Q', 'help.k.chat']] : []), ...(features.terminal ? [['X', 'help.k.terminal']] : []), ...(canListen ? [['J', 'help.k.voice']] : []), ...(features.upgrade ? [['U', 'help.k.upgrade']] : []), ['?', 'help.k.help'],
   ];
   dlg.innerHTML = `
     <div class="dialog-body">
@@ -5538,7 +5538,7 @@ document.addEventListener('keydown', (e) => {
   const key = e.key.toLowerCase();
   if (e.key === '/') {
     e.preventDefault();
-    ($('#agent-prompt') || $('#quick-prompt') || $('#followup-text'))?.focus();
+    ($('#chat-input') || $('#agent-prompt') || $('#quick-prompt') || $('#followup-text'))?.focus();
     return;
   }
   if (/^[0-9]$/.test(e.key)) {
@@ -5546,7 +5546,7 @@ document.addEventListener('keydown', (e) => {
     if (a) openAgent(a.id);
     return;
   }
-  const map = { j: 'voice', v: 'looks', g: 'bunker', o: 'localai', h: 'team', w: 'live', i: 'missions', s: 'research', p: 'training', a: 'usage', d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
+  const map = { q: 'chat', x: 'terminal', j: 'voice', v: 'looks', g: 'bunker', o: 'localai', h: 'team', w: 'live', i: 'missions', s: 'research', p: 'training', a: 'usage', d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
   if (map[key] || map[e.key]) {
     e.preventDefault();
     TOOLS[map[key] || map[e.key]]();
@@ -7030,7 +7030,6 @@ function openChat(chatId) {
   if (!features.chat) return;
   if (typeof chatId === 'string') chat.current = chatId;
   openView('chat');
-  if (SHEET_QUERY.matches) setSheet('expanded');
 }
 
 // The settings of the chat on screen (or of the new one).
@@ -7078,6 +7077,7 @@ async function loadChatAis(force = false) {
 }
 
 function renderChat() {
+  chatRedraw(); // (the language may have changed)
   panel.innerHTML = `<div class="chat${chat.listShown ? ' list-shown' : ''}" id="chat">
       <aside class="chat-side" id="chat-side" aria-label="${esc(t('chat.list'))}"></aside>
       <section class="chat-main">
@@ -7109,9 +7109,7 @@ function renderChatParts({ scroll = false } = {}) {
   const c = chat.current ? chat.chats.get(chat.current) : null;
   const log = $('#chat-log');
   const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
-  if (setHtml(log, c?.messages.length ? c.messages.map(chatMessageHtml).join('') : chatWelcomeHtml())) {
-    if (scroll || atEnd) log.scrollTop = log.scrollHeight;
-  }
+  if (drawChatLog(log, c?.messages || []) && (scroll || atEnd)) log.scrollTop = log.scrollHeight;
   const busy = Boolean(c?.busy);
   $('#chat-go').hidden = busy;
   $('#chat-stop').hidden = !busy;
@@ -7123,6 +7121,55 @@ function renderChatParts({ scroll = false } = {}) {
 }
 
 const chatAiName = (ai) => ai.name || localType(ai.type).name || ai.url;
+
+// The conversation, message by message: only a message that changed is drawn
+// again (a reply as it's written), not the whole chat with all its Markdown.
+// A message's drawing is kept until it, or what it shows besides (a box
+// opened, the reading aloud, the language), changes.
+const drawn = new WeakMap(); // message -> { epoch, html }
+let chatEpoch = 0;
+const chatRedraw = () => chatEpoch++;
+function messageHtml(m) {
+  const last = chat.chats.get(chat.current)?.messages.at(-1) === m;
+  const hit = drawn.get(m);
+  if (hit && hit.epoch === chatEpoch && hit.last === last) return hit.html;
+  const html = chatMessageHtml(m);
+  drawn.set(m, { epoch: chatEpoch, last, html });
+  return html;
+}
+function drawChatLog(log, messages) {
+  if (!messages.length) return setHtml(log, chatWelcomeHtml());
+  if (log.querySelector('.chat-welcome')) setHtml(log, '');
+  log._html = null;
+  let changed = false;
+  const keep = new Set(messages.map((m) => `cm-${m.id}`));
+  for (const el of [...log.children]) {
+    if (!keep.has(el.id)) {
+      el.remove();
+      changed = true;
+    }
+  }
+  let before = null;
+  for (const m of messages) {
+    const html = messageHtml(m);
+    let el = log.querySelector(`#cm-${CSS.escape(m.id)}`);
+    if (!el || el._html !== html) {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = html;
+      const fresh = tmp.firstElementChild;
+      fresh._html = html;
+      if (el) el.replaceWith(fresh);
+      else if (before) before.after(fresh);
+      else log.prepend(fresh);
+      // (thinking and a command's output, while they come, show their newest line)
+      for (const box of fresh.querySelectorAll('.cm-think.live .cm-think-text, .cm-tool.running .cm-tool-out pre')) box.scrollTop = box.scrollHeight;
+      el = fresh;
+      changed = true;
+    }
+    before = el;
+  }
+  return changed;
+}
 
 function chatListHtml() {
   if (!chat.list) return `<p class="empty">${esc(t('local.checking'))}</p>`;
@@ -7319,11 +7366,8 @@ panel.addEventListener('click', (e) => {
     chat.open.delete(d.dataset.key);
     if (live) chat.closed.add(d.dataset.key);
   }
-  // (so the next update draws it the way it is now)
-  requestAnimationFrame(() => {
-    const log = $('#chat-log');
-    if (log) log._html = log.innerHTML === log._html ? log._html : null;
-  });
+  // (so the next drawing of the message keeps it the way it is now)
+  chatRedraw();
 });
 
 panel.addEventListener('submit', (e) => {
@@ -7481,6 +7525,7 @@ panel.addEventListener('click', async (e) => {
 });
 // (the Read aloud buttons follow the reading)
 onSpeaking(() => {
+  chatRedraw();
   if (state.view.name === 'chat') renderChatParts();
 });
 
