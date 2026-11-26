@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Chats, ThinkSplitter } from '../server/chat.js';
 import { risky, runCommand, screenText, splitMarker, stopRun } from '../server/terminal.js';
+import { findLocalAis, guessApp } from '../server/finder.js';
 
 let failures = 0;
 const ok = (cond, what) => {
@@ -24,9 +25,11 @@ const WIN = process.platform === 'win32';
 {
   const r = await runCommand(WIN ? 'Write-Output "merhaba çğışöü"' : 'echo "merhaba çğışöü"');
   ok(r.exitCode === 0 && r.output.includes('merhaba çğışöü'), `a command's output, Turkish letters and all (${JSON.stringify(r.output)})`);
-  const tmp = fs.realpathSync(os.tmpdir());
+  // (Windows may name the same folder two ways, RUNNER~1 and runneradmin: compared by their real names)
+  const real = (p) => fs.realpathSync.native(p).toLowerCase();
+  const tmp = fs.realpathSync.native(os.tmpdir());
   const cd = await runCommand(WIN ? `Set-Location "${tmp}"` : `cd "${tmp}"`);
-  ok(cd.cwd.toLowerCase() === tmp.toLowerCase(), `"cd" carries over (${cd.cwd})`);
+  ok(real(cd.cwd) === real(tmp), `"cd" carries over (${cd.cwd})`);
   const bad = await runCommand(WIN ? 'cmd /c exit 3' : 'exit 3');
   ok(bad.exitCode === 3, `the exit code comes back (${bad.exitCode})`);
   const nope = await runCommand(WIN ? 'Get-Item C:\\no-such-thing-here' : 'ls /no-such-thing-here');
@@ -307,6 +310,16 @@ const waitFor = async (fn, ms = 10_000) => {
   ok(again.list().length === chats.list().length && again.get(chat.id).title === 'My chat', 'the chats are kept, with their names');
   chats.remove(chat.id);
   ok(!chats.get(chat.id) && !fs.existsSync(path.join(dataDir, 'chats', `${chat.id}.json`)), 'a chat can be deleted');
+}
+
+// 5) searching this PC: both pretend AIs are found, on their unusual ports
+{
+  const found = await findLocalAis();
+  const at = (u) => found.running.find((r) => r.url === u);
+  ok(at(OLLAMA)?.kind === 'ollama' && at(OLLAMA).models.includes('thinker:8b'), `the search finds the Ollama on port ${new URL(OLLAMA).port} (${found.running.map((r) => r.url).join(', ') || 'nothing'})`);
+  ok(at(OPENAI)?.kind === 'openai' && at(OPENAI).models.includes('qwen-local'), 'and the OpenAI-protocol one');
+  ok(Array.isArray(found.installed) && Array.isArray(found.files), 'it lists the installed apps and the model files too');
+  ok(guessApp({ process: 'LM Studio.exe', port: 1234 }) === 'lmstudio' && guessApp({ process: 'llama-server.exe', port: 9999 }) === 'llamacpp' && guessApp({ owner: 'koboldcpp', port: 5001, kind: 'openai' }) === 'koboldcpp' && guessApp({ port: 4891, kind: 'openai' }) === 'gpt4all' && guessApp({ port: 12345, kind: 'ollama' }) === 'ollama', 'the app is told by its program, what it says, or its port');
 }
 
 o.close();

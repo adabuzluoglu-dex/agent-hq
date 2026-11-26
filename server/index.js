@@ -44,6 +44,7 @@ import { Documents } from './documents.js';
 import { ImageAI } from './images.js';
 import { homeDir, quickCommands, runCommand, shell, startFolder, stopRun } from './terminal.js';
 import { Chats } from './chat.js';
+import { findLocalAis, startLmStudio } from './finder.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -494,6 +495,7 @@ function stats() {
 // ---------- API ----------
 
 const localJobs = new Set(); // model downloads and the Ollama install in progress
+let lastFind = { at: 0, running: [] }; // the last deep search for local AI (finder.js), for the chat's choices
 
 async function api(req, res, url) {
   const parts = url.pathname.split('/').filter(Boolean).slice(1).map((p) => decodeURIComponent(p)); // drop "api"
@@ -668,7 +670,7 @@ async function api(req, res, url) {
   // The Local AIs window: the team's local AI and the other local AI apps
   // the user added, each with whether it runs, its models and who uses it;
   // scanning this PC for more; and giving one to the team or to an agent.
-  if (a === 'local' && ['ais', 'scan', 'probe', 'use'].includes(b)) {
+  if (a === 'local' && ['ais', 'scan', 'probe', 'use', 'find', 'startapp'].includes(b)) {
     const users = (url) => AGENTS.filter((ag) => localBase(config.resolveBrain(ag.id).baseUrl) === url).map((ag) => ag.id);
     const main = localBase(config.data.localUrl);
     const view = async () => {
@@ -698,6 +700,23 @@ async function api(req, res, url) {
         broadcast('snapshot', snapshot());
       }
       return send(res, 200, await view());
+    }
+    // The deep search: every program listening on this PC asked whether it is
+    // a local AI (any port), the apps installed but not running, the model
+    // files on disk (finder.js).
+    if (b === 'find' && method === 'GET') {
+      const known = new Set([main, ...config.data.localAis.map((x) => x.url)]);
+      const found = await findLocalAis({ skipPorts: [PORT] });
+      return send(res, 200, { ...found, running: found.running.map((r) => ({ ...r, known: known.has(localBase(r.url)) })) });
+    }
+    if (b === 'startapp' && method === 'POST') {
+      const { type } = await readJson(req);
+      if (type === 'lmstudio') return send(res, 200, { started: await startLmStudio() });
+      if (type === 'ollama') {
+        const started = host.enabled() ? (await host.ensure({ force: true }), host.isUp()) : await startOllama(config.data.localUrl, { force: true });
+        return send(res, 200, { started });
+      }
+      return send(res, 400, { error: 'finder.cantStart' });
     }
     if (b === 'scan' && method === 'GET') {
       const known = new Set([main, ...config.data.localAis.map((x) => x.url)]);
@@ -1028,7 +1047,15 @@ async function api(req, res, url) {
         const main = localBase(config.data.localUrl);
         const all = [{ url: main, name: config.localAiAt(main)?.name || '', type: config.localAiAt(main)?.type || '' }, ...config.data.localAis.filter((x) => x.url !== main).map((x) => ({ url: x.url, name: x.name, type: x.type }))];
         const probed = await Promise.all(all.map(async (x) => ({ ...x, ...(await probeLocal(x.url, { apiKey: config.localAiAt(x.url)?.apiKey })) })));
-        return send(res, 200, { ais: probed.map((x) => ({ ...x, type: x.type || guessType(x.url, x.kind), main: x.url === main })), teamModel: host.teamModel() });
+        // and the ones the deep search found on other ports (searched again on request)
+        if (url.searchParams.get('deep') === '1' || Date.now() - lastFind.at > 10 * 60_000) {
+          lastFind = { at: Date.now(), running: (await findLocalAis({ skipPorts: [PORT] }).catch(() => ({ running: [] }))).running };
+        }
+        const extra = lastFind.running.filter((r) => !r.needsKey && r.models.length && !all.some((x) => x.url === localBase(r.url)));
+        return send(res, 200, {
+          ais: [...probed.map((x) => ({ ...x, type: x.type || guessType(x.url, x.kind), main: x.url === main })), ...extra.map((r) => ({ url: localBase(r.url), name: r.name, type: r.type, kind: r.kind, running: true, models: r.models, found: true }))],
+          teamModel: host.teamModel(),
+        });
       }
       const chat = b ? chats.get(b) : null;
       if (!chat) return send(res, 404, { error: 'chat.err.notFound' });

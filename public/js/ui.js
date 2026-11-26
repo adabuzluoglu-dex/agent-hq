@@ -7060,7 +7060,7 @@ async function loadChat(chatId) {
 async function loadChatAis(force = false) {
   if (!force && chat.ais && Date.now() - chat.aisAt < 30_000) return;
   try {
-    const r = await api('/api/chat/ais');
+    const r = await api(`/api/chat/ais${force ? '?deep=1' : ''}`);
     chat.ais = r.ais;
     chat.aisAt = Date.now();
     // a new chat starts with the team's AI and model, until another is picked
@@ -7589,6 +7589,31 @@ async function addLocalAi() {
   }
 }
 
+// What the deep search found: the local AIs running on this PC (on any
+// port), the apps installed but not running, and the model files on disk.
+function finderHtml(f) {
+  const gb = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`);
+  const running = f.running.map((r) => {
+    const type = localType(r.type);
+    const label = r.name || type.name || t('localais.custom');
+    const what = [r.url, r.process, r.kind === 'ollama' ? t('localais.ollamaApi') : t('localais.openaiApi')].filter(Boolean).join(' · ');
+    const models = r.needsKey ? `🔑 ${t('localais.needsKey')}` : t(r.models.length === 1 ? 'finder.modelsOne' : 'finder.models', { n: r.models.length });
+    const action = r.known
+      ? `<span class="badge ok">✓ ${esc(t('finder.known'))}</span>`
+      : `<button type="button" data-lai="${r.needsKey ? 'key-found' : 'add-found'}" data-url="${esc(r.url)}" data-type="${esc(r.type)}">${r.needsKey ? `🔑 ${esc(t('localais.addWithKey'))}` : `➕ ${esc(t('localais.addButton'))}`}</button>`;
+    return `<div class="lai-found"><span>${type.icon} <b>${esc(label)}</b> <small>${esc(what)}</small><br><small>${esc(models)}${r.models.length ? `: ${esc(r.models.slice(0, 4).join(', '))}${r.models.length > 4 ? '…' : ''}` : ''}</small></span>${action}</div>`;
+  });
+  const stopped = f.installed.filter((x) => !x.running).map((x) => {
+    const type = localType(x.type);
+    return `<div class="lai-found"><span>${type.icon} <b>${esc(type.name)}</b> <small>${esc(t('finder.notRunning'))}</small><br><small class="lai-path">${esc(x.path)}</small>${x.canStart ? '' : `<br><small>${esc(t(`localtype.${x.type}.how`))}</small>`}</span>${x.canStart ? `<button type="button" data-lai="start-app" data-type="${esc(x.type)}">▶ ${esc(t('finder.start'))}</button>` : ''}</div>`;
+  });
+  const files = f.files.map((x) => `<li>${localType(x.type).icon} ${esc(t(x.type === 'ollama' ? 'finder.ollamaFiles' : 'finder.files', { name: x.name, n: x.count, size: gb(x.bytes) }))} <small class="lai-path">${esc(x.dir)}</small></li>`);
+  return `<p class="note" style="margin:0 0 6px">${esc(t('finder.done', { n: f.running.length, s: (f.ms / 1000).toFixed(1) }))}</p>
+    ${running.length ? `<h4>${esc(t('finder.running'))}</h4>${running.join('')}` : `<p class="note" style="margin:0">${esc(t('localais.noneFound'))}</p>`}
+    ${stopped.length ? `<h4>${esc(t('finder.installed'))}</h4>${stopped.join('')}` : ''}
+    ${files.length ? `<h4>${esc(t('finder.onDisk'))}</h4><ul class="finder-files">${files.join('')}</ul>` : ''}`;
+}
+
 async function localAiClick(e, dlg) {
   const b = e.target.closest('button');
   if (!b) return;
@@ -7605,11 +7630,19 @@ async function localAiClick(e, dlg) {
     }
     if (action === 'scan') {
       const box = $('#lai-scan');
-      box.innerHTML = `<p class="empty">${esc(t('localais.scanning'))}</p>`;
-      const found = await api('/api/local/scan');
-      box.innerHTML = found.length
-        ? found.map((f) => `<div class="lai-found"><span>🔎 ${esc(t(f.needsKey ? 'localais.foundKey' : f.models.length === 1 ? 'localais.foundOne' : 'localais.found', { app: f.app, url: f.url, n: f.models.length }))}</span><button type="button" data-lai="${f.needsKey ? 'key-found' : 'add-found'}" data-url="${esc(f.url)}" data-type="${esc(f.types[0] || (f.kind === 'ollama' ? 'ollama' : 'custom'))}">${f.needsKey ? `🔑 ${esc(t('localais.addWithKey'))}` : `➕ ${esc(t('localais.addButton'))}`}</button></div>`).join('')
-        : `<p class="note" style="margin:0">${esc(t('localais.noneFound'))}</p>`;
+      box.innerHTML = `<p class="empty">🔍 ${esc(t('finder.searching'))}</p>`;
+      b.disabled = true;
+      const found = await api('/api/local/find');
+      b.disabled = false;
+      box.innerHTML = finderHtml(found);
+    }
+    if (action === 'start-app') {
+      b.disabled = true;
+      b.textContent = t('finder.starting');
+      const r = await api('/api/local/startapp', { method: 'POST', body: { type: b.dataset.type } });
+      toast(t(r.started ? 'finder.started' : 'finder.notStarted', { name: localType(b.dataset.type).name }));
+      if (r.started) $('#lai-scan').innerHTML = finderHtml(await api('/api/local/find'));
+      else b.disabled = false;
     }
     if (action === 'add-found') {
       await api('/api/local/ais', { method: 'POST', body: { type: b.dataset.type, url: b.dataset.url, name: b.dataset.type === 'custom' ? '' : localType(b.dataset.type).name } });

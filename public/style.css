@@ -1975,3 +1975,8 @@ button.small, .ghost.small { padding: 5px 10px; font-size: 12.5px; min-height: 0
 .chat.narrow .chip-toggle .ct-label { display: none; }
 .chat.narrow .chat-term select { max-width: 112px; }
 .chat.narrow [data-chat="ais"] { display: none; }
+/* the deep search for local AI (finder.js) */
+#lai-scan h4 { margin: 12px 0 6px; font: 700 11px var(--font-display); letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-faint); }
+.lai-found small { color: var(--ink-faint); }
+.lai-path { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.finder-files { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
