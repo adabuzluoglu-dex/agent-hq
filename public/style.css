@@ -53,13 +53,15 @@
 }
 
 /* The pixel look's lettering (Pixelify Sans) and the sketchbook's
-   handwriting (Patrick Hand), both SIL Open Font License */
+   handwriting (Patrick Hand), both SIL Open Font License. The pixel
+   letters' digits blur into one another at small sizes on a 1x screen
+   (2, 3 and 8 alike), so the digits come from the next font. */
 @font-face {
   font-family: 'Pixelify Sans';
   src: url('/fonts/pixelify-latin.woff2') format('woff2');
   font-weight: 400 700;
   font-display: swap;
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  unicode-range: U+0000-002F, U+003A-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 @font-face {
   font-family: 'Pixelify Sans';
@@ -1671,7 +1673,7 @@ button.rx-angle:hover { background: var(--surface-2); }
 /* retro pixel: square corners, pixel letters for names and headings */
 :root[data-skin="pixel"] {
   --radius: 4px; --radius-sm: 3px; --radius-xs: 2px;
-  --font-display: 'Pixelify Sans', ui-monospace, 'Courier New', monospace;
+  --font-display: 'Pixelify Sans', 'Space Grotesk', 'Segoe UI', system-ui, sans-serif;
   --ground: #0f0e1a;
   --glass: rgba(20, 16, 40, 0.94); --glass-solid: #141028;
   --surface: rgba(255, 242, 196, 0.05); --surface-2: rgba(255, 242, 196, 0.1); --inset: rgba(0, 0, 0, 0.35);
