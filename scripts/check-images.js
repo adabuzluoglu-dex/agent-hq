@@ -103,6 +103,8 @@ ok(cleanImageUrl('127.0.0.1:8188/') === 'http://127.0.0.1:8188', 'an address wit
 ok(cleanImageUrl('ftp://x') === '' && cleanImageUrl('') === '', 'other schemes and nothing are refused');
 ok(modelDefaults('sd_xl_base_1.0.safetensors').size === 1024 && modelDefaults('dreamshaper_8').size === 512, 'SDXL models draw at 1024, SD 1.5 at 512');
 ok(modelDefaults('sdxl_turbo').steps <= 8 && modelDefaults('flux1-dev').cfg === 1, 'quick models take few steps; FLUX no guidance');
+ok(modelDefaults('hyperRealism_30.safetensors').steps >= 20 && modelDefaults('aurora_v2').size === 512, 'a model only named like a quick or big one draws as it is');
+ok(modelDefaults('Hyper-SDXL-8steps').steps <= 8 && modelDefaults('dreamshaper_8_lcm').steps <= 8 && modelDefaults('juggernautXL_lightning').size === 1024, 'Hyper-SD, LCM and Lightning models are quick ones');
 const [pw, ph] = sizeFor('portrait', 1024);
 ok(pw < ph && pw % 64 === 0 && ph % 64 === 0 && Math.abs(pw * ph - 1024 * 1024) < 1024 * 120, `portrait keeps about the model's area, in steps of 64 (${pw}×${ph})`);
 ok(sizeFor('wide', 512)[0] > sizeFor('wide', 512)[1], 'wide is wider than tall');

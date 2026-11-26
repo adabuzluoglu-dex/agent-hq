@@ -5681,20 +5681,23 @@ function openVoiceCommand() {
   stopSpeaking();
   const box = $('#voice-cmd');
   const onScreen = state.view.name === 'agent' ? state.view.id : state.view.name === 'task' ? state.tasks.get(state.view.id)?.agentId : null;
-  voiceCmd = { onScreen, text: '' };
+  const me = { onScreen, text: '' };
+  voiceCmd = me;
   box.hidden = false;
   box.innerHTML = `<div class="vc-listen"><span class="vc-dot" aria-hidden="true"></span><div><b>${esc(t('voice.listening'))}</b><small>${esc(t('voice.say'))}</small><p class="vc-text" id="vc-text" aria-live="polite"></p></div><button type="button" class="ghost" data-vc="stop">${esc(t('voice.done'))}</button></div>`;
-  voiceCmd.session = listen({
+  // (a listening stopped by "Again" ends a moment later: then it's no longer this one)
+  me.session = listen({
     lang: speechLang(),
     continuous: false,
     onText: (final, interim) => {
-      voiceCmd.text = final;
+      if (voiceCmd !== me) return;
+      me.text = final;
       const el = $('#vc-text');
       if (el) el.textContent = [final, interim].filter(Boolean).join(' ');
     },
     onEnd: (err, final) => {
-      if (!voiceCmd) return;
-      voiceCmd.session = null;
+      if (voiceCmd !== me) return;
+      me.session = null;
       if (!final) {
         box.hidden = true;
         voiceCmd = null;

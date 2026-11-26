@@ -162,6 +162,9 @@ export function voiceFor(lang, prefs = voicePrefs()) {
 
 let queue = [];
 let current = null;
+// Each reading's own number: cancel() ends the old sentence a moment later,
+// and its "ended" mustn't move the new reading on.
+let reading = 0;
 const listeners = new Set();
 export function onSpeaking(fn) {
   listeners.add(fn);
@@ -202,7 +205,9 @@ export function speak(text, { id = '', lang = '', agentIndex = -1, onEnd = null 
     return u;
   });
   current = { id, onEnd };
+  const mine = ++reading;
   const next = () => {
+    if (mine !== reading) return;
     const u = queue.shift();
     if (!u || !current) {
       const done = current;
@@ -225,6 +230,7 @@ export function stopSpeaking() {
   const was = current;
   current = null;
   queue = [];
+  reading++;
   window.speechSynthesis.cancel();
   if (was) tell();
 }

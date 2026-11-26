@@ -45,8 +45,9 @@ export function cleanImageUrl(raw) {
 // What a model is made for, from its name: size, steps, guidance.
 export function modelDefaults(name) {
   const n = String(name || '').toLowerCase();
-  const xl = /xl|sdxl|pony|illustrious|noob|juggernaut|dreamshaper.?xl|playground|sd3|flux|aura/.test(n);
-  const quick = /turbo|lightning|lcm|hyper|schnell|4step|8step/.test(n);
+  const xl = /xl|pony|illustrious|noob|juggernaut|playground|sd3|flux|aura.?flow/.test(n);
+  // (the few-step kinds; not "hyperrealism" or "aurora", ordinary models)
+  const quick = /turbo|lightning|(?:^|[^a-z])lcm(?:[^a-z]|$)|hyper.?sd|schnell|\d.?steps?(?:[^a-z]|$)/.test(n);
   const flux = /flux/.test(n);
   return {
     size: xl ? 1024 : 512,
@@ -128,7 +129,7 @@ const comfy = {
       const out = [];
       for (const img of images.filter((i) => i.type === 'output').slice(0, count)) {
         const q = new URLSearchParams({ filename: img.filename, subfolder: img.subfolder || '', type: img.type || 'output' });
-        const res = await fetch(`${url}/view?${q}`, { signal: AbortSignal.timeout(60_000) });
+        const res = await fetch(`${url}/view?${q}`, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000) });
         const buf = Buffer.from(await res.arrayBuffer());
         if (isPng(buf)) out.push(buf);
       }
