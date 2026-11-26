@@ -137,8 +137,9 @@ class Reader {
 
   start() {
     // (each worker's events concern only that worker: one given up on, and
-    // ending a moment later, mustn't touch the next one's documents)
-    const w = new Worker(path.join(HERE, 'documents-worker.js'));
+    // ending a moment later, mustn't touch the next one's documents; and a
+    // document that wants too much memory stops the reader, not the app)
+    const w = new Worker(path.join(HERE, 'documents-worker.js'), { resourceLimits: { maxOldGenerationSizeMb: 768 } });
     this.worker = w;
     w.unref();
     w.on('message', (msg) => {

@@ -10,7 +10,7 @@ import { calculate } from './calc.js';
 import { comparePage, describeComparison } from './watch.js';
 import { binaryNote, decodeText, imageType, kindOf, officeText } from '../public/js/extract.js';
 import { EARNING_SOURCES, cleanEarning } from '../public/js/earnings.js';
-import { pdfText } from './pdf.js';
+import { readPdf } from './pdf.js';
 
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36 AgentHQ/1.0';
 const MAX_BODY = 3 * 1024 * 1024;
@@ -88,7 +88,7 @@ async function pdfPage(res, finalUrl) {
   const buf = await readLimited(res, MAX_PDF_BODY, true);
   let r;
   try {
-    r = pdfText(buf);
+    r = await readPdf(buf);
   } catch {
     return `Fetched ${finalUrl}, a PDF that couldn't be read (it may be damaged, or cut off at ${MAX_PDF_BODY / 1024 / 1024} MB).`;
   }
@@ -377,7 +377,7 @@ export async function noteForViewer(workspaceDir, agentId, name, unzipSync) {
   }
   if (kind === 'pdf') {
     try {
-      const r = pdfText(data);
+      const r = await readPdf(data);
       if (r.text && !r.needsPassword && !r.scanned) return { name: file.name, kind: 'text', content: r.text.slice(0, 400_000) };
     } catch {
       // fall through to the description

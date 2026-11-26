@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { unzipSync } from 'fflate';
 import { fileKind } from '../public/js/models.js';
 import { binaryNote, decodeText, imageType, kindOf, officeText, readZip, sizeLabel } from '../public/js/extract.js';
-import { pdfText } from './pdf.js';
+import { readPdf } from './pdf.js';
 
 // Files the user gives an agent: any type, zips included. The agent gets all
 // of them with every task. Stored as data/uploads/<agent>/<id>--<name>.
@@ -91,7 +91,7 @@ const clipText = (text) => (text.length > MAX_TEXT_CHARS ? `${text.slice(0, MAX_
 
 // One file (or one entry of a zip) as the pieces an agent can use:
 // { kind: 'text', text } | { kind: 'image', mime, data } | { kind: 'pdf', data } | { kind: 'listed', note }
-function digestOne(name, data) {
+async function digestOne(name, data) {
   const kind = kindOf(name, data);
   try {
     if (kind === 'text') return [{ name, kind: 'text', text: clipText(decodeText(data)) }];
@@ -99,13 +99,13 @@ function digestOne(name, data) {
       if (data.length > MAX_IMAGE_BYTES) return [{ name, kind: 'listed', note: `${sizeLabel(data.length)} image, too large to show the AI (max ${sizeLabel(MAX_IMAGE_BYTES)})` }];
       return [{ name, kind: 'image', mime: imageType(data), data }];
     }
-    if (kind === 'pdf') return pdfParts(name, data);
+    if (kind === 'pdf') return await pdfParts(name, data);
     if (kind === 'office') return [{ name, kind: 'text', text: clipText(officeText(name, data, unzipSync)) }];
     if (kind === 'archive') {
       const { entries, skipped } = readZip(data, unzipSync);
       const listing = entries.map((e) => `${e.path} (${sizeLabel(e.size)})`).concat(skipped.map((s) => `${s.path} (${sizeLabel(s.size)}, skipped: ${s.reason})`));
       const parts = [{ name, kind: 'text', text: `Contents of this zip (${entries.length + skipped.length} files):\n${listing.join('\n')}` }];
-      for (const e of entries) parts.push(...(e.kind === 'archive' ? [{ name: `${name}/${e.path}`, kind: 'listed', note: 'a zip inside the zip; not opened' }] : digestOne(`${name}/${e.path}`, e.bytes)));
+      for (const e of entries) parts.push(...(e.kind === 'archive' ? [{ name: `${name}/${e.path}`, kind: 'listed', note: 'a zip inside the zip; not opened' }] : await digestOne(`${name}/${e.path}`, e.bytes)));
       return parts;
     }
   } catch {
@@ -115,9 +115,9 @@ function digestOne(name, data) {
 }
 
 // A PDF as its text, page by page (server/pdf.js): the local models can't open PDFs themselves.
-function pdfParts(name, data) {
+async function pdfParts(name, data) {
   if (data.length > MAX_PDF_BYTES) return [{ name, kind: 'listed', note: `${sizeLabel(data.length)} PDF, too large to read (max ${sizeLabel(MAX_PDF_BYTES)})` }];
-  const r = pdfText(data);
+  const r = await readPdf(data);
   if (r.needsPassword) return [{ name, kind: 'listed', note: 'a PDF that needs a password to open: open it, print it to a new PDF ("Microsoft Print to PDF") and add that one' }];
   if (r.scanned) return [{ name, kind: 'listed', note: `a scanned PDF of ${r.pages} page${r.pages === 1 ? '' : 's'}: its pages are pictures, there is no text in it to read` }];
   return [{ name, kind: 'text', text: clipText(`(A PDF of ${r.pages} page${r.pages === 1 ? '' : 's'}${r.textPages < r.pages ? `; ${r.pages - r.textPages} of them scanned, without text` : ''})\n\n${r.text}`) }];

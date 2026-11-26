@@ -8,7 +8,8 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { zipSync, strToU8 } from 'fflate';
-import { pdfText } from '../server/pdf.js';
+import { pdfText, readPdf } from '../server/pdf.js';
+import { saveUpload, loadAttachments } from '../server/uploads.js';
 import { Documents, splitParts, snippetOf } from '../server/documents.js';
 
 let failures = 0;
@@ -331,6 +332,29 @@ ok(slow.note === 'too-slow' && next.note === '' && next.text.length > 100_000, `
 const third = await docs.reader.read(big, 'text', 'big.txt');
 ok(third.note === '' && third.text.length > 100_000, 'and the one after it');
 await docs.stop();
+
+// ---------- a PDF given with a task, on a thread of its own ----------
+{
+  const kira = type0Pdf([`BT /T0 14 Tf 72 760 Td <${hex2('Şişli Ağaç')}> Tj ET`]);
+  const there = await readPdf(kira);
+  ok(there.text === pdfText(kira).text && there.pages === 1, `a PDF read on a thread reads the same (${JSON.stringify(there.text)})`);
+  ok(kira.subarray(0, 5).toString() === '%PDF-', 'the PDF given to the thread is still whole afterwards');
+  let refused = '';
+  await readPdf(Buffer.from('hello')).catch((err) => (refused = err.message));
+  ok(refused === 'not a PDF', `a file that isn't a PDF is refused (${refused})`);
+  let ticks = 0;
+  const tick = setInterval(() => ticks++, 1);
+  await Promise.all([readPdf(kira), readPdf(kira), readPdf(kira)]);
+  clearInterval(tick);
+  ok(ticks > 0, 'the app keeps answering while PDFs are read');
+  const up = path.join(tmp, 'uploads');
+  await saveUpload(up, 'nova', 'kira.pdf', kira);
+  await saveUpload(up, 'nova', 'arsiv.zip', Buffer.from(zipSync({ 'icinde/kira2.pdf': kira, 'not.txt': strToU8('zip notu') })));
+  const files = await loadAttachments(up, 'nova');
+  const texts = files.filter((f) => f.kind === 'text');
+  ok(texts.some((f) => f.name === 'kira.pdf' && f.text.includes('Şişli Ağaç')), `an attached PDF is given as its text (${JSON.stringify(files.map((f) => [f.name, f.kind]))})`);
+  ok(texts.some((f) => f.name.endsWith('icinde/kira2.pdf') && f.text.includes('Şişli Ağaç')) && texts.some((f) => f.text === 'zip notu'), 'a PDF inside an attached zip too');
+}
 fs.rmSync(tmp, { recursive: true, force: true });
 
 console.log(failures ? `${failures} checks of documents failed` : 'OK: reading PDFs and the documents folder');

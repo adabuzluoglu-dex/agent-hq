@@ -11,9 +11,12 @@
 // and PDFs that need a password to open.
 //
 // pdfText(buffer) -> { text, pages, textPages, encrypted, needsPassword, scanned }
+// readPdf(buffer) -> the same, read on a thread of its own (pdf-worker.js):
+// a long PDF takes a second or more, and the app keeps answering meanwhile.
 
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
+import { Worker } from 'node:worker_threads';
 
 const MAX_PAGES = 2000;
 const MAX_CHARS = 3_000_000;
@@ -23,10 +26,17 @@ class PdfError extends Error {}
 
 // ---------- the syntax ----------
 
-const WS = new Set([0x00, 0x09, 0x0a, 0x0c, 0x0d, 0x20]);
-const DELIM = new Set([0x28, 0x29, 0x3c, 0x3e, 0x5b, 0x5d, 0x7b, 0x7d, 0x2f, 0x25]);
-const isWs = (c) => WS.has(c);
-const isRegular = (c) => !WS.has(c) && !DELIM.has(c);
+// each byte's kind: 1 white space, 2 a delimiter, 0 a regular character
+const KIND = new Uint8Array(256);
+for (const c of [0x00, 0x09, 0x0a, 0x0c, 0x0d, 0x20]) KIND[c] = 1;
+for (const c of [0x28, 0x29, 0x3c, 0x3e, 0x5b, 0x5d, 0x7b, 0x7d, 0x2f, 0x25]) KIND[c] = 2;
+const isWs = (c) => KIND[c] === 1;
+const isRegular = (c) => c !== undefined && KIND[c] === 0;
+const isDigit = (c) => c >= 0x30 && c <= 0x39;
+// the value of a hex digit, or -1
+const HEX = new Int8Array(256).fill(-1);
+for (let i = 0; i < 16; i++) HEX['0123456789abcdef'.charCodeAt(i)] = i;
+for (let i = 10; i < 16; i++) HEX['ABCDEF'.charCodeAt(i - 10)] = i;
 
 // A value read from bytes. Dicts are plain objects (keys without the
 // slash), arrays are arrays, names { name }, strings { str: Buffer },
@@ -81,26 +91,57 @@ class Lexer {
       this.p++;
       return { op: '' };
     }
-    const word = b.toString('latin1', start, this.p);
-    if (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(word)) {
-      const n = Number(word);
+    // a number, read from its bytes (most of a page's tokens are numbers)
+    const n = this.number(start, this.p);
+    if (n !== undefined) {
       // "12 0 R": a reference
-      if (allowRefs && /^\d+$/.test(word)) {
+      if (allowRefs && n.int) {
         const save = this.p;
         this.skip();
-        const m = /^(\d+)\s+R(?![^\s\/<>\[\]()%{}])/.exec(b.toString('latin1', this.p, Math.min(this.end, this.p + 24)));
-        if (m) {
-          this.p += m[0].length;
-          return { ref: n, gen: Number(m[1]) };
+        const g = this.p;
+        while (this.p < this.end && isDigit(b[this.p])) this.p++;
+        if (this.p > g && this.p - g < 7) {
+          const gen = Number(b.toString('latin1', g, this.p));
+          this.skip();
+          if (this.p < this.end && b[this.p] === 0x52 && !(this.p + 1 < this.end && isRegular(b[this.p + 1]))) {
+            this.p++;
+            return { ref: n.value, gen };
+          }
         }
         this.p = save;
       }
-      return n;
+      return n.value;
     }
+    const word = b.toString('latin1', start, this.p);
     if (word === 'true') return true;
     if (word === 'false') return false;
     if (word === 'null') return null;
     return { op: word };
+  }
+
+  // [+-]digits[.digits] or [+-].digits -> { value, int }, else undefined
+  number(from, to) {
+    const { b } = this;
+    let i = from;
+    const sign = b[i] === 0x2d ? -1 : 1;
+    const signed = b[i] === 0x2d || b[i] === 0x2b;
+    if (signed) i++;
+    let m = 0; // all the digits, as a whole number
+    let digits = 0;
+    let decimals = -1;
+    for (; i < to; i++) {
+      const c = b[i];
+      if (isDigit(c)) {
+        m = m * 10 + (c - 0x30);
+        digits++;
+        if (decimals >= 0) decimals++;
+      } else if (c === 0x2e && decimals < 0) decimals = 0;
+      else return undefined;
+    }
+    if (!digits) return undefined;
+    // (exact: a whole number over a power of ten rounds as Number() would)
+    const value = digits > 15 ? Number(b.toString('latin1', signed ? from + 1 : from, to)) || 0 : decimals > 0 ? m / 10 ** decimals : m;
+    return { value: sign * value, int: decimals < 0 && !signed };
   }
 
   readName() {
@@ -158,14 +199,24 @@ class Lexer {
   readHex() {
     const { b } = this;
     this.p++;
-    let hex = '';
-    while (this.p < this.end && b[this.p] !== 0x3e) {
-      const c = b[this.p++];
-      if (!isWs(c)) hex += String.fromCharCode(c);
+    let close = b.indexOf(0x3e, this.p);
+    if (close < 0 || close > this.end) close = this.end;
+    const out = Buffer.allocUnsafe((close - this.p + 1) >> 1);
+    let n = 0;
+    let hi = -1;
+    for (let i = this.p; i < close; i++) {
+      const c = b[i];
+      if (isWs(c)) continue;
+      const d = HEX[c] < 0 ? 0 : HEX[c]; // (a stray letter counts as 0)
+      if (hi < 0) hi = d;
+      else {
+        out[n++] = (hi << 4) | d;
+        hi = -1;
+      }
     }
-    this.p++;
-    if (hex.length % 2) hex += '0';
-    return Buffer.from(hex.replace(/[^0-9a-fA-F]/g, '0'), 'hex');
+    if (hi >= 0) out[n++] = hi << 4;
+    this.p = close + 1;
+    return out.subarray(0, n);
   }
 
   readArray() {
@@ -990,4 +1041,30 @@ export function pdfText(buf, { maxPages = MAX_PAGES, maxChars = MAX_CHARS, deadl
   result.text = parts.join('\n\n');
   result.scanned = pages.length > 0 && result.textPages === 0;
   return result;
+}
+
+// A thread per PDF, given up on after the reading's own time and a little
+// more; one that wants too much memory stops alone, not the app.
+const THREAD_MS = 30_000;
+export function readPdf(buf, { maxPages = MAX_PAGES, maxChars = MAX_CHARS } = {}) {
+  return new Promise((resolve, reject) => {
+    const bytes = new Uint8Array(buf); // (a copy, handed over to the thread)
+    let settled = false;
+    const end = (fn, v) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(limit);
+      w.terminate().catch(() => {});
+      fn(v);
+    };
+    const w = new Worker(new URL('./pdf-worker.js', import.meta.url), {
+      workerData: { bytes, maxPages, maxChars, ms: 20_000 },
+      transferList: [bytes.buffer],
+      resourceLimits: { maxOldGenerationSizeMb: 768 },
+    });
+    const limit = setTimeout(() => end(reject, new PdfError('the PDF took too long to read')), THREAD_MS);
+    w.once('message', (m) => (m.error ? end(reject, new PdfError(m.error)) : end(resolve, m.result)));
+    w.once('error', (err) => end(reject, new PdfError(err.code === 'ERR_WORKER_OUT_OF_MEMORY' ? 'the PDF is too big to read' : err.message)));
+    w.once('exit', () => end(reject, new PdfError('the PDF reader stopped')));
+  });
 }
