@@ -133,7 +133,7 @@ export class LocalHost extends EventEmitter {
   // Starts looking after the local AI: now, and every few seconds from here on.
   start() {
     if (this.timer) return;
-    this.ensure();
+    this.ensure().then(() => this.firstStart()).catch(() => {});
     this.timer = setInterval(() => this.watch().catch(() => {}), WATCH_MS);
     this.timer.unref?.();
   }
@@ -360,6 +360,31 @@ export class LocalHost extends EventEmitter {
     this.set({ pulls: [...this.pulls.values()].map(({ ctrl, done, ...job }) => job), ...(failed ? { pullError: failed } : {}) });
   }
 
+  // The first time Agent HQ starts, everything it needs is set up by itself:
+  // Ollama installed and started, the model for this PC downloaded and
+  // loaded (the one-click setup, without the click). It's shown in the setup
+  // window and here; Stop in the window or Settings › "Set up by itself"
+  // (autoSetup) stop it. Only once: after that it's the user's to start.
+  async firstStart() {
+    const c = this.config.data;
+    if (c.autoSetup === false || c.autoSetupAt || process.env.CI || process.env.AGENTHQ_NO_AUTOSETUP) return false;
+    await this.settle();
+    const phase = this.state.phase;
+    // (another local AI app the user chose, or one that wants a key: theirs to set up)
+    if (!['notInstalled', 'noModel', 'modelMissing'].includes(phase) || this.state.kind === 'openai') {
+      if (phase === 'ready') this.markFirstStart();
+      return false;
+    }
+    this.markFirstStart();
+    this.emit('firstStart', { phase });
+    return this.setup('');
+  }
+
+  markFirstStart() {
+    this.config.data.autoSetupAt = Date.now();
+    this.config.save();
+  }
+
   // ---------- the one-click setup ----------
 
   // Everything a new user needs, in one go: Ollama installed (Windows) and
@@ -384,7 +409,11 @@ export class LocalHost extends EventEmitter {
         if (process.platform !== 'win32') throw new Error('local.installManual');
         step({ step: 'install' });
         try {
-          await installOllama((line) => step({ step: 'install', detail: line }));
+          await installOllama((line) => step({ step: 'install', detail: line }), {
+            // (no winget: Ollama's installer is downloaded, then run)
+            onFetch: ({ done, total }) => step({ step: 'fetch', done, total }),
+            onInstaller: () => step({ step: 'installer' }),
+          });
         } catch (err) {
           if (!/^local\.(noWinget|installByHand)$/.test(err.message)) throw err;
           // winget isn't on this PC or couldn't: the user runs the installer

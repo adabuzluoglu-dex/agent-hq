@@ -18,7 +18,7 @@ When agents are idle they wander: they warm up by the fire, have an ale in the t
 
 The screen is a command centre laid over the guild hall:
 
-- **The rail on the left** has a labelled button for every place: 🏠 **Team**, 💬 **Chat**, 📡 **Live**, 📬 **Results**, 📜 **Quests**, 🧩 **Missions**, 🔬 **Research**, 💰 **Money**, 🎓 **Training**, 📈 **AI usage**, 📚 **Library**, 📊 **Records**, 🏆 **Trophies**, 🛡️ **Bunker**, 🔌 **Connect**, ⚡ **Upgrade** and ⌨️ **Terminal**. Counters show new results, agents at work and tasks in progress. On a phone or a portrait iPad the rail runs across the top.
+- **The rail on the left** has a labelled button for every place: 🏠 **Team**, 💬 **Chat**, 🌐 **Local Web**, 📡 **Live**, 📬 **Results**, 📜 **Quests**, 🧩 **Missions**, 🔬 **Research**, 💰 **Money**, 🎓 **Training**, 📈 **AI usage**, 📚 **Library**, 📊 **Records**, 🏆 **Trophies**, 🛡️ **Bunker**, 🔌 **Connect**, ⚡ **Upgrade** and ⌨️ **Terminal**. Counters show new results, agents at work and tasks in progress. On a phone or a portrait iPad the rail runs across the top.
 - **The panel on the right** holds whatever is open; on phones and iPads it's a sheet you pull up or down.
 - **The live feed** along the bottom shows the team's newest step as it happens (a search, a page read, a file saved, a finished result); open it for the last 40 steps, and tap a step to open its task.
 - **Above every working agent on the map** a label says what it is doing right now ("🔎 etsy planner trends 2026", "📝 writing…"), with a thin bar for the steps it has used. 💬 in the map controls turns the labels off.
@@ -52,10 +52,10 @@ The picker shows each one drawn in its own style with your agents; a click tries
 
 ### Windows 10 / 11: nothing to install
 
-1. Download the Windows package. Open this repository's **Actions** tab on GitHub, click the latest **Windows package** run, and download **AgentHQ-Windows-x64** under *Artifacts*. A tagged release has the same file as `AgentHQ-Windows-x64.zip`.
+1. Download the Windows package: on this repository's GitHub page, open **Releases** (on the right) and download **AgentHQ-Windows-x64.zip** from the newest one. (Every push also builds it: the **Actions** tab › the latest **Windows package** run › *Artifacts*.)
 2. Unzip it anywhere (right-click › **Extract All**), for example to your Documents folder.
 3. Double-click **Start Agent HQ**. The office opens in your browser.
-4. The setup window shows your PC and the model that suits it. Press **Install everything**: Agent HQ installs Ollama with winget, Windows' own app installer (no administrator needed), starts it, downloads the model and loads it. That's all; from then on the local AI starts whenever Agent HQ starts. On a PC without winget, the setup shows a **Download Ollama** button instead: run the installer it downloads, and the setup carries on by itself.
+4. **Everything it needs is set up by itself the first time.** Agent HQ installs Ollama (with winget, Windows' own app installer, or else with Ollama's own installer, which it downloads from ollama.com, checks it's signed by Ollama and runs quietly; no administrator needed), starts it, downloads the model that suits your PC and loads it. The setup window and the black window show each step and the download's progress; you can close the setup window meanwhile. That's all: from then on the local AI starts whenever Agent HQ starts. Only if neither way works does the setup show a **Download Ollama** button: run that installer, and the setup carries on by itself. (Pick another model in the setup window, or in 🖥️ **Local AI** later; `autoSetup: false` in `data/config.json` stops the first-start setup.)
 
 The package includes Node.js, so nothing else is needed. If Windows shows "Windows protected your PC", click **More info › Run anyway**: the app isn't from the Microsoft Store. Keep the black window open while the agents work, and close it to stop them (an Ollama that Agent HQ started stops with it and frees the memory).
 
@@ -136,7 +136,7 @@ You don't start the AI yourself. From the moment Agent HQ opens, it:
 
 Tasks you give while the local AI is starting, loading or down don't fail: they wait in the queue and start by themselves when it's ready. When Agent HQ closes, the models leave memory and an Ollama it started stops; one you were already running is left alone.
 
-If Ollama won't start, its own words are shown (its log is kept in `data/ollama.log`). On Windows, when it isn't installed, **Set up the local AI** installs it with winget (or, when winget isn't there, waits while you run the installer from ollama.com), downloads the model for your PC and loads it, step by step. Agent HQ never downloads and runs programs by itself.
+If Ollama won't start, its own words are shown (its log is kept in `data/ollama.log`). On Windows, when it isn't installed, **Set up the local AI** installs it with winget (or, when winget isn't there, with Ollama's own installer from ollama.com, run only once Windows confirms it's signed by Ollama), downloads the model for your PC and loads it, step by step. Ollama's installer is the only program Agent HQ downloads and runs by itself; when neither way works, the setup waits while you run the installer yourself.
 
 ### 🖥️ The Local AI page
 
@@ -513,10 +513,23 @@ Agent HQ finds it by itself (checking again every few minutes) and uses the mode
 - **⌨️ The terminal**: with *Terminal: ask me* (the default), the AI can ask to run a command on the PC. You see the command and why, and choose **Allow**, **Always allow in this chat** or **Don't run**; its output is shown, the AI reads it and carries on. *Terminal: just run* runs them without asking, except risky ones (deleting many files, formatting, shutting down, piping a download into a shell), which always ask. *No terminal* switches it off. Models that can't use tools answer in words.
 - Copy, read aloud, **Again** (a new answer), **Stop**; chats are kept in `data/chats/`, named after their first message, and can be renamed or deleted.
 - Only the PC itself can let the AI use the terminal: a message sent from the iPad gets no terminal, and commands can't be allowed from another device.
+- **⌨️ Terminal** at the top opens the PC's terminal under the conversation: the same one as the Terminal page (below), so you see the AI's commands run there and can type your own.
+- **🌐 Local Web** (on by default): the AI can search the articles downloaded to this PC, your documents and the team library, and read a page. Its searches show as cards with their results, and the pages it names in its answer are links that open them in Local Web.
+
+### 🌐 Local Web
+
+**🌐 Local Web** on the rail (or `Z`) is a search engine over what's downloaded to the PC, with the look of a web search: the articles of the offline library (Wikipedia, WikiVoyage, medical and repair guides… downloaded in 🛡️ **Bunker**), your documents and the team library. Nothing you search leaves the PC.
+
+- The front page has one big search box, the packs you have and their article counts, **All articles** (every article, pack by pack) and **Random article**.
+- Results show each page's site and address (`en.wikipedia.org › wiki › Water purification`) and a snippet with your words in bold; **All / Articles / Your documents / Team library** narrow them down. Turkish works without Turkish letters ("yanik" finds "Yanık").
+- A result opens as a clean page, with its headings and lists and **its links leading to the other downloaded articles**, so the library can be browsed like the web; **Back** goes back. The menus, footers and references are left out, and nothing in a page can run in the app.
+- **Ask the chat about this page** hands the page to the chat, which reads it and sums it up.
 
 ### ⌨️ Terminal
 
 **⌨️ Terminal** on the rail (or `X`) runs commands on the PC, for any adjustment: `ollama list`, `ollama ps`, `nvidia-smi`, environment variables, ports. Commands run in PowerShell on Windows (bash elsewhere), each in the folder the last one ended in, so `cd` carries over. The output comes in as it's written; `↑`/`↓` bring back earlier commands, `Ctrl+C` (or **Stop**) stops one, `Ctrl+L` clears. There's no keyboard input: a program that waits for typing ends instead of hanging. It works only on the PC itself, never from another device.
+
+The chat and the Terminal page share **one terminal**: the same folder (a `cd` you type is where the AI's next command runs, and the other way round) and one list of what ran, kept across reloads. The AI's commands show up in it, marked with the chat they came from (a click opens that chat), and the AI sees the newest commands you ran, so you can ask it *why did that fail?*. **💬 Ask** on any command puts it and its output in the chat's box.
 
 ### 🎙️ Voice
 

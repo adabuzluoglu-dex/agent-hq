@@ -22,7 +22,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { capabilities, kindOf, keepAliveValue, localBase, runOptions } from './local.js';
 import { conversationTokens, fitContext, textToolCalls } from './providers.js';
-import { homeDir, risky, runCommand, screenText, shell, startFolder, stopRun } from './terminal.js';
+import { Terminal, homeDir, risky, screenText, shell, stopRun } from './terminal.js';
 
 const MAX_CHATS = 300;
 const MAX_MESSAGES = 400;
@@ -47,18 +47,32 @@ class ChatError extends Error {
 
 // ---------- what the AI is told ----------
 
-function systemPrompt(chat, { tools }) {
+function systemPrompt(chat, { tools, terminal = null, web = false }) {
   const lines = [
     `You are a helpful, friendly assistant in Agent HQ, running on the user's own PC with a local AI model (${chat.model}). Nothing leaves the PC.`,
     `Today is ${new Date().toLocaleDateString('en-GB', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}. The user's computer: ${os.type()} (${process.platform}), home folder ${homeDir()}.`,
     "Answer in the language the user writes in. Use Markdown when it helps: short paragraphs, lists, code blocks with the language named.",
   ];
+  if (web) {
+    lines.push("You can look things up in Local Web, the articles downloaded to this PC (an offline Wikipedia and more) and the user's documents: search_local_web to search, read_local_page to read a page. Use it for facts you aren't sure of, and name the page each fact comes from (its title).");
+  }
   if (tools) {
     lines.push(
       `You can run commands in the PC's terminal (${shell()}) with the run_command tool, one at a time; you get their output. The user sees every command${chat.terminal === 'auto' ? '' : ' and allows each one before it runs'}.`,
       'Use it when it really helps: to look something up on this PC, check the local AI (for example "ollama list"), or make a change the user asked for. Say in one short sentence what a command does. Prefer commands that only read; never delete, overwrite or install anything unless the user clearly asked for it. There is no keyboard input, so avoid programs that wait for typing.',
       `${shell() === 'PowerShell' ? 'Write PowerShell commands (Windows).' : 'Write bash commands.'} If a command fails, read the error and try a corrected one, or tell the user what went wrong.`,
     );
+    // the terminal is shared with the user's Terminal page: where it is, and what ran last
+    if (terminal) {
+      lines.push(`The terminal is shared with the user, who can type in it too. It is now in the folder ${terminal.cwd}.`);
+      const recent = terminal.recent();
+      if (recent.length) {
+        lines.push(
+          'The newest commands in it (the user may ask about them):',
+          ...recent.map((r) => `- ${r.by === 'you' ? 'The user ran' : 'You ran'} \`${r.command}\` in ${r.cwd}: exit code ${r.code}${r.output ? `, output ending with:\n${r.output.split('\n').map((l) => `    ${l}`).join('\n')}` : ', no output'}`),
+        );
+      }
+    }
   }
   return lines.join('\n');
 }
@@ -75,6 +89,24 @@ const TERMINAL_TOOL = {
     required: ['command'],
   },
 };
+
+// Local Web: the articles downloaded to this PC (and the user's documents), searched and read.
+const WEB_TOOLS = [
+  {
+    name: 'search_local_web',
+    description: "Search Local Web: the articles downloaded to this PC (an offline Wikipedia, travel, medical and repair guides…) and the user's own documents. Gives each page's title, address and a snippet.",
+    parameters: { type: 'object', properties: { query: { type: 'string', description: 'A few search words' } }, required: ['query'] },
+  },
+  {
+    name: 'read_local_page',
+    description: 'Read a page of Local Web by its address (bunker://…, doc:…, lib:…) from search_local_web.',
+    parameters: { type: 'object', properties: { address: { type: 'string', description: 'The page address from the search results' } }, required: ['address'] },
+  },
+];
+const TOOL_NAMES = new Set([TERMINAL_TOOL.name, ...WEB_TOOLS.map((t) => t.name)]);
+const toolList = ({ terminal, web }) => [...(terminal ? [TERMINAL_TOOL] : []), ...(web ? WEB_TOOLS : [])].map((f) => ({ type: 'function', function: f }));
+// (what a model passes as the address, whatever it calls it)
+const addressOf = (args) => String(args?.address || args?.ref || args?.url || args?.page || '').trim();
 
 // What the AI reads of a command's result: how it ended, where, and its
 // output (the start and the end of a long one).
@@ -244,8 +276,10 @@ const thinkUnsupported = (err) => /think/i.test(err.detail || '') && err.status 
 // ---------- the chats ----------
 
 export class Chats extends EventEmitter {
-  constructor({ dataDir, config, teamModel = () => '' }) {
+  constructor({ dataDir, config, teamModel = () => '', terminal = null, localWeb = null }) {
     super();
+    this.localWeb = localWeb; // (Local Web, for the AI's search and reading)
+    this.terminal = terminal || new Terminal(); // (the PC's terminal, shared with the Terminal page)
     this.dir = path.join(dataDir, 'chats');
     this.config = config;
     this.teamModel = teamModel;
@@ -293,7 +327,7 @@ export class Chats extends EventEmitter {
 
   // ---------- changing ----------
 
-  create({ url, model, think, terminal } = {}) {
+  create({ url, model, think, terminal, web } = {}) {
     const now = Date.now();
     const chat = {
       id: id(),
@@ -304,6 +338,7 @@ export class Chats extends EventEmitter {
       model: clip(model, 200) || this.teamModel() || this.config.data.defaultModel || '',
       think: think !== false,
       terminal: ['off', 'ask', 'auto'].includes(terminal) ? terminal : 'ask',
+      web: web !== false,
       cwd: homeDir(),
       messages: [],
     };
@@ -323,9 +358,10 @@ export class Chats extends EventEmitter {
     if (typeof patch.model === 'string' && patch.model.trim()) chat.model = patch.model.trim().slice(0, 200);
     if (typeof patch.think === 'boolean') chat.think = patch.think;
     if (['off', 'ask', 'auto'].includes(patch.terminal)) chat.terminal = patch.terminal;
+    if (typeof patch.web === 'boolean') chat.web = patch.web;
     this.save(chat);
     this.emit('list');
-    this.emit('chat', { chatId, settings: { title: chat.title, url: chat.url, model: chat.model, think: chat.think, terminal: chat.terminal } });
+    this.emit('chat', { chatId, settings: { title: chat.title, url: chat.url, model: chat.model, think: chat.think, terminal: chat.terminal, web: chat.web !== false } });
     return this.get(chatId);
   }
 
@@ -376,7 +412,7 @@ export class Chats extends EventEmitter {
     this.emit('chat', { chatId, message: reply });
     const turn = { controller: new AbortController(), waiting: new Map(), run: '' };
     this.turns.set(chatId, turn);
-    this.answer(chat, reply, turn, { tools: fromThisPc && chat.terminal !== 'off' })
+    this.answer(chat, reply, turn, { terminal: fromThisPc && chat.terminal !== 'off', web: chat.web !== false && this.hasWeb() })
       .catch((err) => {
         if (turn.controller.signal.aborted) {
           reply.status = 'stopped';
@@ -455,7 +491,18 @@ export class Chats extends EventEmitter {
 
   // ---------- the reply ----------
 
-  async answer(chat, reply, turn, { tools }) {
+  // Local Web has something to search (articles, documents or the team library).
+  hasWeb() {
+    try {
+      const o = this.localWeb?.overview?.();
+      return Boolean(o && (o.articles || o.documents || o.library));
+    } catch {
+      return false;
+    }
+  }
+
+  async answer(chat, reply, turn, { terminal: termWanted, web: webWanted }) {
+    const tools = termWanted || webWanted;
     const signal = turn.controller.signal;
     const base = localBase(chat.url);
     const apiKey = this.config.localAiAt?.(base)?.apiKey || '';
@@ -473,11 +520,12 @@ export class Chats extends EventEmitter {
     const thinks = caps ? caps.includes('thinking') : true;
     let think = kind === 'ollama' ? (thinks ? chat.think : null) : chat.think ? null : false;
     if (this.noThink.has(key)) think = null;
-    reply.terminal = tools ? (useTools ? 'on' : 'unsupported') : 'off';
+    reply.terminal = termWanted ? (useTools ? 'on' : 'unsupported') : 'off';
+    reply.tools = tools ? (useTools ? 'on' : 'unsupported') : 'off';
     const started = Date.now();
     const usage = { input: 0, output: 0, evalMs: 0 };
     for (let step = 0; step < MAX_STEPS; step++) {
-      const messages = this.conversation(chat, reply, { tools: useTools, kind });
+      const messages = this.conversation(chat, reply, { tools: useTools && termWanted, web: useTools && webWanted, kind });
       const split = new ThinkSplitter();
       let thinkPart = null;
       let textPart = null;
@@ -514,7 +562,7 @@ export class Chats extends EventEmitter {
         calls.push(...got);
         this.emitSoon(chat.id, reply);
       };
-      const ask = { base, model: chat.model, messages, tools: useTools ? [{ type: 'function', function: TERMINAL_TOOL }] : null, think, options, apiKey, keepAlive: keepAliveValue(this.config.data.localKeepAlive), signal: AbortSignal.any([signal, AbortSignal.timeout(STEP_MS)]), on };
+      const ask = { base, model: chat.model, messages, tools: useTools ? toolList({ terminal: termWanted, web: webWanted }) : null, think, options, apiKey, keepAlive: keepAliveValue(this.config.data.localKeepAlive), signal: AbortSignal.any([signal, AbortSignal.timeout(STEP_MS)]), on };
       let got;
       try {
         got = await (kind === 'ollama' ? ollamaStep(ask) : openaiStep(ask));
@@ -525,7 +573,8 @@ export class Chats extends EventEmitter {
         if (nothingYet && useTools && err instanceof ChatError && toolsUnsupported(err)) {
           this.noTools.add(key);
           useTools = false;
-          reply.terminal = 'unsupported';
+          reply.terminal = termWanted ? 'unsupported' : 'off';
+          reply.tools = 'unsupported';
           step--;
           continue;
         }
@@ -547,7 +596,7 @@ export class Chats extends EventEmitter {
       }
       // a small model that wrote its command as text instead of making the call
       if (useTools && !calls.length && textPart) {
-        const written = textToolCalls(textPart.text, new Set([TERMINAL_TOOL.name]));
+        const written = textToolCalls(textPart.text, TOOL_NAMES);
         if (written.length) {
           calls.push(...written.map((c) => ({ id: '', name: c.name, args: c.args })));
           textPart.text = '';
@@ -558,12 +607,21 @@ export class Chats extends EventEmitter {
       usage.input += got.input;
       usage.output += got.output;
       usage.evalMs += got.evalMs;
-      const commands = useTools ? calls.filter((c) => c.name === TERMINAL_TOOL.name && typeof c.args?.command === 'string' && c.args.command.trim()) : [];
-      if (!commands.length) break;
-      // the commands, one by one, each asked first when it has to be
-      for (const c of commands.slice(0, 3)) {
+      // the calls it may make: commands (asked first when they have to be), and Local Web
+      const usable = !useTools
+        ? []
+        : calls.filter((c) =>
+            c.name === TERMINAL_TOOL.name
+              ? termWanted && typeof c.args?.command === 'string' && c.args.command.trim()
+              : c.name === 'search_local_web'
+                ? webWanted && String(c.args?.query || '').trim()
+                : c.name === 'read_local_page' && webWanted && addressOf(c.args),
+          );
+      if (!usable.length) break;
+      for (const c of usable.slice(0, 4)) {
         if (signal.aborted) break;
-        await this.command(chat, reply, turn, c, step);
+        if (c.name === TERMINAL_TOOL.name) await this.command(chat, reply, turn, c, step);
+        else await this.webCall(chat, reply, c, step);
       }
       this.emitNow(chat.id, reply);
     }
@@ -572,10 +630,33 @@ export class Chats extends EventEmitter {
     reply.stats = { ms, input: usage.input, output: usage.output, tps: writing > 200 && usage.output ? Math.round((usage.output / (writing / 1000)) * 10) / 10 : 0 };
   }
 
+  // A search or a page in Local Web for the AI (it only reads: nothing is asked).
+  async webCall(chat, reply, call, step) {
+    const search = call.name === 'search_local_web';
+    const part = { type: 'web', id: id(), callId: call.id || '', step, name: call.name, query: search ? String(call.args.query).trim().slice(0, 300) : '', address: search ? '' : addressOf(call.args).slice(0, 600), status: 'running', results: [], title: '', forModel: '' };
+    reply.parts.push(part);
+    this.emitNow(chat.id, reply);
+    try {
+      if (search) {
+        const { results } = this.localWeb.search(part.query, { source: 'all' });
+        part.results = results.slice(0, 8).map((r) => ({ title: r.title, ref: r.ref, site: r.site, source: r.source || '', kind: r.kind }));
+        part.forModel = this.localWeb.searchText(part.query);
+      } else {
+        const page = await this.localWeb.read(part.address);
+        part.title = page?.title || '';
+        part.forModel = page ? this.localWeb.pageText(page) : `There is no page "${part.address}" in Local Web. Search first with search_local_web.`;
+        if (page) part.address = page.ref;
+      }
+    } catch (err) {
+      part.forModel = `Local Web couldn't do that: ${err.message}`;
+    }
+    part.status = 'done';
+  }
+
   // One command the AI asked for: asked, run, its result kept for the AI.
   async command(chat, reply, turn, call, step) {
     const command = String(call.args.command).trim().slice(0, 4000);
-    const part = { type: 'tool', id: id(), callId: call.id || '', step, command, why: clip(call.args.why, 300), status: 'asking', output: '', code: null, cwd: chat.cwd || homeDir(), ms: 0, risky: risky(command) };
+    const part = { type: 'tool', id: id(), callId: call.id || '', step, command, why: clip(call.args.why, 300), status: 'asking', output: '', code: null, cwd: this.terminal.cwd, ms: 0, risky: risky(command) };
     reply.parts.push(part);
     if (chat.terminal !== 'auto' || part.risky) {
       this.emitNow(chat.id, reply);
@@ -595,12 +676,16 @@ export class Chats extends EventEmitter {
       }
     }
     part.status = 'running';
+    part.cwd = this.terminal.cwd;
     this.emitNow(chat.id, reply);
     const runId = `c${id()}`;
     turn.run = runId;
+    part.termId = runId; // (its line in the Terminal page)
     try {
-      const r = await runCommand(command, {
-        cwd: startFolder(chat.cwd),
+      const r = await this.terminal.run(command, {
+        by: 'chat',
+        chatId: chat.id,
+        chatTitle: chat.title,
         id: runId,
         timeoutMs: COMMAND_MS,
         onData: (d) => {
@@ -613,7 +698,6 @@ export class Chats extends EventEmitter {
       part.status = r.stopped ? 'stopped' : 'done';
       if (r.timedOut) part.output += `\n[stopped after ${COMMAND_MS / 60_000} minutes]`;
       part.cwd = r.cwd;
-      chat.cwd = r.cwd;
     } catch (err) {
       part.status = 'done';
       part.code = 1;
@@ -626,9 +710,9 @@ export class Chats extends EventEmitter {
   // The conversation as the AI reads it: the instructions, then every
   // message (the replies with their commands and results; earlier thinking
   // is left out), shortened from the start when it's longer than the AI reads.
-  conversation(chat, current, { tools, kind = 'ollama' }) {
+  conversation(chat, current, { tools, web = false, kind = 'ollama' }) {
     const openai = kind !== 'ollama';
-    const out = [{ role: 'system', content: systemPrompt(chat, { tools }) }];
+    const out = [{ role: 'system', content: systemPrompt(chat, { tools, web, terminal: tools ? this.terminal : null }) }];
     for (const m of chat.messages) {
       if (m.role === 'user') {
         out.push({ role: 'user', content: m.text });
@@ -639,19 +723,26 @@ export class Chats extends EventEmitter {
       for (const step of steps) {
         const parts = m.parts.filter((p) => p.step === step);
         const text = parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n');
-        const calls = parts.filter((p) => p.type === 'tool' && p.status !== 'asking' && p.status !== 'running');
+        // the calls that were made (a command, a Local Web search or page), each with what it gave
+        const calls = parts
+          .filter((p) => (p.type === 'tool' || p.type === 'web') && p.status !== 'asking' && p.status !== 'running')
+          .map((p) =>
+            p.type === 'tool'
+              ? { p, name: TERMINAL_TOOL.name, args: { command: p.command }, result: toolResult(p) }
+              : { p, name: p.name, args: p.name === 'search_local_web' ? { query: p.query } : { address: p.address }, result: p.forModel || '' },
+          );
         if (!text && !calls.length) continue;
         const msg = { role: 'assistant', content: text };
         if (calls.length) {
           // (each protocol its own way: OpenAI's with ids and the arguments as text)
-          msg.tool_calls = calls.map((p) =>
+          msg.tool_calls = calls.map((c) =>
             openai
-              ? { id: p.callId || p.id, type: 'function', function: { name: TERMINAL_TOOL.name, arguments: JSON.stringify({ command: p.command }) } }
-              : { function: { name: TERMINAL_TOOL.name, arguments: { command: p.command } } },
+              ? { id: c.p.callId || c.p.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } }
+              : { function: { name: c.name, arguments: c.args } },
           );
         }
         out.push(msg);
-        for (const p of calls) out.push(openai ? { role: 'tool', content: toolResult(p), tool_call_id: p.callId || p.id } : { role: 'tool', content: toolResult(p), tool_name: TERMINAL_TOOL.name });
+        for (const c of calls) out.push(openai ? { role: 'tool', content: c.result, tool_call_id: c.p.callId || c.p.id } : { role: 'tool', content: c.result, tool_name: c.name });
       }
     }
     // longer than the AI reads at once: the oldest turns go first, then long results are shortened

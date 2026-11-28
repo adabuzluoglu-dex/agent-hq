@@ -44,6 +44,7 @@ export const features = {
   images: true, // pictures: the agents make images with the image app on this PC (ComfyUI, a Stable Diffusion WebUI)
   chat: true, // the chat: talk with a local AI of your choice, see its thinking, let it use the terminal
   terminal: true, // the terminal: commands on this PC (only from the PC itself)
+  web: true, // Local Web: the articles downloaded to this PC (the offline library), searched and read like the web
   hintKey: 'team.hint',
 };
 
@@ -138,7 +139,7 @@ export async function sendFile(path, file) {
   return data;
 }
 
-const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'draft', 'achievement', 'library', 'local', 'upgrade', 'earnings', 'health', 'hours', 'training', 'host', 'growth', 'debug', 'coach', 'own', 'bunker', 'documents', 'images', 'chat'];
+const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'draft', 'achievement', 'library', 'local', 'upgrade', 'earnings', 'health', 'hours', 'training', 'host', 'growth', 'debug', 'coach', 'own', 'bunker', 'documents', 'images', 'chat', 'terminal'];
 
 // Calls on(name, data) for every live event, plus 'connected'/'disconnected'.
 export function subscribe(on) {

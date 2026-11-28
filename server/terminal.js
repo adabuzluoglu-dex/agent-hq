@@ -13,10 +13,11 @@
 
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { killTree } from './local.js';
+import { killTree, windowsPowerShellEnv } from './local.js';
 
 const WIN = process.platform === 'win32';
 const MARK = '\x1e'; // (a "record separator": never in ordinary output)
@@ -137,7 +138,7 @@ export function runCommand(command, { cwd, timeoutMs = 0, onData = null, id = cr
       // wrong; with a byte order mark, or Windows PowerShell reads it wrongly)
       file = path.join(os.tmpdir(), `agent-hq-${id}.ps1`);
       fs.writeFileSync(file, `﻿${script(text)}`, 'utf8');
-      child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], { cwd: dir, env: windowsPowerShellEnv(env), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     } else {
       child = spawn(shell() === 'bash' ? '/bin/bash' : '/bin/sh', ['-c', script(text)], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     }
@@ -257,4 +258,106 @@ export function quickCommands() {
     { label: 'OLLAMA_*', command: 'env | grep -i ^ollama || echo "(none)"' },
     { label: 'Ports', command: 'ss -ltn 2>/dev/null || lsof -nP -iTCP -sTCP:LISTEN' },
   ];
+}
+
+// ---------- the PC's terminal, shared by the Terminal page and the chat ----------
+//
+// One terminal for both: the same folder (a "cd" typed in the Terminal page
+// is where the AI's next command runs, and the other way round) and one list
+// of what ran, each command marked with who ran it (you, or the AI in which
+// chat). Its 'entry' events carry a command as it runs and when it ends.
+// The chat's AI reads the newest commands, so "why did that fail?" works.
+
+const KEEP_ENTRIES = 100;
+const ENTRY_OUTPUT = 200_000; // characters of a command's output kept in the list
+const EMIT_MS = 120;
+
+export class Terminal extends EventEmitter {
+  constructor() {
+    super();
+    this.cwd = homeDir();
+    this.entries = []; // [{ id, command, cwd, by: 'you' | 'chat', chatId, chatTitle, at, running, output, code, ms, stopped, timedOut, cut }]
+    this.timers = new Map();
+  }
+
+  view() {
+    return { shell: shell(), home: homeDir(), cwd: this.cwd, entries: this.entries, quick: quickCommands() };
+  }
+
+  // Back to a folder (the 🏠 button), when it's there.
+  cd(dir) {
+    this.cwd = startFolder(dir || homeDir());
+    this.emit('cwd', { cwd: this.cwd });
+    return this.cwd;
+  }
+
+  clear() {
+    this.entries = this.entries.filter((e) => e.running);
+    this.emit('clear', { entries: this.entries });
+  }
+
+  // Runs a command in the shared folder. Resolves runCommand's result.
+  //   by: 'you' or 'chat'; chatId/chatTitle: the chat whose AI asked for it
+  //   onData(text): its output as it comes (besides the 'entry' events)
+  async run(command, { by = 'you', chatId = '', chatTitle = '', timeoutMs = 0, onData = null, id = '' } = {}) {
+    const entry = { id: id || `t${crypto.randomUUID().replace(/-/g, '').slice(0, 11)}`, command: String(command || '').trim(), cwd: this.cwd, by, chatId, chatTitle, at: Date.now(), running: true, output: '', code: null, ms: 0, stopped: false, timedOut: false, cut: false };
+    const started = runCommand(entry.command, {
+      cwd: this.cwd,
+      id: entry.id,
+      timeoutMs,
+      onData: (d) => {
+        if (entry.output.length < ENTRY_OUTPUT) entry.output += d;
+        else entry.cut = true;
+        onData?.(d);
+        this.soon(entry);
+      },
+    });
+    // (a command refused before it starts, an empty one say, isn't listed)
+    started.catch(() => {});
+    this.entries = [...this.entries, entry].slice(-KEEP_ENTRIES);
+    this.now(entry);
+    let r;
+    try {
+      r = await started;
+    } catch (err) {
+      this.entries = this.entries.filter((e) => e !== entry);
+      this.emit('clear', { entries: this.entries });
+      throw err;
+    }
+    Object.assign(entry, { running: false, code: r.exitCode, ms: r.ms, stopped: r.stopped, timedOut: r.timedOut, cwd: entry.cwd });
+    if (r.cwd !== this.cwd) {
+      this.cwd = r.cwd;
+      this.emit('cwd', { cwd: this.cwd });
+    }
+    entry.after = r.cwd; // (where it ended: a "cd" in it)
+    this.now(entry);
+    return { ...r, id: entry.id };
+  }
+
+  stop(id) {
+    return stopRun(id);
+  }
+
+  // The newest commands (for the chat's AI): who ran them, how they ended, their output's end.
+  recent({ n = 3, withinMs = 30 * 60_000, chars = 1200 } = {}) {
+    const since = Date.now() - withinMs;
+    return this.entries
+      .filter((e) => e.at >= since && !e.running)
+      .slice(-n)
+      .map((e) => ({ command: e.command, by: e.by, code: e.code, cwd: e.cwd, output: screenText(e.output).trim().slice(-chars) }));
+  }
+
+  soon(entry) {
+    if (this.timers.has(entry.id)) return;
+    this.timers.set(entry.id, setTimeout(() => {
+      this.timers.delete(entry.id);
+      this.emit('entry', { entry });
+    }, EMIT_MS));
+  }
+
+  now(entry) {
+    clearTimeout(this.timers.get(entry.id));
+    this.timers.delete(entry.id);
+    this.emit('entry', { entry });
+  }
 }

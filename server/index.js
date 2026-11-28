@@ -42,9 +42,10 @@ import { LEARN_MINUTES, LIBRARY_FEED, OWN_JOBS, OwnAI, WEB_PER_DAY } from './own
 import { Bunker } from './bunker/index.js';
 import { Documents } from './documents.js';
 import { ImageAI } from './images.js';
-import { homeDir, quickCommands, runCommand, shell, startFolder, stopRun } from './terminal.js';
+import { Terminal } from './terminal.js';
 import { Chats } from './chat.js';
 import { findLocalAis, startLmStudio } from './finder.js';
+import { LocalWeb } from './localweb.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -87,7 +88,11 @@ const documents = new Documents({ config, dataDir: DATA_DIR });
 // Pictures: the image app on this PC (ComfyUI, or a Stable Diffusion WebUI) the agents make images with (images.js).
 const images = new ImageAI({ config });
 // The chat: the user talks with a local AI of their choice, which may use the terminal when allowed (chat.js).
-const chats = new Chats({ config, dataDir: DATA_DIR, teamModel: () => host.teamModel() });
+// The PC's terminal, one for the Terminal page and the chat: the same folder, one list of what ran (terminal.js).
+const terminal = new Terminal();
+// Local Web: a search engine over what's downloaded to this PC (the offline library, your documents, the team library) (localweb.js).
+const localWeb = new LocalWeb({ bunker, documents, library });
+const chats = new Chats({ config, dataDir: DATA_DIR, teamModel: () => host.teamModel(), terminal, localWeb });
 const runtime = new Runtime({
   store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own, bunker, documents, images,
 });
@@ -113,6 +118,11 @@ const clients = new Set();
 function broadcast(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of clients) res.write(payload);
+}
+// …only to the pages open on this PC itself (the terminal's output)
+function broadcastHere(event, data) {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of clients) if (res.fromThisPc) res.write(payload);
 }
 for (const event of ['agent', 'task', 'log', 'notes', 'draft', 'achievement', 'library', 'earnings', 'hours', 'training', 'growth']) runtime.on(event, (data) => broadcast(event, data));
 runtime.on('health', (data) => broadcast('health', { health: data }));
@@ -142,6 +152,7 @@ documents.on('changed', tellDocs);
 // the image app: found, gone, busy
 images.on('changed', () => broadcast('images', { view: images.view() }));
 chats.on('chat', (e) => broadcast('chat', e));
+for (const event of ['entry', 'cwd', 'clear']) terminal.on(event, (data) => broadcastHere('terminal', { [event]: true, ...data }));
 chats.on('list', () => broadcast('chat', { list: chats.list() }));
 bunker.on('ready', ({ name, articles }) => {
   runtime.unlock('bunker_ready');
@@ -180,6 +191,31 @@ host.on('state', (state, before) => {
   if (state.phase !== before && HOST_LINES[state.phase] && listening) console.log(`   Local AI: ${HOST_LINES[state.phase](state)}`);
   // back after it was gone: waiting tasks start at once
   if (state.phase === 'ready' && before !== 'ready') runtime.localBack();
+});
+// the setup that runs by itself on the first start (and any other), step by step in this window
+host.on('firstStart', () => console.log('\n   First start: setting up the local AI by itself (Ollama and a model that suits this PC). Follow it in Agent HQ; it can take a while.'));
+let setupTold = '';
+host.on('state', (state) => {
+  const su = state.setup;
+  if (!su || !listening) return;
+  const pct = su.step === 'fetch' && su.total ? Math.floor((su.done / su.total) * 10) * 10 : -1;
+  const p = state.pulls?.[0];
+  const pullPct = su.step === 'download' && p?.total ? Math.floor((p.completed / p.total) * 10) * 10 : -1;
+  const key = `${su.step} ${pct} ${pullPct}`;
+  if (key === setupTold) return;
+  setupTold = key;
+  const line = {
+    install: 'installing Ollama (winget)…',
+    fetch: `downloading Ollama's installer… ${pct >= 0 ? `${pct}%` : ''}`,
+    installer: 'installing Ollama…',
+    byHand: `Ollama couldn't be installed by itself: download it from ${su.url || 'ollama.com'} and run it; the setup goes on by itself.`,
+    start: 'starting Ollama…',
+    download: `downloading ${su.model}… ${pullPct >= 0 ? `${pullPct}%` : ''}`,
+    load: `loading ${su.model} into memory…`,
+    done: `done: ${su.model} runs on this PC.`,
+    failed: `stopped: ${su.error}${su.detail ? ` (${su.detail})` : ''}`,
+  }[su.step];
+  if (line) console.log(`   Setup: ${line.trim()}`);
 });
 host.on('picked', () => broadcast('snapshot', snapshot()));
 host.on('fitted', ({ model, ctx, from }) => console.log(`  Local AI: ${model} doesn't fit in memory reading ${from.toLocaleString('en-US')} tokens at once, so it reads ${ctx.toLocaleString('en-US')}`));
@@ -505,6 +541,7 @@ async function api(req, res, url) {
   if (a === 'events' && method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot())}\n\n`);
+    res.fromThisPc = fromThisPc(req);
     clients.add(res);
     req.on('close', () => clients.delete(res));
     return;
@@ -1080,37 +1117,49 @@ async function api(req, res, url) {
     }
   }
 
-  // The terminal: commands on this PC, typed in the Terminal page. Only the
-  // PC itself may use it (not the iPad, whatever its access token). The
-  // output streams back as lines of JSON while the command runs.
+  // The terminal: commands on this PC, in one terminal shared by the
+  // Terminal page and the chat (terminal.js). Only the PC itself may use or
+  // see it (not the iPad, whatever its access token): the output comes as
+  // 'terminal' events to the pages open on this PC.
   if (a === 'terminal') {
-    if (method === 'GET' && !b) return send(res, 200, { shell: shell(), home: homeDir(), platform: process.platform, here: fromThisPc(req), quick: quickCommands() });
-    if (!fromThisPc(req)) return send(res, 403, { error: 'term.onlyHere' });
+    const here = fromThisPc(req);
+    if (method === 'GET' && !b) return send(res, 200, here ? { ...terminal.view(), here } : { here, shell: terminal.view().shell });
+    if (!here) return send(res, 403, { error: 'term.onlyHere' });
     if (b === 'run' && method === 'POST') {
       const body = await readJson(req);
-      res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-      const line = (o) => res.write(`${JSON.stringify(o)}\n`);
-      const id = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-      line({ t: 'start', id, cwd: startFolder(body.cwd) });
-      let ended = false;
-      // (the page closed or reloaded while it ran: the command stops too)
-      res.on('close', () => {
-        if (!ended) stopRun(id);
-      });
+      const command = String(body.command || '').trim();
+      if (!command) return send(res, 400, { error: 'term.empty' });
+      // (it runs on: its output and its end come as events)
+      const done = terminal.run(command, { by: 'you' });
+      done.catch(() => {});
+      await new Promise((r) => setImmediate(r));
+      const entry = terminal.entries.at(-1);
       try {
-        const r = await runCommand(body.command, { cwd: body.cwd, id, onData: (d) => line({ t: 'out', d }) });
-        ended = true;
-        line({ t: 'end', code: r.exitCode, cwd: r.cwd, ms: r.ms, stopped: r.stopped, truncated: r.truncated });
+        // a command refused before it starts (too long, too many running) says so here
+        await Promise.race([done, new Promise((r) => setTimeout(r, 50))]);
       } catch (err) {
-        ended = true;
-        line({ t: 'error', error: err.message });
+        return send(res, 400, { error: err.message });
       }
-      return res.end();
+      return send(res, 202, { id: entry?.command === command ? entry.id : '' });
     }
-    if (b === 'stop' && method === 'POST') {
-      const body = await readJson(req);
-      return send(res, 200, { stopped: stopRun(String(body.id || '')) });
+    if (b === 'stop' && method === 'POST') return send(res, 200, { stopped: terminal.stop(String((await readJson(req)).id || '')) });
+    if (b === 'clear' && method === 'POST') {
+      terminal.clear();
+      return send(res, 200, terminal.view());
     }
+    if (b === 'cd' && method === 'POST') return send(res, 200, { cwd: terminal.cd(String((await readJson(req)).cwd || '')) });
+  }
+
+  // Local Web: searching and reading what's downloaded to this PC, like the web.
+  if (a === 'web' && method === 'GET') {
+    if (!b) return send(res, 200, localWeb.overview());
+    if (b === 'search') return send(res, 200, localWeb.search(url.searchParams.get('q') || '', { source: url.searchParams.get('source') || 'all', page: url.searchParams.get('page') || 1 }));
+    if (b === 'read') {
+      const page = await localWeb.read(url.searchParams.get('ref') || '');
+      return page ? send(res, 200, page) : send(res, 404, { error: 'web.notFound' });
+    }
+    if (b === 'browse') return send(res, 200, localWeb.browse({ pack: url.searchParams.get('pack') || '', after: url.searchParams.get('after') || 0, n: url.searchParams.get('n') || 50 }));
+    if (b === 'random') return send(res, 200, { ref: localWeb.random(url.searchParams.get('pack') || '') });
   }
 
   if (a === 'documents') {

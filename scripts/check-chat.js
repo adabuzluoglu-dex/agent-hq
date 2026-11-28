@@ -91,6 +91,18 @@ function ollamaServer() {
         res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
         const line = (m, extra = {}) => res.write(`${JSON.stringify({ message: { role: 'assistant', content: '', ...m }, done: false, ...extra })}\n`);
         const last = q.messages.at(-1);
+        const lastUser = [...q.messages].reverse().find((m) => m.role === 'user')?.content || '';
+        const webTools = (q.tools || []).some((t) => t.function?.name === 'search_local_web');
+        if (webTools && /local web/i.test(lastUser)) {
+          // search, then read the first result, then answer from it
+          if (last.role === 'user') line({ tool_calls: [{ function: { name: 'search_local_web', arguments: { query: 'water purification' } } }] });
+          else if (last.tool_name === 'search_local_web') {
+            const address = last.content.match(/bunker:\/\/\S+/)?.[0] || '';
+            line({ tool_calls: [{ function: { name: 'read_local_page', arguments: { address } } }] });
+          } else line({ content: `From ${last.content.includes('rolling boil') ? 'the page "Water purification" (bunker://wp/Water_purification)' : 'nothing'}: boil water for a minute.` });
+          res.end(`${JSON.stringify({ message: { role: 'assistant', content: '' }, done: true, prompt_eval_count: 50, eval_count: 20, eval_duration: 400e6 })}\n`);
+          return;
+        }
         if (last.role === 'tool') {
           // after the command: the answer, with its output
           line({ thinking: 'The command printed a greeting.' });
@@ -171,11 +183,18 @@ const OPENAI = await listen(oa);
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-chat-'));
 const config = { data: { localUrl: OLLAMA, defaultModel: 'thinker:8b', localContext: 8192, localKeepAlive: '30m' }, localAiAt: () => null, loadSettings: () => ({ context: 8192 }) };
-const chats = new Chats({ dataDir, config, teamModel: () => 'thinker:8b' });
+const fakeWeb = {
+  overview: () => ({ articles: 2, documents: 0, library: 0 }),
+  search: (q) => ({ results: [{ kind: 'article', ref: 'bunker://wp/Water_purification', title: 'Water purification', site: 'en.wikipedia.org', source: 'Wikipedia', snippet: 'Boiling…' }] }),
+  searchText: (q) => `Local Web results for "${q}":\n\n1. Water purification (Wikipedia)\n   bunker://wp/Water_purification\n   Boiling…`,
+  read: async (ref) => (ref === 'bunker://wp/Water_purification' ? { ref, title: 'Water purification', blocks: [{ t: 'p', parts: [{ text: 'Bring it to a rolling boil for one minute.' }] }] } : null),
+  pageText: (page) => `Address: ${page.ref}\nTitle: ${page.title}\n\nBring it to a rolling boil for one minute.`,
+};
+const chats = new Chats({ dataDir, config, teamModel: () => 'thinker:8b', localWeb: fakeWeb });
 await chats.open();
 const events = [];
 chats.on('chat', (e) => events.push(e));
-const finished = async (chatId, ms = 15_000) => {
+const finished = async (chatId, ms = 45_000) => {
   for (let t = 0; t < ms / 50; t++) {
     if (!chats.get(chatId).busy) return chats.get(chatId);
     await pause(50);
@@ -200,7 +219,11 @@ const waitFor = async (fn, ms = 10_000) => {
   const reply = done.messages.at(-1);
   const think = reply.parts.find((p) => p.type === 'thinking');
   const text = reply.parts.find((p) => p.type === 'text');
-  ok(reply.status === 'done' && think?.text === 'Two and two…' && think.done && text?.text === 'It is **4**.', `the reply has its thinking and its answer (${JSON.stringify(reply.parts.map((p) => [p.type, p.text]))})`);
+  ok(reply.status === 'done' && think?.text === 'Two and two…' && think.done && text?.text === 'It is **4**.', `the reply has its thinking and its answer (${reply.status} ${reply.error || ''} ${reply.detail || ''} ${JSON.stringify(reply.parts.map((p) => [p.type, p.text]))})`);
+  if (!seen.ollama.length) {
+    console.error(`the pretend Ollama got no question; the reply: ${JSON.stringify(reply).slice(0, 400)}`);
+    process.exit(1);
+  }
   ok(reply.parts.indexOf(think) < reply.parts.indexOf(text), 'the thinking comes before the answer');
   ok(seen.ollama.at(-1).think === true && seen.ollama.at(-1).options?.num_ctx === 8192, 'Ollama is asked to think, with the usual memory size (so the model isn\'t loaded again)');
   ok(events.filter((e) => e.chatId === chat.id && e.message?.id === reply.id).length >= 2, 'the reply is sent to the page as it grows');
@@ -259,7 +282,7 @@ const waitFor = async (fn, ms = 10_000) => {
   // from another device, no terminal at all
   chats.send(chat.id, { text: 'Use the terminal from the iPad', fromThisPc: false });
   const remote = await finished(chat.id);
-  ok(!seen.ollama.at(-1).tools && remote.messages.at(-1).terminal === 'off' && !remote.messages.at(-1).parts.some((p) => p.type === 'tool'), 'a message from another device gets no terminal');
+  ok(!(seen.ollama.at(-1).tools || []).some((t) => t.function.name === 'run_command') && remote.messages.at(-1).terminal === 'off' && !remote.messages.at(-1).parts.some((p) => p.type === 'tool'), 'a message from another device gets no terminal');
   // stopping while it asks
   chats.update(chat.id, { terminal: 'ask' });
   chats.send(chat.id, { text: 'Terminal, please', fromThisPc: true });
@@ -310,6 +333,45 @@ const waitFor = async (fn, ms = 10_000) => {
   ok(again.list().length === chats.list().length && again.get(chat.id).title === 'My chat', 'the chats are kept, with their names');
   chats.remove(chat.id);
   ok(!chats.get(chat.id) && !fs.existsSync(path.join(dataDir, 'chats', `${chat.id}.json`)), 'a chat can be deleted');
+}
+
+// 7) Local Web: the AI searches the downloaded articles, reads a page, and answers from it
+{
+  const chat = chats.create({});
+  ok(chat.web === true, 'a new chat may use Local Web');
+  chats.send(chat.id, { text: 'Look it up in Local Web: how do I make water safe?', fromThisPc: false });
+  const done = await finished(chat.id);
+  const parts = done.messages.at(-1).parts;
+  const search = parts.find((p) => p.type === 'web' && p.name === 'search_local_web');
+  const read = parts.find((p) => p.type === 'web' && p.name === 'read_local_page');
+  ok(search?.query === 'water purification' && search.results[0]?.ref === 'bunker://wp/Water_purification', 'the search shows its results in the chat');
+  ok(read?.title === 'Water purification' && read.address === 'bunker://wp/Water_purification', 'the page it read shows too');
+  ok(/rolling boil/.test(read?.forModel || '') && /Water purification/.test(parts.at(-1).text || ''), `it answers from the page (${parts.at(-1).text})`);
+  ok(seen.ollama.at(-1).tools.some((t) => t.function.name === 'read_local_page') && !seen.ollama.at(-1).tools.some((t) => t.function.name === 'run_command'), 'Local Web works from another device too (it only reads), the terminal does not');
+  chats.update(chat.id, { web: false });
+  chats.send(chat.id, { text: 'Local Web again?', fromThisPc: true });
+  await finished(chat.id);
+  ok(!(seen.ollama.at(-1).tools || []).some((t) => t.function.name === 'search_local_web'), 'switched off, the AI gets no Local Web');
+}
+
+// 6) the chat and the terminal together: one folder, one list, and the AI
+// reads what the user ran
+{
+  const t = chats.terminal;
+  const real = (p) => fs.realpathSync.native(p).toLowerCase();
+  const tmp = fs.realpathSync.native(os.tmpdir());
+  await t.run(WIN ? `Set-Location "${tmp}"; Write-Output "from you"` : `cd "${tmp}" && echo "from you"`);
+  ok(real(t.cwd) === real(tmp), 'a cd typed in the terminal moves the shared terminal');
+  const chat = chats.create({});
+  chats.update(chat.id, { terminal: 'auto' });
+  chats.send(chat.id, { text: 'Use the terminal to say hi', fromThisPc: true });
+  const done = await finished(chat.id);
+  const tool = done.messages.at(-1).parts.find((p) => p.type === 'tool');
+  ok(tool && real(tool.cwd) === real(tmp), `the AI's command runs in the folder the user went to (${tool?.cwd})`);
+  const entry = t.entries.find((e) => e.id === tool?.termId);
+  ok(entry?.by === 'chat' && entry.chatId === chat.id && entry.output.includes('hi from the terminal'), "the AI's command is in the terminal's list, marked as the chat's");
+  const sys = seen.ollama.at(-1).messages[0].content;
+  ok(/The user ran `[^`]*from you/.test(sys) && sys.toLowerCase().includes(tmp.toLowerCase()), "the AI reads the user's newest commands and where the terminal is");
 }
 
 // 5) searching this PC: both pretend AIs are found, on their unusual ports

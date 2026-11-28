@@ -552,18 +552,143 @@ export function olderVersion(a, b) {
 
 // Installs Ollama on Windows with winget, Windows' own app installer (it
 // installs for this user, no administrator needed). onLine(text) gets the
-// progress. upgrade: update an installed Ollama instead. When winget isn't on
-// this PC or can't do it, this throws local.noWinget / local.installByHand:
-// the user then runs the installer from ollama.com (OLLAMA_DOWNLOAD).
-export async function installOllama(onLine, { upgrade = false } = {}) {
+// progress. upgrade: update an installed Ollama instead. Without winget (or
+// when it can't), Ollama's own installer is downloaded (onFetch: its
+// progress), checked and run quietly (onInstaller: then). Only when that
+// fails too does this throw local.noWinget / local.installByHand: the user
+// then runs the installer from ollama.com (OLLAMA_DOWNLOAD).
+export async function installOllama(onLine, { upgrade = false, onFetch = null, onInstaller = null } = {}) {
   if (process.platform !== 'win32') throw new Error('local.installManual');
+  let reason = '';
   try {
     await winget(onLine, upgrade);
+    return;
   } catch (err) {
     // "already installed" counts as done
     if (!upgrade && ollamaBinary()) return;
-    throw new Error(err.message === 'local.noWinget' ? 'local.noWinget' : 'local.installByHand');
+    reason = err.message === 'local.noWinget' ? 'local.noWinget' : 'local.installByHand';
   }
+  if (upgrade) throw new Error(reason);
+  // no winget here (or it couldn't): Ollama's own installer, downloaded and
+  // run without its windows (it installs for this user: no administrator)
+  try {
+    const file = await downloadOllamaSetup(onFetch);
+    if (!(await signedByOllama(file))) throw new Error('local.notSigned');
+    onInstaller?.();
+    await runOllamaSetup(file);
+    fs.rm(file, { force: true }, () => {});
+    if (ollamaBinary()) return;
+  } catch {
+    // (the user is shown the download instead)
+  }
+  throw new Error(reason);
+}
+
+// Ollama's installer for Windows, straight from Ollama (the address leads on
+// to its newest release). A check points HQ_OLLAMA_SETUP_URL at a copy.
+const ollamaSetupUrl = () => process.env.HQ_OLLAMA_SETUP_URL || 'https://ollama.com/download/OllamaSetup.exe';
+
+// Downloads it to the temporary folder: onProgress({ done, total }) now and
+// then; resolves the file. A download cut short is no installer.
+export async function downloadOllamaSetup(onProgress, { dir = os.tmpdir(), timeoutMs = 2 * 60 * 60_000 } = {}) {
+  const file = path.join(dir, 'OllamaSetup.exe');
+  const part = `${file}.part`;
+  const res = await fetch(ollamaSetupUrl(), { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok || !res.body) throw new Error('local.downloadFailed');
+  const total = Number(res.headers.get('content-length')) || 0;
+  let done = 0;
+  let told = 0;
+  const out = fs.createWriteStream(part);
+  try {
+    for await (const chunk of res.body) {
+      if (!out.write(chunk)) await new Promise((r) => out.once('drain', r));
+      done += chunk.length;
+      if (Date.now() - told > 500) {
+        told = Date.now();
+        onProgress?.({ done, total });
+      }
+    }
+    await new Promise((resolve, reject) => out.end((err) => (err ? reject(err) : resolve())));
+  } catch (err) {
+    out.destroy();
+    fs.rm(part, { force: true }, () => {});
+    throw err;
+  }
+  if ((total && done !== total) || done < 1024) {
+    fs.rm(part, { force: true }, () => {});
+    throw new Error('local.downloadFailed');
+  }
+  fs.renameSync(part, file);
+  onProgress?.({ done, total: total || done });
+  return file;
+}
+
+// Windows says who made a program: only an installer that Ollama signed, and
+// whose signature is whole, is run.
+export async function signedByOllama(file) {
+  const { status, subject } = await signatureOf(file);
+  return status === 'Valid' && /\bO=Ollama\b|CN=Ollama\b/i.test(subject);
+}
+
+// A program's signature as Windows checks it: { status ('Valid', 'NotSigned'…), subject }.
+export async function signatureOf(file) {
+  if (process.platform !== 'win32') return { status: '', subject: '' };
+  // (sent encoded: quotes on a command line don't reach PowerShell whole)
+  const ps = `$s = Get-AuthenticodeSignature -LiteralPath '${String(file).replace(/'/g, "''")}'; Write-Output ([string]$s.Status + '|' + [string]$s.SignerCertificate.Subject)`;
+  const encoded = Buffer.from(ps, 'utf16le').toString('base64');
+  let error = '';
+  const out = await new Promise((resolve) => {
+    let text = '';
+    try {
+      const child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true, env: windowsPowerShellEnv() });
+      child.stdout.on('data', (d) => (text += d));
+      child.stderr.on('data', (d) => (error += d));
+      child.on('error', (err) => {
+        error += err.message;
+        resolve('');
+      });
+      child.on('close', () => resolve(text));
+    } catch (err) {
+      error = err.message;
+      resolve('');
+    }
+  });
+  const [status = '', subject = ''] = out.trim().split('|');
+  return { status, subject, error: error.trim().slice(0, 300) };
+}
+
+// The environment for Windows PowerShell (5.1): without PowerShell 7's module
+// folders, which it would inherit when Agent HQ is started from PowerShell 7
+// and then fail to load its own modules (the signature check among them).
+export function windowsPowerShellEnv(env = process.env) {
+  const out = { ...env };
+  for (const k of Object.keys(out)) if (k.toLowerCase() === 'psmodulepath') delete out[k];
+  return out;
+}
+
+// Runs the installer without its windows; resolves once it's done.
+export function runOllamaSetup(file, { timeoutMs = 20 * 60_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn(file, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-'], { windowsHide: true, stdio: 'ignore' });
+    } catch (err) {
+      return reject(err);
+    }
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error('local.installFailed'));
+    }, timeoutMs);
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error('local.installFailed'));
+    });
+  });
 }
 
 export const OLLAMA_DOWNLOAD = 'https://ollama.com/download/windows';

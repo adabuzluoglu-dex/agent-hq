@@ -1,6 +1,6 @@
 {
   "name": "ai-agent-hq",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A local AI host and manager with a 2.5D guild hall: ten AI agents live and work on your tasks 24/7, on models that run on your own PC.",
   "type": "module",
   "main": "server/index.js",
@@ -9,7 +9,7 @@
     "ipad": "node server/index.js --lan",
     "doctor": "node scripts/doctor.js",
     "improve": "node scripts/improve.js",
-    "check": "node scripts/check.js && node scripts/check-own.js && node scripts/check-bunker.js && node scripts/check-advice.js && node scripts/check-looks.js && node scripts/check-docs.js && node scripts/check-images.js && node scripts/check-voice.js && node scripts/check-chat.js",
+    "check": "node scripts/check.js && node scripts/check-own.js && node scripts/check-bunker.js && node scripts/check-advice.js && node scripts/check-looks.js && node scripts/check-docs.js && node scripts/check-images.js && node scripts/check-voice.js && node scripts/check-chat.js && node scripts/check-web.js && node scripts/check-setup.js",
     "build:windows": "node scripts/build-windows.js"
   },
   "engines": {

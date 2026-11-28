@@ -462,7 +462,7 @@ function hostBanners() {
   // the one-click setup, step by step
   const su = h.setup;
   const settingUp = su && !['done', 'failed'].includes(su.step);
-  if (settingUp && su.step !== 'download') banner(`⏳ ${esc(t(`host.setup.${su.step}`, { model: su.model || '', detail: su.detail || '' }))}`, su.step === 'byHand' ? `<a class="button-link" href="${esc(su.url || 'https://ollama.com/download/windows')}" target="_blank" rel="noopener noreferrer">⬇️ ${esc(t('host.action.getOllama'))}</a>` : '', 'info');
+  if (settingUp && su.step !== 'download') banner(`⏳ ${esc(su.step === 'fetch' && su.total ? t('host.setup.fetchPct', { pct: Math.round((su.done / su.total) * 100), done: gb(su.done), total: gb(su.total) }) : t(`host.setup.${su.step}`, { model: su.model || '', detail: su.detail || '' }))}`, su.step === 'byHand' ? `<a class="button-link" href="${esc(su.url || 'https://ollama.com/download/windows')}" target="_blank" rel="noopener noreferrer">⬇️ ${esc(t('host.action.getOllama'))}</a>` : '', 'info');
   // downloads, each with its progress
   for (const p of h.pulls || []) {
     const pct = p.total ? Math.round((p.completed / p.total) * 100) : 0;
@@ -5072,7 +5072,7 @@ function openHelp() {
     ...(features.research ? [['S', 'help.k.research']] : []), ...(features.training ? [['P', 'help.k.training']] : []), ...(features.usage ? [['A', 'help.k.usage']] : []),
     ['D', 'help.k.results'], ['L', 'help.k.questlog'], ['B', 'help.k.library'],
     ['R', 'help.k.records'], ['T', 'help.k.trophies'], ['F', 'help.k.follow'], ['+ / −', 'help.k.zoom'], ['C', 'help.k.recenter'],
-    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ...(features.bunker ? [['G', 'help.k.bunker']] : []), ['V', 'help.k.looks'], ...(features.chat ? [['Q', 'help.k.chat']] : []), ...(features.terminal ? [['X', 'help.k.terminal']] : []), ...(canListen ? [['J', 'help.k.voice']] : []), ...(features.upgrade ? [['U', 'help.k.upgrade']] : []), ['?', 'help.k.help'],
+    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ...(features.bunker ? [['G', 'help.k.bunker']] : []), ['V', 'help.k.looks'], ...(features.chat ? [['Q', 'help.k.chat']] : []), ...(features.terminal ? [['X', 'help.k.terminal']] : []), ...(features.web ? [['Z', 'help.k.web']] : []), ...(canListen ? [['J', 'help.k.voice']] : []), ...(features.upgrade ? [['U', 'help.k.upgrade']] : []), ['?', 'help.k.help'],
   ];
   dlg.innerHTML = `
     <div class="dialog-body">
@@ -5450,6 +5450,7 @@ const TOOLS = {
   localai: () => openLocalAi(),
   terminal: () => openTerminal(),
   chat: () => openChat(),
+  web: () => openWeb(),
   live: () => openLive(),
   missions: () => openMissions(),
   research: () => (features.research ? openResearch() : null),
@@ -5485,7 +5486,7 @@ for (const bar of [$('#toolbar'), $('#mapdock')]) {
 $('#btn-ipad').hidden = !features.ipad;
 $('#chip-done').addEventListener('click', openResults);
 $('#chip-host').addEventListener('click', () => openLocalAi());
-for (const [tool, flag] of [['localai', 'host'], ['engine', 'engine'], ['connections', 'connections'], ['upgrade', 'upgrade'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog'], ['research', 'research'], ['training', 'training'], ['usage', 'usage'], ['bunker', 'bunker'], ['terminal', 'terminal'], ['chat', 'chat']]) {
+for (const [tool, flag] of [['localai', 'host'], ['engine', 'engine'], ['connections', 'connections'], ['upgrade', 'upgrade'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog'], ['research', 'research'], ['training', 'training'], ['usage', 'usage'], ['bunker', 'bunker'], ['terminal', 'terminal'], ['chat', 'chat'], ['web', 'web']]) {
   $(`#toolbar [data-tool="${tool}"]`).hidden = !features[flag];
 }
 
@@ -5546,7 +5547,7 @@ document.addEventListener('keydown', (e) => {
     if (a) openAgent(a.id);
     return;
   }
-  const map = { q: 'chat', x: 'terminal', j: 'voice', v: 'looks', g: 'bunker', o: 'localai', h: 'team', w: 'live', i: 'missions', s: 'research', p: 'training', a: 'usage', d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
+  const map = { q: 'chat', x: 'terminal', z: 'web', j: 'voice', v: 'looks', g: 'bunker', o: 'localai', h: 'team', w: 'live', i: 'missions', s: 'research', p: 'training', a: 'usage', d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
   if (map[key] || map[e.key]) {
     e.preventDefault();
     TOOLS[map[key] || map[e.key]]();
@@ -6355,6 +6356,7 @@ function setupStepAI(dlg) {
         <select id="setup-local-model" name="localModel"></select>
         <input id="setup-local-custom" name="localCustom" placeholder="qwen3:8b" aria-label="${esc(t('model.custom'))}" style="margin-top:6px" hidden />
         <p class="note" id="setup-model-note"></p>
+        <p id="setup-auto" class="note setup-auto" hidden>✨ ${esc(t('setup.auto'))}</p>
         <div id="local-pull" class="pull" hidden><div class="meter"><span></span></div><small></small><a id="local-byhand" class="button-link" href="https://ollama.com/download/windows" target="_blank" rel="noopener noreferrer" hidden>⬇️ ${esc(t('host.action.getOllama'))}</a></div>
         <details class="more" style="margin-top:8px"><summary>${esc(t('local.advanced'))}</summary>
           <label for="setup-local-url">${esc(t('local.url'))}</label>
@@ -6446,11 +6448,15 @@ function setupStepAI(dlg) {
     if (!su || !running || !box) return;
     const p = (h.pulls || [])[0];
     box.hidden = false;
-    const pct = p?.total ? Math.round((p.completed / p.total) * 100) : su.step === 'done' ? 100 : 0;
+    // (Ollama's installer being downloaded, or the model)
+    const fetching = su.step === 'fetch' && su.total;
+    const pct = fetching ? Math.round((su.done / su.total) * 100) : p?.total ? Math.round((p.completed / p.total) * 100) : su.step === 'done' ? 100 : 0;
     box.querySelector('.meter span').style.width = `${pct}%`;
-    box.querySelector('small').textContent = su.step === 'download' && p?.total
-      ? t('local.pullingPct', { model: p.model, pct, done: gb(p.completed), total: gb(p.total) })
-      : t(`host.setup.${su.step}`, { model: su.model || '', detail: su.detail || '', error: t(su.error || '') });
+    box.querySelector('small').textContent = fetching
+      ? t('host.setup.fetchPct', { pct, done: gb(su.done), total: gb(su.total) })
+      : su.step === 'download' && p?.total
+        ? t('local.pullingPct', { model: p.model, pct, done: gb(p.completed), total: gb(p.total) })
+        : t(`host.setup.${su.step}`, { model: su.model || '', detail: su.detail || '', error: t(su.error || '') });
     // no winget on this PC: the user runs Ollama's installer, the setup waits for it
     const byHand = box.querySelector('#local-byhand');
     byHand.hidden = su.step !== 'byHand';
@@ -6480,6 +6486,8 @@ function setupStepAI(dlg) {
   setupHostListener = (h) => {
     if (!dlg.open) return (setupHostListener = null);
     if (running) return showSetup(h);
+    // the setup started by itself (the first start) while this window is open: it's followed here
+    if (h.setup && !['done', 'failed'].includes(h.setup.step)) return follow();
     if (!local?.running && ['ready', 'noModel', 'modelMissing', 'loading', 'loadFailed'].includes(h.phase)) checkLocal();
     else renderLocal();
   };
@@ -6498,13 +6506,7 @@ function setupStepAI(dlg) {
         const res = await api('/api/setup', { method: 'POST', body: { baseUrl: localUrl(), model } });
         return done(res.name);
       }
-      const end = new Promise((resolve) => {
-        const was = setupHostListener;
-        setupHostListener = (h) => {
-          was?.(h);
-          if (h.setup && ['done', 'failed'].includes(h.setup.step)) resolve(h.setup);
-        };
-      });
+      const end = setupEnd();
       await api('/api/host/setup', { method: 'POST', body: { model } });
       const result = await end;
       if (result.step === 'failed') throw Object.assign(new Error(result.error), { detail: result.detail });
@@ -6524,7 +6526,40 @@ function setupStepAI(dlg) {
     play('level');
     setupStep('about'); // on to the rest of the setup
   }
-  checkLocal();
+  // the end of the setup (done or failed), as the host says it
+  function setupEnd() {
+    return new Promise((resolve) => {
+      const was = setupHostListener;
+      setupHostListener = (h) => {
+        was?.(h);
+        if (h.setup && ['done', 'failed'].includes(h.setup.step)) resolve(h.setup);
+      };
+    });
+  }
+  // A setup already under way (it started by itself on the first start):
+  // its steps are shown here, and the window goes on when it's done.
+  async function follow() {
+    if (running) return;
+    running = true;
+    submit.disabled = true;
+    $('#setup-auto')?.removeAttribute('hidden');
+    showSetup(state.host);
+    try {
+      const result = await setupEnd();
+      if (result.step === 'failed') throw Object.assign(new Error(result.error), { detail: result.detail });
+      if (dlg.open) done(result.model);
+    } catch (err) {
+      showError(err.message, err.detail || '');
+      $('#local-pull').hidden = true;
+    } finally {
+      running = false;
+      submit.disabled = false;
+      updateSubmit();
+    }
+  }
+  // (what's on this PC is shown first, then the setup under way follows it)
+  if (state.host?.setup && !['done', 'failed'].includes(state.host.setup.step)) checkLocal().finally(follow);
+  else checkLocal();
 }
 
 // ---------- PC requirements ----------
@@ -6755,23 +6790,22 @@ $('#btn-settings').addEventListener('click', openSettings);
 
 // ---------- the Terminal: commands on this PC (server/terminal.js) ----------
 //
-// Each command runs on its own in PowerShell (Windows) or bash, in the folder
-// the last one ended in. The output streams in while it runs; Stop (or
-// Ctrl+C) ends it. Only the PC itself can use it, not the iPad.
+// One terminal for the Terminal page and the chat: the same folder, and one
+// list of what ran, the AI's commands among them (marked with their chat).
+// Commands run on the server; their output comes as 'terminal' events (to
+// this PC's pages only). Each command can be handed to the chat to explain.
+// The chat shows the same terminal in a pane of its own.
 
 const term = {
-  info: null, // { shell, home, platform, here, quick }
+  info: null, // { shell, home, quick, here }
   cwd: '',
-  blocks: [], // [{ id, command, cwd, out, code, ms, running, stopped, error }]
-  run: null, // { id, controller } while a command runs
+  entries: [], // the server's list: [{ id, command, cwd, by, chatId, chatTitle, at, running, output, code, ms, stopped }]
   history: [],
   hist: -1, // where ↑/↓ is in the history (-1: the line being typed)
 };
-const TERM_MAX_BLOCKS = 80;
-const TERM_MAX_OUT = 300_000; // characters shown of one command
+const TERM_SHOWN = 300_000; // characters shown of one command
 try {
   term.history = JSON.parse(localStorage.getItem('hq-term-history') || '[]').slice(-100);
-  term.cwd = localStorage.getItem('hq-term-cwd') || '';
 } catch {
   // (no storage here)
 }
@@ -6790,77 +6824,134 @@ const screenOf = (raw) =>
     .join('\n');
 
 const termPrompt = (cwd) => (term.info?.shell === 'PowerShell' ? `PS ${cwd}>` : `${cwd.replace(term.info?.home || '\u0000', '~')} $`);
+const secondsText = (ms) => (ms < 1000 ? `${Math.max(0, Math.round(ms || 0))} ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`);
 
-function termBlock(b) {
-  const end = b.running
+function termBlock(e) {
+  const end = e.running
     ? `<span class="term-live">⏳ ${esc(t('term.running'))}</span>`
-    : b.error
-      ? `<span class="term-bad">⚠️ ${esc(t(b.error))}</span>`
-      : `<span class="${b.code ? 'term-bad' : 'term-ok'}">${b.stopped ? `⏹ ${esc(t('term.stopped'))}` : b.code ? `✗ ${esc(t('term.exit', { code: b.code }))}` : '✓'}</span> · ${esc(secondsText(b.ms))}`;
-  return `<div class="term-block" id="tb-${esc(b.id)}">
-    <div class="term-cmd"><span class="term-prompt">${esc(termPrompt(b.cwd))}</span> <span class="term-typed">${esc(b.command)}</span><button type="button" class="term-copy" data-term="again" data-id="${esc(b.id)}" title="${esc(t('term.again'))}" aria-label="${esc(t('term.again'))}">↻</button></div>
-    <pre class="term-text">${esc(screenOf(b.out))}</pre>
+    : `<span class="${e.code ? 'term-bad' : 'term-ok'}">${e.stopped ? `⏹ ${esc(t('term.stopped'))}` : e.code ? `✗ ${esc(t('term.exit', { code: e.code }))}` : '✓'}</span> · ${esc(secondsText(e.ms))}`;
+  const out = screenOf(e.output || '');
+  return `<div class="term-block${e.by === 'chat' ? ' by-ai' : ''}" data-entry="${esc(e.id)}">
+    ${e.by === 'chat' ? `<button type="button" class="term-by" data-term="chat" data-chat-id="${esc(e.chatId)}" title="${esc(t('term.fromChatTip'))}">✨ ${esc(t('term.fromChat', { title: e.chatTitle || t('chat.untitled') }))}</button>` : ''}
+    <div class="term-cmd"><span class="term-prompt">${esc(termPrompt(e.cwd))}</span> <span class="term-typed">${esc(e.command)}</span>
+      <span class="term-acts"><button type="button" class="term-act" data-term="again" data-id="${esc(e.id)}" title="${esc(t('term.again'))}" aria-label="${esc(t('term.again'))}">↻</button>${features.chat && !e.running ? `<button type="button" class="term-act" data-term="ask" data-id="${esc(e.id)}" title="${esc(t('term.askTip'))}">💬 ${esc(t('term.ask'))}</button>` : ''}</span></div>
+    <pre class="term-text">${esc(out.length > TERM_SHOWN ? `…\n${out.slice(-TERM_SHOWN)}` : out)}</pre>
     <div class="term-end">${end}</div>
   </div>`;
 }
-const secondsText = (ms) => (ms < 1000 ? `${Math.max(0, Math.round(ms || 0))} ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`);
+
+const termLogHtml = () => (term.entries.length ? term.entries.map(termBlock).join('') : `<p class="term-welcome">${esc(t('term.welcome'))}</p>`);
+const termRunning = () => [...term.entries].reverse().find((e) => e.running);
+
+// The box to type a command in (the Terminal page's, or the chat's pane's).
+function termFormHtml(id) {
+  if (term.info && !term.info.here) return `<p class="note term-only">🔒 ${esc(t('term.onlyHere'))}</p>`;
+  const busy = Boolean(termRunning());
+  return `<form class="term-in" id="${id}-form" data-term-form autocomplete="off">
+    <label class="term-prompt" for="${id}-input">${esc(termPrompt(term.cwd || term.info?.home || ''))}</label>
+    <textarea id="${id}-input" rows="1" spellcheck="false" autocapitalize="off" autocomplete="off" data-term-input aria-label="${esc(t('term.inputLabel'))}" placeholder="${esc(t('term.placeholder'))}"></textarea>
+    <button type="submit" class="primary" ${busy ? 'hidden' : ''}>${esc(t('term.run'))}</button>
+    <button type="button" class="danger" data-term="stop" ${busy ? '' : 'hidden'}>⏹ ${esc(t('term.stop'))}</button>
+  </form>`;
+}
 
 function renderTerminal() {
   const info = term.info;
   panel.innerHTML = `${viewHead('⌨️', t('term.title'), t('term.hint'))}
     <div class="term" id="term">
-      <div class="term-bar"><span class="term-shell">${esc(info ? `${info.shell} · ${term.cwd || info.home}` : t('local.checking'))}</span>
+      <div class="term-bar"><span class="term-shell" data-term-where>${esc(info ? `${info.shell} · ${term.cwd || info.home}` : t('local.checking'))}</span>
         <span style="flex:1"></span>
+        ${features.chat ? `<button type="button" class="ghost small" data-term="open-chat" title="${esc(t('term.toChatTip'))}">💬 ${esc(t('nav.chat'))}</button>` : ''}
         <button type="button" class="ghost small" data-term="home" title="${esc(t('term.homeTip'))}">🏠</button>
         <button type="button" class="ghost small" data-term="clear">${esc(t('term.clear'))}</button></div>
-      <div class="term-out" id="term-out" role="log" aria-live="off">${term.blocks.length ? term.blocks.map(termBlock).join('') : `<p class="term-welcome">${esc(t('term.welcome'))}</p>`}</div>
-      ${info && !info.here ? `<p class="note term-only">🔒 ${esc(t('term.onlyHere'))}</p>` : `<form class="term-in" id="term-form" autocomplete="off">
-        <label class="term-prompt" for="term-input">${esc(termPrompt(term.cwd || info?.home || ''))}</label>
-        <textarea id="term-input" rows="1" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="${esc(t('term.inputLabel'))}" placeholder="${esc(t('term.placeholder'))}"></textarea>
-        <button type="submit" class="primary" ${term.run ? 'hidden' : ''}>${esc(t('term.run'))}</button>
-        <button type="button" class="danger" data-term="stop" ${term.run ? '' : 'hidden'}>⏹ ${esc(t('term.stop'))}</button>
-      </form>`}
+      <div class="term-out" id="term-out" data-term-out role="log" aria-live="off">${termLogHtml()}</div>
+      <div data-term-form-box="term">${termFormHtml('term')}</div>
       ${info?.quick?.length ? `<div class="term-quick"><small>${esc(t('term.quick'))}</small>${info.quick.map((q) => `<button type="button" class="chip" data-term="quick" data-command="${esc(q.command)}" title="${esc(q.command)}">${esc(q.label)}</button>`).join('')}</div>` : ''}
-      <p class="note" style="margin:8px 0 0">${esc(t(info?.shell === 'PowerShell' ? 'term.notePs' : 'term.note'))}</p>
+      <p class="note" style="margin:8px 0 0">${esc(t(info?.shell === 'PowerShell' ? 'term.notePs' : 'term.note'))} ${esc(t('term.shared'))}</p>
     </div>`;
-  scrollTerm();
+  scrollTerm(true);
   if (!info) loadTerminal();
 }
 
 async function loadTerminal() {
   try {
-    term.info = await api('/api/terminal');
-    if (!term.cwd) term.cwd = term.info.home;
+    const v = await api('/api/terminal');
+    term.info = { shell: v.shell, home: v.home || '', quick: v.quick || [], here: v.here };
+    term.cwd = v.cwd || v.home || '';
+    term.entries = v.entries || [];
   } catch (err) {
     toast(t(err.message));
     return;
   }
   if (state.view.name === 'terminal') renderPanel();
+  if (state.view.name === 'chat') renderChatTerm();
 }
 
-function scrollTerm() {
-  const out = $('#term-out');
-  if (out) out.scrollTop = out.scrollHeight;
+function scrollTerm(force = false) {
+  for (const out of document.querySelectorAll('[data-term-out]')) {
+    if (force || out._atEnd !== false) out.scrollTop = out.scrollHeight;
+  }
 }
 
-// The running command's block, redrawn at most once a frame.
-let termPaint = 0;
-function paintBlock(b) {
-  if (termPaint) return;
-  termPaint = requestAnimationFrame(() => {
-    termPaint = 0;
-    const el = document.getElementById(`tb-${b.id}`);
-    if (!el) return;
-    const out = $('#term-out');
-    const atEnd = out && out.scrollHeight - out.scrollTop - out.clientHeight < 40;
-    el.outerHTML = termBlock(b);
-    if (atEnd) scrollTerm();
-  });
+// A 'terminal' event: a command as it runs (or ends), the folder, a clear.
+let termQueued = new Set();
+let termFrame = 0;
+function terminalEvent(data) {
+  if (data.entry) {
+    const at = term.entries.findIndex((e) => e.id === data.entry.id);
+    if (at >= 0) term.entries[at] = data.entry;
+    else term.entries = [...term.entries, data.entry].slice(-100);
+    termQueued.add(data.entry.id);
+  }
+  if (data.cwd) term.cwd = data.cwd;
+  if (data.clear) {
+    term.entries = data.entries || [];
+    termQueued.add('*');
+  }
+  if (termFrame) return;
+  termFrame = requestAnimationFrame(paintTerminal);
+}
+
+// Draws what changed in every terminal on screen (the page's, the chat's pane).
+function paintTerminal() {
+  termFrame = 0;
+  const all = termQueued.has('*');
+  const ids = termQueued;
+  termQueued = new Set();
+  for (const out of document.querySelectorAll('[data-term-out]')) {
+    const atEnd = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
+    if (all || !term.entries.length || out.querySelector('.term-welcome')) out.innerHTML = termLogHtml();
+    else {
+      for (const id of ids) {
+        const e = term.entries.find((x) => x.id === id);
+        const el = out.querySelector(`[data-entry="${CSS.escape(id)}"]`);
+        if (!e) continue;
+        if (el) el.outerHTML = termBlock(e);
+        else out.insertAdjacentHTML('beforeend', termBlock(e));
+      }
+      // (the oldest go when the list is full)
+      while (out.children.length > term.entries.length) out.firstElementChild.remove();
+    }
+    if (atEnd) out.scrollTop = out.scrollHeight;
+  }
+  // the prompt shows the folder; Run turns into Stop while one runs
+  const busy = Boolean(termRunning());
+  for (const form of document.querySelectorAll('[data-term-form]')) {
+    form.querySelector('.term-prompt').textContent = termPrompt(term.cwd || term.info?.home || '');
+    form.querySelector('[type=submit]').hidden = busy;
+    form.querySelector('[data-term="stop"]').hidden = !busy;
+  }
+  for (const el of document.querySelectorAll('[data-term-where]')) el.textContent = `${term.info?.shell || ''} · ${term.cwd}`;
+  const badge = $('#count-term');
+  if (badge) {
+    badge.hidden = !busy;
+    badge.textContent = busy ? '●' : '';
+  }
 }
 
 async function runTerminal(command) {
   const text = String(command || '').trim();
-  if (!text || term.run) return;
+  if (!text) return;
   if (text === 'clear' || text === 'cls') return clearTerminal();
   term.history = [...term.history.filter((h) => h !== text), text].slice(-100);
   term.hist = -1;
@@ -6869,97 +6960,77 @@ async function runTerminal(command) {
   } catch {
     // (kept for this visit)
   }
-  const b = { id: `b${Date.now().toString(36)}`, command: text, cwd: term.cwd || term.info?.home || '', out: '', code: 0, ms: 0, running: true };
-  term.blocks = [...term.blocks, b].slice(-TERM_MAX_BLOCKS);
-  const controller = new AbortController();
-  term.run = { id: '', controller, block: b };
-  const started = Date.now();
-  if (state.view.name === 'terminal') {
-    renderPanel();
-    $('#term-input')?.focus();
-  }
+  for (const out of document.querySelectorAll('[data-term-out]')) out._atEnd = true;
   try {
-    await apiStream('/api/terminal/run', { command: text, cwd: b.cwd }, (m) => {
-      if (m.t === 'start') term.run.id = m.id;
-      if (m.t === 'out') {
-        if (b.out.length < TERM_MAX_OUT) b.out += m.d;
-        if (b.out.length >= TERM_MAX_OUT && !b.cut) {
-          b.cut = true;
-          b.out += `\n${t('term.cut')}\n`;
-        }
-      }
-      if (m.t === 'end') Object.assign(b, { code: m.code, ms: m.ms, stopped: m.stopped });
-      if (m.t === 'end' && m.cwd) term.cwd = m.cwd;
-      if (m.t === 'error') b.error = m.error;
-      paintBlock(b);
-    }, { signal: controller.signal });
+    await api('/api/terminal/run', { method: 'POST', body: { command: text } });
+    scrollTerm(true);
   } catch (err) {
-    if (!controller.signal.aborted) b.error = err.message;
-    else b.stopped = true;
-  }
-  b.running = false;
-  b.ms ||= Date.now() - started;
-  term.run = null;
-  try {
-    localStorage.setItem('hq-term-cwd', term.cwd);
-  } catch {
-    // (kept for this visit)
-  }
-  if (state.view.name === 'terminal') {
-    const keep = $('#term-input')?.value || '';
-    const focused = document.activeElement?.id === 'term-input';
-    renderPanel();
-    const box = $('#term-input');
-    if (box) {
-      box.value = keep;
-      if (focused || !SHEET_QUERY.matches) box.focus();
-    }
+    toast(t(err.message));
   }
 }
 
 async function stopTerminal() {
-  const run = term.run;
-  if (!run) return;
-  if (run.id) await api('/api/terminal/stop', { method: 'POST', body: { id: run.id } }).catch(() => run.controller.abort());
-  else run.controller.abort();
+  const e = termRunning();
+  if (e) await api('/api/terminal/stop', { method: 'POST', body: { id: e.id } }).catch((err) => toast(t(err.message)));
 }
 
-function clearTerminal() {
-  term.blocks = term.blocks.filter((b) => b.running);
-  if (state.view.name === 'terminal') renderPanel();
-  $('#term-input')?.focus();
+async function clearTerminal() {
+  try {
+    await api('/api/terminal/clear', { method: 'POST', body: {} });
+  } catch (err) {
+    toast(t(err.message));
+  }
+  document.querySelector('[data-term-input]')?.focus();
+}
+
+// "Ask the chat": the command and its output go into the chat's box, to send as it is or with a question.
+function askChatAbout(entryId) {
+  const e = term.entries.find((x) => x.id === entryId);
+  if (!e) return;
+  const out = screenOf(e.output || '').trim();
+  const text = `${t('term.askText', { command: e.command, code: e.code ?? '?' })}\n\`\`\`\n${out.length > 3000 ? `…\n${out.slice(-3000)}` : out || t('term.noOutput')}\n\`\`\`\n${t(e.code ? 'term.askWhy' : 'term.askWhat')}`;
+  if (state.view.name !== 'chat') openChat();
+  requestAnimationFrame(() => {
+    const box = $('#chat-input');
+    if (!box) return;
+    box.value = text;
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+  });
 }
 
 panel.addEventListener('submit', (e) => {
-  if (e.target.id !== 'term-form') return;
+  if (!e.target.matches('[data-term-form]')) return;
   e.preventDefault();
-  const box = $('#term-input');
+  const box = e.target.querySelector('[data-term-input]');
   const text = box.value;
   box.value = '';
+  box.style.height = '';
   runTerminal(text);
 });
-panel.addEventListener('click', (e) => {
+panel.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-term]');
   if (!b) return;
   const what = b.dataset.term;
   if (what === 'stop') stopTerminal();
   if (what === 'clear') clearTerminal();
-  if (what === 'home') {
-    term.cwd = term.info?.home || '';
-    renderPanel();
-  }
+  if (what === 'home') await api('/api/terminal/cd', { method: 'POST', body: {} }).catch((err) => toast(t(err.message)));
   if (what === 'quick') runTerminal(b.dataset.command);
+  if (what === 'ask') askChatAbout(b.dataset.id);
+  if (what === 'open-chat') openChat();
+  if (what === 'chat') openChat(b.dataset.chatId);
   if (what === 'again') {
-    const block = term.blocks.find((x) => x.id === b.dataset.id);
-    const box = $('#term-input');
-    if (block && box) {
-      box.value = block.command;
+    const entry = term.entries.find((x) => x.id === b.dataset.id);
+    const box = b.closest('.term, .chat-term')?.querySelector('[data-term-input]') || document.querySelector('[data-term-input]');
+    if (entry && box) {
+      box.value = entry.command;
       box.focus();
     }
   }
 });
 panel.addEventListener('keydown', (e) => {
-  if (e.target.id !== 'term-input') return;
+  if (!e.target.matches?.('[data-term-input]')) return;
   const box = e.target;
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
@@ -6967,7 +7038,7 @@ panel.addEventListener('keydown', (e) => {
     return;
   }
   // Ctrl+C with nothing selected stops the command, as in a terminal
-  if (e.key === 'c' && (e.ctrlKey || e.metaKey) && term.run && box.selectionStart === box.selectionEnd) {
+  if (e.key === 'c' && (e.ctrlKey || e.metaKey) && termRunning() && box.selectionStart === box.selectionEnd) {
     e.preventDefault();
     stopTerminal();
     return;
@@ -6987,11 +7058,16 @@ panel.addEventListener('keydown', (e) => {
   }
 });
 panel.addEventListener('input', (e) => {
-  if (e.target.id !== 'term-input') return;
+  if (!e.target.matches?.('[data-term-input]')) return;
   // (the box grows with a command of several lines)
   e.target.style.height = 'auto';
   e.target.style.height = `${Math.min(160, e.target.scrollHeight)}px`;
 });
+// (scrolled up to read: new output doesn't pull the terminal down)
+panel.addEventListener('scroll', (e) => {
+  const out = e.target;
+  if (out.matches?.('[data-term-out]')) out._atEnd = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
+}, true);
 
 // ---------- the Chat: talk with a local AI of your choice (server/chat.js) ----------
 //
@@ -7007,14 +7083,16 @@ const chat = {
   chats: new Map(), // id -> the whole chat
   ais: null, // the local AIs and their models: [{ url, name, type, kind, running, models, main }]
   aisAt: 0,
-  draft: { url: '', model: '', think: true, terminal: 'ask' }, // for a new chat
+  draft: { url: '', model: '', think: true, terminal: 'ask', web: true }, // for a new chat
   open: new Set(), // thinking and command parts the user opened (message id:part index)
   closed: new Set(), // …and the ones they closed while they were still live
   listShown: false, // the chat list over the conversation (narrow panels)
   editing: '', // the chat whose name is being changed
+  termShown: false, // the PC's terminal in a pane under the conversation
 };
 try {
   Object.assign(chat.draft, JSON.parse(localStorage.getItem('hq-chat-draft') || '{}'));
+  chat.termShown = localStorage.getItem('hq-chat-term') === 'open';
 } catch {
   // (the defaults)
 }
@@ -7084,9 +7162,11 @@ function renderChat() {
         <div class="chat-top">
           <button type="button" class="ghost small chat-back" data-action="team">${esc(t('agent.back'))}</button>
           <button type="button" class="ghost small chat-listbtn" data-chat="list" aria-label="${esc(t('chat.list'))}" title="${esc(t('chat.list'))}">☰</button>
+          ${features.terminal && chat.here ? `<button type="button" class="chip-toggle" data-chat="term" aria-pressed="${chat.termShown}" title="${esc(t('chat.termPaneTip'))}">⌨️<span class="ct-label"> ${esc(t('term.title'))}</span></button>` : ''}
           <div class="chat-pickers" id="chat-pickers"></div>
         </div>
         <div class="chat-log" id="chat-log" role="log" aria-live="polite"></div>
+        <section class="chat-term term" id="chat-term" aria-label="${esc(t('term.title'))}" ${chat.termShown ? '' : 'hidden'}></section>
         <form class="composer chat-composer" id="chat-form" autocomplete="off">
           <textarea id="chat-input" name="prompt" rows="1" aria-label="${esc(t('chat.inputLabel'))}"></textarea>
           <div class="chat-send"><button type="submit" class="primary" id="chat-go" aria-label="${esc(t('chat.send'))}" title="${esc(t('chat.sendTip'))}">↑</button><button type="button" class="danger" id="chat-stop" data-chat="stop" aria-label="${esc(t('chat.stop'))}" title="${esc(t('chat.stop'))}" hidden>■</button></div>
@@ -7095,8 +7175,33 @@ function renderChat() {
       </section>
     </div>`;
   renderChatParts({ scroll: true });
+  renderChatTerm();
   if (!chat.list) loadChats();
   loadChatAis();
+}
+
+// The PC's terminal under the conversation: the same one as the Terminal
+// page, with the AI's commands in it as they run, and a box to type in.
+function renderChatTerm() {
+  const pane = $('#chat-term');
+  if (!pane) return;
+  pane.hidden = !chat.termShown;
+  const btn = $('[data-chat="term"]');
+  if (btn) btn.setAttribute('aria-pressed', String(chat.termShown));
+  if (!chat.termShown) return;
+  if (!term.info) {
+    pane.innerHTML = `<p class="empty">${esc(t('local.checking'))}</p>`;
+    loadTerminal();
+    return;
+  }
+  pane.innerHTML = `<div class="term-bar"><span aria-hidden="true">⌨️</span><span class="term-shell" data-term-where>${esc(`${term.info.shell} · ${term.cwd || term.info.home}`)}</span>
+      <span style="flex:1"></span>
+      <button type="button" class="ghost small" data-term="clear">${esc(t('term.clear'))}</button>
+      <button type="button" class="ghost small" data-chat="term-page" title="${esc(t('term.pageTip'))}">⤢</button>
+      <button type="button" class="ghost small" data-chat="term" aria-label="${esc(t('term.hide'))}" title="${esc(t('term.hide'))}">✕</button></div>
+    <div class="term-out" data-term-out id="chat-term-out" role="log" aria-live="off">${termLogHtml()}</div>
+    ${termFormHtml('chat-term')}`;
+  scrollTerm(true);
 }
 
 // The parts of the chat page, each drawn only when it changed.
@@ -7203,7 +7308,8 @@ function chatPickersHtml() {
     </select></label>
     <button type="button" class="ghost small" data-chat="ais" title="${esc(t('chat.findAi'))}" aria-label="${esc(t('chat.findAi'))}">🔍</button>
     <button type="button" class="chip-toggle" data-chat="think" aria-pressed="${s.think ? 'true' : 'false'}" title="${esc(t('chat.thinkTip'))}" aria-label="${esc(t('chat.think'))}">💭<span class="ct-label"> ${esc(t('chat.think'))}</span></button>
-    <label class="chat-term" title="${esc(t('chat.terminalTip'))}"><span aria-hidden="true">⌨️</span><select id="chat-terminal" data-chat-set="terminal" aria-label="${esc(t('chat.terminal'))}" ${chat.here ? '' : 'disabled'}>
+    ${features.web ? `<button type="button" class="chip-toggle" data-chat="web" aria-pressed="${s.web !== false ? 'true' : 'false'}" title="${esc(t('chat.webTip'))}" aria-label="${esc(t('web.name'))}">🌐<span class="ct-label"> ${esc(t('web.name'))}</span></button>` : ''}
+    <label class="chat-ai-term" title="${esc(t('chat.terminalTip'))}"><span aria-hidden="true">🤖</span><select id="chat-terminal" data-chat-set="terminal" aria-label="${esc(t('chat.terminal'))}" ${chat.here ? '' : 'disabled'}>
       ${['off', 'ask', 'auto'].map((v) => `<option value="${v}" ${s.terminal === v ? 'selected' : ''}>${esc(t(`chat.terminal.${v}`))}</option>`).join('')}
     </select></label>`;
 }
@@ -7235,7 +7341,7 @@ function chatMessageHtml(m) {
     <div class="cm-who"><span aria-hidden="true">✨</span> ${esc(modelName(m.model))}</div>
     ${parts}
     ${waiting ? `<div class="cm-dots" aria-label="${esc(t('chat.writing'))}"><i></i><i></i><i></i></div>` : ''}
-    ${m.terminal === 'unsupported' ? `<p class="cm-note">⌨️ ${esc(t('chat.noTools'))}</p>` : ''}
+    ${m.tools === 'unsupported' || m.terminal === 'unsupported' ? `<p class="cm-note">🧰 ${esc(t('chat.noTools'))}</p>` : ''}
     ${m.status === 'error' ? `<div class="cm-error">⚠️ ${esc(t(m.error || 'chat.err.ai', { url: m.url }))}${m.detail ? `<small>${esc(m.detail)}</small>` : ''}</div>` : ''}
     ${m.status === 'stopped' ? `<p class="cm-note">⏹ ${esc(t('chat.stopped'))}</p>` : ''}
     ${!live ? `<div class="cm-acts">
@@ -7255,7 +7361,17 @@ function chatPartHtml(m, p, i, live) {
     const label = p.done ? t('chat.thought', { time: secondsOf(p.ms) }) : t('chat.thinking');
     return `<details class="cm-think${p.done ? '' : ' live'}" data-key="${esc(key)}" ${open ? 'open' : ''}><summary><span aria-hidden="true">💭</span> ${esc(label)}</summary><div class="cm-think-text">${esc(p.text)}</div></details>`;
   }
-  if (p.type === 'text') return `<div class="cm-text md">${codeCopies(markdown(p.text))}${live && i === m.parts.length - 1 ? '<span class="cm-caret" aria-hidden="true"></span>' : ''}</div>`;
+  if (p.type === 'text') return `<div class="cm-text md">${webLinks(codeCopies(markdown(p.text)))}${live && i === m.parts.length - 1 ? '<span class="cm-caret" aria-hidden="true"></span>' : ''}</div>`;
+  if (p.type === 'web') {
+    const search = p.name === 'search_local_web';
+    const head = search ? t('chat.web.searched', { q: p.query }) : t('chat.web.read', { title: p.title || p.address });
+    if (p.status === 'running') return `<div class="cm-web running"><span aria-hidden="true">🌐</span> ${esc(search ? t('chat.web.searching', { q: p.query }) : t('chat.web.reading'))}</div>`;
+    if (!search) return `<div class="cm-web"><span aria-hidden="true">📄</span> ${esc(t('chat.web.readLabel'))} ${p.title ? `<button type="button" class="cm-web-link" data-chat="web-open" data-ref="${esc(p.address)}">${esc(p.title)}</button>` : `<i>${esc(p.address)}</i>`}</div>`;
+    const open = chat.open.has(key);
+    return `<details class="cm-web" data-key="${esc(key)}" ${open ? 'open' : ''}><summary><span aria-hidden="true">🌐</span> ${esc(head)} <small>${esc(t('chat.web.found', { n: p.results.length }))}</small></summary>
+      ${p.results.length ? `<ol class="cm-web-list">${p.results.map((r) => `<li><button type="button" class="cm-web-link" data-chat="web-open" data-ref="${esc(r.ref)}">${esc(r.title)}</button> <small>${esc(r.source || r.site)}</small></li>`).join('')}</ol>` : ''}
+    </details>`;
+  }
   if (p.type === 'tool') {
     const status = {
       asking: `<span class="cm-tool-st ask">⏸ ${esc(t('chat.tool.asking'))}</span>`,
@@ -7267,7 +7383,7 @@ function chatPartHtml(m, p, i, live) {
     const shown = p.output ? screenOf(p.output) : '';
     const open = p.status === 'running' ? !chat.closed.has(key) : chat.open.has(key);
     return `<div class="cm-tool ${esc(p.status)}${p.risky ? ' risky' : ''}">
-      <div class="cm-tool-head"><span aria-hidden="true">⌨️</span> <b>${esc(p.why || t('chat.tool.title'))}</b>${status}</div>
+      <div class="cm-tool-head"><span aria-hidden="true">⌨️</span> <b>${esc(p.why || t('chat.tool.title'))}</b>${status}${p.termId && chat.here ? `<button type="button" class="ghost small" data-chat="show-term" data-term-id="${esc(p.termId)}" title="${esc(t('chat.tool.inTerminal'))}" aria-label="${esc(t('chat.tool.inTerminal'))}">⤵</button>` : ''}</div>
       <pre class="cm-tool-cmd"><span class="term-prompt">${esc(term.info?.shell === 'PowerShell' ? 'PS>' : '$')}</span> ${esc(p.command)}</pre>
       ${p.risky && p.status === 'asking' ? `<p class="cm-risky">⚠️ ${esc(t('chat.tool.risky'))}</p>` : ''}
       ${p.status === 'asking' ? (chat.here ? `<div class="cm-ask">
@@ -7280,6 +7396,23 @@ function chatPartHtml(m, p, i, live) {
   }
   return '';
 }
+
+// Local Web addresses in an answer (bunker://pack/Page) become links that open the page.
+const webLinks = (html) =>
+  html
+    .split(/(<pre[\s\S]*?<\/pre>)/)
+    .map((piece) => (piece.startsWith('<pre') ? piece : piece.replace(/bunker:\/\/[^\s<>"')\]]+/g, (ref) => {
+      // (the text is escaped already: the address goes in as it is; its name is
+      // unescaped, decoded and escaped again, so "%3C…" can't become a tag)
+      let name = (ref.split('/').slice(3).join('/') || ref).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&amp;/g, '&');
+      try {
+        name = decodeURIComponent(name);
+      } catch {
+        // (a stray "%": shown as it is)
+      }
+      return `<button type="button" class="cm-web-link" data-chat="web-open" data-ref="${ref}">🌐 ${esc(name.replace(/_/g, ' '))}</button>`;
+    })))
+    .join('');
 
 // A "copy" button on each code block of an answer.
 const codeCopies = (html) => html.replace(/<pre data-lang="([^"]*)"><code>/g, (m, lang) => `<pre data-lang="${lang}"><button type="button" class="code-copy" data-chat="code" aria-label="${esc(t('chat.copy'))}">📋</button><code>`).replace(/<pre><code>/g, `<pre><button type="button" class="code-copy" data-chat="code" aria-label="${esc(t('chat.copy'))}">📋</button><code>`);
@@ -7304,7 +7437,7 @@ async function sendChat(text) {
   try {
     let id = chat.current;
     if (!id) {
-      const created = await api('/api/chat', { method: 'POST', body: { url: s.url, model: s.model, think: s.think, terminal: s.terminal } });
+      const created = await api('/api/chat', { method: 'POST', body: { url: s.url, model: s.model, think: s.think, terminal: s.terminal, web: s.web !== false } });
       chat.chats.set(created.id, created);
       chat.current = id = created.id;
     }
@@ -7354,7 +7487,7 @@ function chatEvent(data) {
 // The thinking and output boxes keep the way the user left them. (Their
 // clicks are what count: a box drawn open fires a 'toggle' of its own.)
 panel.addEventListener('click', (e) => {
-  const sum = e.target.closest('.cm-think > summary, .cm-tool-out > summary');
+  const sum = e.target.closest('.cm-think > summary, .cm-tool-out > summary, .cm-web > summary');
   const d = sum?.parentElement;
   if (!d?.dataset.key) return;
   const opening = !d.open;
@@ -7489,6 +7622,26 @@ panel.addEventListener('click', async (e) => {
       renderChatParts();
     }
     if (what === 'think') await changeChat({ think: !chatSettings().think });
+    if (what === 'web') await changeChat({ web: chatSettings().web === false });
+    if (what === 'web-open') openWeb(b.dataset.ref);
+    if (what === 'term') {
+      chat.termShown = !chat.termShown;
+      try {
+        localStorage.setItem('hq-chat-term', chat.termShown ? 'open' : '');
+      } catch {
+        // (for this visit)
+      }
+      renderChatTerm();
+      if (chat.termShown) $('#chat-term-input')?.focus();
+    }
+    if (what === 'term-page') openTerminal();
+    if (what === 'show-term') {
+      chat.termShown = true;
+      renderChatTerm();
+      const el = $(`#chat-term-out [data-entry="${CSS.escape(b.dataset.termId)}"]`);
+      el?.scrollIntoView({ block: 'nearest' });
+      el?.classList.add('flash');
+    }
     if (what === 'ais') {
       await loadChatAis(true);
       toast(t('chat.aisFound', { n: (chat.ais || []).filter((x) => x.running).length }));
@@ -7528,6 +7681,333 @@ onSpeaking(() => {
   chatRedraw();
   if (state.view.name === 'chat') renderChatParts();
 });
+
+// ---------- Local Web: the articles downloaded to this PC, searched like the web (server/localweb.js) ----------
+//
+// A search page like a web search engine's: a home with one big search box,
+// results with their site and a snippet, pages whose links lead to the other
+// downloaded articles, a list of every article, and a random one. The pages
+// come as blocks of text and are drawn here (nothing in them can run).
+
+const web = {
+  overview: null, // { articles, packs, documents, library }
+  mode: 'home', // 'home' | 'results' | 'read' | 'browse'
+  q: '',
+  source: 'all',
+  page: 1,
+  results: [],
+  more: false,
+  ms: 0,
+  reading: null, // the page being read
+  browse: null, // { pack, items, next, after }
+  stack: [], // where Back goes
+  loading: false,
+};
+const WEB_SOURCES = ['all', 'articles', 'docs', 'library'];
+
+function openWeb(target) {
+  if (!features.web) return;
+  openView('web');
+  if (typeof target === 'string' && target) webOpen(target);
+}
+
+// A colour of its own for each site, for its little round badge.
+const siteHue = (site) => [...String(site)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+const webBadge = (site, letter) => `<span class="lw-fav" style="--h:${siteHue(site)}" aria-hidden="true">${esc((letter || site || '?').replace(/^www\./, '')[0].toUpperCase())}</span>`;
+
+// The words of the search in bold, in text that is escaped as it is cut.
+function webMarked(text, q) {
+  const words = [...new Set(String(q).toLocaleLowerCase().split(/\s+/).filter((w) => w.length > 1))];
+  if (!words.length) return esc(text);
+  const fold = (s) => s.toLocaleLowerCase('tr').replace(/ı/g, 'i').normalize('NFD').replace(/\p{M}/gu, '');
+  // (a folded copy, letter for letter, to find the words without marks or ı/i)
+  const plain = [...text].map((ch) => fold(ch)[0] || ch).join('');
+  const wanted = words.map(fold);
+  const marks = new Array(plain.length).fill(false);
+  for (const w of wanted) {
+    let at = 0;
+    while ((at = plain.indexOf(w, at)) >= 0) {
+      // (only where a word starts: "bread" in "breads", not in "flatbreads")
+      if (at === 0 || !/[\p{L}\p{N}]/u.test(plain[at - 1])) for (let i = at; i < at + w.length; i++) marks[i] = true;
+      at += w.length;
+    }
+  }
+  const chars = [...text];
+  let out = '';
+  let open = false;
+  chars.forEach((ch, i) => {
+    if (marks[i] && !open) {
+      out += '<b>';
+      open = true;
+    }
+    if (!marks[i] && open) {
+      out += '</b>';
+      open = false;
+    }
+    out += esc(ch);
+  });
+  return open ? `${out}</b>` : out;
+}
+
+function webSearchForm(big = false) {
+  return `<form class="lw-search${big ? ' big' : ''}" data-web-form role="search">
+    <input type="search" name="q" value="${esc(web.q)}" placeholder="${esc(t('web.placeholder'))}" aria-label="${esc(t('web.search'))}" autocomplete="off" spellcheck="false" />
+    <button type="submit" aria-label="${esc(t('web.search'))}">${WEB_GLASS}</button>
+  </form>`;
+}
+const WEB_GLASS = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M15.5 15.5 21 21" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>';
+// Local Web's own mark: a globe in a house
+const WEB_LOGO = '<svg viewBox="0 0 64 64" aria-hidden="true"><path d="M8 30 32 9l24 21" fill="none" stroke="var(--lw-accent)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="32" cy="38" r="17" fill="var(--lw-accent)"/><path d="M15 38h34M32 21c-6 6-6 28 0 34M32 21c6 6 6 28 0 34" fill="none" stroke="#fff" stroke-width="2.6"/></svg>';
+
+function renderWeb() {
+  const o = web.overview;
+  const top = web.mode === 'home' ? '' : `<header class="lw-top">
+      <button type="button" class="lw-brand" data-web="home" aria-label="${esc(t('web.home'))}">${WEB_LOGO}<span>${esc(t('web.name'))}</span></button>
+      ${webSearchForm()}
+    </header>
+    <nav class="lw-tabs" aria-label="${esc(t('web.sources'))}">
+      ${WEB_SOURCES.map((s) => `<button type="button" class="${web.mode === 'results' && web.source === s ? 'on' : ''}" data-web="source" data-source="${s}">${esc(t(`web.src.${s}`))}</button>`).join('')}
+      <span style="flex:1"></span>
+      <button type="button" class="${web.mode === 'browse' ? 'on' : ''}" data-web="browse">📚 ${esc(t('web.allArticles'))}</button>
+      <button type="button" data-web="random">🎲 ${esc(t('web.random'))}</button>
+    </nav>`;
+  panel.innerHTML = `<div class="lw" id="lw">
+    <div class="lw-bar"><button type="button" class="ghost small" data-action="team">${esc(t('agent.back'))}</button>${web.stack.length && web.mode !== 'home' ? `<button type="button" class="lw-back" data-web="back">← ${esc(t('web.back'))}</button>` : ''}</div>
+    ${top}
+    <div class="lw-main" id="lw-main">${webMainHtml()}</div>
+  </div>`;
+  if (!o) loadWeb();
+  // (on a phone the keyboard would come up and the sheet cover the rail: there it waits for a tap)
+  if (web.mode === 'home' && !SHEET_QUERY.matches) panel.querySelector('.lw-search input')?.focus({ preventScroll: true });
+}
+
+function webMainHtml() {
+  const o = web.overview;
+  if (web.loading) return `<p class="lw-loading">${esc(t('web.loading'))}</p>`;
+  if (web.mode === 'home') {
+    if (!o) return `<p class="lw-loading">${esc(t('local.checking'))}</p>`;
+    const empty = !o.articles && !o.documents && !o.library;
+    return `<div class="lw-home">
+      <div class="lw-logo">${WEB_LOGO}<span>${esc(t('web.name'))}</span></div>
+      <p class="lw-tagline">${esc(o.articles ? t('web.tagline', { n: o.articles.toLocaleString(document.documentElement.lang || undefined) }) : t('web.taglineEmpty'))}</p>
+      ${webSearchForm(true)}
+      ${empty ? `<div class="lw-empty"><p>${esc(t('web.empty'))}</p><button type="button" class="lw-btn" data-web="bunker">🛡️ ${esc(t('web.getArticles'))}</button></div>` : `<div class="lw-home-links">
+        ${o.articles ? `<button type="button" class="lw-btn" data-web="browse">📚 ${esc(t('web.allArticles'))}</button><button type="button" class="lw-btn" data-web="random">🎲 ${esc(t('web.random'))}</button>` : ''}
+      </div>
+      <div class="lw-packs">${o.packs.map((p) => `<button type="button" class="lw-pack" data-web="browse" data-pack="${esc(p.name)}">${webBadge(p.site, p.title)}<span><b>${esc(p.title)}</b><small>${esc(p.site)} · ${esc(t('web.articlesN', { n: p.count.toLocaleString(document.documentElement.lang || undefined) }))}</small></span></button>`).join('')}
+        ${o.documents ? `<button type="button" class="lw-pack" data-web="source-go" data-source="docs">${webBadge('docs', '📂')}<span><b>${esc(t('web.src.docs'))}</b><small>${esc(t('web.filesN', { n: o.documents }))}</small></span></button>` : ''}
+        ${o.library ? `<button type="button" class="lw-pack" data-web="source-go" data-source="library">${webBadge('library', '📚')}<span><b>${esc(t('web.src.library'))}</b><small>${esc(t('web.filesN', { n: o.library }))}</small></span></button>` : ''}
+      </div>`}
+      <p class="lw-private">🔒 ${esc(t('web.private'))}</p>
+    </div>`;
+  }
+  if (web.mode === 'results') {
+    if (!web.results.length) return `<div class="lw-none"><p>${esc(t('web.noResults', { q: web.q }))}</p><ul><li>${esc(t('web.tip1'))}</li><li>${esc(t('web.tip2'))}</li></ul></div>`;
+    return `<p class="lw-meta">${esc(t('web.resultsMeta', { s: (web.ms / 1000).toFixed(2) }))}</p>
+      <div class="lw-results">${web.results.map((r) => `<article class="lw-r">
+        <div class="lw-site">${webBadge(r.site, r.kind === 'doc' ? '📂' : r.kind === 'library' ? '📚' : r.source || r.site)}<div><b>${esc(r.kind === 'article' ? r.source || r.site : r.kind === 'doc' ? t('web.src.docs') : t('web.src.library'))}</b><small>${esc([r.site, ...r.crumbs].join(' › '))}</small></div></div>
+        <h3><button type="button" class="lw-title" data-web-ref="${esc(r.ref)}">${esc(r.title)}</button></h3>
+        ${r.snippet ? `<p class="lw-snip">${webMarked(r.snippet, web.q)}</p>` : ''}
+      </article>`).join('')}</div>
+      ${web.more ? `<button type="button" class="lw-more" data-web="more">${esc(t('web.more'))}</button>` : ''}`;
+  }
+  if (web.mode === 'read') {
+    const p = web.reading;
+    if (!p) return `<p class="lw-none">${esc(t('web.notFound'))}</p>`;
+    return `<article class="lw-page">
+      <div class="lw-site">${webBadge(p.site, p.kind === 'doc' ? '📂' : p.kind === 'library' ? '📚' : p.source || p.site)}<div><b>${esc(p.source || p.site)}</b><small>${esc([p.site, ...(p.crumbs || [])].join(' › '))}</small></div></div>
+      <h1>${esc(p.title)}</h1>
+      <div class="lw-body">${p.markdown ? markdown(p.markdown) : webBlocksHtml(p.blocks || [])}</div>
+      <div class="lw-page-acts">
+        ${features.chat ? `<button type="button" class="lw-btn" data-web="ask">💬 ${esc(t('web.ask'))}</button>` : ''}
+        ${p.kind === 'doc' && p.next ? `<button type="button" class="lw-btn" data-web-ref="doc:${esc(p.docId)}:${esc(p.next)}">${esc(t('web.nextPart'))} →</button>` : ''}
+        ${p.kind === 'article' ? `<button type="button" class="lw-btn" data-web="random">🎲 ${esc(t('web.random'))}</button>` : ''}
+      </div>
+    </article>`;
+  }
+  if (web.mode === 'browse') {
+    const b = web.browse;
+    const o2 = web.overview;
+    return `<div class="lw-browse">
+      <h2>📚 ${esc(t('web.allArticles'))}</h2>
+      <div class="lw-chips"><button type="button" class="${!b?.pack ? 'on' : ''}" data-web="browse">${esc(t('web.everyPack'))}</button>${(o2?.packs || []).map((p) => `<button type="button" class="${b?.pack === p.name ? 'on' : ''}" data-web="browse" data-pack="${esc(p.name)}">${esc(p.title)} <small>${esc(p.count.toLocaleString(document.documentElement.lang || undefined))}</small></button>`).join('')}</div>
+      ${!b ? `<p class="lw-loading">${esc(t('web.loading'))}</p>` : b.items.length ? `<ol class="lw-list" start="${b.from || 1}">${b.items.map((i) => `<li><button type="button" class="lw-title" data-web-ref="${esc(i.ref)}">${esc(i.title)}</button><small>${esc(i.source)}</small>${i.lead ? `<p>${esc(i.lead)}</p>` : ''}</li>`).join('')}</ol>
+        ${b.next ? `<button type="button" class="lw-more" data-web="browse-next">${esc(t('web.nextArticles'))}</button>` : ''}` : `<p class="lw-none">${esc(t('web.noArticles'))}</p>`}
+    </div>`;
+  }
+  return '';
+}
+
+// An article's blocks, its links leading on to the other downloaded pages.
+function webBlocksHtml(blocks) {
+  const parts = (ps) =>
+    ps
+      .map((p) =>
+        p.to?.startsWith('bunker://')
+          ? `<button type="button" class="lw-link" data-web-ref="${esc(p.to)}">${esc(p.text)}</button>`
+          : p.to
+            ? `<a href="${esc(p.to)}" target="_blank" rel="noopener noreferrer" class="lw-ext">${esc(p.text)}</a>`
+            : esc(p.text),
+      )
+      .join('');
+  let html = '';
+  let list = false;
+  for (const b of blocks) {
+    if (b.t !== 'li' && list) {
+      html += '</ul>';
+      list = false;
+    }
+    if (b.t === 'li' && !list) {
+      html += '<ul>';
+      list = true;
+    }
+    if (b.t === 'h') html += `<h${Math.min(6, Math.max(2, b.level))}>${esc(b.text)}</h${Math.min(6, Math.max(2, b.level))}>`;
+    else if (b.t === 'pre') html += `<pre>${esc(b.text)}</pre>`;
+    else if (b.t === 'li') html += `<li>${parts(b.parts)}</li>`;
+    else if (b.t === 'quote') html += `<blockquote>${parts(b.parts)}</blockquote>`;
+    else html += `<p>${parts(b.parts)}</p>`;
+  }
+  return list ? `${html}</ul>` : html;
+}
+
+function webDraw() {
+  if (state.view.name !== 'web') return;
+  const main = $('#lw-main');
+  if (!main) return renderWeb();
+  renderWeb();
+  panel.scrollTop = 0;
+}
+
+async function loadWeb() {
+  try {
+    web.overview = await api('/api/web');
+  } catch (err) {
+    toast(t(err.message));
+    web.overview = { articles: 0, packs: [], documents: 0, library: 0 };
+  }
+  if (state.view.name === 'web') renderWeb();
+}
+
+// Where Back goes: the search, page or list on screen before.
+const webPlace = () => ({ mode: web.mode, q: web.q, source: web.source, page: web.page, results: web.results, more: web.more, ms: web.ms, reading: web.reading, browse: web.browse });
+function webPush() {
+  if (web.mode !== 'home' || web.stack.length) web.stack = [...web.stack, webPlace()].slice(-30);
+}
+
+async function webSearch(q, { source = web.source, page = 1, push = true } = {}) {
+  const query = String(q || '').trim();
+  if (!query) return;
+  if (push && page === 1) webPush();
+  web.q = query;
+  web.source = source;
+  web.page = page;
+  web.mode = 'results';
+  web.loading = page === 1;
+  webDraw();
+  try {
+    const r = await api(`/api/web/search?${new URLSearchParams({ q: query, source, page: String(page) })}`);
+    web.results = page > 1 ? [...web.results, ...r.results] : r.results;
+    web.more = r.more;
+    web.ms = r.ms;
+  } catch (err) {
+    toast(t(err.message));
+  }
+  web.loading = false;
+  webDraw();
+}
+
+async function webOpen(ref) {
+  webPush();
+  web.mode = 'read';
+  web.loading = true;
+  webDraw();
+  try {
+    web.reading = await api(`/api/web/read?ref=${encodeURIComponent(ref)}`);
+  } catch {
+    web.reading = null;
+  }
+  web.loading = false;
+  webDraw();
+}
+
+async function webBrowse(pack = '', after = 0) {
+  if (!after) webPush();
+  web.mode = 'browse';
+  const from = after ? (web.browse?.from || 1) + (web.browse?.items.length || 0) : 1;
+  web.browse = after ? web.browse : null;
+  webDraw();
+  try {
+    const r = await api(`/api/web/browse?${new URLSearchParams({ pack, after: String(after), n: '50' })}`);
+    web.browse = { pack, items: r.items, next: r.next, from };
+  } catch (err) {
+    toast(t(err.message));
+  }
+  webDraw();
+}
+
+panel.addEventListener('submit', (e) => {
+  if (!e.target.matches('[data-web-form]')) return;
+  e.preventDefault();
+  webSearch(e.target.q.value, { source: web.mode === 'results' ? web.source : 'all' });
+});
+panel.addEventListener('click', async (e) => {
+  const link = e.target.closest('[data-web-ref]');
+  if (link && panel.contains(link) && state.view.name === 'web') {
+    e.preventDefault();
+    return webOpen(link.dataset.webRef);
+  }
+  const b = e.target.closest('[data-web]');
+  if (!b || !panel.contains(b)) return;
+  const what = b.dataset.web;
+  if (what === 'home') {
+    webPush();
+    web.mode = 'home';
+    web.q = '';
+    webDraw();
+  }
+  if (what === 'back') {
+    const prev = web.stack.pop();
+    if (prev) Object.assign(web, prev);
+    else web.mode = 'home';
+    webDraw();
+  }
+  if (what === 'source') return web.q ? webSearch(web.q, { source: b.dataset.source, push: false }) : null;
+  if (what === 'source-go') {
+    web.source = b.dataset.source;
+    web.mode = 'results';
+    web.results = [];
+    webDraw();
+    panel.querySelector('.lw-search input')?.focus();
+  }
+  if (what === 'more') return webSearch(web.q, { page: web.page + 1, push: false });
+  if (what === 'browse') return webBrowse(b.dataset.pack || '');
+  if (what === 'browse-next') return webBrowse(web.browse?.pack || '', web.browse?.next || 0);
+  if (what === 'random') {
+    try {
+      const r = await api('/api/web/random');
+      if (r.ref) webOpen(r.ref);
+      else toast(t('web.noArticles'));
+    } catch (err) {
+      toast(t(err.message));
+    }
+  }
+  if (what === 'bunker') openBunker();
+  if (what === 'ask') askChatAboutPage(web.reading);
+});
+
+// "Ask the chat": the page goes to the chat, which reads it with its Local Web tool.
+function askChatAboutPage(p) {
+  if (!p) return;
+  openChat();
+  requestAnimationFrame(() => {
+    const box = $('#chat-input');
+    if (!box) return;
+    box.value = t('web.askText', { title: p.title, ref: p.ref });
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+  });
+}
 
 // ---------- Local AIs: other local AI apps, scanned, added, given out ----------
 
@@ -7988,6 +8468,7 @@ function renderPanel() {
     else if (state.view.name === 'localai') renderLocalAi();
     else if (state.view.name === 'terminal') renderTerminal();
     else if (state.view.name === 'chat') renderChat();
+    else if (state.view.name === 'web') renderWeb();
   };
   const key = `${state.view.name}:${state.view.id || ''}`;
   if (key === shownView) {
@@ -8007,7 +8488,7 @@ function renderPanel() {
   // the Chat and the Terminal get a wider panel
   document.documentElement.toggleAttribute('data-wide-panel', WIDE_VIEWS.has(state.view.name));
 }
-const WIDE_VIEWS = new Set(['chat', 'terminal']);
+const WIDE_VIEWS = new Set(['chat', 'terminal', 'web']);
 
 // Live events come in bursts while the team works (several a second): they
 // redraw at most once per frame.
@@ -8212,6 +8693,10 @@ function connect() {
       case 'chat':
         // a reply as it's written, a question about a command, the list of chats
         chatEvent(data);
+        break;
+      case 'terminal':
+        // the PC's terminal (this PC's pages only): a command as it runs, the folder
+        terminalEvent(data);
         break;
       case 'host':
         // the local AI: starting, loading, ready, a download's progress…

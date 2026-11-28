@@ -16,14 +16,18 @@ them (an Ollama that Agent HQ started stops too and frees the memory).
 The first time, Windows may say "Windows protected your PC" because this app isn't
 from the Microsoft Store. Click "More info", then "Run anyway".
 
-Set up the local AI (the first time)
-------------------------------------
-The setup window shows this PC (memory, graphics card, disk) and the model
-that suits it. Click "Install everything": Agent HQ installs Ollama (a free
-app, no administrator needed) with winget, Windows' own app installer, starts
-it, downloads the model and loads it into memory, step by step. That's all.
-On a PC without winget, click "Download Ollama", run the installer, and the
-setup carries on by itself.
+Set up the local AI (the first time: it does it by itself)
+----------------------------------------------------------
+The first time Agent HQ starts, it sets up everything it needs by itself:
+it installs Ollama (a free app, no administrator needed) with winget,
+Windows' own app installer, or else with Ollama's own installer, which it
+downloads from ollama.com, checks it's signed by Ollama and runs quietly;
+then it starts Ollama, downloads the model that suits this PC and loads it
+into memory. The setup window and the black window show each step and the
+download's progress (you can close the setup window meanwhile). That's all.
+Only if neither way works, click "Download Ollama", run the installer, and
+the setup carries on by itself. Another model can be picked in the setup
+window, or on the Local AI page later.
 
 From then on the local AI starts by itself whenever Agent HQ starts: Agent HQ
 starts Ollama, loads the team's model so the first task starts at once, and
@@ -241,11 +245,22 @@ then folds ("Thought for 6 s"). With "Terminal: ask me" it may ask to run a
 command in PowerShell: you see it and choose Allow, Always allow in this
 chat, or Don't run. Risky commands always ask. Chats are kept in data\chats.
 
+Local Web
+---------
+Local Web (Z) searches what's downloaded to this PC like a web search
+engine: the Bunker's offline articles (Wikipedia and more), your documents
+and the team library. Results open as clean pages whose links lead to the
+other downloaded articles. All articles and Random article are on its front
+page. The chat's AI can search and read Local Web too.
+
 Terminal
 --------
 Terminal (X) runs PowerShell commands on this PC for any adjustment
 (ollama list, nvidia-smi, environment variables...). cd carries over,
 Up/Down bring back earlier commands, Ctrl+C stops one. Only on the PC itself.
+The chat uses this same terminal: its commands show up here, the Terminal
+button in the chat shows it under the conversation, and "Ask" on a command
+asks the chat about it.
 
 Finding your local AI
 ---------------------

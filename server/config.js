@@ -28,6 +28,8 @@ const DEFAULTS = {
   // model into memory at once, and how long a model stays there after its
   // last answer ('5m' | '30m' | '2h' | 'forever')
   localAutoStart: true,
+  autoSetup: true, // the first start sets up the local AI by itself (Ollama, a model)
+  autoSetupAt: 0, // when it did (once only)
   localPreload: true,
   localKeepAlive: '30m',
   // an Ollama that Agent HQ starts itself: flash attention, and the memory type of the
@@ -313,7 +315,7 @@ export class Config {
         if (THEME_IDS.includes(value)) this.data.theme = value;
       } else if (key === 'workFolder') {
         if (typeof value === 'string') this.data.workFolder = value.trim().replace(/^"(.*)"$/, '$1');
-      } else if (key === 'offline' || key === 'localWebBoost' || key === 'autoUpgrade' || key === 'localAutoStart' || key === 'localPreload' || key === 'localFlash') {
+      } else if (key === 'offline' || key === 'localWebBoost' || key === 'autoUpgrade' || key === 'localAutoStart' || key === 'localPreload' || key === 'localFlash' || key === 'autoSetup') {
         this.data[key] = value === true || value === 'true' || value === 'on';
       } else if (key === 'localKeepAlive') {
         if (KEEP_ALIVE.includes(value)) this.data.localKeepAlive = value;

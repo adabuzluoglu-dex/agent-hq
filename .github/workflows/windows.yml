@@ -8,7 +8,14 @@ on:
     branches: [main, 'claude/**']
     tags: ['v*']
   pull_request:
+  # Run by hand (Actions › Windows package › Run workflow); with a version
+  # such as v1.1.0, a release with the package is made from that commit too.
   workflow_dispatch:
+    inputs:
+      release:
+        description: 'Make a release with this version (e.g. v1.1.0); empty: no release'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -419,7 +426,13 @@ jobs:
           path: build/AgentHQ
           retention-days: 5
 
-      - if: startsWith(github.ref, 'refs/tags/v')
+      # A release: a pushed tag like v1.1.0, or a run by hand with a version
+      # (GitHub then makes the tag on this commit). Its notes: RELEASE-NOTES.md.
+      - if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && startsWith(github.event.inputs.release, 'v'))
         uses: softprops/action-gh-release@v2
         with:
           files: dist/AgentHQ-Windows-x64.zip
+          tag_name: ${{ github.event.inputs.release || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          name: Agent HQ ${{ github.event.inputs.release || github.ref_name }}
+          body_path: RELEASE-NOTES.md

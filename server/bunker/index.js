@@ -969,6 +969,41 @@ export class Bunker extends EventEmitter {
     return null;
   }
 
+  // An article of the library as its page: { title, html, pack (its row), path, ref } or null
+  // (Local Web shows it with its links; read() below gives its text).
+  async page(ref) {
+    const m = String(ref).match(/^bunker:\/\/([^/]+)\/(.+)$/);
+    if (!m || !this.db) return null;
+    let p;
+    try {
+      p = packByName(this.db, m[1]);
+    } catch {
+      return null;
+    }
+    if (!p || !['ready', 'indexing'].includes(p.state)) return null;
+    try {
+      const z = await this.zimOf(p);
+      let e = await z.find(z.contentNs, m[2]);
+      if (!e) {
+        let alt = m[2];
+        try {
+          alt = decodeURIComponent(m[2]);
+        } catch {
+          // left as it is
+        }
+        alt = alt.replace(/ /g, '_');
+        if (alt !== m[2]) e = await z.find(z.contentNs, alt);
+      }
+      const c = e && (await z.content(e));
+      if (!c || !/html|text/.test(c.mime)) return null;
+      return { title: c.entry.title || c.entry.url, isHtml: /html/.test(c.mime), raw: c.data.toString('utf8'), pack: p, path: c.entry.url, ref: `bunker://${p.name}/${c.entry.url}` };
+    } catch {
+      this.zims.get(p.name)?.close();
+      this.zims.delete(p.name);
+      return null;
+    }
+  }
+
   // An article of the library as text: { title, text, pack, ref } or null.
   async read(ref) {
     const m = String(ref).match(/^bunker:\/\/([^/]+)\/(.+)$/);

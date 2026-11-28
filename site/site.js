@@ -1,6 +1,5 @@
-// Agent HQ website: English and Turkish, light and dark, the looks gallery and
-// the getting-started tabs. No libraries; the page reads fine without this.
-
+// Agent HQ's product page: English and Turkish, light and dark, and the chat
+// demo in the hero (Allow / Always allow / Don't run, as in the app).
 (() => {
   const root = document.documentElement;
   const store = {
@@ -15,333 +14,364 @@
       try {
         localStorage.setItem(k, v);
       } catch {
-        // (private window: remembered for this visit only)
+        // (for this visit only)
       }
     },
   };
 
-  // ---------- Turkish ----------
-
+  // ---------- Turkish (English is in the page) ----------
   const TR = {
     skip: 'İçeriğe geç',
-    'nav.features': 'Özellikler',
-    'nav.localai': 'Yerel AI',
-    'nav.looks': 'Görünümler',
-    'nav.bunker': 'Sığınak',
+    'nav.new': 'Yenilikler',
+    'nav.chat': 'Sohbet',
+    'nav.web': 'Yerel Web',
+    'nav.terminal': 'Terminal',
+    'nav.setup': 'Kurulum',
     'nav.faq': 'SSS',
     'nav.download': 'İndir',
     theme: 'Açık ya da koyu tema',
-    'hero.new': 'Yeni',
-    'hero.announce': 'Her oyun türü için bir tane: sekiz görünüm',
-    'hero.h1a': 'Yapay zekâ ekibin,',
-    'hero.h1b': 'kendi bilgisayarında çalışıyor.',
-    'hero.lede': 'On yapay zekâ ajanı gece gündüz senin için araştırıyor, yazıyor, plan yapıyor ve üretiyor. Hepsi Agent HQ’nun kurduğu, başlattığı ve çalışır tuttuğu yerel yapay zekâyla. Görev başına ödeme yok, hiçbir şey bilgisayarından çıkmıyor ve onları 2.5D bir lonca salonunda çalışırken izliyorsun.',
+
+    'hero.pill': 'Çıktı · 28 Kasım 2026',
+    'hero.h1a': 'Bilgisayarındaki yapay zekâyla konuş.',
+    'hero.h1b': 'Düşünürken izle.',
+    'hero.lede': "Agent HQ 1.1, seçtiğin yerel yapay zekâyla bir sohbet getiriyor. Düşüncesi düşünürken görünür, sen izin verince bilgisayarının terminalinde komut çalıştırır ve bilgisayarındaki makalelerde arama yapan Yerel Web'den bilgi bulur. İlk açılış, gereken her şeyi kendisi kurar.",
     'hero.cta': 'Windows için indir',
-    'hero.cta2': 'Neler yaptığını gör',
-    'term.src': 'Kaynaktan',
-    'term.w1': 'Aç:',
-    'term.w2': 'Çift tıkla:',
-    'term.w3': 'Bas:',
-    'term.w3b': 'Her şeyi kur',
-    'term.w4': 'Ollama kuruldu · qwen3:8b yüklendi · 10 ajan hazır',
-    'term.s3': 'http://localhost:3000 adresini aç ve bir model seç',
-    'works.label': 'Çalıştığı yerler',
-    'stat.agents': 'yapay zekâ ajanı, her biri bir zanaatın ustası',
-    'stat.missions': 'hazır görev',
-    'stat.looks': 'görünüm, piksel sanattan holograma',
-    'stat.cost': 'görev başına: yapay zekâ senin bilgisayarında',
-    'feat.eyebrow': 'Özellikler',
-    'feat.h2': 'Küçük bir ekibin yaptığı her şey, tek bilgisayarda',
-    'feat.lede': 'Bir ajana görevi düz bir cümleyle ver. Web’de arar, sayfaları okur, dosya yazar, parçaları takım arkadaşlarına dağıtır ve bitmiş işi kaynaklarıyla birlikte getirir.',
-    'f.team.h': 'On kişilik bir ekip',
-    'f.team.p': 'Bir araştırmacı, bir pazar analisti, bir yazar, bir mühendis, bir pazarlamacı, bir ekip lideri, bir tasarımcı, bir finans uzmanı, bir haber avcısı ve bir kişisel asistan. Her birinin kendi odası, hafızası, becerileri ve oyun kitabı var; büyük işlerde birlikte çalışıyorlar.',
-    'mini.loaded': 'yüklendi, %93’ü ekran kartında',
-    'mini.speed': 'saniyede 40 token',
-    'mini.p1': 'Görevler, sonuçlar ve dosyalar',
-    'mini.stay': 'bilgisayarında',
-    'mini.p2': 'Ajanların hafızası',
-    'mini.stay2': 'bilgisayarında',
-    'mini.p3': 'Web aramaları ve sayfalar',
-    'mini.out': 'yalnızca bunlar çıkar',
-    'f.local.h': 'Kendi kendini yöneten yerel AI',
-    'f.local.p': 'Ollama’yı kurar, bilgisayarına uyan modeli seçer, yükler ve çökerse yeniden başlatır. Görevler başarısız olmaz, sırada bekler.',
-    'f.private.h': 'Baştan gizli',
-    'f.private.p': 'Ajanların okuduğu ve yazdığı her şey bilgisayarında kalır. Dışarı yalnızca web aramaları çıkar; Çevrimdışı mod onları da durdurur. API anahtarı gerekmez.',
-    'f.money.h': 'Para motoru',
-    'f.money.p': 'Tek tıkla her ajan kendi çevrimiçi gelir alanında bir takvime göre çalışır: dijital ürünler, ilanlar, makaleler, gönderiler, müşteri teklifleri. Kazanç takibi neyin gerçekten sattığını gösterir.',
-    'f.missions.h': '35 hazır görev',
-    'f.missions.p': 'Yedi grupta hazır işler: dijital ürün çıkar, pazar araştırması, iş planı, özgeçmiş, gezi, yemek planı. Birkaç soruyu yanıtla, doğru ajanlar sırayla üzerinde çalışsın.',
-    'f.research.h': 'Araştırma Laboratuvarı',
-    'f.research.p': 'Tek soru, aynı anda yedi açıya kadar: gerçekler, yenilikler, pazar rakamları, insanların ne dediği, maliyetler. Ekip lideri tüm kaynaklarıyla tek bir rapor yazar.',
-    'f.live.h': 'Olurken izle',
-    'f.live.p': 'Her ajanın üstündeki etiket o an ne yaptığını söyler. Canlı akış her aramayı, sayfayı ve dosyayı gösterir; her görev zaman çizelgesini, kaynaklarını ve hızını saklar.',
-    'f.train.h': 'Kendi kendine gelişir',
-    'f.train.p': 'Bilgisayarına göre hız ayarı, haftalık sınav, öz değerlendirmeler, oyun kitapları ve ekip boştayken alıştırmalar. Puanların yükseldiğini görürsün.',
-    'f.bunker.h': 'Sığınak modu',
-    'f.bunker.p': 'Kendi sürücünde Wikipedia, tıp, hayatta kalma ve tamir rehberlerinden oluşan çevrimdışı bir kütüphane. İnternet gidince ajanlar onu arar ve kaynak gösterir.',
-    'f.ipad.h': 'iPad’de oyna',
-    'f.ipad.p': 'Bir QR kodu okut, lonca salonu Wi-Fi üzerinden iPad’inde ya da telefonunda açılsın; özel bir erişim koduyla korunur. iPad uyurken bilgisayar çalışmaya devam eder.',
-    'f.own.h': 'Kendi yapay zekâmız',
-    'f.own.p': 'Sıfırdan yazılmış küçük bir dil modeli, bilgisayarın boştayken üzerinde öğrenir ve ekibi hızlandıran küçük işleri ancak yeterince doğru bildiğini kanıtlayınca üstlenir.',
-    'f.docs.h': 'Belgelerin',
-    'f.docs.p': 'PDF, Word, Excel ve metin klasörlerini göster. Ajanlar bunları bu bilgisayarda, internetsiz arar, okur ve belgeyle sayfasını kaynak gösterir.',
-    'f.pics.h': 'Gerçek görseller',
-    'f.pics.p': 'Bilgisayarında ComfyUI ya da bir Stable Diffusion WebUI varsa Pixel kapaklar, maketler ve gönderiler yapar; işin yanına PNG olarak kaydeder.',
-    'f.voice.h': 'Onlarla konuş',
-    'f.voice.p': '"Nova, en çok satan ajandaları bul" de, görev onun olsun. Sonuçlar bilgisayarının kendi sesleriyle sesli okunur.',
-    'f.more.h': 'Gününü düzenler',
-    'f.more.p': 'Çalışma saatleri, zamanlanmış görevler, telefon bildirimleri, günlük özet, aylık gelir hedefi, yedekler, kupalar ve her ekran için klavye kısayolları.',
-    'la.eyebrow': 'Yerel AI',
-    'la.h2': 'Bir sohbet penceresi değil, bir yerel AI yöneticisi',
-    'la.p': 'Yerel AI sayfası motoru, bilgisayarının belleğini ve ekran kartını, üzerindeki her modeli boyutu, hızı ve yetenekleriyle gösterir. Modelleri tek tıkla indir, yükle, dene ve değiştir.',
-    'la.l1': 'Agent HQ ile başlar ve çalışır kalır: çökerse yeniden başlar, görev devam eder',
-    'la.l2': 'Bilgisayarına uyan modeli önerir: sığar, sıkışık ya da çok büyük diye işaretler',
-    'la.l3': 'Doktor her şeyi baştan sona kontrol eder ve her çözümü tek tık uzağa koyar',
-    'la.l4': 'Hız ayarı modelin bilgisayarında nasıl çalıştığını ölçer ve onu en hızlı şekilde yükler',
-    'la.l5': 'İsteğe bağlı Beyin 1, Claude ya da Gemini üzerinde yerel AI’yi denetler ve çalıştırır; senin görevlerini asla yapmaz',
-    'mt.caption': 'Önerilen modeller',
-    'mt.dl': 'İndirme',
-    'mt.pc': 'Bilgisayarında olmalı',
-    'mt.good': 'Ne için iyi',
-    'mt.r1': 'Hafif; çoğu görev için yeterli',
-    'mt.r2': 'Küçük ve görselleri de okur',
-    'mt.r3': 'İyi bir denge',
-    'mt.r4': 'Daha yeni, görselleri de okur',
-    'mt.pc5': '16 GB RAM, en iyisi 12 GB ekran kartıyla',
-    'mt.r5': 'Görsel okur, araç kullanır, önce düşünür',
-    'mt.pc6': '32 GB RAM ya da 24 GB ekran kartı',
-    'mt.r6': 'En güçlüsü; en iyi işi yazar',
-    'tr.eyebrow': 'Zamanla gelişir',
-    'tr.h2': 'Sen yokken antrenman yapan ajanlar',
-    'tr.p': 'Bir ajanın yapacak işi kalmayınca becerilerinden birini çalışır ve ekip için yeniden kullanılabilir bir şey üretir: bir kontrol listesi, bir şablon, kısa bir rehber. Biten her görev değerlendirilir ve dersler, sonrasında uyduğu bir oyun kitabına dönüşür.',
-    'tr.l1': 'Yedi soruluk haftalık sınav, yeni bir modelin ya da ayarın ekibi iyileştirip iyileştirmediğini gösterir',
-    'tr.l2': 'Öz değerlendirmeler her sonuca 1’den 10’a puan verir ve bir sonraki sefer için bir ders çıkarır',
-    'tr.l3': 'Bu bilgisayar için en iyi AI: ekibinin hangi modeli kullanacağını Beyin 1’e ya da yerel AI’ye sor',
-    'tr.l4': 'Beceriler her antrenman, görev ve beğeniyle seviye atlar',
-    'trio.money': 'Para motoru',
-    'trio.money.p': 'Takvimli on alan, günde yaklaşık beş çalışma; her biri sıradaki adımlarınla biter.',
-    'trio.missions': 'Hazır görevler',
-    'trio.missions.p': 'Bir görev seç, birkaç soruyu yanıtla; ajanlar işi bir zincir boyunca birbirine aktarsın.',
-    'trio.research': 'Araştırma Laboratuvarı',
-    'trio.research.p': 'Hızlı, standart ya da derin: ana bulgular, görüş ayrılıkları ve tüm kaynaklarla tek bir rapor.',
-    'looks.eyebrow': 'Görünümler',
-    'looks.h2': 'Her biri farklı bir oyun türü gibi çizilen sekiz görünüm',
-    'looks.lede': 'Agent HQ ilk açıldığında birini seç, istediğin zaman V tuşuyla değiştir. Her birinin kendi çizim tarzı, dünyası, efektleri ve karakterleri var; ekranlar da ona uyar.',
-    'lk.classic': 'Klasik Zindan',
-    'lk.classic.g': 'Fantastik RPG',
-    'lk.cozy': 'Sıcacık Ada',
-    'lk.cozy.g': 'Yaşam simülasyonu',
-    'lk.pixel': 'Retro Piksel',
-    'lk.pixel.g': '8-bit atari',
-    'lk.space': 'Uzay İstasyonu',
-    'lk.space.g': 'Bilim kurgu',
-    'lk.sketch': 'Eskiz Defteri',
-    'lk.sketch.g': 'Elle çizim',
-    'lk.cartoon': 'Çizgi Kasaba',
-    'lk.cartoon.g': 'Çizgi film',
-    'lk.hologram': 'Hologram',
-    'lk.hologram.g': 'Strateji ekranı',
-    'lk.cyber': 'Neon Şehir',
-    'lk.cyber.g': 'Siberpunk',
-    'lkd.classic': 'Yıldızlı gece göğünün altında meşalelerle aydınlanan taş salonlar.',
-    'lkd.cozy': 'Güneşli, uçan bir çimen ada, süzülen bulutlar, havada pırıltılar ve iri parlak gözlü, yuvarlak, tatlı karakterler.',
-    'lkd.pixel': 'Eski bir konsolun renklerinde iri pikseller, çizgili bir piksel gün batımının altında; piksel yazı tipi.',
-    'lkd.space': 'Yıldızların arasında, halkalı bir gezegenin yanında çelik ve mavi ışıklar; ekip cam uzay kasklarıyla.',
-    'lkd.sketch': 'Çizgili bir defter sayfası; her çizgi elle çizilmiş gibi, koyu yerler kurşun kalemle taranmış; el yazısı.',
-    'lkd.cartoon': 'Kalın siyah konturlar, canlı düz renkler, çizgi film güneşi ve çimen bir ada; tatlı karakterler.',
-    'lkd.hologram': 'Salon şeffaf bir yansıtma gibi: ufka uzanan ızgaranın üstünde parlayan camgöbeği kenarlar.',
-    'lkd.cyber': 'Gece şehir siluetinin üstünde yağmur ve neon; parlayan vizörlü ajanlar.',
-    'bk.eyebrow': 'Sığınak modu',
-    'bk.h2': 'İnternet gidince de hazır',
-    'bk.p': 'Yerel AI zaten internetsiz çalışıyor. Sığınak modu ajanlara web yerine kullanacakları bir kütüphane verir; internet varken bir kez senin sürücüne indirilir.',
-    'bk.l1': 'Sürücülerini ölçer ve en hızlısını önerir: en iyisi M.2 NVMe SSD',
-    'bk.l2': 'Sağlık ve hayatta kalma rehberleri, tamir kılavuzları, İngilizce ve Türkçe Wikipedia: yaklaşık 60–70 GB',
-    'bk.l3': 'İndirmeler her şeyden sonra kaldığı yerden sürer, doğrulanır ve milisaniyelik aramalar için dizinlenir',
-    'bk.l4': 'Ağ kesilince aramalar kendiliğinden kütüphaneden yanıt verir; yedek sürücüde bir kopyası da durur',
-    'ag.eyebrow': 'Ekip',
-    'ag.h2': 'Loncayla tanış',
-    'ag.lede': 'Her ajanın bir sınıfı, bir zanaatı ve kendine ait bir odası var. Herhangi birine görev ver ya da ekibe bir proje ver, lider işi bölüştürsün.',
-    'ag.nova': 'Başbüyücü · Araştırmacı',
-    'ag.atlas': 'Simyacı · Pazar analisti',
-    'ag.quill': 'Ozan · Yazar',
-    'ag.byte': 'Zanaatkâr · Mühendis',
-    'ag.echo': 'Haberci · Pazarlamacı',
-    'ag.sage': 'Paladin · Stratejist ve ekip lideri',
-    'ag.pixel': 'İllüzyonist · Tasarımcı',
-    'ag.ledger': 'Tüccar · Finans',
-    'ag.scout': 'İzci · Haber avcısı',
-    'ag.hermes': 'Ulak · Kişisel asistan',
-    'dl.eyebrow': 'Başla',
-    'dl.h2': 'Üç adımda hazır',
-    'st.1h': 'İndir ve aç',
-    'st.1p': 'Windows paketi ihtiyacı olan her şeyi, Node.js’i de içerir. İstediğin yere, örneğin Belgeler’e çıkar.',
-    'st.2h': 'Agent HQ’yu başlat',
-    'st.2p': 'Start Agent HQ’ya çift tıkla. Kurulum bilgisayarını ve ona uyan modeli gösterir; Her şeyi kur gerisini halleder, yönetici izni gerekmez.',
-    'st.3h': 'Görev ver',
-    'st.3p': 'Bir ajana tıkla ve ne istediğini yaz. Ya da Para motorunu, bir hazır görevi veya bir araştırmayı başlat ve salonun canlandığını izle.',
-    'dl.card.h': 'Windows 10 ve 11 için Agent HQ',
-    'dl.card.p': '64-bit · yaklaşık 34 MB · ücretsiz, MIT lisansı. macOS ve Linux’ta Node.js 20 ya da üstüyle kaynaktan çalıştır.',
-    'dl.btn': 'AgentHQ-Windows-x64.zip’i indir',
-    'dl.src': 'GitHub’da kaynak',
-    'rq.caption': 'Bilgisayar gereksinimleri',
-    'rq.min': 'En az',
-    'rq.rec': 'Önerilen',
-    'rq.os': 'İşletim sistemi',
-    'rq.os1': 'Windows 10 (64-bit), macOS 12 ya da Linux',
-    'rq.cpu': 'İşlemci',
-    'rq.cpu1': '2 çekirdek, 2015 ya da sonrası',
-    'rq.cpu2': '4 çekirdek ya da daha fazla',
-    'rq.ram': 'Bellek',
-    'rq.ram2': '16 GB ya da daha fazla',
-    'rq.gpu': 'Ekran kartı',
-    'rq.gpu1': 'Gerekmez: modeli işlemci çalıştırabilir',
-    'rq.gpu2': '8 GB+ ekran belleği: kat kat daha hızlı',
-    'rq.disk': 'Boş disk alanı',
-    'rq.disk1': '6 GB',
-    'rq.disk2': '20 GB ya da daha fazla, büyük modeller için',
-    'rq.net': 'İnternet',
-    'rq.net1': 'Yalnızca model indirmek ve web araştırması için',
-    'rq.net2': 'Geniş bant',
-    'faq.eyebrow': 'SSS',
-    'faq.h2': 'Sorular ve yanıtlar',
-    q1: 'Gerçekten ücretsiz mi?',
-    a1: 'Evet. Yapay zekâ senin bilgisayarında çalıştığı için görev başına ödeme yok; maliyet, çalışırken bilgisayarının elektriği. Beyin 1 isteğe bağlı: bağlarsan Claude ya da Gemini’ye kendi anahtarınla soru başına ödersin, senin belirlediğin günlük sınıra kadar.',
-    q2: 'Verilerim bilgisayarımdan çıkıyor mu?',
-    a2: 'Ajanların okuduğu ve yazdığı her şey bilgisayarında kalır. Dışarı yalnızca web aramaları ve açtıkları sayfalar çıkar; Çevrimdışı mod bunları durdurur. Beyin 1 açıksa görev ve yerel AI’nin yanıtı denetlenmek üzere seçtiğin servise gider; anahtarların, dosyaların ve ajanların hafızası asla gitmez.',
-    q3: 'Ekran kartı gerekli mi?',
-    a3: 'Hayır. Modeli işlemci çalıştırabilir; 8 GB ya da daha fazla belleği olan bir ekran kartı onu kat kat hızlandırır. Yerel AI sayfası bilgisayarını kontrol eder ve hangi modelin sığdığını söyler.',
-    q4: 'Benim için para kazanabilir mi?',
-    a4: 'Ajanlar işi hazırlar: ürünler, ilanlar, makaleler, gönderiler ve teklifler, her biri sıradaki adımlarınla birlikte. Yayınlayan, satan ve parayı alan sensin; ajanlar asla paranı harcamaz ya da bir yere üye olmaz. Kimse gelir garanti edemez.',
-    q5: 'Windows bilgisayarımı korudu diyor. Normal mi?',
-    a5: 'Evet: uygulama Microsoft Store’dan değil. Ek bilgi’ye, sonra Yine de çalıştır’a tıkla. Her paket yayınlanmadan önce Microsoft Defender ile taranır.',
-    q6: 'iPad’de ya da telefonda kullanabilir miyim?',
-    a6: 'Bilgisayarında iPad modunda başlat ve QR kodu okut. Lonca salonu Safari’de açılır; Ana Ekran’a ekle, bir uygulama gibi tam ekran açılsın.',
-    q7: 'İnternet olmadan çalışır mı?',
-    a7: 'Yerel AI çalışır. Araştırma için internet varken Sığınak modunu kur: ağ kesilince ajanlar çevrimdışı kütüphanede arar ve okur.',
-    'final.h2': 'Lonca salonunu aç.',
-    'final.p': 'On ajan, kendi kendini yöneten bir yerel AI ve görev başına sıfır ödeme.',
-    'final.cta': 'Windows için indir',
-    'final.docs': 'Belgeleri oku',
-    'foot.p': 'MIT lisansıyla ücretsiz. Ollama, LM Studio, llama.cpp ve Jan kendi yapımcılarının projeleridir.',
-    'foot.docs': 'Belgeler',
-    'foot.top': 'Başa dön',
+    'hero.cta2': "1.1'deki yenilikler",
+    'hero.f1': 'Windows 10 ve 11',
+    'hero.f2': '34,3 MB zip',
+    'hero.f3': 'Ücretsiz, görev başına ödeme yok',
+    'hero.f4': 'Hiçbir şey bilgisayarından çıkmaz',
+
+    'demo.label': "Agent HQ'da bir sohbet, denemek için",
+    'demo.think': 'Düşünme',
+    'demo.web': 'Yerel Web',
+    'demo.ask': 'Terminal: bana sor',
+    'demo.auto': 'Terminal: sormadan çalıştır',
+    'demo.q': 'Hangi yapay zekâ modellerim var? Terminalden bak.',
+    'demo.thought': '1 sn düşündü',
+    'demo.thinking': 'Bu bilgisayardaki modelleri görmek istiyor. “ollama list” onları gösterir ve yalnızca okur, yani çalıştırmak güvenli.',
+    'demo.why': '⌨️ Bu bilgisayardaki yapay zekâ modellerini listeler (yalnızca okur).',
+    'demo.waiting': 'seni bekliyor',
+    'demo.running': 'çalışıyor…',
+    'demo.done': '✓ · 0,4 sn',
+    'demo.denied': 'izin verilmedi',
+    'demo.allow': 'İzin ver',
+    'demo.always': 'Bu sohbette hep izin ver',
+    'demo.deny': 'Çalıştırma',
+    'demo.answer': '<p>Bu bilgisayarda <b>3 model</b> var:</p><ul><li><b>qwen3:8b</b> (5,2 GB), ekibin kullandığı</li><li><b>gemma4:12b</b> (8,0 GB), resim de okuyabilir</li><li><b>qwen3:4b</b> (2,5 GB), küçük ve hızlı</li></ul><p>Yer açmak için birini kaldırmamı ister misin?</p>',
+    'demo.answerDenied': "<p>Peki, çalıştırmıyorum. Modellerini <b>Yerel YZ</b> sayfasında da görebilirsin: her birinin boyutu ve hangi ajanların kullandığıyla.</p>",
+    'demo.foot': 'Sohbetin bir denemesi: düğmelere bas.',
+    'demo.replay': '↺ Baştan başla',
+
+    'new.h2': "1.1'deki yenilikler",
+    'new.p': "Beşi de bilgisayarında çalışıyor. Her birinin Agent HQ'nun solundaki çubukta kendi düğmesi var, çoğunun da bir tuşu.",
+    'new.notes': "GitHub'daki sürüm notları →",
+    'new.chat': 'Sohbet',
+    'new.chatText': 'Herhangi bir yerel yapay zekâyla konuş. Düşüncesini gör, istersen terminalde komut çalıştırsın.',
+    'new.web': 'Yerel Web',
+    'new.webText': 'Bilgisayarına indirilen makalelerde, belgelerinde ve ekip kitaplığında arama yapan bir arama motoru.',
+    'new.term': 'Terminal',
+    'new.termText': "Bilgisayarının terminali Agent HQ'nun içinde; seninle sohbet için tek ve aynı terminal.",
+    'new.find': 'Bu bilgisayarda ara',
+    'new.findText': 'Bilgisayarında çalışan her yerel yapay zekâyı, hangi portta olursa olsun bulur; kurulu ama çalışmayanları da.',
+    'new.setup': 'Kendini kurar',
+    'new.setupText': "İlk açılış Ollama'yı kurar, bilgisayarına uygun modeli indirir ve yükler.",
+
+    'chat.eyebrow': 'Sohbet',
+    'chat.h2': 'Ne yaptığını gösteren bir sohbet.',
+    'chat.p': 'Bir yerel yapay zekâ ve model seç, konuş. Yanıt geldikçe yazılır, hızıyla birlikte; kopyalayabilir, sesli dinleyebilir ya da yeniden sorabilirsin.',
+    'chat.l1': '<b>Düşüncesi, düşünürken.</b> Yanıtlamadan önce düşünen modeller bunu yanıtın üstünde katlanan bir bölümde gösterir: düşünürken açık, bitince “8 sn düşündü” diye katlanmış.',
+    'chat.l2': '<b>Komutlar senin izninle.</b> Bilgisayarınla ilgili bir şey sor, terminalde bir komut çalıştırabilir. Önce komutu ve nedenini görürsün: <i>İzin ver</i>, <i>Bu sohbette hep izin ver</i> ya da <i>Çalıştırma</i>. Silme ya da biçimlendirme gibi riskli olanlar her seferinde sorar.',
+    'chat.l3': "<b>Her yerel yapay zekâ.</b> Ollama, LM Studio, llama.cpp, Jan, LocalAI, vLLM ve OpenAI API'si konuşan her şey.",
+    'chat.alt': 'Agent HQ sohbeti: PowerShell örneği olan bir yanıt, ardından yapay zekânın düşüncesi ve İzin ver, Bu sohbette hep izin ver ya da Çalıştırma bekleyen “ollama list” komutu.',
+
+    'web.eyebrow': 'Yerel Web',
+    'web.h2': 'Bilgisayarındakiler için bir arama motoru.',
+    'web.p': "Yerel Web, Sığınak'ın indirdiği makalelerde (çevrimdışı bir Vikipedi, rehberler ve daha fazlası), belgeler klasöründe ve ekip kitaplığında arama yapar. Sayfalar bağlantılarıyla açılır; internet olmadan bir makaleden ötekine geçebilirsin.",
+    'web.c1': 'Çevrimdışı Vikipedi sonuçları, aranan kelimeler kalın.',
+    'web.c2': 'Diğer makalelere bağlantılarıyla bir sayfa ve “Bu sayfayı sohbete sor”.',
+    'web.c3': 'Sohbetin yapay zekâsı da arar, sayfayı okur ve adını verir.',
+    'web.alt1': 'Yerel Web’de “safe drinking water” sonuçları: Chlorine, Water purification, First aid, Boiling ve Bread, her biri çevrimdışı Vikipedi’den adresiyle.',
+    'web.alt2': 'Yerel Web’de “Water purification” sayfası: bölümleri, diğer makalelere bağlantıları ve sayfayı sohbete sorma düğmesi.',
+    'web.alt3': 'Sohbet Yerel Web’de “water purification” aradı, sayfayı okudu ve yanıtladı: suyu bir dakika kaynat; bilginin geldiği sayfanın adıyla.',
+    'web.t1': '<b>Sekmeler</b>: tümü, makaleler, belgelerin ve ekip kitaplığı',
+    'web.t2': '<b>Tüm makaleler</b> paket paket, bir de <b>rastgele makale</b>',
+    'web.t3': '<b>Çevrimdışı çalışır</b>: hiçbir şey internette aranmaz',
+
+    'term.eyebrow': 'Terminal',
+    'term.h2': 'Bilgisayarının terminali, sohbetle ortak.',
+    'term.p': "Her türlü ayar için: yerel yapay zekâ, modelleri, ayarların. Windows'ta PowerShell. Her komut bir öncekinin bittiği klasörde çalışır, yani <code>cd</code> geçerli kalır.",
+    'term.l1': '<b>İkisine tek terminal.</b> Sohbetin komutları aynı listede, geldiği sohbetin adıyla görünür; etiketi o sohbeti açar.',
+    'term.l2': '<b>Sohbete sor.</b> Bir komuttaki “Sor”, onu çıktısıyla birlikte sohbete verir: bu neden başarısız oldu?',
+    'term.l3': '<b>Denemesi güvenli.</b> Çıktı yazıldıkça gelir, Durdur ya da Ctrl+C komutu bitirir, yazı bekleyen bir program takılmak yerine biter.',
+    'term.l4': "<b>Yalnızca bu bilgisayarda.</b> Wi-Fi'ındaki telefon ya da iPad Agent HQ'yu görür, terminali görmez.",
+    'term.alt': 'Agent HQ’nun Terminal sayfası: bir sohbetten yapay zekânın çalıştırdığı “ollama list”, ardından kullanıcının çalıştırdığı cd, “ollama ps” ve ls; altta kullanışlı komutlar.',
+
+    'find.eyebrow': 'Bu bilgisayarda ara',
+    'find.h2': 'Bilgisayarındaki her yerel yapay zekâyı bulur.',
+    'find.p': 'Bilgisayarında dinleyen her programa, alışılmış portlarda olmasa da, yerel yapay zekâ olup olmadığını sorar ve adını söyler. Kurulu ama çalışmayan yapay zekâ uygulamalarını listeler, diskteki modelleri sayar. Birini tek tıkla ekle; tüm ekibe, bir ajana ya da bir sohbete ver.',
+    'find.table': 'Yerel yapay zekâ uygulamaları ve alışılmış portları',
+    'find.app': 'Uygulama',
+    'find.port': 'Alışılmış port',
+    'find.api': 'Konuştuğu API',
+    'find.note': 'LocalAI ve llamafile da, yazacağın başka herhangi bir adres de.',
+    'find.alt': 'Bu bilgisayarda ara sonrası Yerel yapay zekâlar penceresi: 1234 portunda iki modelli LM Studio bulundu, yanında Ekle düğmesi; kendi portunda zaten eklenmiş Ollama.',
+
+    'setup.eyebrow': 'İlk açılış',
+    'setup.h2': 'İlk açılış her şeyi kurar.',
+    'setup.p': 'Aranacak kurulum dosyası yok, yazılacak bir şey yok. Kurulum penceresinden izle ya da pencereyi kapat: kurulum sürer, hazır olunca görürsün.',
+    'setup.s1': 'Zip’i aç, çift tıkla',
+    'setup.s1p': 'Zip’i istediğin yere çıkar ve <b>Start Agent HQ</b>’ya çift tıkla. Node.js paketin içinde gelir.',
+    'setup.s2': 'Ollama kendini kurar',
+    'setup.s2p': "Ollama, yapay zekâyı çalıştıran ücretsiz uygulamadır. Agent HQ onu winget ile ya da Ollama'nın kendi kurulum dosyasıyla kurar; bu dosya yalnızca Windows onun Ollama tarafından imzalandığını doğrularsa çalıştırılır. Yönetici izni gerekmez.",
+    'setup.s3': 'Doğru model iner',
+    'setup.s3p': 'Bilgisayarının belleğine göre bir model seçer ve indirir; ilerlemesi kurulum penceresinde görünür.',
+    'setup.s4': 'Ekip işe koyulur',
+    'setup.s4p': 'Model yüklenir, ajanlar hazırdır. Bundan sonra yapay zekâ, Agent HQ her açıldığında kendiliğinden başlar.',
+    'setup.alt': 'İlk açılışta kurulum penceresi: Agent HQ kendini kuruyor ve qwen3:8b indiriyor, %50 (5,2 GB’ın 2,6 GB’ı).',
+    'setup.table': 'Bilgisayarının belleğine göre seçtiği model',
+    'setup.mem': 'Bilgisayarının belleği',
+    'setup.model': 'Seçtiği model',
+    'setup.size': 'İndirme',
+    'setup.r1': '12 GB’tan az',
+    'setup.r2': '12 – 27 GB',
+    'setup.r3': '28 GB ya da fazlası',
+    'setup.d1': '2,5 GB',
+    'setup.d2': '5,2 GB',
+    'setup.already': "Ollama ya da LM Studio zaten çalışıyor mu? Agent HQ onu olduğu gibi kullanır ve kurulumu atlar.",
+
+    'hall.eyebrow': 'Lonca salonu',
+    'hall.h2': 'On ajan da hâlâ gece gündüz çalışıyor.',
+    'hall.p': "Sohbet, Agent HQ'yu Agent HQ yapan ekibin yanında duruyor: bilgisayarındaki yapay zekâyla araştıran, yazan, plan yapan ve üreten on ajan, izleyebileceğin 2.5D bir salonda. Misyonlar, araştırma, para motoru, eğitim ve Sığınak'ın çevrimdışı kütüphanesi de yerli yerinde.",
+    'hall.alt': 'Agent HQ lonca salonu: izometrik bir salonda çalışan altı ajan, her birinin görevi bir balonda, sağda ekip listesi.',
+    'hall.looks': 'Her oyun türüne bir görünüm, sekiz görünüm',
+    'look.classic': 'Klasik',
+    'look.cozy': 'Sıcak',
+    'look.pixel': 'Piksel',
+    'look.space': 'Uzay',
+    'look.sketch': 'Çizim',
+    'look.cartoon': 'Çizgi film',
+    'look.hologram': 'Hologram',
+    'look.cyber': 'Siber',
+
+    'dl.h2': "Agent HQ 1.1'i edin",
+    'dl.p': 'Windows 10 ve 11, 64 bit için. Ücretsiz.',
+    'dl.s1': 'Zip’i indir, sağ tıkla › <b>Tümünü Ayıkla</b>.',
+    'dl.s2': 'Klasördeki <b>Start Agent HQ</b>’ya çift tıkla.',
+    'dl.s3': 'Windows “Bilgisayarınız Windows tarafından korundu” derse <b>Ek bilgi › Yine de çalıştır</b>’a tıkla. Uygulama Microsoft Store’dan değil.',
+    'dl.cta': 'Windows için indir',
+    'dl.notes': 'Sürüm sayfası ve notlar →',
+    'dl.copy': 'Kopyala',
+    'dl.copied': 'Kopyalandı',
+    'dl.memory': 'Bellek',
+    'dl.memoryV': '8 GB; 16 GB ya da fazlası daha iyi',
+    'dl.disk': 'Disk',
+    'dl.diskV': 'Küçük bir model için 6 GB boş alan',
+    'dl.gpu': 'Ekran kartı',
+    'dl.gpuV': 'Gerekmez; 8 GB ya da fazlası çok hızlandırır',
+
+    'faq.h2': 'Sorular',
+    'faq.q1': 'Bilgisayarımdan dışarı bir şey çıkıyor mu?',
+    'faq.a1': "Hayır. Yapay zekâ bilgisayarında çalışır; sohbetlerin, belgelerin ve sonuçların Agent HQ'nun klasöründe kalır. İnternet yalnızca Ollama'yı ve modelleri indirmek için, bir de bir ajana bu yeteneği verirsen web araştırması için kullanılır.",
+    'faq.q2': 'Sohbetin yapay zekâsı bilgisayarıma zarar verebilir mi?',
+    'faq.a2': '“Bu sohbette hep izin ver”i seçmedikçe iznin olmadan hiçbir komut çalıştırmaz; riskli komutlar (silme, biçimlendirme, indirilen bir betiği çalıştırma) her seferinde sorar. Bir sohbet için terminali kapatabilirsin de. Terminal yalnızca bilgisayarın kendisinde çalışır.',
+    'faq.q3': 'Ücretsiz mi?',
+    'faq.a3': 'Evet. Agent HQ da Ollama da ücretsiz; görev ya da mesaj başına ödenecek bir şey yok.',
+    'faq.q4': 'Ekran kartı gerekiyor mu?',
+    'faq.a4': 'Hayır. Modeli işlemci de çalıştırabilir; 8 GB ya da daha fazla belleği olan bir ekran kartı onu kat kat hızlandırır. Agent HQ bilgisayarını kontrol eder ve hangi modelin uyduğunu söyler.',
+    'faq.q5': 'Zaten LM Studio, llama.cpp ya da Jan kullanıyorum.',
+    'faq.a5': "Sunucusunu başlat ve Yerel YZ'de Bu bilgisayarda ara'ya bas: Agent HQ onu bulur ve tek tıkla ekler. Tüm ekibe, tek bir ajana verebilir ya da bir sohbette seçebilirsin.",
+    'faq.q6': "Yerel Web'de neler var?",
+    'faq.a6': "Sığınak'ta indirdiğin paketler (Kiwix kütüphanesinden çevrimdışı bir Vikipedi, tıp, onarım rehberleri ve daha fazlası), belgeler klasöründeki PDF'ler ve dosyalar, bir de ajanların yazdığı ekip kitaplığı.",
+    'faq.q7': 'Mac ya da Linux?',
+    'faq.a7': "Agent HQ, Node.js 20 ya da daha yenisi ve Ollama ile kaynak koddan çalışır. Kendini kuran, Windows paketidir.",
+
+    'foot.p': 'Yapay zekâ ekibin, kendi bilgisayarında.',
+    'foot.code': "GitHub'da kod",
+    'foot.releases': 'Tüm sürümler',
+    'foot.ollama': 'Ollama',
+    'foot.fonts': 'Bricolage Grotesque, Figtree ve JetBrains Mono ile dizildi (SIL Open Font License).',
   };
 
-  const LOOK_DESC_EN = {
-    classic: 'Torch-lit stone halls under a starry night sky.',
-    cozy: 'A sunny floating island of grass, clouds drifting by, sparkles in the air, and round little characters with big shiny eyes.',
-    pixel: 'Chunky pixels in an old console’s colours, under a striped pixel sunset; pixel lettering.',
-    space: 'Steel and blue lights among the stars, by a ringed planet; the crew in glass space helmets.',
-    sketch: 'A ruled notebook page; every line drawn by hand, the dark parts shaded in pencil; handwriting.',
-    cartoon: 'Thick black outlines, bold flat colours, a cartoon sun and a grassy island; cute characters.',
-    hologram: 'The hall as a see-through projection: glowing cyan edges over a grid that runs to the horizon.',
-    cyber: 'Rain and neon over a city skyline at night; agents with glowing visors.',
+  // English for the parts the script writes (the rest is in the page)
+  const EN = {
+    'demo.ask': 'Terminal: ask me',
+    'demo.auto': 'Terminal: just run',
+    'demo.waiting': 'waiting for you',
+    'demo.running': 'running…',
+    'demo.done': '✓ · 0.4 s',
+    'demo.denied': 'not allowed',
+    'demo.answer': '<p>You have <b>3 models</b> on this PC:</p><ul><li><b>qwen3:8b</b> (5.2 GB), the one the team uses</li><li><b>gemma4:12b</b> (8.0 GB), which can also read pictures</li><li><b>qwen3:4b</b> (2.5 GB), small and quick</li></ul><p>Want me to free some space by removing one?</p>',
+    'demo.answerDenied': '<p>All right, I won\'t run it. You can see your models on the <b>Local AI</b> page too, each with its size and the agents that use it.</p>',
+    'dl.copy': 'Copy',
+    'dl.copied': 'Copied',
+    theme: 'Switch between light and dark',
   };
 
-  // ---------- language ----------
-
-  const nodes = [...document.querySelectorAll('[data-i18n]')];
-  const english = new Map(nodes.map((n) => [n, n.textContent]));
-  const labelled = [...document.querySelectorAll('[data-i18n-label]')];
-  const englishLabels = new Map(labelled.map((n) => [n, n.getAttribute('aria-label')]));
-  const langBtn = document.getElementById('lang');
   let lang = store.get('hq-site-lang') || ((navigator.language || '').toLowerCase().startsWith('tr') ? 'tr' : 'en');
+  const original = new Map(); // element -> its English (text, html or attribute)
+  const t = (key) => (lang === 'tr' ? TR[key] : EN[key]) ?? EN[key] ?? key;
 
-  function setLang(next) {
-    lang = next === 'tr' ? 'tr' : 'en';
+  function applyLang() {
     root.lang = lang;
-    for (const n of nodes) {
-      const key = n.dataset.i18n;
-      n.textContent = lang === 'tr' && TR[key] ? TR[key] : english.get(n);
+    for (const el of document.querySelectorAll('[data-i18n]')) {
+      if (!original.has(el)) original.set(el, el.textContent);
+      const v = lang === 'tr' ? TR[el.dataset.i18n] : null;
+      el.textContent = v ?? original.get(el);
     }
-    for (const n of labelled) n.setAttribute('aria-label', lang === 'tr' && TR[n.dataset.i18nLabel] ? TR[n.dataset.i18nLabel] : englishLabels.get(n));
-    langBtn.textContent = lang === 'tr' ? 'EN' : 'TR';
-    langBtn.setAttribute('aria-label', lang === 'tr' ? 'Switch to English' : 'Türkçeye geç');
-    showLook(current, false);
+    for (const el of document.querySelectorAll('[data-i18n-html]')) {
+      if (!original.has(el)) original.set(el, el.innerHTML);
+      const v = lang === 'tr' ? TR[el.dataset.i18nHtml] : null;
+      el.innerHTML = v ?? original.get(el);
+    }
+    for (const el of document.querySelectorAll('[data-i18n-alt]')) {
+      if (!original.has(el)) original.set(el, el.alt);
+      el.alt = lang === 'tr' ? (TR[el.dataset.i18nAlt] ?? original.get(el)) : original.get(el);
+    }
+    for (const el of document.querySelectorAll('[data-i18n-label]')) {
+      const key = el.dataset.i18nLabel;
+      if (!el.dataset.labelEn) el.dataset.labelEn = el.getAttribute('aria-label') || '';
+      el.setAttribute('aria-label', lang === 'tr' ? (TR[key] ?? el.dataset.labelEn) : el.dataset.labelEn);
+    }
+    const btn = document.getElementById('lang');
+    btn.textContent = lang === 'tr' ? 'EN' : 'TR';
+    btn.setAttribute('aria-label', lang === 'tr' ? 'English' : 'Türkçe');
+    demo.settle();
+    demo.relabel();
   }
-  langBtn.addEventListener('click', () => {
-    setLang(lang === 'tr' ? 'en' : 'tr');
+
+  document.getElementById('lang').addEventListener('click', () => {
+    lang = lang === 'tr' ? 'en' : 'tr';
     store.set('hq-site-lang', lang);
+    applyLang();
   });
 
-  // ---------- light and dark ----------
-
-  const themeBtn = document.getElementById('theme');
-  const dark = matchMedia('(prefers-color-scheme: dark)');
-  const mode = () => root.dataset.theme || (dark.matches ? 'dark' : 'light');
-  const paintMode = () => {
-    root.dataset.mode = mode();
-  };
+  // ---------- light / dark: the system's, until the button is used ----------
   const saved = store.get('hq-site-theme');
-  if (saved === 'dark' || saved === 'light') root.dataset.theme = saved;
-  paintMode();
-  dark.addEventListener?.('change', paintMode);
-  // (the page's host may set data-theme itself)
-  new MutationObserver(paintMode).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
-  themeBtn.addEventListener('click', () => {
-    root.dataset.theme = mode() === 'dark' ? 'light' : 'dark';
+  if (saved === 'light' || saved === 'dark') root.dataset.theme = saved;
+  document.getElementById('theme').addEventListener('click', () => {
+    const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark';
     store.set('hq-site-theme', root.dataset.theme);
   });
 
-  // ---------- getting started tabs ----------
-
-  const termTabs = [...document.querySelectorAll('[data-term]')];
-  for (const tab of termTabs) {
-    tab.addEventListener('click', () => {
-      for (const t of termTabs) t.setAttribute('aria-selected', String(t === tab));
-      for (const body of document.querySelectorAll('[data-term-body]')) body.hidden = body.dataset.termBody !== tab.dataset.term;
-    });
-  }
-
-  // ---------- the looks ----------
-
-  const lookTabs = [...document.querySelectorAll('[data-look]')];
-  const lookImg = document.querySelector('[data-look-img]');
-  const lookName = document.querySelector('[data-look-name]');
-  const lookDesc = document.querySelector('[data-look-desc]');
-  let current = 'classic';
-  const nameOf = (id) => {
-    const b = lookTabs.find((t) => t.dataset.look === id)?.querySelector('b');
-    return lang === 'tr' ? TR[`lk.${id}`] : b && english.get(b);
+  // ---------- the chat demo ----------
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const $ = (id) => document.getElementById(id);
+  const OUTPUT = 'NAME          ID              SIZE      MODIFIED\nqwen3:8b      500a1f067a9f    5.2 GB    2 days ago\ngemma4:12b    c6eb396dbd59    8.0 GB    5 days ago\nqwen3:4b      359d7dd4bcda    2.5 GB    3 weeks ago';
+  const THINK_EN = $('demo-thinking').textContent;
+  const demo = {
+    state: 'ask', // ask | running | done | denied
+    mode: 'ask', // the chat's terminal setting: ask | auto
+    timers: [],
+    later(fn, ms) {
+      this.timers.push(setTimeout(fn, calm ? 0 : ms));
+    },
+    clear() {
+      for (const id of this.timers) clearTimeout(id);
+      this.timers = [];
+    },
+    relabel() {
+      $('demo-mode').textContent = t(this.mode === 'auto' ? 'demo.auto' : 'demo.ask');
+      $('demo-mode').classList.toggle('on', this.mode === 'auto');
+      const states = { ask: 'demo.waiting', running: 'demo.running', done: 'demo.done', denied: 'demo.denied' };
+      $('demo-state').textContent = t(states[this.state]);
+      if (this.state === 'done') $('demo-answer').innerHTML = t('demo.answer');
+      if (this.state === 'denied') $('demo-answer').innerHTML = t('demo.answerDenied');
+    },
+    set(state) {
+      this.state = state;
+      $('demo-tool').dataset.state = state;
+      $('demo-acts').hidden = state !== 'ask';
+      this.relabel();
+    },
+    // a language switch mid-way: the demo jumps to where it was going
+    settle() {
+      if (!this.timers.length) return;
+      this.clear();
+      const think = document.querySelector('.demo .think');
+      think.classList.remove('live');
+      $('demo-tool').hidden = false;
+      if (this.state === 'running') {
+        $('demo-out').textContent = OUTPUT;
+        this.set('done');
+      }
+      if (this.state === 'done' || this.state === 'denied') $('demo-answer').hidden = false;
+    },
+    reveal(el) {
+      el.hidden = false;
+      el.classList.remove('reveal');
+      void el.offsetWidth;
+      el.classList.add('reveal');
+    },
+    run() {
+      this.set('running');
+      const out = $('demo-out');
+      out.textContent = '';
+      this.reveal(out);
+      OUTPUT.split('\n').forEach((line, i) => this.later(() => (out.textContent += (i ? '\n' : '') + line), 250 + i * 140));
+      this.later(() => {
+        this.set('done');
+        this.reveal($('demo-answer'));
+      }, 1000);
+    },
+    deny() {
+      this.set('denied');
+      this.later(() => this.reveal($('demo-answer')), 250);
+    },
+    reset() {
+      this.clear();
+      this.mode = 'ask';
+      $('demo-out').hidden = true;
+      $('demo-answer').hidden = true;
+      $('demo-answer').innerHTML = '';
+      this.set('ask');
+      // the thinking streams in again, then the command waits
+      const think = document.querySelector('.demo .think');
+      const p = $('demo-thinking');
+      const full = lang === 'tr' ? TR['demo.thinking'] : THINK_EN;
+      p.textContent = full;
+      const tool = $('demo-tool');
+      if (calm) return;
+      tool.hidden = true;
+      think.classList.add('live');
+      think.open = true;
+      const words = full.split(/(\s+)/);
+      p.textContent = '';
+      words.forEach((w, i) => this.later(() => (p.textContent += w), 30 + i * 28));
+      this.later(() => {
+        p.textContent = full;
+        think.classList.remove('live');
+        this.reveal(tool);
+      }, 60 + words.length * 28);
+    },
   };
 
-  function showLook(id, focus) {
-    current = id;
-    for (const t of lookTabs) {
-      const on = t.dataset.look === id;
-      t.setAttribute('aria-selected', String(on));
-      t.tabIndex = on ? 0 : -1;
-      if (on && focus) t.focus();
-    }
-    const name = nameOf(id) || id;
-    lookImg.src = `assets/look-${id}.jpg`;
-    lookImg.alt = lang === 'tr' ? `${name} görünümünde Agent HQ.` : `Agent HQ in the ${name} look.`;
-    lookName.textContent = name;
-    lookDesc.textContent = lang === 'tr' ? TR[`lkd.${id}`] : LOOK_DESC_EN[id];
-  }
-  lookTabs.forEach((t, i) => {
-    t.addEventListener('click', () => showLook(t.dataset.look, false));
-    t.addEventListener('keydown', (e) => {
-      const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-      if (!step) return;
-      e.preventDefault();
-      showLook(lookTabs[(i + step + lookTabs.length) % lookTabs.length].dataset.look, true);
-    });
+  document.querySelector('.demo').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-demo]');
+    if (!b || demo.state !== 'ask') return;
+    if (b.dataset.demo === 'always') demo.mode = 'auto';
+    if (b.dataset.demo === 'deny') demo.deny();
+    else demo.run();
   });
-  // (the other looks' pictures load once the gallery is in sight)
-  const preload = () => lookTabs.forEach((t) => {
-    const img = new Image();
-    img.src = `assets/look-${t.dataset.look}.jpg`;
-  });
-  if ('IntersectionObserver' in window) {
-    const io = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting)) {
-        preload();
-        io.disconnect();
-      }
-    }, { rootMargin: '400px' });
-    io.observe(lookImg);
-  }
+  $('demo-replay').addEventListener('click', () => demo.reset());
 
-  setLang(lang);
+  // ---------- copy the checksum ----------
+  $('copy-sha').addEventListener('click', async (e) => {
+    const code = $('sha');
+    const btn = e.currentTarget;
+    try {
+      await navigator.clipboard.writeText(code.textContent.trim());
+      btn.textContent = t('dl.copied');
+      setTimeout(() => (btn.textContent = t('dl.copy')), 1600);
+    } catch {
+      const r = document.createRange();
+      r.selectNodeContents(code);
+      const sel = getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+    }
+  });
+
+  applyLang();
 })();
