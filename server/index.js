@@ -40,6 +40,9 @@ import { COACH_PROVIDERS } from './config.js';
 import { Coach, CoachError } from './coach.js';
 import { Advisor } from './advisor.js';
 import { LEARN_MINUTES, LIBRARY_FEED, OWN_JOBS, OwnAI, WEB_PER_DAY } from './own/index.js';
+import { LESSONS_PER_DAY, TUTORS, Tutor } from './own/tutor.js';
+import { MAX_IMPORT_BYTES } from './own/package.js';
+import { OWN_MODEL, serveOwn } from './own/serve.js';
 import { Bunker } from './bunker/index.js';
 import { Documents } from './documents.js';
 import { ImageAI } from './images.js';
@@ -81,7 +84,14 @@ const speed = new SpeedTuner({ config, host });
 const coach = new Coach({ config, store });
 // Our own AI: a small language model written for Agent HQ from scratch, which learns
 // on this PC from the team's work and takes over small decisions once it has earned them (own/).
-const own = new OwnAI({ config, store, dataDir: DATA_DIR, appRoot: ROOT, agents: AGENTS.map((a) => a.id) });
+const APP_VERSION = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version || '';
+  } catch {
+    return '';
+  }
+})();
+const own = new OwnAI({ config, store, dataDir: DATA_DIR, appRoot: ROOT, agents: AGENTS.map((a) => a.id), appVersion: APP_VERSION });
 // Bunker mode: an offline library on a drive the user picks, for when the internet is gone (bunker/).
 const bunker = new Bunker({ config, dataDir: DATA_DIR });
 own.attachBunker(bunker);
@@ -98,6 +108,8 @@ const chats = new Chats({ config, dataDir: DATA_DIR, teamModel: () => host.teamM
 const runtime = new Runtime({
   store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own, bunker, documents, images,
 });
+// Our own AI's tutor: Brain 1 or Brain 2 develops it while it runs (own/tutor.js).
+const tutor = new Tutor({ own, coach, runtime, config });
 // "Best AI for this PC" on the Training page: Brain 1 or the local AI picks the model (advisor.js).
 const advisor = new Advisor({ config, store, host, runtime });
 runtime.advisor = advisor;
@@ -165,6 +177,10 @@ let ownTold = 0;
 let ownTimer = null;
 own.on('own', (data) => {
   if (data?.change === 'took') runtime.unlock('own_job');
+  if (data?.change === 'brain3') {
+    runtime.unlock('three_brains');
+    console.log(`Our own AI has read ${(own.mindView?.tokens || 0).toLocaleString('en')} tokens: it is Brain 3 now, a local AI of its own at http://localhost:${PORT}/own/v1`);
+  }
   if (data?.change) return broadcast('own', { job: data.job, change: data.change, view: own.view() });
   if (ownTimer) return;
   ownTimer = setTimeout(() => {
@@ -390,7 +406,9 @@ function fromThisPc(req) {
 
 function givenToken(req, url) {
   const cookie = (req.headers.cookie || '').match(new RegExp(`(?:^|;\\s*)${TOKEN_COOKIE}=([^;]+)`));
-  return req.headers['x-access-token'] || url.searchParams.get('token') || (cookie ? decodeURIComponent(cookie[1]) : '');
+  // (programs that talk to Brain 3 the OpenAI way send it as their API key)
+  const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1] || '';
+  return req.headers['x-access-token'] || url.searchParams.get('token') || (cookie ? decodeURIComponent(cookie[1]) : '') || bearer;
 }
 
 const MIME = {
@@ -1140,8 +1158,10 @@ async function api(req, res, url) {
           lastFind = { at: Date.now(), running: (await findLocalAis({ skipPorts: [PORT] }).catch(() => ({ running: [] }))).running };
         }
         const extra = lastFind.running.filter((r) => !r.needsKey && r.models.length && !all.some((x) => x.url === localBase(r.url)));
+        // and Brain 3, our own AI, once it is one
+        const brain3 = own.isBrain3 ? [{ url: `http://127.0.0.1:${PORT}/own`, name: 'Our own AI · Brain 3', type: 'custom', kind: 'openai', running: true, models: [{ id: OWN_MODEL, size: 0, params: String(own.mindView?.params || '') }], own: true }] : [];
         return send(res, 200, {
-          ais: [...probed.map((x) => ({ ...x, type: x.type || guessType(x.url, x.kind), main: x.url === main })), ...extra.map((r) => ({ url: localBase(r.url), name: r.name, type: r.type, kind: r.kind, running: true, models: r.models, found: true }))],
+          ais: [...probed.map((x) => ({ ...x, type: x.type || guessType(x.url, x.kind), main: x.url === main })), ...extra.map((r) => ({ url: localBase(r.url), name: r.name, type: r.type, kind: r.kind, running: true, models: r.models, found: true })), ...brain3],
           teamModel: host.teamModel(),
         });
       }
@@ -1337,6 +1357,8 @@ async function api(req, res, url) {
       if (typeof body.web === 'boolean') patch.web = body.web;
       if (WEB_PER_DAY.includes(Number(body.webPerDay))) patch.webPerDay = Number(body.webPerDay);
       if (LIBRARY_FEED.includes(Number(body.libraryFeed))) patch.libraryFeed = Number(body.libraryFeed);
+      if (TUTORS.includes(body.tutor)) patch.tutor = body.tutor;
+      if (LESSONS_PER_DAY.includes(Number(body.lessonsPerDay))) patch.lessonsPerDay = Number(body.lessonsPerDay);
       config.update({ own: patch });
       if (!own.enabled) own.stop();
       broadcast('own', { view: own.view() });
@@ -1370,6 +1392,65 @@ async function api(req, res, url) {
       if (!own.enabled) return send(res, 409, { error: 'own.off' });
       const text = await own.say(String(body.start || ''));
       return text ? send(res, 200, { text }) : send(res, 503, { error: 'own.notReady' });
+    }
+    // a question for it, answered the way it learned (the "Ask it" box)
+    if (b === 'answer' && method === 'POST') {
+      const body = await readJson(req);
+      if (!own.enabled) return send(res, 409, { error: 'own.off' });
+      const prompt = String(body.prompt || '').trim().slice(0, 2000);
+      if (!prompt) return send(res, 400, { error: 'own.noQuestion' });
+      const out = await own.answer(prompt, { count: 200 });
+      return out ? send(res, 200, out) : send(res, 503, { error: 'own.notReady' });
+    }
+    // its tutor: a lesson now (it goes on in the background; the result comes as an "own" event)
+    if (b === 'lesson' && method === 'POST') {
+      if (!own.enabled) return send(res, 409, { error: 'own.off' });
+      if (tutor.busy) return send(res, 409, { error: 'own.tutor.busy' });
+      if (!tutor.who()) return send(res, 409, { error: 'own.tutor.noOne' });
+      if (runtime.running.size || runtime.improving) return send(res, 409, { error: 'own.busy' });
+      tutor.lesson({ force: true }).then((l) => broadcast('own', { lesson: { score: l.score, by: l.by }, view: own.view() })).catch((err) => broadcast('own', { lessonFailed: err.key || err.message, view: own.view() }));
+      return send(res, 202, { started: true, view: own.view() });
+    }
+    // its versions: kept by itself as it grows, or now; going back to one; one less
+    if (b === 'versions') {
+      try {
+        if (!c && method === 'GET') return send(res, 200, { versions: own.versions() });
+        if (!c && method === 'POST') {
+          const v = await own.saveVersion('saved');
+          return send(res, 201, { version: v, view: own.view() });
+        }
+        if (c && d === 'restore' && method === 'POST') {
+          const v = await own.restoreVersion(c);
+          broadcast('own', { view: own.view() });
+          return send(res, 200, { restored: v, view: own.view() });
+        }
+        if (c && !d && method === 'DELETE') {
+          own.deleteVersion(c);
+          return send(res, 200, { deleted: true, view: own.view() });
+        }
+      } catch (err) {
+        return send(res, /notFound/.test(err.message) ? 404 : 400, { error: err.message, detail: err.detail || '' });
+      }
+    }
+    // it, as one file: the model in use now, or a version (?version=id); with its lessons (?lessons=1)
+    if (b === 'export' && method === 'GET') {
+      try {
+        const { zip, manifest } = await own.exportZip({ id: url.searchParams.get('version') || '', withLessons: url.searchParams.get('lessons') === '1' });
+        return sendFile(res, `our-own-ai-${manifest.stageName}-v${manifest.version}-${new Date().toLocaleDateString('sv')}.zip`, 'application/zip', zip);
+      } catch (err) {
+        return send(res, /notFound/.test(err.message) ? 404 : 400, { error: err.message, detail: err.detail || '' });
+      }
+    }
+    // one from elsewhere takes its place (the one in use is kept as a version first)
+    if (b === 'import' && method === 'POST') {
+      try {
+        const buf = await readBody(req, MAX_IMPORT_BYTES);
+        const v = await own.importZip(buf, { name: String(url.searchParams.get('name') || '').slice(0, 120) });
+        broadcast('own', { view: own.view() });
+        return send(res, 200, { imported: v, view: own.view() });
+      } catch (err) {
+        return send(res, 400, { error: /^own\./.test(err.message) ? err.message : 'own.import.failed', detail: err.detail || err.message || '' });
+      }
     }
   }
 
@@ -1707,6 +1788,12 @@ const server = http.createServer(async (req, res) => {
       const blocked = guard(req, url);
       if (blocked) return send(res, 403, { error: blocked });
       return await api(req, res, url);
+    }
+    // Brain 3, our own AI, as a local AI that answers the OpenAI way (own/serve.js)
+    if (url.pathname.startsWith('/own/v1/')) {
+      const blocked = guard(req, url);
+      if (blocked) return send(res, 403, { error: { message: blocked, type: 'forbidden' } });
+      return await serveOwn(req, res, url, { own, readJson });
     }
     if (req.method !== 'GET') return send(res, 405, { error: 'Method not allowed' });
     serveStatic(req, res, url);

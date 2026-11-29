@@ -60,7 +60,7 @@ const DEFAULTS = {
   // Brain 1 (coach.js): Agent HQ's own brain on Claude or Gemini, which only
   // checks and improves the local AI (provider '' = not connected). Its keys
   // are coachClaudeKey and coachGeminiKey.
-  coach: { provider: '', model: '', jobs: { reviews: true, redo: true, playbooks: true, checkup: true, debug: true }, perDay: 100 },
+  coach: { provider: '', model: '', jobs: { reviews: true, redo: true, playbooks: true, checkup: true, debug: true, teach: true }, perDay: 100 },
   coachClaudeKey: '',
   coachGeminiKey: '',
   // our own AI (own/index.js): a small model of our own that learns on this PC.
@@ -74,7 +74,7 @@ const DEFAULTS = {
   images: { kind: 'auto', url: '', model: '' }, // the image app on this PC the agents make pictures with (images.js)
   // web: it learns from the web pages the team reads; webPerDay: pages it reads by itself a day
   // libraryFeed: tokens of the bunker library's articles it learns from (0 = none)
-  own: { on: true, learnMinutes: 60, jobs: { plan: true, ready: true, lane: true }, web: true, webPerDay: 20, libraryFeed: 20_000_000 },
+  own: { on: true, learnMinutes: 60, jobs: { plan: true, ready: true, lane: true }, web: true, webPerDay: 20, libraryFeed: 20_000_000, tutor: 'auto', lessonsPerDay: 10 },
   // Connections (the setup's Connections step):
   searchProvider: 'builtin', // builtin (DuckDuckGo/Bing) | brave | tavily
   braveApiKey: '',
@@ -130,7 +130,7 @@ function cleanImprove(raw) {
 // Brain 1 (coach.js): the online service it's on, its model, its jobs and the
 // most questions it gets a day.
 export const COACH_PROVIDERS = ['claude', 'gemini'];
-export const COACH_JOBS = ['reviews', 'redo', 'playbooks', 'checkup', 'debug'];
+export const COACH_JOBS = ['reviews', 'redo', 'playbooks', 'checkup', 'debug', 'teach'];
 
 export function cleanCoach(raw, before = {}) {
   const t = raw && typeof raw === 'object' ? raw : {};
@@ -201,6 +201,8 @@ export function cleanOwn(raw, before = {}) {
   const minutes = Number('learnMinutes' in t ? t.learnMinutes : was.learnMinutes);
   const perDay = Number('webPerDay' in t ? t.webPerDay : was.webPerDay);
   const feed = Number('libraryFeed' in t ? t.libraryFeed : was.libraryFeed);
+  const tutor = 'tutor' in t ? t.tutor : was.tutor;
+  const lessons = Number('lessonsPerDay' in t ? t.lessonsPerDay : was.lessonsPerDay);
   return {
     on: yes('on' in t ? t.on : was.on, true),
     learnMinutes: [0, 15, 60, 240, 1440].includes(minutes) ? minutes : 60,
@@ -208,6 +210,9 @@ export function cleanOwn(raw, before = {}) {
     webPerDay: [0, 10, 20, 50].includes(perDay) ? perDay : 20,
     libraryFeed: [0, 5_000_000, 20_000_000, 50_000_000].includes(feed) ? feed : 20_000_000,
     jobs: Object.fromEntries(['plan', 'ready', 'lane'].map((k) => [k, yes(jobs[k], true)])),
+    // its tutor (own/tutor.js): who teaches it, and how many lessons a day
+    tutor: ['auto', 'coach', 'local', 'off'].includes(tutor) ? tutor : 'auto',
+    lessonsPerDay: [0, 5, 10, 25, 50].includes(lessons) ? lessons : 10,
   };
 }
 

@@ -21,8 +21,18 @@
 //              fine reaches you at once and Brain 1 checks it afterwards
 //     Each job is earned: it watches first, Agent HQ acts on it only once it
 //     has been right often enough, and takes the job back when it gets worse.
+//   - Its tutor (tutor.js): Brain 1 (Claude or Gemini) or Brain 2 (the local
+//     AI) develops it while it runs: asks it something, marks its answer,
+//     writes the better one and short lessons it learns from, and picks what
+//     it should read.
+//   - Once it has read 10 million tokens it becomes Brain 3: a local AI of
+//     its own, which the Chat (and any program that speaks the OpenAI way)
+//     can talk to, at /own/v1 on Agent HQ's address.
+//   - It can be exported as one file (package.js), with a version of it kept
+//     at every step it takes, and one from elsewhere imported.
 //
-// Everything it keeps is in data/own. Nothing of it leaves the PC.
+// Everything it keeps is in data/own. Nothing of it leaves the PC (an
+// export goes where you save it).
 
 import { EventEmitter } from 'node:events';
 import { fork } from 'node:child_process';
@@ -30,6 +40,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Job, Logit, OneOf, bucket, features } from './instinct.js';
+import { Net } from './net.js';
+import { MAX_VERSIONS, ImportError, importedMeta, manifest, modelForHere, packOwn, readOwnPackage, versionOf } from './package.js';
 import { fetchUrl, webSearch } from '../tools.js';
 
 const MIND = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mind.js');
@@ -41,6 +53,8 @@ export const OWN_JOBS = ['plan', 'ready', 'lane'];
 export const LEARN_MINUTES = [0, 15, 60, 240, 1440];
 export const WEB_PER_DAY = [0, 10, 20, 50];
 export const LIBRARY_FEED = [0, 5_000_000, 20_000_000, 50_000_000];
+// It becomes Brain 3, a local AI of its own, once it has read this many tokens.
+export const BRAIN3_TOKENS = Number(process.env.HQ_BRAIN3_TOKENS) || 10_000_000;
 const CHARS_PER_TOKEN = 2.6; // about, for the library's text with its tokenizer
 const PAGES_KEEP = 1500; // web pages kept to learn from (the newest)
 const PAGE_CHARS = 15_000;
@@ -88,9 +102,14 @@ const laneFacts = (c) => [
   `ratio:${bucket(c.stats.ratio, [1, 4, 12, 40])}`, `steps:${bucket(c.steps || 0, [2, 4, 8, 15])}`, `tools:${bucket(c.tools || 0, [1, 3, 6])}`, c.wrapped ? 'wrapped' : '', c.loops ? 'loops' : '',
 ];
 
+// What a version or an export is, in a few facts.
+const summaryOf = (man) => ({ version: man.version, stage: man.stage, stageName: man.stageName, params: man.params, tokens: man.tokens, val: man.val, savedAt: man.savedAt, why: man.why || '', name: man.name || '' });
+
 export class OwnAI extends EventEmitter {
-  constructor({ config, store, dataDir, appRoot, agents }) {
+  constructor({ config, store, dataDir, appRoot, agents, appVersion = '' }) {
     super();
+    this.appVersion = appVersion;
+    this.swapping = false; // its files are being replaced (an import, going back): no mind meanwhile
     this.config = config;
     this.store = store;
     this.dataDir = dataDir;
@@ -374,7 +393,7 @@ export class OwnAI extends EventEmitter {
   // ---------- its mind (the process that learns) ----------
 
   mind() {
-    if (this.child || !this.enabled) return this.child;
+    if (this.child || !this.enabled || this.swapping) return this.child;
     try {
       fs.mkdirSync(this.dir, { recursive: true });
       const child = fork(MIND, [this.dataDir, this.appRoot], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], env: process.env });
@@ -406,10 +425,16 @@ export class OwnAI extends EventEmitter {
   heard(m) {
     if (m.id && this.asked.has(m.id)) {
       this.asked.get(m.id)(m);
-      this.asked.delete(m.id);
+      if (m.part === undefined) this.asked.delete(m.id); // (a piece of an answer: more comes)
       return;
     }
-    if (m.view) this.mindView = m.view;
+    if (m.view) {
+      const grewBefore = this.mindView?.grown ?? null;
+      this.mindView = m.view;
+      this.promote(m.view);
+      // it grew a size: that one is kept as a version
+      if (grewBefore !== null && m.view.grown > grewBefore) this.saveVersion('grew').catch((err) => console.warn(`Our own AI couldn't keep a version: ${err.message}`));
+    }
     if (m.ready) this.mindReady = true;
     if (m.ev === 'learned') {
       this.learning = false;
@@ -446,6 +471,280 @@ export class OwnAI extends EventEmitter {
         resolve(null);
       }
     });
+  }
+
+  // An answer of its own to a question or task, the way it saw the team
+  // answer them. onPart gets each piece as it's written. null when its mind
+  // can't answer (switched off, or not in time).
+  answer(prompt, { count = 160, temperature = 0.7, onPart = null, ms = 90_000 } = {}) {
+    const child = this.mind();
+    if (!child) return Promise.resolve(null);
+    this.lastUsed = Date.now();
+    return new Promise((resolve) => {
+      const id = ++this.askId;
+      const timer = setTimeout(() => {
+        this.asked.delete(id);
+        resolve(null);
+      }, ms);
+      this.asked.set(id, (m) => {
+        if (!m) {
+          clearTimeout(timer);
+          return resolve(null);
+        }
+        if (m.part !== undefined) return onPart?.(m.part);
+        clearTimeout(timer);
+        resolve(m.error ? null : { text: m.text || '', tokens: m.tokens || 0 });
+      });
+      try {
+        child.send({ cmd: 'answer', id, prompt: String(prompt || '').slice(-4000), count, temperature });
+      } catch {
+        clearTimeout(timer);
+        this.asked.delete(id);
+        resolve(null);
+      }
+    });
+  }
+
+  // ---------- Brain 3 ----------
+
+  // It has read enough to be Brain 3 (once, until a smaller one is imported).
+  promote(view) {
+    const tokens = view?.tokens || 0;
+    if (tokens >= BRAIN3_TOKENS && !this.state.brain3) {
+      this.state.brain3 = { at: Date.now(), tokens, version: view.version || '' };
+      this.save();
+      this.emit('own', { change: 'brain3' });
+      this.saveVersion('brain3').catch(() => {});
+    } else if (tokens < BRAIN3_TOKENS && this.state.brain3 && view.importedAt && view.importedAt > this.state.brain3.at) {
+      delete this.state.brain3; // (a smaller one came in: it becomes Brain 3 again when it has read enough)
+      this.save();
+    }
+  }
+
+  get isBrain3() {
+    return this.enabled && Boolean(this.state.brain3) && (this.mindView?.tokens || 0) >= BRAIN3_TOKENS;
+  }
+
+  brain3View() {
+    const tokens = this.mindView?.tokens || 0;
+    return { at: BRAIN3_TOKENS, tokens, is: this.isBrain3, since: this.state.brain3?.at || 0 };
+  }
+
+  // ---------- versions, export and import ----------
+
+  versionsDir() {
+    return path.join(this.dir, 'versions');
+  }
+
+  // The model in use as files, now: its mind writes a snapshot of it (or,
+  // when its mind isn't there, its files on disk are read).
+  async snapshotFiles() {
+    const read = (name) => fs.readFileSync(path.join(this.dir, name));
+    let model = null;
+    let meta = null;
+    let record = null;
+    if (this.mind()) {
+      const tmp = path.join(this.dir, `snapshot-${process.pid}-${Date.now()}.bin`);
+      const m = await this.ask('snapshot', { to: tmp }, 60_000);
+      try {
+        if (m?.ok) {
+          model = fs.readFileSync(tmp);
+          ({ meta, record } = m);
+        }
+      } finally {
+        fs.rmSync(tmp, { force: true });
+      }
+    }
+    if (!model) {
+      let buf;
+      try {
+        buf = read('model.bin');
+      } catch {
+        throw new ImportError('own.export.nothing');
+      }
+      model = Net.fromBuffer(buf).toBuffer({ learning: false });
+      try {
+        record = JSON.parse(read('mind.json').toString('utf8'));
+      } catch {
+        record = {};
+      }
+      record = { ...record, next: null };
+      const v = this.mindView || {};
+      meta = { bornAt: record.bornAt, stage: record.stage || 0, stageName: v.stageName, params: v.params, vocab: 1024, context: v.context, tokens: (record.tokensBefore || 0) + (record.tokens || 0), val: record.bestVal ?? record.val ?? null, version: versionOf(record), sample: record.sample || '' };
+    }
+    return { files: { 'tokenizer.json': read('tokenizer.json'), 'model.bin': model, 'mind.json': Buffer.from(JSON.stringify(record)) }, meta };
+  }
+
+  // Keeps a version of it as it is now (the newest MAX_VERSIONS are kept).
+  async saveVersion(why = 'saved') {
+    if (this.savingVersion) await this.savingVersion.catch(() => {});
+    const run = (async () => {
+      const { files, meta } = await this.snapshotFiles();
+      const man = manifest(meta, files, { why, app: this.appVersion });
+      const id = `${Date.now().toString(36)}-${String(man.version).replace(/\W/g, '-')}`;
+      const dir = path.join(this.versionsDir(), id);
+      fs.mkdirSync(dir, { recursive: true });
+      for (const [name, buf] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), buf);
+      fs.writeFileSync(path.join(dir, 'own-ai.json'), JSON.stringify(man, null, 2));
+      for (const old of this.versions().slice(MAX_VERSIONS)) fs.rmSync(path.join(this.versionsDir(), old.id), { recursive: true, force: true });
+      this.emit('own', {});
+      return { id, ...summaryOf(man) };
+    })();
+    this.savingVersion = run;
+    try {
+      return await run;
+    } finally {
+      if (this.savingVersion === run) this.savingVersion = null;
+    }
+  }
+
+  // The versions kept, the newest first.
+  versions() {
+    let ids = [];
+    try {
+      ids = fs.readdirSync(this.versionsDir());
+    } catch {
+      return [];
+    }
+    const out = [];
+    for (const id of ids) {
+      try {
+        const man = JSON.parse(fs.readFileSync(path.join(this.versionsDir(), id, 'own-ai.json'), 'utf8'));
+        out.push({ id, ...summaryOf(man), bytes: fs.statSync(path.join(this.versionsDir(), id, 'model.bin')).size });
+      } catch {
+        // a version cut off while it was written
+      }
+    }
+    return out.sort((a, b) => b.savedAt - a.savedAt);
+  }
+
+  versionFiles(id) {
+    if (!/^[\w-]{1,80}$/.test(String(id))) throw new ImportError('own.version.notFound');
+    const dir = path.join(this.versionsDir(), id);
+    const files = {};
+    try {
+      for (const name of fs.readdirSync(dir)) files[name] = fs.readFileSync(path.join(dir, name));
+    } catch {
+      throw new ImportError('own.version.notFound');
+    }
+    return files;
+  }
+
+  // One file to take it elsewhere: the model in use now (id ''), or a kept
+  // version. withLessons: its tutor's lessons come along.
+  async exportZip({ id = '', withLessons = false, name = '' } = {}) {
+    let files;
+    let meta;
+    if (id) {
+      files = this.versionFiles(id);
+      meta = JSON.parse(files['own-ai.json'].toString('utf8'));
+      delete files['own-ai.json'];
+    } else ({ files, meta } = await this.snapshotFiles());
+    if (withLessons) {
+      try {
+        files['lessons.jsonl'] = fs.readFileSync(path.join(this.dir, 'lessons.jsonl'));
+      } catch {
+        // no lessons yet
+      }
+    }
+    const man = manifest(meta, files, { name, app: this.appVersion, why: id ? meta.why : 'export', withLessons: Boolean(files['lessons.jsonl']) });
+    return { zip: packOwn({ 'own-ai.json': Buffer.from(JSON.stringify(man, null, 2)), ...files }), manifest: man };
+  }
+
+  // Waits until its mind has written what it learned and gone.
+  stopAndWait(ms = 20_000) {
+    const child = this.child;
+    if (!child) return Promise.resolve();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          // gone
+        }
+        resolve();
+      }, ms);
+      child.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      this.stop();
+    });
+  }
+
+  // Another model takes its place (an import, or going back to a version):
+  // the one in use is kept as a version first, so you can go back to it.
+  async useFiles(pkg, { from = '', why = 'import' } = {}) {
+    if (this.swapping) throw new ImportError('own.import.busy');
+    // (a model that has learned something: on disk, or only in its mind so far)
+    if ((this.mindView?.tokens || 0) > 0 || fs.existsSync(path.join(this.dir, 'model.bin'))) await this.saveVersion(why === 'restore' ? 'beforeRestore' : 'beforeImport');
+    this.swapping = true;
+    try {
+      this.pause();
+      this.live.abort?.abort();
+      await this.stopAndWait();
+      fs.mkdirSync(this.dir, { recursive: true });
+      const write = (name, data) => {
+        fs.writeFileSync(path.join(this.dir, `${name}.tmp`), data);
+        fs.renameSync(path.join(this.dir, `${name}.tmp`), path.join(this.dir, name));
+      };
+      write('tokenizer.json', pkg.files['tokenizer.json']);
+      write('model.bin', modelForHere(pkg.net));
+      write('mind.json', JSON.stringify(importedMeta(pkg, { from })));
+      fs.rmSync(path.join(this.dir, 'model-next.bin'), { force: true });
+      if (pkg.files['lessons.jsonl']) this.mergeLessons(pkg.files['lessons.jsonl']);
+      this.state.imported = { at: Date.now(), from: String(from).slice(0, 120), version: pkg.manifest.version, why };
+      // (what it is, until its mind says more)
+      const man = pkg.manifest;
+      this.mindView = { bornAt: man.bornAt, stage: pkg.stage, stageName: man.stageName, stages: 6, params: man.params, tokens: man.tokens, version: man.version, evals: [], val: null, firstVal: null, docs: {}, importedAt: Date.now(), importedFrom: String(from).slice(0, 120), grown: (pkg.mind?.grown || []).length };
+      this.restUntil = 0;
+      this.saveNow();
+    } finally {
+      this.swapping = false;
+    }
+    this.reload();
+    this.mind(); // (it starts again with the new files, and says what it is when it's ready)
+    this.emit('own', {});
+    return summaryOf(pkg.manifest);
+  }
+
+  async importZip(buf, { name = '' } = {}) {
+    const pkg = readOwnPackage(buf);
+    return this.useFiles(pkg, { from: name || pkg.manifest.name, why: 'import' });
+  }
+
+  async restoreVersion(id) {
+    const pkg = readOwnPackage(this.versionFiles(id));
+    return this.useFiles(pkg, { from: `${pkg.manifest.version}`, why: 'restore' });
+  }
+
+  deleteVersion(id) {
+    this.versionFiles(id); // (it must be one)
+    fs.rmSync(path.join(this.versionsDir(), id), { recursive: true, force: true });
+    this.emit('own', {});
+    return true;
+  }
+
+  // Lessons that came with an import: the ones not here yet are added.
+  mergeLessons(buf) {
+    const file = path.join(this.dir, 'lessons.jsonl');
+    let have = new Set();
+    try {
+      have = new Set(fs.readFileSync(file, 'utf8').split('\n').map((l) => l.match(/"id":"([\w-]+)"/)?.[1]).filter(Boolean));
+    } catch {
+      // none yet
+    }
+    const add = buf.toString('utf8').split('\n').filter((l) => {
+      const id = l.match(/"id":"([\w-]+)"/)?.[1];
+      return id && !have.has(id) && /^\{"t":"lesson"/.test(l);
+    });
+    if (add.length) {
+      fs.appendFileSync(file, `${add.join('\n')}\n`);
+      const t = (this.state.tutor ||= {});
+      t.count = (t.count || 0) + add.length;
+      this.save();
+    }
+    return add.length;
   }
 
   // How surprising a task's text is to it (lower: more like what the team does). null when it can't say in time.
@@ -521,6 +820,7 @@ export class OwnAI extends EventEmitter {
       if (this.child) this.stop();
       return;
     }
+    this.tutor?.tick(idle, now, this.idleSince);
     if (!idle) {
       if (this.learning) this.pause();
       this.idleSince = 0;
@@ -534,7 +834,7 @@ export class OwnAI extends EventEmitter {
     this.maybeWarm(now);
     if (now - this.idleSince >= QUIET_MS) this.maybeReadWeb(now);
     if (now - this.idleSince >= QUIET_MS) this.maybeFeedLibrary(now);
-    if (this.learning || now < this.holdUntil) return;
+    if (this.learning || now < this.holdUntil || this.swapping || this.tutor?.busy?.who === 'local') return;
     const teaching = now < (this.teachUntil || 0);
     if (teaching) return void this.learn(Math.min(SESSION_MS, this.teachUntil - now));
     if (now - this.idleSince >= QUIET_MS && now >= this.restUntil && this.budgetLeft() > 1000) return void this.learn(Math.min(SESSION_MS, this.budgetLeft()));
@@ -927,6 +1227,10 @@ export class OwnAI extends EventEmitter {
     };
     return {
       on: this.enabled,
+      brain3: this.brain3View(),
+      tutor: this.tutor ? this.tutor.view() : null,
+      versions: this.versions().slice(0, MAX_VERSIONS),
+      imported: this.state.imported || null,
       learnMinutes: Number(s.learnMinutes ?? 60),
       mind: this.mindView,
       learning: this.learning,
@@ -948,7 +1252,7 @@ export class OwnAI extends EventEmitter {
         offline: Boolean(this.config.data.offline),
         perDay: Number(s.webPerDay ?? 20),
         pages: this.pages.length,
-        today: { team: this.pagesToday('team'), self: this.pagesToday('self'), you: this.pagesToday('you') },
+        today: { team: this.pagesToday('team'), self: this.pagesToday('self'), you: this.pagesToday('you'), tutor: this.pagesToday('tutor') },
         reading: Boolean(this.webReading),
         last: this.state.webLast || null,
         latest: this.pages.slice(-6).reverse().map(({ url, title, at, from }) => ({ url, title, at, from })),

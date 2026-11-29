@@ -252,10 +252,11 @@ What Brain 1 does (each can be switched off in its window):
 - **📘 Writes the agents' playbooks** from their lessons and their checked work: short rules a small model can follow.
 - **🩺 A weekly check-up of the local model.** It reads the exam results, the scores and remarks of the checked work, the errors and loops, and the model's speed on this PC, finds the patterns, and writes **coach notes**: a few concrete instructions the local model reads with every task from then on (you can take any of them out on the Training page), plus advice for you (for example: tune for speed, give long tasks more steps). **Check-up now** runs one at once, and `npm run improve` ends with one.
 - **🐞 Debug with AI** reports come from Brain 1, so they also work while the local AI is down or busy.
+- **🧑‍🏫 Teaches our own AI** as its [tutor](#-our-own-ai-a-small-model-of-our-own-that-learns-on-your-pc): marks what our own AI wrote, and writes the better answer and short lessons it learns from (a few questions a day, as many as *Lessons a day* allows).
 
 When Brain 1 can't answer (no internet, the day's limit reached, a declined question, the service busy), nothing stops: the answer reaches you as the local model wrote it, and the local AI reviews it itself later. **Offline mode** switches Brain 1 off too. With Claude, a question Claude's safety checks decline is answered by the model Anthropic recommends for it in the same call (server-side fallback).
 
-**What is sent to the service**, and only while Brain 1 is on: the task text and the local AI's answer (checks and second tries), an agent's lessons and the titles and scores of its checked work (playbooks), the local model's exam answers, scores, error counts and speed (check-ups), this PC's memory, graphics card, processor and disk with the names and measured numbers of its models (Best AI for this PC), and what a screen or task shows (debugging). Never: your API keys, your uploaded files, the agents' memories and saved notes. **Disconnect and delete the keys** removes them from your PC.
+**What is sent to the service**, and only while Brain 1 is on: the task text and the local AI's answer (checks and second tries), an agent's lessons and the titles and scores of its checked work (playbooks), the local model's exam answers, scores, error counts and speed (check-ups), one of the team's tasks and what our own AI wrote about it (its tutor's lessons), this PC's memory, graphics card, processor and disk with the names and measured numbers of its models (Best AI for this PC), and what a screen or task shows (debugging). Never: your API keys, your uploaded files, the agents' memories and saved notes. **Disconnect and delete the keys** removes them from your PC.
 
 ### 🌱 Our own AI: a small model of our own that learns on your PC
 
@@ -272,7 +273,29 @@ What it honestly is: tiny. It starts as a *seed* of about 170,000 numbers; `gemm
 
 **🌐 It reads the web.** Besides the team's work it learns from web pages: the text of every page your agents open, pages and topics you give it (*What it reads on the web* › paste an address or write a topic › **Read it**: it looks the topic up and reads the top pages), and, while the team is idle, the topics of your latest tasks, which it looks up by itself (up to 20 pages a day; *Looks up by itself* sets 0, 10, 20 or 50). Public web pages only, through the same reader the agents use (never your PC or your home network), at most 15,000 characters a page, the newest 1,500 pages kept. **Offline mode** stops all of it, and *Learn from the web* switches it off.
 
-**🎓 Training** › *Our own AI* shows all of it: its size and age, each job with its proof (*right 91% of its last 44 sure guesses*) and the time it saved, **Teach it now** (five minutes of learning), and a switch for each job and for the whole thing. Everything it keeps is in `data/own` (it's part of the backup) and never leaves your PC.
+**🧑‍🏫 Its tutor: a bigger AI develops it while it runs.** While the team is idle, a few times a day (*Lessons a day*: 0, 5, 10, 25 or 50; 10 by default), our own AI gets a lesson: it answers one of your team's recent tasks the way it has learned to, and the tutor marks that answer from 0 to 10, writes the better answer (at most 120 words), two or three short lessons on what it got wrong or needs to know, and up to two topics worth reading about. The lessons go into `data/own/lessons.jsonl`, and our own AI learns from every one of them (twice over: they're written for it); the topics it reads on the web, when it may. The marks over time show whether it gets better (*average mark 4.2/10, ▲ 1.3 better lately*), and the last lesson is there to read: the question, what it wrote, the better answer. *Tutor* chooses who teaches:
+
+- **Auto** (the default): Brain 1 when it's connected and may (its *Teach our own AI* switch, within its calls a day), otherwise Brain 2.
+- **Brain 1** (Claude or Gemini): the best tutor. It is sent the task's text and what our own AI wrote, and nothing else.
+- **Brain 2** (the AI on this PC): nothing leaves the PC. A small model's lesson is used as long as its JSON can be read.
+- **None**: it learns by itself.
+
+**A lesson now** gives one at once. Neither tutor ever does a task of your team's: the better answers are for our own AI to learn from, and you don't see them as results.
+
+**🧠 Brain 3: at 10 million tokens it becomes a local AI of its own.** The Training page shows how far it is (*3.4M of 10M tokens*). Once it has read 10 million tokens it is **Brain 3**, the third brain next to Brain 1 and Brain 2, and you can talk to it:
+
+- in **💬 Chat**: pick *Our own AI · Brain 3* in the list of AIs (it answers with text only: no terminal, no thinking);
+- in the *Ask it* box on the Training page;
+- from **any program on this PC** that talks to a local AI the OpenAI way (as to LM Studio or llama.cpp): the address is `http://localhost:3000/own/v1`, the model `our-own-ai` (`GET /own/v1/models`, `POST /own/v1/chat/completions`, streamed or not). When Agent HQ is open to your Wi-Fi, other devices send its access code as their API key.
+
+It answers the last thing you wrote, the way it learned your team's tasks are answered. Be honest with yourself about what to expect: at 10 million tokens its answers are short and often wrong; they get better as it grows and learns from its tutor. Read 10 million tokens is a long way at first: the [bunker's library](#️-bunker-mode-ready-for-the-internet-going-away) (*Feed it the library*) and the web get it there much sooner than the team's work alone. Achievement: 🧠 *Three Brains*.
+
+**📦 Versions, export and import.** Our own AI keeps **versions** of itself by itself: each time it grows a size, when it becomes Brain 3, and before an import or a going back; **Save a version** keeps one now. The newest six are kept, each with its version number: the size it is (1 to 6) and the millions of tokens it has read (version **4.12** = the fourth size, 12 million tokens). Any version can be exported, or used again (**Use this one**; what it was is kept as a version first).
+
+- **Export it** saves it, as it is right now while it keeps learning, as one `.zip` (`our-own-ai-tree-v4.12-2026-11-29.zip`): its tokenizer, its model (without what it needs to go on learning, which it makes anew: a third of the size, up to about 22 MB), its own record (its size, the tokens it read, how it measured over time), and `own-ai.json`, which says what it is with a SHA-256 of each file. Its tutor's lessons come along only if you tick *with its lessons* (they quote your team's tasks).
+- **Import one…** takes such a file, from another PC or an older export, and checks it from end to end before anything changes: that it's an export of our own AI, that every file is whole, that its tokenizer and model can be read and are one of its sizes. Then the one in use is kept as a version, and the imported one takes its place: it goes on learning here, from this PC's work, and is Brain 3 at once if it has read 10 million tokens. Lessons that came with it are added to the ones here.
+
+**🎓 Training** › *Our own AI* shows all of it: its size and age, each job with its proof (*right 91% of its last 44 sure guesses*) and the time it saved, **Teach it now** (five minutes of learning), its tutor, Brain 3, its versions, and a switch for each job and for the whole thing. Everything it keeps is in `data/own` (it's part of the backup) and never leaves your PC, unless you export it.
 
 ### 🧭 Best AI for this PC
 
@@ -789,7 +812,10 @@ server/
     learn-worker.js  one more core for the learning
     instinct.js   its instincts (small learners on the team's history) and how a job is earned and lost
     index.js      what it learns from (the team's work, web pages, the bunker's library), its jobs
-                  (plan or go, ready the next agent, fast lane), its view
+                  (plan or go, ready the next agent, fast lane), Brain 3, its versions, export and import, its view
+    tutor.js      its tutor: Brain 1 or Brain 2 marks what it wrote and writes the lessons it learns from
+    package.js    an export as one .zip, checked from end to end on import
+    serve.js      Brain 3: our own AI answering the OpenAI way at /own/v1
   bunker/       Bunker mode: the offline library
     index.js      drives and their speed, the Kiwix catalog and the kit, downloads that resume, the
                   internet check, reading and searching for the agents and our own AI

@@ -5,6 +5,12 @@
 //   { cmd: 'pause' }            stop learning now (a task started)
 //   { cmd: 'score', id, text }  how surprising is this text to it? -> { id, loss }
 //   { cmd: 'say', id, start }   write a few words on from a start -> { id, text }
+//   { cmd: 'answer', id, prompt, count }   answer a question or task, the way
+//                               it saw the team answer them -> { id, part } as
+//                               it writes, then { id, text, tokens }
+//   { cmd: 'snapshot', id, to } write the model in use (without what it needs
+//                               to go on learning) to a file, for an export or
+//                               a version -> { id, ok, meta }
 //   { cmd: 'state' }            -> { ev: 'state', view }
 //   { cmd: 'exit' }
 // and it reports { ev: 'progress' | 'learned' | 'state' | 'error', ... }.
@@ -15,6 +21,8 @@
 //   - the team's finished work (experience.jsonl): each task and the answer
 //     the big local model wrote for it. The more the team works, the more it
 //     has to learn from.
+//   - its tutor's lessons (lessons.jsonl, own/tutor.js): Brain 1 or Brain 2
+//     marks what it wrote and writes the better answer, and short lessons.
 // Its files (in data/own): tokenizer.json, model.bin (+ model-next.bin while a
 // bigger one grows), mind.json.
 
@@ -25,6 +33,7 @@ import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { Net, STAGES, flopsPerToken, paramCount, rng, surprise, write } from './net.js';
 import { MARKS, Tokenizer, trainBpe } from './bpe.js';
+import { versionOf } from './package.js';
 
 const VOCAB = 1024;
 const [dataDir, appRoot] = process.argv.slice(2);
@@ -55,6 +64,7 @@ const UNWRITTEN = [...Object.values(MARKS), ...Array.from({ length: 32 }, (_, b)
 const MAX_TOKENS = 8_000_000; // of the team's work kept in view (the newest)
 const MAX_PAGE_TOKENS = 4_000_000; // of the web pages it read (the newest)
 const MAX_LIBRARY_TOKENS = 60_000_000; // of the bunker library's articles Agent HQ gave it (library.jsonl)
+const MAX_LESSON_TOKENS = 3_000_000; // of its tutor's lessons (the newest), each read twice: they're written for it
 
 try {
   // the PC's other work comes first (set before the threads start: they take it over)
@@ -155,6 +165,30 @@ function libraryDocs() {
     try {
       const a = JSON.parse(line);
       if (a.key && a.text) out.push({ key: a.key, text: `${a.title ? `${a.title}\n\n` : ''}${a.text}` });
+    } catch {
+      // a line cut off by a crash
+    }
+  }
+  return out;
+}
+
+// Its tutor's lessons (lessons.jsonl): the better answer to what it was asked,
+// as a task and its answer, and the short lessons, as texts.
+function lessonDocs() {
+  let raw = '';
+  try {
+    raw = fs.readFileSync(file('lessons.jsonl'), 'utf8');
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const line of raw.split('\n')) {
+    if (!line) continue;
+    try {
+      const l = JSON.parse(line);
+      if (l.t !== 'lesson' || !l.id) continue;
+      if (l.prompt && l.better) out.push({ key: `lesson:${l.id}`, task: l.prompt, answer: l.better });
+      (l.notes || []).forEach((text, i) => text && out.push({ key: `lesson:${l.id}:${i}`, text }));
     } catch {
       // a line cut off by a crash
     }
@@ -271,9 +305,21 @@ function gather() {
     libKept.push(d);
   }
   lib = libKept;
+  // and its tutor's lessons, the newest first
+  const lessons = lessonDocs();
+  let lessonTokens = 0;
+  const lessonsKept = [];
+  for (let i = lessons.length - 1; i >= 0; i--) {
+    const t = tokensOf(lessons[i]);
+    if (lessonTokens + t.length > MAX_LESSON_TOKENS) break;
+    lessonTokens += t.length;
+    lessonsKept.push(lessons[i]);
+  }
   const train = [];
   const val = [];
   for (const d of [...seeds, ...work, ...pages, ...lib]) (hash(d.key) % 12 === 0 ? val : train).push(tokensOf(d));
+  // (all of them to learn from, twice over: the honest measure stays on the rest)
+  for (const d of lessonsKept.reverse()) train.push(tokensOf(d), tokensOf(d));
   const flat = (lists, shared) => {
     const n = lists.reduce((s, l) => s + l.length, 0);
     const out = new Uint16Array(shared ? new SharedArrayBuffer(Math.max(4, n * 2)) : Math.max(1, n));
@@ -284,7 +330,7 @@ function gather() {
     }
     return out.subarray(0, n);
   };
-  mind.docs = { seed: seeds.length, work: work.length, pages: pages.length, library: lib.length, libraryTokens: libTokens };
+  mind.docs = { seed: seeds.length, work: work.length, pages: pages.length, library: lib.length, libraryTokens: libTokens, lessons: lessonsKept.length };
   // nothing new to read since the last look: the rows stay as they are
   const n = train.reduce((s, l) => s + l.length, 0);
   if (mind.train && mind.train.length === n) return false;
@@ -489,7 +535,54 @@ function view() {
     })() : null,
     biggest: paramCount(cfgOf(MAX_STAGE)),
     grown: (meta.grown || []).length,
+    version: versionOf(meta),
+    importedAt: meta.importedAt || 0,
+    importedFrom: meta.importedFrom || '',
   };
+}
+
+// An answer, the way it saw the team's tasks answered: the task, then its
+// answer, until it marks the end. Written in small pieces, so they can be
+// shown as it writes.
+function answer(msg) {
+  const tok = tokenizer();
+  const prompt = String(msg.prompt || '').slice(-2000);
+  const count = Math.min(400, Math.max(8, Number(msg.count) || 160));
+  const start = [MARKS.task, ...tok.encode(prompt), MARKS.answer];
+  const banned = UNWRITTEN.filter((t) => t !== MARKS.end);
+  const out = [];
+  let shown = '';
+  while (out.length < count) {
+    const want = Math.min(24, count - out.length);
+    const more = write(mind.voice, [...start, ...out], want, { temperature: Number(msg.temperature) || 0.7, stop: MARKS.end, banned });
+    out.push(...more);
+    const text = tok.decode(out).replace(/\uFFFD/g, '');
+    if (text.length > shown.length) send({ id: msg.id, part: text.slice(shown.length) });
+    shown = text;
+    if (more.length < want) break; // it marked the end
+  }
+  send({ id: msg.id, text: shown.trim(), tokens: out.length });
+}
+
+// The model in use, to a file: what an export or a saved version holds. (Not
+// the model that grows next to it, if any: that one isn't ready.)
+function snapshot(msg) {
+  const to = String(msg.to || '');
+  if (!to) throw new Error('no file to write to');
+  fs.writeFileSync(to, mind.voice.toBuffer({ learning: false }));
+  const { meta } = mind;
+  const cfg = cfgOf(meta.stage);
+  send({
+    id: msg.id,
+    ok: true,
+    meta: {
+      bornAt: meta.bornAt, stage: meta.stage, stageName: STAGES[meta.stage].name, params: paramCount(cfg), vocab: VOCAB, context: cfg.ctx,
+      tokens: (meta.tokensBefore || 0) + meta.tokens, val: meta.bestVal ?? meta.val, firstVal: meta.birthVal ?? meta.firstVal, steps: meta.steps, ms: meta.ms,
+      grown: meta.grown || [], version: versionOf(meta), sample: meta.sample || '',
+    },
+    // its whole record (mind.json), as the model in use
+    record: { ...meta, next: null },
+  });
 }
 
 // One step: a batch of pieces of text, shared out over the cores.
@@ -612,7 +705,9 @@ process.on('message', (msg) => {
       const start = String(msg.start || '').slice(0, 200);
       const out = write(mind.voice, [MARKS.doc, ...tok.encode(start)], Math.min(120, Number(msg.count) || 40), { temperature: 0.7, banned: UNWRITTEN });
       send({ id: msg.id, text: `${start}${tok.decode(out)}`.replace(/\uFFFD/g, '').replace(/\s+/g, ' ').trim() });
-    } else if (msg.cmd === 'exit') leave();
+    } else if (msg.cmd === 'answer') answer(msg);
+    else if (msg.cmd === 'snapshot') snapshot(msg);
+    else if (msg.cmd === 'exit') leave();
   } catch (err) {
     send({ id: msg.id, ev: msg.id ? undefined : 'error', error: String(err?.message || err).slice(0, 300) });
   }

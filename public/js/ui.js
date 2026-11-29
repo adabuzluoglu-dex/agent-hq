@@ -2988,7 +2988,7 @@ function speedBox(g) {
 async function growthClick(target) {
   const what = target.dataset.growth;
   if (what === 'coach') return openCoach();
-  if (what.startsWith('own-')) return ownAction(what);
+  if (what.startsWith('own-')) return ownAction(what, target);
   try {
     if (what === 'advice-coach' || what === 'advice-local') {
       await api('/api/growth/advice', { method: 'POST', body: { by: what === 'advice-local' ? 'local' : 'coach' } });
@@ -3093,6 +3093,12 @@ function ownEvent(data) {
     play('achievement');
   }
   if (data?.change === 'back') toast(`🌱 ${esc(t('own.gaveBack', { job: t(`own.job.${data.job}`) }))}`, { html: true });
+  if (data?.change === 'brain3') {
+    toast(`🧠 <b>${esc(t('own.brain3.now'))}</b>`, { gold: true, html: true });
+    play('achievement');
+  }
+  if (data?.lesson) toast(`🧑‍🏫 ${esc(t('own.tutor.done', { score: data.lesson.score, by: t(`own.tutor.by.${data.lesson.by}`) }))}`, { gold: data.lesson.score >= 7, html: true });
+  if (data?.lessonFailed) toast(`🧑‍🏫 ${esc(t(data.lessonFailed))}`, { html: true });
   // (not while a choice in the box is open: it would close under the finger)
   const box = $('#growth-box');
   if (state.view.name !== 'training' || (box?.contains(document.activeElement) && document.activeElement.tagName === 'SELECT')) return;
@@ -3160,6 +3166,9 @@ function ownBox(g) {
   return `<div class="box growth ownbox">
     ${head}
     ${body}
+    ${ownBrain3Box(v)}
+    ${ownTutorBox(v, g)}
+    ${ownVersionsBox(v)}
     ${ownWebBox(v)}
     <h4>${esc(t('own.jobs'))}</h4>
     <div class="own-jobs">${v.jobs.map(ownJobLine).join('')}</div>
@@ -3173,8 +3182,128 @@ function ownBox(g) {
   </div>`;
 }
 
-async function ownAction(what) {
+// Brain 3: how far it is (10 million tokens), and once it is: where it
+// answers, and a box to ask it something.
+function ownBrain3Box(v) {
+  const b = v.brain3;
+  if (!b) return '';
+  if (!b.is) {
+    const share = Math.min(100, Math.round((b.tokens / b.at) * 100));
+    return `<div class="own-b3">
+      <div class="row" style="justify-content:space-between;gap:8px"><b>🧠 ${esc(t('own.brain3.title'))}</b><small>${esc(t('own.brain3.progress', { n: bigNumber(b.tokens), of: bigNumber(b.at) }))}</small></div>
+      <div class="own-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${share}" aria-label="${esc(t('own.brain3.title'))}"><i style="width:${share}%"></i></div>
+      <small class="note">${esc(t('own.brain3.hint', { of: bigNumber(b.at) }))}</small>
+    </div>`;
+  }
+  const where = `${location.origin}/own/v1`;
+  return `<div class="own-b3 is">
+    <div class="row" style="justify-content:space-between;gap:8px"><b>🧠 ${esc(t('own.brain3.is'))}</b><small>${esc(t('own.brain3.since', { time: relTime(b.since) }))}</small></div>
+    <small class="note">${esc(t('own.brain3.isHint'))}</small>
+    <div class="own-addr"><code>${esc(where)}</code> <small>${esc(t('own.brain3.model'))} <code>our-own-ai</code></small></div>
+    <form class="row own-ask" data-own-ask>
+      <input type="text" name="q" maxlength="2000" placeholder="${esc(t('own.brain3.askPh'))}" aria-label="${esc(t('own.brain3.askPh'))}" />
+      <button type="submit">💬 ${esc(t('own.brain3.ask'))}</button>
+    </form>
+    <p class="own-says" id="own-answer" hidden></p>
+  </div>`;
+}
+
+// Its tutor: who teaches it (Brain 1, Brain 2), how often, its marks, the last lesson.
+function ownTutorBox(v, g) {
+  const tu = v.tutor;
+  if (!tu) return '';
+  const who = tu.who ? t(`own.tutor.by.${tu.who}`) : '';
+  const tr = tu.trend || {};
+  const marks = tu.grades?.length ? `<span class="own-marks" aria-label="${esc(t('own.tutor.marks'))}">${tu.grades.slice(-12).map((x) => `<i class="s${Math.round(x.score / 2.5)}" title="${x.score}/10 · ${esc(t(`own.tutor.by.${x.by}`))} · ${esc(relTime(x.at))}" style="height:${4 + x.score * 2}px"></i>`).join('')}</span>` : '';
+  const facts = [
+    tu.lessons ? t('own.tutor.count', { n: tu.lessons }) : t('own.tutor.none'),
+    t('own.tutor.today', { n: tu.today, of: tu.perDay }),
+    tr.average !== null && tr.average !== undefined ? t('own.tutor.average', { n: tr.average }) : '',
+    tr.up !== null && tr.up !== undefined ? t(tr.up > 0 ? 'own.tutor.up' : tr.up < 0 ? 'own.tutor.down' : 'own.tutor.same', { n: Math.abs(tr.up).toFixed(1) }) : '',
+  ].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join('');
+  const l = tu.last;
+  const last = l ? `<details class="own-lesson">
+      <summary><b class="sc s${Math.round(l.score / 2.5)}">${l.score}</b> ${esc(t('own.tutor.last', { by: t(`own.tutor.by.${l.by}`), time: relTime(l.at) }))}</summary>
+      <div class="own-lesson-body">
+        <small>${esc(t('own.tutor.q'))}</small><p>${esc(l.prompt)}</p>
+        <small>${esc(t('own.tutor.its'))}</small><p class="own-says">${esc(l.own || '…')}</p>
+        <small>${esc(t('own.tutor.better'))}</small><p>${esc(l.better)}</p>
+        ${l.lessons?.length ? `<small>${esc(t('own.tutor.lessons'))}</small><ul>${l.lessons.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+        ${l.read?.length ? `<small>${esc(t('own.tutor.read'))}</small><p>${l.read.map((x) => esc(x)).join(' · ')}</p>` : ''}
+      </div>
+    </details>` : '';
+  const state1 = tu.teaching ? `⏳ ${t('own.tutor.teaching', { by: t(`own.tutor.by.${tu.teaching}`) })}`
+    : tu.tutor === 'off' ? t('own.tutor.off')
+      : who ? t('own.tutor.who', { by: who }) : t(tu.tutor === 'coach' ? 'own.tutor.noCoach' : 'own.tutor.noOne');
+  return `<h4>🧑‍🏫 ${esc(t('own.tutor.title'))}</h4>
+    <div class="own-tutor">
+      <p class="note">${esc(t('own.tutor.hint'))}</p>
+      <div class="row own-tutor-set">
+        <label class="own-minutes">${esc(t('own.tutor.choose'))} <select data-own="tutor">${['auto', 'coach', 'local', 'off'].map((k) => `<option value="${k}" ${k === tu.tutor ? 'selected' : ''}>${esc(t(`own.tutor.opt.${k}`))}</option>`).join('')}</select></label>
+        <label class="own-minutes">${esc(t('own.tutor.perDay'))} <select data-own="lessonsPerDay" ${tu.tutor === 'off' ? 'disabled' : ''}>${[0, 5, 10, 25, 50].map((n) => `<option value="${n}" ${n === tu.perDay ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      </div>
+      <p class="note">${esc(state1)}${tu.error && !tu.teaching ? ` · ⚠️ ${esc(t(tu.error))}` : ''}</p>
+      <div class="sp-facts">${facts}${marks}</div>
+      ${last}
+      <div class="row gx-actions"><button type="button" data-growth="own-lesson" ${!tu.who || tu.teaching || g.running ? 'disabled' : ''}>🧑‍🏫 ${esc(t('own.tutor.now'))}</button></div>
+    </div>`;
+}
+
+// Its versions, and taking it elsewhere: export (now, or a version), import.
+let ownWithLessons = false;
+function ownVersionsBox(v) {
+  const m = v.mind;
+  const list = v.versions || [];
+  const rows = list.map((x) => `<li>
+      <span class="own-v"><b>v${esc(x.version)}</b> <small>${esc(t(`own.stage.${x.stageName}`))} · ${esc(t('own.read', { n: bigNumber(x.tokens) }))} · ${esc(relTime(x.savedAt))} · ${esc(t(`own.versions.why.${x.why || 'saved'}`))}</small></span>
+      <span class="row own-v-act">
+        <button type="button" class="ghost" data-growth="own-export-v" data-id="${esc(x.id)}" title="${esc(t('own.versions.export'))}">⬇️</button>
+        <button type="button" class="ghost" data-growth="own-restore" data-id="${esc(x.id)}">${esc(t('own.versions.use'))}</button>
+        <button type="button" class="ghost icon" data-growth="own-delete-v" data-id="${esc(x.id)}" title="${esc(t('own.versions.delete'))}" aria-label="${esc(t('own.versions.delete'))}">✕</button>
+      </span>
+    </li>`).join('');
+  const imported = v.imported ? `<p class="note">📥 ${esc(t(v.imported.why === 'restore' ? 'own.versions.restored' : 'own.versions.imported', { version: v.imported.version, from: v.imported.from, time: relTime(v.imported.at) }))}</p>` : '';
+  return `<h4>📦 ${esc(t('own.versions.title'))}</h4>
+    <div class="own-versions">
+      <p class="note">${esc(m?.version ? t('own.versions.now', { version: m.version }) : t('own.versions.none'))} ${esc(t('own.versions.hint'))}</p>
+      ${imported}
+      <div class="row gx-actions own-actions">
+        <button type="button" class="primary" data-growth="own-export" ${m ? '' : 'disabled'}>⬇️ ${esc(t('own.versions.exportNow'))}</button>
+        <button type="button" data-growth="own-save-version" ${m ? '' : 'disabled'}>💾 ${esc(t('own.versions.save'))}</button>
+        <label class="button-link own-import">⬆️ ${esc(t('own.versions.import'))}<input type="file" accept=".zip,application/zip" data-own-import hidden /></label>
+      </div>
+      <label class="own-check own-lessons-opt"><input type="checkbox" data-own-lessons ${ownWithLessons ? 'checked' : ''} /> ${esc(t('own.versions.withLessons'))}</label>
+      ${rows ? `<ul class="own-vlist">${rows}</ul>` : ''}
+    </div>`;
+}
+
+async function ownAction(what, el = null) {
   try {
+    if (what === 'own-lesson') {
+      state.own = (await api('/api/own/lesson', { method: 'POST', body: {} })).view;
+      toast(t('own.tutor.started'));
+    }
+    if (what === 'own-export' || what === 'own-export-v') {
+      const id = what === 'own-export-v' ? el.dataset.id : '';
+      toast(t('own.versions.exporting'));
+      await downloadFile(`/api/own/export?${new URLSearchParams({ ...(id ? { version: id } : {}), ...(ownWithLessons && !id ? { lessons: '1' } : {}) })}`, `our-own-ai-${new Date().toLocaleDateString('sv')}.zip`);
+      return;
+    }
+    if (what === 'own-save-version') {
+      const res = await api('/api/own/versions', { method: 'POST', body: {} });
+      state.own = res.view;
+      toast(t('own.versions.saved', { version: res.version.version }), { gold: true });
+    }
+    if (what === 'own-restore') {
+      if (!armed(`own-restore-${el.dataset.id}`, el)) return;
+      const res = await api(`/api/own/versions/${encodeURIComponent(el.dataset.id)}/restore`, { method: 'POST', body: {} });
+      state.own = res.view;
+      toast(t('own.versions.back', { version: res.restored.version }), { gold: true });
+    }
+    if (what === 'own-delete-v') {
+      if (!armed(`own-delete-${el.dataset.id}`, el)) return;
+      state.own = (await api(`/api/own/versions/${encodeURIComponent(el.dataset.id)}`, { method: 'DELETE' })).view;
+    }
     if (what === 'own-teach') {
       const res = await api('/api/own/teach', { method: 'POST', body: { minutes: 5 } });
       state.own = res.view;
@@ -3195,12 +3324,32 @@ async function ownAction(what) {
 
 // its switches: a job on or off, how long it may learn a day
 document.addEventListener('change', async (e) => {
+  if (e.target.matches?.('[data-own-lessons]')) {
+    ownWithLessons = e.target.checked;
+    return;
+  }
+  if (e.target.matches?.('[data-own-import]') && e.target.files?.length) {
+    const file = e.target.files[0];
+    e.target.value = '';
+    toast(t('own.versions.importing', { name: file.name }));
+    try {
+      const res = await sendFile(`/api/own/import?name=${encodeURIComponent(file.name)}`, file);
+      state.own = res.view;
+      if (state.growth) state.growth.own = res.view;
+      toast(t('own.versions.importDone', { version: res.imported.version, n: bigNumber(res.imported.tokens) }), { gold: true });
+    } catch (err) {
+      toast(t(err.message));
+    }
+    return renderGrowth();
+  }
   const el = e.target.closest?.('[data-own]');
   if (!el) return;
   try {
     const body = el.dataset.own === 'job' ? { jobs: { [el.dataset.job]: el.checked } }
       : el.dataset.own === 'web' ? { web: el.checked }
-        : el.dataset.own === 'webPerDay' ? { webPerDay: Number(el.value) } : { learnMinutes: Number(el.value) };
+        : el.dataset.own === 'webPerDay' ? { webPerDay: Number(el.value) }
+          : el.dataset.own === 'tutor' ? { tutor: el.value }
+            : el.dataset.own === 'lessonsPerDay' ? { lessonsPerDay: Number(el.value) } : { learnMinutes: Number(el.value) };
     state.own = await api('/api/own', { method: 'PUT', body });
     if (state.growth) state.growth.own = state.own;
     toast(t('settings.saved'));
@@ -3209,6 +3358,26 @@ document.addEventListener('change', async (e) => {
   } catch (err) {
     toast(t(err.message));
   }
+});
+
+// "Ask it" (Brain 3): a question, answered the way it learned.
+document.addEventListener('submit', async (e) => {
+  const form = e.target.closest?.('[data-own-ask]');
+  if (!form) return;
+  e.preventDefault();
+  const q = form.q.value.trim();
+  if (!q) return;
+  const out = $('#own-answer');
+  const button = form.querySelector('button');
+  button.disabled = true;
+  try {
+    const res = await api('/api/own/answer', { method: 'POST', body: { prompt: q } });
+    out.textContent = res.text || '…';
+    out.hidden = false;
+  } catch (err) {
+    toast(t(err.message));
+  }
+  button.disabled = false;
 });
 
 // "Read it": a web address, or a topic it looks up and reads the top pages of.
@@ -3911,7 +4080,7 @@ document.addEventListener('submit', async (e) => {
 state.coach = null; // the server's coach view (no keys)
 let coachForm = null; // what the user typed in the Brain 1 window: { provider, key, model, models, testing, result, error }
 const SERVICE = { claude: 'Claude', gemini: 'Gemini' };
-const COACH_JOBS = ['reviews', 'redo', 'playbooks', 'checkup', 'debug'];
+const COACH_JOBS = ['reviews', 'redo', 'playbooks', 'checkup', 'debug', 'teach'];
 
 const coachModelName = (v, id = v?.model) => (v?.models || []).find((m) => m.id === id)?.name || id || '';
 
@@ -3956,9 +4125,18 @@ function brainsBox(g) {
       ${c.advice.length ? `<h4>💡 ${esc(t('brains.advice'))}</h4><ul>${c.advice.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
     </div>` : v.on && v.jobs.checkup ? `<p class="note" style="margin:0">${esc(t('brains.noCheckup'))}</p>` : '';
   const notes = v.notes?.length ? `<h4>📝 ${esc(t('brains.notes'))}</h4><ul class="br-notes">${v.notes.map((n, i) => `<li><span>${esc(n)}</span><button type="button" class="ghost icon" data-growth="note-del" data-n="${i}" title="${esc(t('brains.noteDel'))}" aria-label="${esc(t('brains.noteDel'))}">✕</button></li>`).join('')}</ul>` : '';
+  // Brain 3: our own AI, once it has read 10 million tokens (until then, how far it is)
+  const own = features.own ? g.own || state.own : null;
+  const b3v = own?.on ? own.brain3 : null;
+  const b3 = b3v ? `<div class="br br3${b3v.is ? ' on' : ''}">
+        <span class="br-tag">${esc(t('brains.b3'))}</span>
+        <b>${esc(b3v.is ? `${t(`own.stage.${own.mind?.stageName || 'seed'}`)} · v${own.mind?.version || ''}` : t('brains.b3Soon'))}</b>
+        <small>${esc(b3v.is ? t('brains.b3Does') : t('own.brain3.progress', { n: bigNumber(b3v.tokens), of: bigNumber(b3v.at) }))}</small>
+        ${b3v.is ? '' : `<div class="own-bar"><i style="width:${Math.min(100, Math.round((b3v.tokens / b3v.at) * 100))}%"></i></div>`}
+      </div>` : '';
   return `<div class="box growth brains">
-    <div class="gx-top"><div><b>🧠 ${esc(t('brains.title'))}</b><small>${esc(t('brains.hint'))}</small></div></div>
-    <div class="br-pair">
+    <div class="gx-top"><div><b>🧠 ${esc(t(b3 ? 'brains.title3' : 'brains.title'))}</b><small>${esc(t(b3 ? 'brains.hint3' : 'brains.hint'))}</small></div></div>
+    <div class="br-pair${b3 ? ' trio' : ''}">
       <div class="br br1${v.on ? ' on' : ''}${v.provider && !v.on ? ' warn' : ''}">
         <span class="br-tag">${esc(t('brains.b1'))}</span>
         <b>${esc(v.provider ? `${service} · ${coachModelName(v)}` : t('brains.off'))}</b>
@@ -3974,6 +4152,7 @@ function brainsBox(g) {
         <b>${esc(modelName(g.model) || t('training.local'))}</b>
         <small>${esc(b2)}</small>
       </div>
+      ${b3}
     </div>
     ${checkup}
     ${notes}

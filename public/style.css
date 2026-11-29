@@ -1472,7 +1472,7 @@ button.rx-angle:hover { background: var(--surface-2); }
 
 /* ---------- the two brains: Brain 1 (Claude or Gemini) and Brain 2 (the local AI) ---------- */
 .brains { margin-bottom: 10px; border-color: color-mix(in srgb, var(--violet) 45%, var(--line)); }
-.br-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.br-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 8px; } /* (side by side when the panel is wide enough) */
 .br { display: grid; gap: 4px; align-content: start; padding: 10px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); min-width: 0; }
 .br > b { font: 700 14px var(--font-display); overflow-wrap: anywhere; }
 .br > small { color: var(--ink-soft); font-size: 12px; }
@@ -1491,7 +1491,12 @@ button.rx-angle:hover { background: var(--surface-2); }
 .br-notes li { display: flex; gap: 6px; align-items: flex-start; justify-content: space-between; padding: 5px 8px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); }
 .br-notes li span { min-width: 0; }
 .br-notes li button { flex: 0 0 auto; padding: 0 6px; min-height: 0; line-height: 1.4; }
-@media (max-width: 520px) { .br-pair, .br-cols { grid-template-columns: minmax(0, 1fr); } }
+/* Brain 3: our own AI, once it has read 10 million tokens */
+/* (the panel can be narrow even on a big screen: Brain 3 takes a row of its own) */
+.br-pair.trio > .br3 { grid-column: 1 / -1; }
+.br3.on { border-color: color-mix(in srgb, var(--ok) 55%, var(--line)); box-shadow: inset 3px 0 0 var(--ok); }
+.br3.on .br-tag { color: var(--ok); }
+@media (max-width: 520px) { .br-cols { grid-template-columns: minmax(0, 1fr); } }
 .rh-check { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: start; padding: 8px 10px; border-radius: 12px; background: color-mix(in srgb, var(--violet) 8%, var(--surface)); border: 1px solid color-mix(in srgb, var(--violet) 35%, var(--line)); font-size: 13px; }
 .rh-check > span b { display: block; }
 .rh-check small { display: block; color: var(--ink-soft); font-size: 12px; margin-top: 2px; }
@@ -1547,6 +1552,36 @@ button.rx-angle:hover { background: var(--surface-2); }
 .own-read input { flex: 1; min-width: 0; }
 .own-web-set { display: grid; gap: 8px; justify-items: start; }
 .own-check { margin: 0; display: inline-flex; gap: 6px; align-items: center; font-size: 12.5px; cursor: pointer; }
+/* our own AI: Brain 3, its tutor, its versions */
+.own-b3 { display: grid; gap: 6px; padding: 10px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); min-width: 0; }
+.own-b3.is { border-color: color-mix(in srgb, var(--ok) 50%, var(--line)); box-shadow: inset 3px 0 0 var(--ok); }
+.own-b3 small { color: var(--ink-soft); font-size: 12px; }
+.own-bar { height: 6px; border-radius: 99px; background: color-mix(in srgb, var(--ink-soft) 18%, transparent); overflow: hidden; }
+.own-bar i { display: block; height: 100%; border-radius: inherit; background: var(--ok); }
+.own-addr { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; min-width: 0; }
+.own-addr code { overflow-wrap: anywhere; }
+.own-ask { gap: 6px; flex-wrap: nowrap; }
+.own-ask input { flex: 1; min-width: 0; }
+.own-tutor, .own-versions { display: grid; gap: 8px; min-width: 0; }
+.own-tutor-set { gap: 8px 14px; flex-wrap: wrap; }
+.own-marks { display: inline-flex; gap: 2px; align-items: flex-end; height: 24px; }
+.own-marks i { width: 6px; border-radius: 2px; background: var(--bad); }
+.own-marks i.s2 { background: var(--warn); }
+.own-marks i.s3, .own-marks i.s4 { background: var(--ok); }
+.own-lesson { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 6px 10px; font-size: 13px; }
+.own-lesson summary { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.own-lesson .sc { width: 24px; height: 24px; font-size: 12px; flex: 0 0 auto; }
+.own-lesson-body { display: grid; gap: 4px; padding-top: 8px; }
+.own-lesson-body p, .own-lesson-body ul { margin: 0 0 4px; overflow-wrap: anywhere; }
+.own-lesson-body > small { color: var(--ink-soft); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; }
+.own-import { cursor: pointer; }
+.own-lessons-opt { font-size: 12px; color: var(--ink-soft); }
+.own-vlist { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.own-vlist li { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 5px 8px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); flex-wrap: wrap; }
+.own-v { min-width: 0; overflow-wrap: anywhere; }
+.own-v small { color: var(--ink-soft); }
+.own-v-act { gap: 4px; flex-wrap: nowrap; }
+.own-v-act button { padding: 2px 8px; min-height: 0; font-size: 12px; }
 
 /* the Bunker page: the offline library on a drive of the user's */
 #bunker-body > .box + h3 { margin-top: 20px; }
