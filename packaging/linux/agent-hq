@@ -1,0 +1,11 @@
+#!/bin/sh
+# Agent HQ for Linux.
+#   ./agent-hq            start it (it opens in your browser, if there is one)
+#   ./agent-hq stop       stop it
+#   ./agent-hq status     does it run, and where
+#   ./agent-hq check      check the local AI and fix what it can
+#   ./agent-hq start --lan       open it to the other devices on your network
+#   ./agent-hq start --no-open   start without opening a browser (a server)
+cd "$(dirname "$0")/app" || exit 1
+[ $# -eq 0 ] && set -- start
+exec ./node/bin/node scripts/launch.js "$@"

@@ -2136,3 +2136,10 @@ button.small, .ghost.small { padding: 5px 10px; font-size: 12.5px; min-height: 0
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
+
+/* Agent HQ stopped, or starting again (Settings › Stop Agent HQ, the iPad window) */
+#halt { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 24px; background: var(--ground); color: var(--ink); }
+#halt .halt-box { max-width: 460px; text-align: center; display: grid; gap: 10px; justify-items: center; }
+#halt .halt-crest { font-size: 44px; }
+#halt h2 { margin: 0; font: 700 22px var(--font-display); }
+#halt p { margin: 0; color: var(--ink-soft); }

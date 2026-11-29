@@ -31,14 +31,13 @@
     'nav.download': 'İndir',
     theme: 'Açık ya da koyu tema',
 
-    'hero.pill': 'Çıktı · 28 Kasım 2026',
+    'hero.pill': 'Artık Windows, macOS ve Linux\'ta',
     'hero.h1a': 'Bilgisayarındaki yapay zekâyla konuş.',
     'hero.h1b': 'Düşünürken izle.',
-    'hero.lede': "Agent HQ 1.1, seçtiğin yerel yapay zekâyla bir sohbet getiriyor. Düşüncesi düşünürken görünür, sen izin verince bilgisayarının terminalinde komut çalıştırır ve bilgisayarındaki makalelerde arama yapan Yerel Web'den bilgi bulur. İlk açılış, gereken her şeyi kendisi kurar.",
-    'hero.cta': 'Windows için indir',
-    'hero.cta2': "1.1'deki yenilikler",
-    'hero.f1': 'Windows 10 ve 11',
-    'hero.f2': '34,3 MB zip',
+    'hero.lede': 'Agent HQ, seçtiğin yerel yapay zekâyla bir sohbet sunar. Düşüncesi düşünürken görünür, sen izin verince bilgisayarının terminalinde komut çalıştırır ve bilgisayarındaki makalelerde arama yapan Yerel Web\'den bilgi bulur. Arka planda sessizce çalışır; Windows, macOS ve Linux\'ta.',
+    'hero.cta2': 'Diğer sistemler',
+    'hero.f1': 'Windows, macOS ve Linux',
+    'hero.f2': 'Yaklaşık 40 MB, Node.js içinde',
     'hero.f3': 'Ücretsiz, görev başına ödeme yok',
     'hero.f4': 'Hiçbir şey bilgisayarından çıkmaz',
 
@@ -63,8 +62,8 @@
     'demo.foot': 'Sohbetin bir denemesi: düğmelere bas.',
     'demo.replay': '↺ Baştan başla',
 
-    'new.h2': "1.1'deki yenilikler",
-    'new.p': "Beşi de bilgisayarında çalışıyor. Her birinin Agent HQ'nun solundaki çubukta kendi düğmesi var, çoğunun da bir tuşu.",
+    'new.h2': 'Yenilikler',
+    'new.p': 'En yeni en üstte. Hepsi kendi bilgisayarında çalışır; uygulamadaki yerlerin soldaki çubukta kendi düğmesi, çoğunun da bir tuşu var.',
     'new.notes': "GitHub'daki sürüm notları →",
     'new.chat': 'Sohbet',
     'new.chatText': 'Herhangi bir yerel yapay zekâyla konuş. Düşüncesini gör, istersen terminalde komut çalıştırsın.',
@@ -154,15 +153,12 @@
     'look.hologram': 'Hologram',
     'look.cyber': 'Siber',
 
-    'dl.h2': "Agent HQ 1.1'i edin",
-    'dl.p': 'Windows 10 ve 11, 64 bit için. Ücretsiz.',
-    'dl.s1': 'Zip’i indir, sağ tıkla › <b>Tümünü Ayıkla</b>.',
-    'dl.s2': 'Klasördeki <b>Start Agent HQ</b>’ya çift tıkla.',
-    'dl.s3': 'Windows “Bilgisayarınız Windows tarafından korundu” derse <b>Ek bilgi › Yine de çalıştır</b>’a tıkla. Uygulama Microsoft Store’dan değil.',
-    'dl.cta': 'Windows için indir',
-    'dl.notes': 'Sürüm sayfası ve notlar →',
-    'dl.copy': 'Kopyala',
-    'dl.copied': 'Kopyalandı',
+    'dl.h2': 'Agent HQ\'yu edin',
+    'dl.p': 'Windows, macOS ve Linux için. Ücretsiz; Node.js içinde, başka bir şey kurmak gerekmez.',
+    'dl.s1': 'Bilgisayarının paketini indir ve aç (Windows’ta: sağ tıkla › <b>Tümünü Ayıkla</b>).',
+    'dl.s2': 'Klasördeki <b>Start Agent HQ</b>’yı başlat (Linux’ta: <code>./agent-hq</code>). Tarayıcında açılır ve arka planda çalışır.',
+    'dl.s3': 'Windows ilk seferde yerel yapay zekâyı kendisi kurar. Mac’te ya da Linux’ta önce <a href="https://ollama.com/download">Ollama</a>’yı kur; gerisini Agent HQ yapar.',
+    'dl.notes': 'Sürüm notları ve her dosyanın SHA-256 değeri →',
     'dl.memory': 'Bellek',
     'dl.memoryV': '8 GB; 16 GB ya da fazlası daha iyi',
     'dl.disk': 'Disk',
@@ -170,6 +166,22 @@
     'dl.gpu': 'Ekran kartı',
     'dl.gpuV': 'Gerekmez; 8 GB ya da fazlası çok hızlandırır',
 
+    'new.tag': 'Yeni',
+    'new.os': 'macOS ve Linux',
+    'new.osText': 'Windows paketinin yanında Mac\'ler (Apple Silicon ve Intel) ve Linux (x64 ve ARM) için hazır paketler.',
+    'new.bg': 'Pencere yok',
+    'new.bgText': 'Agent HQ ve yerel yapay zekâsı arka planda çalışır: açık tutulacak bir şey yok, açılan siyah pencere yok. Ayarlar\'dan durdurulur.',
+    'new.gfx': 'Grafik: Yüksek, Düşük ya da Kapalı',
+    'new.gfxText': 'Ekran kartı olmayan bir bilgisayarda ya da sunucuda akıcı: Düşük daha az çizer, Kapalı yalnızca panelleri gösterir. Otomatik senin için seçer.',
+    'dl.s4': '“Bilgisayarınız Windows tarafından korundu” mu? <b>Ek bilgi › Yine de çalıştır</b>. Mac dosyayı denetleyemiyor mu? <b>Sistem Ayarları › Gizlilik ve Güvenlik › Yine de Aç</b>.',
+    'dl.win': '10 ve 11, 64 bit',
+    'dl.mac': '12 ya da daha yenisi',
+    'dl.macArm': 'Apple Silicon (M1–M4)',
+    'dl.macIntel': 'Intel',
+    'dl.linux': 'masaüstü ya da sunucu',
+    'dl.linuxArm': 'ARM (Raspberry Pi 5)',
+    'faq.q8': 'Pencere yok. Nasıl durdururum?',
+    'faq.a8': 'Agent HQ arka planda çalışır, açık kalması gereken bir şey yok. Durdurmak için Ayarlar › Agent HQ\'yu durdur (Linux\'ta ayrıca ./agent-hq stop). Start Agent HQ onu yeniden açar, çalışmıyorsa başlatır.',
     'faq.h2': 'Sorular',
     'faq.q1': 'Bilgisayarımdan dışarı bir şey çıkıyor mu?',
     'faq.a1': "Hayır. Yapay zekâ bilgisayarında çalışır; sohbetlerin, belgelerin ve sonuçların Agent HQ'nun klasöründe kalır. İnternet yalnızca Ollama'yı ve modelleri indirmek için, bir de bir ajana bu yeteneği verirsen web araştırması için kullanılır.",
@@ -184,7 +196,7 @@
     'faq.q6': "Yerel Web'de neler var?",
     'faq.a6': "Sığınak'ta indirdiğin paketler (Kiwix kütüphanesinden çevrimdışı bir Vikipedi, tıp, onarım rehberleri ve daha fazlası), belgeler klasöründeki PDF'ler ve dosyalar, bir de ajanların yazdığı ekip kitaplığı.",
     'faq.q7': 'Mac ya da Linux?',
-    'faq.a7': "Agent HQ, Node.js 20 ya da daha yenisi ve Ollama ile kaynak koddan çalışır. Kendini kuran, Windows paketidir.",
+    'faq.a7': 'Evet: Mac\'ler (Apple Silicon ve Intel) ve Linux (x64 ve ARM) için paketler var. Önce Ollama\'yı kur; Agent HQ bilgisayara uygun modeli indirir ve gerisini yapar.',
 
     'foot.p': 'Yapay zekâ ekibin, kendi bilgisayarında.',
     'foot.code': "GitHub'da kod",
@@ -203,8 +215,6 @@
     'demo.denied': 'not allowed',
     'demo.answer': '<p>You have <b>3 models</b> on this PC:</p><ul><li><b>qwen3:8b</b> (5.2 GB), the one the team uses</li><li><b>gemma4:12b</b> (8.0 GB), which can also read pictures</li><li><b>qwen3:4b</b> (2.5 GB), small and quick</li></ul><p>Want me to free some space by removing one?</p>',
     'demo.answerDenied': '<p>All right, I won\'t run it. You can see your models on the <b>Local AI</b> page too, each with its size and the agents that use it.</p>',
-    'dl.copy': 'Copy',
-    'dl.copied': 'Copied',
     theme: 'Switch between light and dark',
   };
 
@@ -238,6 +248,7 @@
     btn.setAttribute('aria-label', lang === 'tr' ? 'English' : 'Türkçe');
     demo.settle();
     demo.relabel();
+    heroDownload();
   }
 
   document.getElementById('lang').addEventListener('click', () => {
@@ -356,22 +367,27 @@
   });
   $('demo-replay').addEventListener('click', () => demo.reset());
 
-  // ---------- copy the checksum ----------
-  $('copy-sha').addEventListener('click', async (e) => {
-    const code = $('sha');
-    const btn = e.currentTarget;
-    try {
-      await navigator.clipboard.writeText(code.textContent.trim());
-      btn.textContent = t('dl.copied');
-      setTimeout(() => (btn.textContent = t('dl.copy')), 1600);
-    } catch {
-      const r = document.createRange();
-      r.selectNodeContents(code);
-      const sel = getSelection();
-      sel.removeAllRanges();
-      sel.addRange(r);
-    }
-  });
+  // ---------- the download for this computer ----------
+  // Windows gets its package at once; a Mac or Linux has two (the browser
+  // can't tell Apple Silicon from Intel reliably): those go to the choice.
+  const OS = (() => {
+    const p = `${navigator.userAgentData?.platform || ''} ${navigator.platform || ''} ${navigator.userAgent || ''}`;
+    if (/android|iphone|ipad|ipod/i.test(p)) return 'other';
+    if (/win/i.test(p)) return 'windows';
+    if (/mac/i.test(p)) return 'mac';
+    if (/linux|x11|cros/i.test(p)) return 'linux';
+    return 'other';
+  })();
+  const CTA = {
+    en: { windows: 'Download for Windows', mac: 'Download for macOS', linux: 'Download for Linux', other: 'Download for your computer' },
+    tr: { windows: 'Windows için indir', mac: 'macOS için indir', linux: 'Linux için indir', other: 'Bilgisayarın için indir' },
+  };
+  function heroDownload() {
+    const link = $('hero-dl');
+    $('hero-dl-label').textContent = CTA[lang === 'tr' ? 'tr' : 'en'][OS];
+    if (OS !== 'windows') link.setAttribute('href', '#download');
+    for (const el of document.querySelectorAll('.dl-os')) el.classList.toggle('mine', el.dataset.os === OS);
+  }
 
   applyLang();
 })();

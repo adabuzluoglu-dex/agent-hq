@@ -1,0 +1,35 @@
+AGENT HQ for Linux
+==================
+
+  First      Install Ollama, the free program that runs the AI:
+               curl -fsSL https://ollama.com/install.sh | sh
+             Agent HQ does the rest: it starts Ollama, downloads the model
+             that suits this computer and loads it.
+
+  Start      ./agent-hq
+             It runs in the background and opens in your browser
+             (or open http://localhost:3000).
+
+  Stop       ./agent-hq stop   (or in Agent HQ: Settings > Stop Agent HQ)
+
+  Problems?  ./agent-hq check  checks everything and fixes what it can.
+
+
+On a server
+-----------
+  ./agent-hq start --lan --no-open
+             opens it to the other devices on your network, with a private
+             code in the link: ./agent-hq status, or the 📱 button, shows it.
+  No graphics card? The setup picks a small model, and in the browser
+  Settings > Graphics on this device > Low (or Off) keeps it smooth.
+  ./agent-hq status   tells whether it runs; the log is app/data/agent-hq.log.
+
+
+Good to know
+------------
+- Everything stays on this computer. Your work and settings are in app/data.
+- A new version: replace this folder's files with the new ones, keeping
+  app/data.
+
+Website: https://adabuzluoglu-dex.github.io/agent-hq/
+Guide:   app/README.md

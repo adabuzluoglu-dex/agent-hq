@@ -10,24 +10,30 @@ import path from 'node:path';
 export const startupFolder = () => path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
 export const startupShortcut = () => path.join(startupFolder(), 'Agent HQ.lnk');
 
-// Only the Windows package has the launcher the shortcut opens.
+// Only the Windows package has the launcher the shortcut opens: next to the
+// app's folder (AgentHQ\Start Agent HQ.cmd, the app in AgentHQ\app), or in
+// it (an older package).
+export function launcherOf(root) {
+  return [path.join(root, '..', 'Start Agent HQ.cmd'), path.join(root, 'Start Agent HQ.cmd')].map((p) => path.resolve(p)).find((p) => fs.existsSync(p)) || '';
+}
+
 export function autostartInfo(root) {
-  const launcher = path.join(root, 'Start Agent HQ.cmd');
   if (process.platform !== 'win32') return { supported: false, enabled: false, reason: 'notWindows' };
-  if (!fs.existsSync(launcher)) return { supported: false, enabled: false, reason: 'notPackage' };
+  if (!launcherOf(root)) return { supported: false, enabled: false, reason: 'notPackage' };
   return { supported: true, enabled: fs.existsSync(startupShortcut()), reason: '' };
 }
 
-// Starts minimized, without opening the browser.
+// Starts in the background (the launcher's window minimized), without opening the browser.
 export function setAutostart(root, on) {
   if (!autostartInfo(root).supported) throw new Error('conn.autostartUnsupported');
   if (!on) return fs.rmSync(startupShortcut(), { force: true });
+  const launcher = launcherOf(root);
   try {
     fs.mkdirSync(startupFolder(), { recursive: true });
     fs.writeFileSync(startupShortcut(), shortcutBytes({
-      target: path.join(root, 'Start Agent HQ.cmd'),
+      target: launcher,
       args: '--background',
-      workingDir: root,
+      workingDir: path.dirname(launcher),
       description: 'Agent HQ',
       showCommand: SHOW_MINIMIZED,
     }));

@@ -5947,6 +5947,8 @@ function openSettings() {
         ${features.backup ? backupSettings() : ''}
         ${voiceSettings()}
         ${requirementsSection()}
+        ${state.here ? `<h3>⏻ ${esc(t('settings.stop.title'))}</h3>
+        <div class="box row"><span class="note" style="margin:0">${esc(t('settings.stop.hint'))}</span><button type="button" class="danger" data-settings-action="quit">${esc(t('settings.stop.button'))}</button></div>` : ''}
       </div>
       <div class="dialog-foot">
         <button value="cancel" formnovalidate>${esc(t('settings.close'))}</button>
@@ -6801,6 +6803,18 @@ function bindSettingsForm(dlg) {
     if (action === 'upgrade') {
       dlg.close();
       openUpgrade();
+    }
+    if (action === 'quit') {
+      // two clicks: the first one asks
+      const btn = e.target.closest('[data-settings-action]');
+      if (!btn.dataset.armed) {
+        btn.dataset.armed = '1';
+        btn.classList.add('armed');
+        btn.textContent = t('settings.stop.confirm');
+        return;
+      }
+      dlg.close();
+      stopAgentHq();
     }
     if (action === 'local-ais') {
       dlg.close();
@@ -8446,21 +8460,70 @@ async function openIpadDialog() {
       ${others.length ? `<p class="note">${esc(t('ipad.others'))}</p>${others.map((u) => `<div class="ipad-url" style="margin-top:6px">${esc(u.url)} <small>(${esc(u.name)})</small></div>`).join('')}` : ''}
       <p class="note">${esc(t('ipad.sameWifi'))}</p>
       ${homeScreen}`;
+    if (info.here) body += `<div class="box row" style="margin-top:14px"><span class="note" style="margin:0">${esc(t('ipad.closeLanHint'))}</span><button type="button" data-ipad-lan="off">${esc(t('ipad.closeLan'))}</button></div>`;
   } else {
     body = `
       <p class="hint">${esc(t('ipad.localOnly'))}</p>
-      <ol class="steps">
-        <li>${esc(t('ipad.step1'))}</li>
-        <li>${t('ipad.step2', { cmd: '<code class="cmd">npm run ipad</code>' })}</li>
-        <li>${esc(t('ipad.step3'))}</li>
-      </ol>
+      <div class="box row"><span class="note" style="margin:0">${esc(t('ipad.openLanHint'))}</span><button type="button" class="primary" data-ipad-lan="on">${esc(t('ipad.openLan'))}</button></div>
       ${homeScreen}`;
   }
   dlg.innerHTML = `
     <div class="dialog-body"><h2>📱 ${esc(t('ipad.title'))}</h2>${body}</div>
     <div class="dialog-foot"><button class="primary" value="close" autofocus>${esc(t('settings.close'))}</button></div>`;
   dlg.querySelector('button[value=close]').addEventListener('click', () => dlg.close());
+  dlg.querySelector('[data-ipad-lan]')?.addEventListener('click', (e) => {
+    dlg.close();
+    restartAgentHq({ lan: e.currentTarget.dataset.ipadLan === 'on' });
+  });
   dlg.showModal();
+}
+
+// ---------- stopping and starting again (from this PC only) ----------
+
+// A screen over everything while Agent HQ is stopped or starting again.
+function halt(kind) {
+  let el = $('#halt');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'halt';
+    el.setAttribute('role', 'alertdialog');
+    el.setAttribute('aria-live', 'assertive');
+    document.body.append(el);
+  }
+  el.innerHTML = `<div class="halt-box"><div class="halt-crest" aria-hidden="true">🏰</div><h2>${esc(t(`halt.${kind}.title`))}</h2><p>${esc(t(`halt.${kind}.text`))}</p></div>`;
+}
+
+async function stopAgentHq() {
+  try {
+    await api('/api/quit', { method: 'POST', body: {} });
+  } catch (err) {
+    return toast(t(err.message));
+  }
+  state.stopped = true;
+  halt('stopped');
+}
+
+// Starts again open to the Wi-Fi (iPad mode) or only to this PC; the page
+// opens again by itself once it answers.
+async function restartAgentHq({ lan }) {
+  try {
+    await api('/api/restart', { method: 'POST', body: { lan } });
+  } catch (err) {
+    return toast(t(err.message));
+  }
+  halt('restarting');
+  const began = Date.now();
+  await new Promise((r) => setTimeout(r, 1500));
+  while (Date.now() - began < 90_000) {
+    try {
+      const c = await api('/api/connect');
+      if (c.lan === lan) return location.reload();
+    } catch {
+      // (not up yet)
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  halt('stopped');
 }
 
 // ---------- bottom sheet (iPad portrait, phones) ----------
@@ -8902,3 +8965,7 @@ await loadLanguage('en');
 layout();
 renderTop();
 connect();
+api('/api/connect').then((c) => {
+  state.here = Boolean(c.here);
+  state.lan = Boolean(c.lan);
+}).catch(() => {});

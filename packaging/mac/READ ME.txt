@@ -1,0 +1,28 @@
+AGENT HQ for macOS
+==================
+
+  First      Install Ollama, the free app that runs the AI on your Mac:
+             https://ollama.com/download (open it once). Agent HQ does the
+             rest: it downloads the model that suits your Mac and loads it.
+
+  Start      Double-click "Start Agent HQ.command".
+             It opens in your browser and runs in the background.
+             The first time, macOS may say it can't check the file: open
+             System Settings > Privacy & Security and click "Open Anyway"
+             (or right-click the file > Open).
+
+  Stop       In Agent HQ: Settings > Stop Agent HQ.
+
+  Problems?  Double-click "Check the local AI.command". It checks
+             everything and fixes what it can.
+
+
+Good to know
+------------
+- Everything stays on this Mac. Your work and settings are in app/data.
+- iPad or iPhone: the 📱 button in Agent HQ opens it to your Wi-Fi.
+- A new version: replace this folder's files with the new ones, keeping
+  app/data.
+
+Website: https://adabuzluoglu-dex.github.io/agent-hq/
+Guide:   app/README.md

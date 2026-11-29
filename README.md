@@ -63,25 +63,55 @@ Without a graphics card the browser draws everything with the processor. On such
 
 ## Quick start
 
-### Windows 10 / 11: nothing to install
+### Download
 
-1. Download the Windows package: on this repository's GitHub page, open **Releases** (on the right) and download **AgentHQ-Windows-x64.zip** from the newest one. (Every push also builds it: the **Actions** tab › the latest **Windows package** run › *Artifacts*.)
-2. Unzip it anywhere (right-click › **Extract All**), for example to your Documents folder.
-3. Double-click **Start Agent HQ**. The office opens in your browser.
-4. **Everything it needs is set up by itself the first time.** Agent HQ installs Ollama (with winget, Windows' own app installer, or else with Ollama's own installer, which it downloads from ollama.com, checks it's signed by Ollama and runs quietly; no administrator needed), starts it, downloads the model that suits your PC and loads it. The setup window and the black window show each step and the download's progress; you can close the setup window meanwhile. That's all: from then on the local AI starts whenever Agent HQ starts. Only if neither way works does the setup show a **Download Ollama** button: run that installer, and the setup carries on by itself. (Pick another model in the setup window, or in 🖥️ **Local AI** later; `autoSetup: false` in `data/config.json` stops the first-start setup.)
+| | Download | Then |
+|---|---|---|
+| 🪟 **Windows** 10 / 11 | [AgentHQ-Windows-x64.zip](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Windows-x64.zip) | Right-click › **Extract All**, then double-click **Start Agent HQ** |
+| 🍎 **macOS**, Apple Silicon (M1–M4) | [AgentHQ-macOS-arm64.zip](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-macOS-arm64.zip) | Install [Ollama](https://ollama.com/download), unzip, double-click **Start Agent HQ.command** |
+| 🍎 **macOS**, Intel | [AgentHQ-macOS-x64.zip](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-macOS-x64.zip) | the same |
+| 🐧 **Linux**, x64 | [AgentHQ-Linux-x64.tar.gz](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Linux-x64.tar.gz) | Install [Ollama](https://ollama.com/download/linux), `tar xzf` it, then `./agent-hq` |
+| 🐧 **Linux**, ARM (Raspberry Pi 5, ARM servers) | [AgentHQ-Linux-arm64.tar.gz](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Linux-arm64.tar.gz) | the same |
 
-The package includes Node.js, so nothing else is needed. If Windows shows "Windows protected your PC", click **More info › Run anyway**: the app isn't from the Microsoft Store. Keep the black window open while the agents work, and close it to stop them (an Ollama that Agent HQ started stops with it and frees the memory).
+Every package includes Node.js, so nothing else is needed. All of them are on the [Releases](https://github.com/adabuzluoglu-dex/agent-hq/releases) page too.
 
-If Windows says *Access to the Compressed (zipped) Folder is denied*, or files are missing after you extract it, your antivirus blocked the package. Every package is scanned with Microsoft Defender before it's published, so it's a false alarm: in **Windows Security › Virus & threat protection › Protection history**, open the blocked item and choose **Allow**, then download the zip again and extract it with **Extract All**.
+### What's in the folder
 
-The other scripts in the folder:
+```
+AgentHQ/
+  Start Agent HQ          starts it in the background and opens it in your browser
+  Check the local AI      checks the local AI from end to end and fixes what it can
+  READ ME.txt             the same, in a few lines
+  app/                    the program, Node.js, and your data (app/data)
+```
 
-- **Check the local AI**: checks the local AI from end to end and fixes what it can (see [The doctor](#-the-doctor)).
-- **Improve the local AI**: the team's model takes its exam and is tuned by it, finished work is reviewed, and the agents rewrite their playbooks (see [Getting better](#-getting-better-over-time)).
-- **Start Agent HQ (iPad mode)**: also opens the office to an iPad or phone on your Wi-Fi.
-- **Start with Windows**: starts the agents automatically every time you sign in, so they keep working 24/7. Undo it with **Stop starting with Windows**.
+On macOS the two launchers end in `.command`; on Linux there's one script for everything: `./agent-hq` (start), `./agent-hq stop`, `./agent-hq status`, `./agent-hq check`.
 
-To build the package yourself, run `npm run build:windows` (on any OS). It writes `dist/AgentHQ-Windows-x64.zip`; add `-- --arch arm64` for Windows on ARM.
+**It runs in the background**, with no window: Agent HQ, and the Ollama it starts. To stop it, use **⚙️ Settings › Stop Agent HQ** (or `./agent-hq stop`); an Ollama that Agent HQ started stops with it and frees the memory. If it can't start (another program on its port, say), it says why in the browser. What it writes goes to `app/data/agent-hq.log`.
+
+**Phones and iPads**, **starting with Windows** and the **Improve** round are in the app itself: the 📱 button, 🔌 Connections › Start with Windows, and 🎓 Training.
+
+**A new version:** extract it to the same place and replace the files; your data in `app/data` stays (the data of a 1.x package, next to the launchers, moves into `app/data` by itself).
+
+### Windows: everything is set up the first time
+
+**Everything it needs is set up by itself the first time.** Agent HQ installs Ollama (with winget, Windows' own app installer, or else with Ollama's own installer, which it downloads from ollama.com, checks it's signed by Ollama and runs quietly; no administrator needed), starts it, downloads the model that suits your PC and loads it. The setup window shows each step and the download's progress; you can close it meanwhile. From then on the local AI starts whenever Agent HQ starts. Only if neither way works does the setup show a **Download Ollama** button: run that installer, and the setup carries on by itself. (Pick another model in the setup window, or in 🖥️ **Local AI** later; `autoSetup: false` in `app/data/config.json` stops the first-start setup.)
+
+If Windows shows "Windows protected your PC", click **More info › Run anyway**: the app isn't from the Microsoft Store.
+
+If Windows says *Access to the Compressed (zipped) Folder is denied*, or files are missing after you extract it, your antivirus blocked the package. Every Windows package is scanned with Microsoft Defender before it's published, so it's a false alarm: in **Windows Security › Virus & threat protection › Protection history**, open the blocked item and choose **Allow**, then download the zip again and extract it with **Extract All**.
+
+### macOS and Linux
+
+Install [Ollama](https://ollama.com/download) first (on Linux: `curl -fsSL https://ollama.com/install.sh | sh`). Agent HQ does the rest: it starts Ollama, downloads the model that suits the computer and loads it.
+
+On a Mac, the first time, macOS may say it can't check **Start Agent HQ.command**: open **System Settings › Privacy & Security** and click **Open Anyway** (or right-click the file › Open). A Terminal window shows while it starts; it can be closed, Agent HQ keeps running.
+
+On a Linux server: `./agent-hq start --lan --no-open` opens it to the other devices on your network, with a private code in the link (`./agent-hq status` prints the address).
+
+### Building the packages
+
+`npm run build:all` builds all five in `dist/` (on any OS: the dependencies are plain JavaScript), or one at a time: `npm run build:windows`, `npm run build:mac`, `npm run build:linux`.
 
 ### PC requirements
 
@@ -104,7 +134,7 @@ The AI runs on your PC, so memory matters most: the more it has, or the more mem
 
 ### Any OS, from source
 
-Requires Node.js 20 or newer, and [Ollama](https://ollama.com/download) on macOS and Linux (Agent HQ installs it for you only on Windows).
+Requires Node.js 20 or newer, and [Ollama](https://ollama.com/download) on macOS and Linux (Agent HQ installs it for you only on Windows). `npm start` runs it in this terminal; `node scripts/launch.js` runs it in the background, as the packages do.
 
 ```bash
 npm install
@@ -124,11 +154,8 @@ npm run improve           # the exam, the tuning, reviews and playbooks, now
 
 The agents and the AI run on your computer, so they can browse the web and work 24/7 even while the iPad is asleep. The iPad is the screen you play on.
 
-1. On the computer, start the HQ in iPad mode:
-   ```bash
-   npm run ipad
-   ```
-2. The terminal prints a **QR code**. Point your iPad's **Camera** app at it and tap the link. You can also click **📱** in the map controls on the computer to show the same QR code. The iPad must be on the same Wi-Fi as the computer.
+1. On the computer, click **📱** (in the map controls) › **Open to this Wi-Fi**. Agent HQ starts again, open to the devices on your Wi-Fi (the first time, Windows may ask to allow it: choose *Private networks*), and remembers it. (From a terminal: `npm run ipad`, or `./agent-hq start --lan` on Linux.)
+2. **📱** now shows a **QR code**. Point your iPad's **Camera** app at it and tap the link. The iPad must be on the same Wi-Fi as the computer. **Only this computer** in the same window closes it again.
 3. In Safari on the iPad, tap **Share → Add to Home Screen**. **Agent HQ** now opens full screen from its own icon, like a normal app.
 
 On iPad you drag with one finger to move around the office, pinch to zoom, and tap an agent (or their room) to give them a task. In portrait the panel becomes a sheet at the bottom; tap its handle to hide it and see more of the office.
@@ -147,7 +174,7 @@ You don't start the AI yourself. From the moment Agent HQ opens, it:
 - **picks a model** when none was chosen yet and one is downloaded (the strongest that fits your PC);
 - **loads the team's model into memory**, so the first task starts at once;
 - **keeps watching**: if Ollama stops or crashes it's started again, and a task that was running at that moment starts again the moment it's back; a model downloaded or removed outside Agent HQ is noticed;
-- and **says at every moment where things stand**: in the black window, in a chip in the top bar (🖥️ the model, ⏳ starting or loading, ⚠️ a problem), and in a banner with the fix one click away (**Start it now**, **Download qwen3:8b**, **Use qwen3:4b** when a model doesn't fit in memory…).
+- and **says at every moment where things stand**: in its log (`app/data/agent-hq.log`), in a chip in the top bar (🖥️ the model, ⏳ starting or loading, ⚠️ a problem), and in a banner with the fix one click away (**Start it now**, **Download qwen3:8b**, **Use qwen3:4b** when a model doesn't fit in memory…).
 
 Tasks you give while the local AI is starting, loading or down don't fail: they wait in the queue and start by themselves when it's ready. When Agent HQ closes, the models leave memory and an Ollama it started stops; one you were already running is left alone.
 
@@ -189,7 +216,7 @@ The agents and the model improve by themselves, on your PC, while nothing else w
 - **🎛️ Tuning.** The exam is taken with the model's own settings, a careful and a creative one (temperature 0.3 and 0.8), and the best is used for all the model's work. A model that can think before it answers takes it once more with thinking, which shows whether thinking makes *this* model better and how much longer it takes.
 - **🏋️ Training** (below): idle agents practise their skills and make reusable things for the team library.
 
-**🎓 Training** (`P`) shows it all: the model's speed on this PC (tokens a second, how much it reads at once, how much of it runs on the graphics card, how much faster it is than before the tuning, and its real speed in the agents' work over the last 14 days) with **Tune for speed now**, the team's review score, the last exam with each question ✅/❌ and the score the time before, each agent's score with its trend over 8 weeks and its latest lesson, and buttons to **Run the exam**, **Tune the model**, **Review now** or write an agent's playbook now. *What runs by itself* switches each loop on or off. `npm run improve` (or **Improve the local AI** on Windows) does a round of all of it at once and prints where every agent stands. `npm run check` tests our own AI's engine (its gradients against measured slopes, among others).
+**🎓 Training** (`P`) shows it all: the model's speed on this PC (tokens a second, how much it reads at once, how much of it runs on the graphics card, how much faster it is than before the tuning, and its real speed in the agents' work over the last 14 days) with **Tune for speed now**, the team's review score, the last exam with each question ✅/❌ and the score the time before, each agent's score with its trend over 8 weeks and its latest lesson, and buttons to **Run the exam**, **Tune the model**, **Review now** or write an agent's playbook now. *What runs by itself* switches each loop on or off. `npm run improve` does a round of all of it at once and prints where every agent stands. `npm run check` tests our own AI's engine (its gradients against measured slopes, among others).
 
 ### 🧠 Two brains: Brain 1 checks and coaches the local AI
 
@@ -683,7 +710,7 @@ The agents work for as long as the server runs, including when the browser is cl
 
 When the AI stops answering (Ollama closed, the internet down, the AI service busy), a banner says so; waiting tasks try again by themselves, and the banner goes away once work finishes again.
 
-On Windows, turn on **🔌 Connections › Start with Windows** (or run **Start with Windows** in the package folder), and set sleep to *Never* (Settings › System › Power › Screen and sleep). On other systems, or for a server, keep it running in the background like this:
+On Windows, turn on **🔌 Connections › Start with Windows**, and set sleep to *Never* (Settings › System › Power › Screen and sleep). On Linux, `./agent-hq start --no-open` runs it in the background; to start it again after a reboot, or to run it from source, use pm2 or Docker:
 
 ```bash
 # pm2
@@ -708,7 +735,7 @@ Use **⏸ Pause all** in the top bar to stop all work immediately. Work that's i
 | Env var | Default | Meaning |
 |---|---|---|
 | `PORT` | `3000` | HTTP port |
-| `HOST` | `127.0.0.1` | Interface to listen on. `npm run ipad` uses `0.0.0.0` so other devices on your Wi-Fi can connect. |
+| `HOST` | `127.0.0.1` | Interface to listen on. iPad mode (📱 › Open to this Wi-Fi, `npm run ipad` or `--lan`) uses `0.0.0.0` so other devices on your Wi-Fi can connect. |
 | `ACCESS_TOKEN` | auto | Access code required when `HOST` isn't localhost. If unset, one is generated and saved in `data/access-token`. |
 | `DATA_DIR` | `./data` | Where tasks, settings and agent files are stored |
 | `OLLAMA_MODELS` | Ollama's default | Where Ollama keeps its models, also used for the free disk space check |
@@ -812,12 +839,15 @@ public/
   js/extract.js Reads any file: zips, Office documents, text detection
   locales/      Translations
   manifest.webmanifest, icons/   Home Screen app (iPad/iPhone/Android)
-windows/        Double-click launchers and README for the Windows package
+packaging/      The launchers and READ ME of each package (windows/, mac/, linux/)
 scripts/
   hq.js             Shared helpers for the scripts below: finds and talks to a running Agent HQ
   doctor.js         Checks the local AI from the command line (`npm run doctor`, `--fix` repairs)
   improve.js        Runs the exam and tunes the model now (`npm run improve`)
-  build-windows.js  Builds the Windows package (`npm run build:windows`)
+  launch.js         Starts Agent HQ in the background, opens it, stops it (the packages' launchers)
+  build-package.js  Builds the packages (`npm run build:all`, or build:windows, build:mac, build:linux)
   check.js          Checks that every room and spot is reachable (`npm run check`)
-.github/workflows/windows.yml  Builds and tests the package on Windows for every push
+.github/workflows/packages.yml  Builds and tests the packages on Windows, macOS and Linux for every push; makes the releases
+.github/workflows/pages.yml     Publishes the website (site/) on GitHub Pages
+.github/release-notes.md        The notes of the next release
 ```

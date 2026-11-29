@@ -30,6 +30,7 @@ const DEFAULTS = {
   localAutoStart: true,
   autoSetup: true, // the first start sets up the local AI by itself (Ollama, a model)
   autoSetupAt: 0, // when it did (once only)
+  lan: false, // open to the devices on the Wi-Fi (iPad mode); set by the iPad window, used at the next start
   localPreload: true,
   localKeepAlive: '30m',
   // an Ollama that Agent HQ starts itself: flash attention, and the memory type of the

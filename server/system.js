@@ -156,7 +156,8 @@ export function openBrowser(url) {
         ? ['open', [url], {}]
         : ['xdg-open', [url], {}];
   try {
-    spawn(cmd, args, { stdio: 'ignore', detached: true, ...opts })
+    // (windowsHide: Agent HQ runs in the background, and cmd would flash a window)
+    spawn(cmd, args, { stdio: 'ignore', detached: true, windowsHide: true, ...opts })
       .on('error', () => console.log(`   Open ${url} in your browser.`))
       .unref();
   } catch {

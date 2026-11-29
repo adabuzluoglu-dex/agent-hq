@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Agent HQ</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<meta name="description" content="Agent HQ 1.1: talk to the AI on your own PC and watch it think. A chat that runs terminal commands with your OK, Local Web (a search engine over the articles on your PC), a shared terminal, a search for every local AI on your PC, and a first start that sets everything up.">
-<meta property="og:title" content="Agent HQ 1.1">
+<meta name="description" content="Agent HQ: talk to the AI on your own computer and watch it think. Ten agents, a chat that runs terminal commands with your OK, Local Web (a search engine over the articles on your PC), a shared terminal, and a first start that sets everything up. For Windows, macOS and Linux.">
+<meta property="og:title" content="Agent HQ">
 <meta property="og:description" content="Talk to the AI on your own PC. Watch it think. Ten agents, a chat, Local Web and a terminal, all on your PC.">
 <meta property="og:image" content="assets/og.jpg">
 <meta name="theme-color" content="#0a0c14">
@@ -22,7 +22,7 @@
     <a class="brand" href="#top" aria-label="Agent HQ">
       <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2 30 16 16 30 2 16Z" fill="var(--gold-btn)"/><path d="M16 8 24 16 16 24 8 16Z" fill="var(--bg)"/><path d="M16 12 20 16 16 20 12 16Z" fill="var(--teal)"/></svg>
       <span>Agent HQ</span>
-      <span class="ver">1.1</span>
+      <span class="ver">0.12</span>
     </a>
     <nav class="links" aria-label="Sections">
       <a href="#new" data-i18n="nav.new">What's new</a>
@@ -48,21 +48,21 @@
 <section class="hero" id="top">
   <div class="wrap hero-grid">
     <div class="hero-copy">
-      <a class="release-pill" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v1.1.0">
-        <span class="tag">v1.1.0</span><span data-i18n="hero.pill">Out now · 28 November 2026</span><span aria-hidden="true">→</span>
+      <a class="release-pill" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.12.0">
+        <span class="tag">v0.12.0</span><span data-i18n="hero.pill">Now on Windows, macOS and Linux</span><span aria-hidden="true">→</span>
       </a>
       <h1><span data-i18n="hero.h1a">Talk to the AI on your own PC.</span> <em data-i18n="hero.h1b">Watch it think.</em></h1>
-      <p class="lede" data-i18n="hero.lede">Agent HQ 1.1 brings a chat with the local AI of your choice. Its thinking shows as it thinks, it runs commands in your PC's terminal when you say so, and it looks things up in Local Web, a search engine over the articles on your PC. The first start installs everything it needs.</p>
+      <p class="lede" data-i18n="hero.lede">Agent HQ gives you a chat with the local AI of your choice. Its thinking shows as it thinks, it runs commands in your PC's terminal when you say so, and it looks things up in Local Web, a search engine over the articles on your PC. It runs quietly in the background, on Windows, macOS and Linux.</p>
       <div class="cta-row">
-        <a class="btn btn-gold" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Windows-x64.zip">
+        <a class="btn btn-gold" id="hero-dl" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Windows-x64.zip">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 19h16"/></svg>
-          <span data-i18n="hero.cta">Download for Windows</span>
+          <span id="hero-dl-label">Download for Windows</span>
         </a>
-        <a class="btn btn-line" href="#new" data-i18n="hero.cta2">What's new in 1.1</a>
+        <a class="btn btn-line" href="#download" data-i18n="hero.cta2">Other systems</a>
       </div>
       <ul class="facts" aria-label="About the download">
-        <li data-i18n="hero.f1">Windows 10 and 11</li>
-        <li data-i18n="hero.f2">34.3 MB zip</li>
+        <li data-i18n="hero.f1">Windows, macOS and Linux</li>
+        <li data-i18n="hero.f2">About 40 MB, Node.js included</li>
         <li data-i18n="hero.f3">Free, nothing to pay per task</li>
         <li data-i18n="hero.f4">Nothing leaves your PC</li>
       </ul>
@@ -109,12 +109,33 @@
 <section class="band" id="new">
   <div class="wrap new-grid">
     <div class="new-head">
-      <p class="eyebrow mono">v1.1.0</p>
-      <h2 data-i18n="new.h2">What's new in 1.1</h2>
-      <p class="muted" data-i18n="new.p">Five new things, all on your PC. Each one has its own button in the rail on the left of Agent HQ, and most have a key.</p>
-      <a class="text-link" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v1.1.0" data-i18n="new.notes">Release notes on GitHub →</a>
+      <p class="eyebrow mono">v0.12.0</p>
+      <h2 data-i18n="new.h2">What's new</h2>
+      <p class="muted" data-i18n="new.p">The newest first. All of it runs on your own computer; the places in the app have their own button in the rail on the left, and most have a key.</p>
+      <a class="text-link" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.12.0" data-i18n="new.notes">Release notes on GitHub →</a>
     </div>
     <ol class="changes" role="list">
+      <li>
+        <a href="#download">
+          <span class="ic" aria-hidden="true">🍎</span>
+          <span class="ch-name"><b data-i18n="new.os">macOS and Linux</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-text" data-i18n="new.osText">Ready-to-run packages for Macs (Apple Silicon and Intel) and Linux (x64 and ARM), next to the Windows one.</span>
+        </a>
+      </li>
+      <li>
+        <a href="#download">
+          <span class="ic" aria-hidden="true">🫥</span>
+          <span class="ch-name"><b data-i18n="new.bg">No windows</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-text" data-i18n="new.bgText">Agent HQ and its local AI run in the background: nothing to keep open, no black window popping up. Stop it in Settings.</span>
+        </a>
+      </li>
+      <li>
+        <a href="#faq">
+          <span class="ic" aria-hidden="true">🖼️</span>
+          <span class="ch-name"><b data-i18n="new.gfx">Graphics: High, Low or Off</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-text" data-i18n="new.gfxText">Smooth on a PC or server without a graphics card: Low draws less, Off shows just the panels. Auto chooses for you.</span>
+        </a>
+      </li>
       <li>
         <a href="#chat">
           <span class="ic" aria-hidden="true">💬</span>
@@ -332,30 +353,39 @@
 <section class="feature" id="download">
   <div class="wrap dl-grid">
     <div class="copy">
-      <p class="eyebrow mono">AgentHQ-Windows-x64.zip</p>
-      <h2 data-i18n="dl.h2">Get Agent HQ 1.1</h2>
-      <p class="muted" data-i18n="dl.p">For Windows 10 and 11, 64-bit. Free.</p>
+      <p class="eyebrow mono">v0.12.0</p>
+      <h2 data-i18n="dl.h2">Get Agent HQ</h2>
+      <p class="muted" data-i18n="dl.p">For Windows, macOS and Linux. Free, with Node.js inside: nothing else to install.</p>
       <ol class="dl-steps" role="list">
-        <li data-i18n-html="dl.s1">Download the zip and right-click it › <b>Extract All</b>.</li>
-        <li data-i18n-html="dl.s2">Double-click <b>Start Agent HQ</b> in the folder.</li>
-        <li data-i18n-html="dl.s3">If Windows says “Windows protected your PC”, click <b>More info › Run anyway</b>. The app isn't from the Microsoft Store.</li>
+        <li data-i18n-html="dl.s1">Download the package for your computer and unzip it (on Windows: right-click › <b>Extract All</b>).</li>
+        <li data-i18n-html="dl.s2">Start <b>Start Agent HQ</b> in the folder (on Linux: <code>./agent-hq</code>). It opens in your browser and runs in the background.</li>
+        <li data-i18n-html="dl.s3">Windows sets up the local AI by itself the first time. On a Mac or Linux, install <a href="https://ollama.com/download">Ollama</a> first; Agent HQ does the rest.</li>
+        <li data-i18n-html="dl.s4">“Windows protected your PC”? <b>More info › Run anyway</b>. A Mac that can't check the file? <b>System Settings › Privacy &amp; Security › Open Anyway</b>.</li>
       </ol>
     </div>
     <div class="dl-card">
-      <div class="dl-file">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h8l4 4v16H6Z"/><path d="M14 2v4h4M10 6h2M10 9h2M10 12h2M10 15h2v3h-2Z"/></svg>
-        <div><b>AgentHQ-Windows-x64.zip</b><span>v1.1.0 · 34.3 MB</span></div>
+      <div class="dl-os" data-os="windows">
+        <div class="dl-file"><span class="dl-ic" aria-hidden="true">🪟</span><div><b>Windows</b><span data-i18n="dl.win">10 and 11, 64-bit</span></div></div>
+        <a class="btn btn-gold btn-block" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Windows-x64.zip">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 19h16"/></svg>
+          <span>AgentHQ-Windows-x64.zip</span>
+        </a>
       </div>
-      <a class="btn btn-gold btn-block" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Windows-x64.zip">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 19h16"/></svg>
-        <span data-i18n="dl.cta">Download for Windows</span>
-      </a>
-      <a class="text-link" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v1.1.0" data-i18n="dl.notes">Release page and notes →</a>
-      <div class="sha">
-        <span class="sha-label">SHA-256</span>
-        <code id="sha">6444bf4daa1acd655cd2885edacd31fe4d2eff458dae2a94649d3a8e19628b23</code>
-        <button type="button" class="link-btn" id="copy-sha" data-i18n="dl.copy">Copy</button>
+      <div class="dl-os" data-os="mac">
+        <div class="dl-file"><span class="dl-ic" aria-hidden="true">🍎</span><div><b>macOS</b><span data-i18n="dl.mac">12 or newer</span></div></div>
+        <div class="dl-pair">
+          <a class="btn btn-line" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-macOS-arm64.zip" data-i18n="dl.macArm">Apple Silicon (M1–M4)</a>
+          <a class="btn btn-line" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-macOS-x64.zip" data-i18n="dl.macIntel">Intel</a>
+        </div>
       </div>
+      <div class="dl-os" data-os="linux">
+        <div class="dl-file"><span class="dl-ic" aria-hidden="true">🐧</span><div><b>Linux</b><span data-i18n="dl.linux">a desktop or a server</span></div></div>
+        <div class="dl-pair">
+          <a class="btn btn-line" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Linux-x64.tar.gz">x64</a>
+          <a class="btn btn-line" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Linux-arm64.tar.gz" data-i18n="dl.linuxArm">ARM (Raspberry Pi 5)</a>
+        </div>
+      </div>
+      <a class="text-link" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.12.0" data-i18n="dl.notes">Release notes, and the SHA-256 of every file →</a>
       <dl class="reqs">
         <div><dt data-i18n="dl.memory">Memory</dt><dd data-i18n="dl.memoryV">8 GB, 16 GB or more is better</dd></div>
         <div><dt data-i18n="dl.disk">Disk</dt><dd data-i18n="dl.diskV">6 GB free for a small model</dd></div>
@@ -396,7 +426,11 @@
       </details>
       <details>
         <summary data-i18n="faq.q7">Mac or Linux?</summary>
-        <p data-i18n="faq.a7">Agent HQ runs from source with Node.js 20 or newer and Ollama. The Windows package is the one that sets itself up.</p>
+        <p data-i18n="faq.a7">Yes: there are packages for Macs (Apple Silicon and Intel) and for Linux (x64 and ARM). Install Ollama first; Agent HQ downloads the model that suits the computer and does the rest.</p>
+      </details>
+      <details>
+        <summary data-i18n="faq.q8">There's no window. How do I stop it?</summary>
+        <p data-i18n="faq.a8">Agent HQ runs in the background, so nothing needs to stay open. To stop it, use Settings › Stop Agent HQ (on Linux also ./agent-hq stop). Start Agent HQ again opens it, and starts it if it isn't running.</p>
       </details>
     </div>
   </div>

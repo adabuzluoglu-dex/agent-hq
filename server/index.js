@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { unzipSync, zipSync, strToU8 } from 'fflate';
 import { AGENTS, AGENT_IDS, getAgent } from './agents.js';
@@ -58,15 +59,16 @@ const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data'));
 const WORKSPACE_DIR = path.join(DATA_DIR, 'workspace');
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const PORT = Number(process.env.PORT) || 3000;
-// `npm run ipad` (--lan) makes the HQ reachable from other devices on your Wi-Fi.
-const HOST = process.env.HOST || (process.argv.includes('--lan') ? '0.0.0.0' : '127.0.0.1');
+const config = new Config(DATA_DIR);
+// --lan (`npm run ipad`), or the iPad window's choice (config.lan), makes the
+// HQ reachable from other devices on your Wi-Fi.
+const HOST = process.env.HOST || (process.argv.includes('--lan') || config.data.lan ? '0.0.0.0' : '127.0.0.1');
 const LOOPBACK = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
 const ACCESS_TOKEN = LOOPBACK ? process.env.ACCESS_TOKEN || '' : loadAccessToken(DATA_DIR);
 const TOKEN_COOKIE = 'hq_token';
 const MAX_BACKUP_BYTES = 600 * 1024 * 1024;
 const MAX_CHAIN_STEPS = 5;
 
-const config = new Config(DATA_DIR);
 const store = new Store(DATA_DIR);
 const memory = new Memory(path.join(DATA_DIR, 'memory'));
 const library = new Library(path.join(DATA_DIR, 'library'));
@@ -372,7 +374,10 @@ function guard(req, url) {
   if (req.method !== 'GET' && req.method !== 'DELETE' && !/application\/(json|octet-stream)/.test(req.headers['content-type'] || '')) {
     return 'Content-Type must be application/json';
   }
-  if (ACCESS_TOKEN && givenToken(req, url) !== ACCESS_TOKEN) return 'Access token required';
+  // (in iPad mode this PC itself, by its own name, needs no code: as when
+  // Agent HQ only listens to this PC; the other devices do)
+  const local = fromThisPc(req) && ['localhost', '127.0.0.1', '::1'].includes(hostName);
+  if (ACCESS_TOKEN && !local && givenToken(req, url) !== ACCESS_TOKEN) return 'Access token required';
   return null;
 }
 
@@ -552,8 +557,35 @@ async function api(req, res, url) {
   if (a === 'search' && method === 'GET') return send(res, 200, store.search(url.searchParams.get('q') || ''));
 
   if (a === 'connect' && method === 'GET') {
-    if (LOOPBACK) return send(res, 200, { lan: false });
-    return send(res, 200, { lan: true, urls: lanUrls(PORT, ACCESS_TOKEN).map((u) => ({ ...u, qr: qrSvg(u.url) })) });
+    const here = fromThisPc(req);
+    if (LOOPBACK) return send(res, 200, { lan: false, here });
+    return send(res, 200, { lan: true, here, urls: lanUrls(PORT, ACCESS_TOKEN).map((u) => ({ ...u, qr: qrSvg(u.url) })) });
+  }
+
+  // Stopping Agent HQ (Settings › Stop Agent HQ), and starting it again open
+  // to the devices on the Wi-Fi or only to this PC (the iPad window): only
+  // from this PC. It starts again through the launcher, in the background.
+  if (a === 'quit' && method === 'POST') {
+    if (!fromThisPc(req)) return send(res, 403, { error: 'term.onlyHere' });
+    send(res, 200, { ok: true });
+    setTimeout(shutdown, 300);
+    return;
+  }
+  if (a === 'restart' && method === 'POST') {
+    if (!fromThisPc(req)) return send(res, 403, { error: 'term.onlyHere' });
+    const body = await readJson(req);
+    if (typeof body.lan === 'boolean') {
+      config.data.lan = body.lan;
+      config.save();
+    }
+    try {
+      spawn(process.execPath, [path.join(ROOT, 'scripts', 'launch.js'), 'restart', '--no-open'], { cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, PORT: String(PORT) } }).unref();
+    } catch (err) {
+      return send(res, 500, { error: err.message });
+    }
+    send(res, 200, { ok: true });
+    setTimeout(shutdown, 300);
+    return;
   }
 
   // The team's local AI and model, checked first (is it there, is the model
@@ -1702,7 +1734,8 @@ server.listen(PORT, HOST, async () => {
   host.start();
   setInterval(() => upgrader.maybeRunWeekly(), 15 * 60_000);
   console.log(`\n🏰 AI Agent HQ is open at ${localUrl}`);
-  console.log('   Keep this window open: the agents work while it runs. Close it (or press Ctrl+C) to stop them.');
+  if (process.env.AGENT_HQ_LAUNCHER) console.log('   It runs in the background. To stop it: Settings › Stop Agent HQ (or the launcher\'s "stop").');
+  else console.log('   Keep this window open: the agents work while it runs. Close it (or press Ctrl+C) to stop them.');
   if (OPEN_BROWSER) openBrowser(localUrl);
   if (!LOOPBACK) {
     const urls = lanUrls(PORT, ACCESS_TOKEN);

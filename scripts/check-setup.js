@@ -6,7 +6,10 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { downloadOllamaSetup, installOllama, signatureOf, signedByOllama, windowsPowerShellEnv } from '../server/local.js';
+import zlib from 'node:zlib';
+import { downloadOllamaSetup, installOllama, ollamaSpawnOptions, signatureOf, signedByOllama, windowsPowerShellEnv } from '../server/local.js';
+import { launcherOf } from '../server/shortcut.js';
+import { tarGz, untar } from './build-package.js';
 import { Config } from '../server/config.js';
 import { LocalHost } from '../server/host.js';
 
@@ -125,5 +128,27 @@ try {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-console.log(failures ? `${failures} checks of the setup failed` : 'OK: the setup by itself (Ollama\'s installer downloaded and checked, the first start sets up the local AI once)');
+// ---------- no windows: how Ollama is started ----------
+{
+  const win = ollamaSpawnOptions({ A: '1' }, 7, 'win32');
+  ok(win.detached === false && win.windowsHide === true && win.stdio.join() === 'ignore,pipe,pipe' && win.env.A === '1', 'Windows: Ollama gets a hidden console of its own (not detached, output through pipes), so the model runners it starts open no window');
+  ok(ollamaSpawnOptions({}, 'ignore', 'win32').stdio.join() === 'ignore,ignore,ignore', '…and without a log, nothing at all');
+  const nix = ollamaSpawnOptions({}, 7, 'linux');
+  ok(nix.detached === true && nix.stdio[1] === 7, 'elsewhere: its own process group, writing to the log');
+}
+
+// ---------- the packages: the launcher next to the app, a .tar.gz that keeps the permissions ----------
+{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-pack-'));
+  fs.mkdirSync(path.join(tmp, 'AgentHQ', 'app'), { recursive: true });
+  ok(launcherOf(path.join(tmp, 'AgentHQ', 'app')) === '', 'no launcher: Start with Windows isn\'t offered');
+  fs.writeFileSync(path.join(tmp, 'AgentHQ', 'Start Agent HQ.cmd'), '@echo off');
+  ok(launcherOf(path.join(tmp, 'AgentHQ', 'app')) === path.join(tmp, 'AgentHQ', 'Start Agent HQ.cmd'), 'the launcher next to the app folder is the one Start with Windows opens');
+  fs.rmSync(tmp, { recursive: true, force: true });
+  const long = `AgentHQ/app/node_modules/${'deep/'.repeat(24)}file.js`;
+  const files = untar(zlib.gunzipSync(tarGz([['AgentHQ/agent-hq', Buffer.from('#!/bin/sh\n'), true], [long, Buffer.from('x'.repeat(1000)), false]])));
+  ok(files['AgentHQ/agent-hq']?.toString() === '#!/bin/sh\n' && files[long]?.length === 1000, `a .tar.gz reads back whole, long names too (${Object.keys(files).length} files)`);
+}
+
+console.log(failures ? `${failures} checks of the setup failed` : 'OK: the setup by itself (Ollama\'s installer downloaded and checked, the first start sets up the local AI once), Ollama without windows, the packages');
 process.exit(failures ? 1 : 0);

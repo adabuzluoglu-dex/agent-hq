@@ -1,4 +1,4 @@
-/* Agent HQ 1.1: the product page.
+/* Agent HQ: the product page.
    Layout: a tour of one PC. Each section opens on the app's own rail name and
    key; the app itself (the live chat demo and every screenshot) stays dark in
    both themes, framed like a screen on the page. */
@@ -443,3 +443,20 @@ td:nth-child(2) { font-family: var(--f-mono); font-size: 0.86rem; }
 .foot-links a:hover { color: var(--ink); }
 .foot-fonts { flex-basis: 100%; color: var(--ink-3); }
 @media (max-width: 720px) { .foot-links { margin-left: 0; } }
+
+/* the download card: one block per system, yours first in gold */
+.dl-os { display: flex; flex-direction: column; gap: 10px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.dl-os .dl-file { gap: 12px; }
+.dl-ic { font-size: 26px; width: 40px; text-align: center; flex: none; }
+.dl-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.dl-pair .btn { min-height: 44px; padding: 0 10px; font-size: 0.92rem; text-align: center; }
+.dl-os.mine .btn-line { border-color: var(--gold); color: var(--ink); }
+.dl-os:not(.mine) .btn-gold { background: transparent; color: var(--ink); border-color: var(--line); box-shadow: none; }
+.dl-os:not(.mine) .btn-gold:hover { border-color: var(--ink-3); transform: none; }
+.dl-steps code { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; }
+.dl-steps a { color: var(--gold); }
+@media (max-width: 420px) { .dl-pair { grid-template-columns: minmax(0, 1fr); } }
+
+/* "New" on the newest lines of What's new */
+.new-tag { font: 700 0.68rem/1 var(--f-body); letter-spacing: 0.06em; text-transform: uppercase; padding: 4px 7px; border-radius: 999px; background: var(--gold-btn); color: var(--on-gold); }
+.dl-os .dl-file b { font: 700 1.05rem/1.2 var(--f-display); letter-spacing: -0.01em; }

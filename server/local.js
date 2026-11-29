@@ -309,8 +309,8 @@ export function ollamaBinary() {
     dirs.push(path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Ollama'));
     dirs.push(path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Ollama'));
   }
-  else if (process.platform === 'darwin') dirs.push('/Applications/Ollama.app/Contents/Resources', '/opt/homebrew/bin', '/usr/local/bin');
-  else dirs.push('/usr/local/bin', '/usr/bin');
+  else if (process.platform === 'darwin') dirs.push('/Applications/Ollama.app/Contents/Resources', path.join(os.homedir(), 'Applications', 'Ollama.app', 'Contents', 'Resources'), '/opt/homebrew/bin', '/usr/local/bin');
+  else dirs.push('/usr/local/bin', '/usr/bin', path.join(os.homedir(), '.local', 'bin'));
   for (const dir of dirs) {
     for (const name of names) {
       const file = path.join(dir, name);
@@ -394,7 +394,13 @@ async function startNow(url, { logFile = '', parallel = 0, waitMs = 60_000, onWa
     // less memory for the text a model reads, so more of the model fits on the graphics card
     if (flash && !process.env.OLLAMA_FLASH_ATTENTION) env.OLLAMA_FLASH_ATTENTION = '1';
     if (flash && kvCache && !process.env.OLLAMA_KV_CACHE_TYPE) env.OLLAMA_KV_CACHE_TYPE = kvCache;
-    child = spawn(bin, ['serve'], { detached: true, stdio: ['ignore', out, out], windowsHide: true, env });
+    child = spawn(bin, ['serve'], ollamaSpawnOptions(env, out));
+    if (process.platform === 'win32' && typeof out === 'number') {
+      // (its words go to the log through pipes: see ollamaSpawnOptions)
+      const log = fs.createWriteStream(null, { fd: fs.openSync(logFile, 'a') });
+      child.stdout?.pipe(log);
+      child.stderr?.pipe(log);
+    }
     child.on('error', (err) => {
       exited = -1;
       startError = err.message;
@@ -427,6 +433,18 @@ async function startNow(url, { logFile = '', parallel = 0, waitMs = 60_000, onWa
   // still there but not answering: it isn't left behind (the next try starts a new one)
   if (exited === null) killTree(child.pid);
   return false;
+}
+
+// How Ollama is started, so no window ever shows. On Windows it gets a
+// console of its own that is never shown (started without being detached,
+// its output through pipes): the model runners it starts share that hidden
+// console. (Started detached it would have no console at all, and then
+// every runner, a console program, opens a black window of its own when a
+// model loads.) Not detached, it also stops with Agent HQ. Elsewhere it gets
+// its own process group, which is stopped as one.
+export function ollamaSpawnOptions(env, out = 'ignore', platform = process.platform) {
+  if (platform === 'win32') return { detached: false, stdio: ['ignore', out === 'ignore' ? 'ignore' : 'pipe', out === 'ignore' ? 'ignore' : 'pipe'], windowsHide: true, env };
+  return { detached: true, stdio: ['ignore', out, out], windowsHide: true, env };
 }
 
 // Ends a process and the processes it started.

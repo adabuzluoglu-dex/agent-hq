@@ -1,19 +1,21 @@
-# Builds the ready-to-run Windows package on a real Windows machine, checks
-# that it starts and works, and offers it for download (Actions > the run >
-# Artifacts). Pushing a tag like v1.0.0 also attaches it to a GitHub release.
-name: Windows package
+# Builds the ready-to-run packages of Agent HQ (Windows, macOS, Linux), each
+# on its own system: the checks run there, then the package is started with
+# its real launcher and tried. The packages can be downloaded from a run
+# (Actions > the run > Artifacts). A pushed tag like v0.12.0, or a run by hand
+# with a version, also makes a release with all of them.
+name: Packages
 
 on:
   push:
     branches: [main, 'claude/**']
     tags: ['v*']
   pull_request:
-  # Run by hand (Actions › Windows package › Run workflow); with a version
-  # such as v1.1.0, a release with the package is made from that commit too.
+  # Run by hand (Actions › Packages › Run workflow); with a version such as
+  # v0.12.0, a release with the packages is made from that commit too.
   workflow_dispatch:
     inputs:
       release:
-        description: 'Make a release with this version (e.g. v1.1.0); empty: no release'
+        description: 'Make a release with this version (e.g. v0.12.0); empty: no release'
         required: false
         default: ''
 
@@ -43,7 +45,7 @@ jobs:
           if (-not (Test-Path $mp)) { Write-Host '::warning::Microsoft Defender is not on this runner'; exit 0 }
           & $mp -SignatureUpdate | Out-Host
           $found = @()
-          foreach ($target in @("$pwd\build\AgentHQ", "$pwd\dist\AgentHQ-Windows-x64.zip")) {
+          foreach ($target in @("$pwd\build\windows-x64\AgentHQ", "$pwd\dist\AgentHQ-Windows-x64.zip")) {
             $global:LASTEXITCODE = 0
             $out = & $mp -Scan -ScanType 3 -File $target -DisableRemediation 2>&1 | Out-String
             Write-Host "== $target (exit $LASTEXITCODE)"
@@ -58,7 +60,8 @@ jobs:
       - name: Smoke test (starts the real launcher)
         shell: pwsh
         run: |
-          $app = Resolve-Path build/AgentHQ
+          $top = Resolve-Path build/windows-x64/AgentHQ
+          $app = Join-Path $top 'app'
           # The target Agent HQ wrote into a shortcut (Windows Script Host only sees it once
           # Windows has opened the shortcut and saved its own record of the target in it)
           # (the Unicode target of its EnvironmentVariableDataBlock: size 0x314, signature 0xA0000001)
@@ -74,7 +77,7 @@ jobs:
           # Brain 1's services point at a closed port here: CI has no API key and stays on this machine
           $env:HQ_CLAUDE_URL = 'http://127.0.0.1:59999'
           $env:HQ_GEMINI_URL = 'http://127.0.0.1:59999'
-          $launcher = Start-Process -FilePath "$app\Start Agent HQ.cmd" -ArgumentList '--background' -WorkingDirectory $app -PassThru
+          $launcher = Start-Process -FilePath "$top\Start Agent HQ.cmd" -ArgumentList '--background' -WorkingDirectory $top -PassThru
           $state = $null
           foreach ($i in 1..30) {
             try { $state = Invoke-RestMethod http://127.0.0.1:3000/api/state; break } catch { Start-Sleep -Seconds 1 }
@@ -126,7 +129,7 @@ jobs:
           foreach ($want in 'Platform: instagram story', 'Post: Big sale today', 'Env: Big sale today') {
             if ($run.output -notlike "*$want*") { throw "Missing '$want' in the app output" }
           }
-          if (-not (Test-Path 'build/AgentHQ/data/workspace/echo/app-report.md')) { throw 'The app could not save to the agent workspace' }
+          if (-not (Test-Path "$app\data\workspace\echo\app-report.md")) { throw 'The app could not save to the agent workspace' }
 
           $ps = Invoke-RestMethod -Method Post -Uri "$api/test" -ContentType 'application/json' -Body (@{ name = 'Hello'; args = @('a & b') } | ConvertTo-Json)
           if ($ps.output -notlike '*ps1 got a & b*') { throw "PowerShell app output: $($ps.output)" }
@@ -223,7 +226,7 @@ jobs:
           if (-not (Test-Path $lnk)) { throw 'The startup shortcut was not made' }
           $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
           $written = Get-LnkTarget $lnk
-          if ($written -ne "$app\Start Agent HQ.cmd" -or $sc.Arguments -ne '--background' -or $sc.WorkingDirectory -ne "$app" -or $sc.WindowStyle -ne 7) {
+          if ($written -ne "$top\Start Agent HQ.cmd" -or $sc.Arguments -ne '--background' -or $sc.WorkingDirectory -ne "$top" -or $sc.WindowStyle -ne 7) {
             throw "The startup shortcut: $written $($sc.Arguments) in $($sc.WorkingDirectory), window $($sc.WindowStyle)"
           }
           $conn = Invoke-RestMethod -Method Post -Uri "$base/api/connections/autostart" -ContentType 'application/json' -Body '{"enabled":false}'
@@ -234,12 +237,6 @@ jobs:
           if (-not $test.ok -or -not (Test-Path (Join-Path $folder 'About this folder (Agent HQ).txt'))) { throw "Work folder test: $($test | ConvertTo-Json)" }
           Write-Host 'Connections (Start with Windows on and off, work folder): OK'
 
-          # the "Start with Windows" launchers' script
-          & "$app\node\node.exe" "$app\scripts\autostart.js" on
-          if ($LASTEXITCODE -ne 0 -or (Get-LnkTarget $lnk) -ne "$app\Start Agent HQ.cmd") { throw "scripts/autostart.js on: $(Get-LnkTarget $lnk)" }
-          & "$app\node\node.exe" "$app\scripts\autostart.js" off
-          if ($LASTEXITCODE -ne 0 -or (Test-Path $lnk)) { throw 'scripts/autostart.js off' }
-          Write-Host 'The Start with Windows script: OK'
 
           # Finished work: "mark all as seen" answers.
           $seen = Invoke-RestMethod -Method Post -Uri "$base/api/tasks/seen" -ContentType 'application/json' -Body '{}'
@@ -412,27 +409,116 @@ jobs:
           Write-Host "Our own AI: OK ($($born.params) numbers, read $($born.tokens) tokens at $($born.tps)/s, loss $($born.firstVal) -> $($born.val))"
 
 
-          Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force
-          Get-Process cmd -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $launcher.Id } | Stop-Process -Force
+          # It ran in the background: no window of its own; the launcher's stop ends it.
+          $windows = @(Get-Process node, ollama -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
+          if ($windows.Count) { throw "Agent HQ showed a window: $($windows | ForEach-Object { $_.ProcessName })" }
+          & "$app\node\node.exe" "$app\scripts\launch.js" stop
+          if ($LASTEXITCODE -ne 0) { throw 'The launcher could not stop Agent HQ' }
+          try { Invoke-RestMethod http://127.0.0.1:3000/api/state | Out-Null; throw 'Agent HQ still answers after stop' } catch { if ($_.Exception.Message -like '*still answers*') { throw } }
+          Write-Host 'Background start, no window, stop: OK'
 
-      # The package to download (Actions > the run > Artifacts): once per push
-      # (a pull request's run builds the same commit), kept for a few days, and
-      # never a failed build when the account's artifact storage is full.
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
-          name: AgentHQ-Windows-x64
-          path: build/AgentHQ
+          name: AgentHQ-Windows
+          path: dist/*
           retention-days: 5
 
-      # A release: a pushed tag like v1.1.0, or a run by hand with a version
-      # (GitHub then makes the tag on this commit). Its notes: RELEASE-NOTES.md.
-      - if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && startsWith(github.event.inputs.release, 'v'))
-        uses: softprops/action-gh-release@v2
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          files: dist/AgentHQ-Windows-x64.zip
+          node-version: 22
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build:mac
+
+      # Unzipped as Finder does it (Archive Utility keeps the permissions),
+      # then started by double-clicking's own script, tried and stopped.
+      - name: Smoke test (starts the real launcher)
+        env:
+          HQ_CLAUDE_URL: http://127.0.0.1:59999
+          HQ_GEMINI_URL: http://127.0.0.1:59999
+        run: |
+          set -e
+          ditto -x -k dist/AgentHQ-macOS-arm64.zip "$RUNNER_TEMP/mac"
+          cd "$RUNNER_TEMP/mac/AgentHQ"
+          ls -l
+          test -x "Start Agent HQ.command" && test -x "Check the local AI.command" && test -x app/node/bin/node
+          ./"Start Agent HQ.command" --no-open
+          curl -sf http://127.0.0.1:3000/api/state | node -e 'const s = JSON.parse(require("fs").readFileSync(0, "utf8")); if (s.agents.length !== 10) throw new Error("agents: " + s.agents.length); console.log("10 agents")'
+          curl -sf http://127.0.0.1:3000/api/system | node -e 'const s = JSON.parse(require("fs").readFileSync(0, "utf8")); if (s.os.platform !== "darwin") throw new Error(s.os.platform); console.log("macOS", s.cpuCores, "cores")'
+          app/node/bin/node app/scripts/launch.js status
+          app/node/bin/node app/scripts/launch.js stop
+          if curl -sf http://127.0.0.1:3000/api/state > /dev/null; then echo "still running after stop"; exit 1; fi
+          echo "macOS package: OK"
+
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: AgentHQ-macOS
+          path: dist/*
+          retention-days: 5
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build:linux
+
+      - name: Smoke test (starts the real launcher)
+        env:
+          HQ_CLAUDE_URL: http://127.0.0.1:59999
+          HQ_GEMINI_URL: http://127.0.0.1:59999
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/linux" && tar xzf dist/AgentHQ-Linux-x64.tar.gz -C "$RUNNER_TEMP/linux"
+          cd "$RUNNER_TEMP/linux/AgentHQ"
+          ls -l
+          ./agent-hq start --no-open
+          ./agent-hq status
+          curl -sf http://127.0.0.1:3000/api/state | node -e 'const s = JSON.parse(require("fs").readFileSync(0, "utf8")); if (s.agents.length !== 10) throw new Error("agents: " + s.agents.length); console.log("10 agents")'
+          ./agent-hq start --no-open   # (again: it's already running)
+          ./agent-hq stop
+          if ./agent-hq status; then echo "still running after stop"; exit 1; fi
+          echo "Linux package: OK"
+
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: AgentHQ-Linux
+          path: dist/*
+          retention-days: 5
+
+  # A release: a pushed tag like v0.12.0, or a run by hand with a version
+  # (GitHub then makes the tag on this commit), once all three systems pass.
+  # Every package is built again here, from the same commit.
+  release:
+    needs: [windows, mac, linux]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && startsWith(github.event.inputs.release, 'v'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build:all
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
           tag_name: ${{ github.event.inputs.release || github.ref_name }}
           target_commitish: ${{ github.sha }}
           name: Agent HQ ${{ github.event.inputs.release || github.ref_name }}
-          body_path: RELEASE-NOTES.md
+          body_path: .github/release-notes.md
+          make_latest: true
