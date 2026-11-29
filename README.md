@@ -41,6 +41,19 @@ When Agent HQ first opens, you pick its look; **Settings** › *Look* (or `V`) c
 
 The picker shows each one drawn in its own style with your agents; a click tries it on the whole app behind the window. Retro Pixel is the lightest on the PC (it draws a smaller picture).
 
+### 🖼️ Graphics: smooth without a graphics card
+
+**Settings** › *Graphics on this device* sets how the hall is drawn in this browser:
+
+| | What you get | Where it helps |
+|---|---|---|
+| **Auto** (the default) | High, or Low when this browser draws without a graphics card (or the map can't keep 25 frames a second) | everywhere |
+| **High** | everything, as smooth as the screen | a PC with a graphics card |
+| **Low** | the hall at 12 frames a second, one pixel per pixel, without the coloured glow, sparks, rain and the blur behind the panels | a server, a virtual machine or remote desktop, an old laptop |
+| **Off** | no map at all: the panels take its place, the live feed runs along the bottom | the lightest; the agents work the same |
+
+Without a graphics card the browser draws everything with the processor. On such a machine, with six agents at work, High kept almost two processor cores busy and still managed only about 19 frames a second. Low used about a quarter of that, and Off about a sixteenth. When even Low is slow, Auto offers to turn the map off. The choice is kept per device, so a phone can show the map while the server's own screen doesn't; `?graphics=off` (or `low`, `high`, `auto`) in the address sets it too.
+
 ## 📡 See what they're doing, and what they did
 
 - **📡 Live** (`W`): every agent at work with what it's doing, the step it's on out of its limit, how fast its AI writes (tokens a second), which AI it uses and for how long; below, every step of the team, newest first, for everyone or one agent.
@@ -86,6 +99,8 @@ The AI runs on your PC, so memory matters most: the more it has, or the more mem
 | Internet | Only to download models and for web research | Broadband |
 
 **Settings › PC requirements** and the **🖥️ Local AI** page check your PC (memory, graphics card, disk) and say which model fits.
+
+**No graphics card (a server, a mini PC):** the processor runs the AI, many times slower than a graphics card, and the bigger the model the slower: a 27b model writes a word or two a second there. So on a PC without a graphics card that helps (none, or one with less than about 4 GB of memory of its own) the setup picks the small `qwen3:4b`, however much memory there is. With a graphics card it picks the strongest model that fits in the card's own memory. You can pick another in the setup window or 🖥️ **Local AI** any time. To keep the screen smooth too, see [Graphics](#️-graphics-smooth-without-a-graphics-card).
 
 ### Any OS, from source
 

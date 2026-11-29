@@ -1,6 +1,11 @@
 // Checks of "Best AI for this PC" (server/advisor.js): what fits this PC, and
 // how the AI's answer is checked against the list. Run by `npm run check`.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { adviceRequest, candidatesOf, cleanAdvice, fitOf } from '../server/advisor.js';
+import { noteGpus, suggestedModel } from '../server/local.js';
+import { linuxCards } from '../server/system.js';
 
 let failures = 0;
 const ok = (cond, what) => {
@@ -38,5 +43,30 @@ ok(cleanAdvice(null, list, '') === null, 'nothing usable: null');
 const req = adviceRequest({ facts: '# This PC', lang: 'Turkish' });
 ok(/Write in Turkish/.test(req.system) && req.schema.required.includes('best'), 'the question asks for the user\'s language and a JSON answer');
 
-console.log(failures ? `${failures} checks of the advice failed` : 'OK: best AI for this PC (fit, candidates, the answer checked)');
+// ---------- the model the setup picks: by memory and graphics card ----------
+{
+  ok(suggestedModel(16, null) === 'qwen3:8b' && suggestedModel(8, null) === 'qwen3:4b' && suggestedModel(32, null) === 'qwen3.8:27b', 'cards not known yet: by memory, as before');
+  ok(suggestedModel(16, noteGpus([])) === 'qwen3:4b' && suggestedModel(64, noteGpus([])) === 'qwen3:4b', 'no graphics card (a server): the small model, however much memory');
+  ok(suggestedModel(32, noteGpus([{ name: 'Intel UHD', vramGB: 0.5 }])) === 'qwen3:4b', 'a card with hardly any memory of its own counts as none');
+  ok(suggestedModel(16, noteGpus([{ name: 'RTX 4060', vramGB: 8 }])) === 'qwen3:8b' && suggestedModel(64, noteGpus([{ name: 'RTX 4060', vramGB: 8 }])) === 'qwen3:8b', 'a card: the strongest model only where it fits in the card');
+  ok(suggestedModel(32, noteGpus([{ name: 'RTX 4090', vramGB: 24 }])) === 'qwen3.8:27b' && suggestedModel(8, noteGpus([{ name: 'RTX 4090', vramGB: 24 }])) === 'qwen3:4b', 'a big card: the strongest, with the memory for it');
+  ok(suggestedModel(32, noteGpus([{ name: 'Apple GPU', vramGB: 32, shared: true }])) === 'qwen3.8:27b', 'Apple chips share the memory: by memory');
+  noteGpus(null);
+  // AMD cards on Linux, from /sys
+  const sys = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-drm-'));
+  const card = (n, files) => {
+    fs.mkdirSync(path.join(sys, n, 'device'), { recursive: true });
+    for (const [f, v] of Object.entries(files)) fs.writeFileSync(path.join(sys, n, 'device', f), v);
+  };
+  card('card0', { mem_info_vram_total: String(16 * 1024 ** 3), mem_info_vram_used: String(1024 ** 3), product_name: 'Radeon RX 7800 XT\n' });
+  card('card1', { mem_info_vram_total: String(512 * 1024 ** 2) }); // (a little carved out of the main memory)
+  card('card2', {}); // (no memory of its own)
+  fs.mkdirSync(path.join(sys, 'card0-DP-1'));
+  const found = linuxCards(sys);
+  ok(found.length === 1 && found[0].name === 'Radeon RX 7800 XT' && found[0].vramGB === 16 && found[0].usedGB === 1, `Linux: a card with memory of its own is found (${JSON.stringify(found)})`);
+  ok(linuxCards(path.join(sys, 'nowhere')).length === 0, 'Linux: no cards, no list');
+  fs.rmSync(sys, { recursive: true, force: true });
+}
+
+console.log(failures ? `${failures} checks of the advice failed` : 'OK: best AI for this PC (fit, candidates, the answer checked, the model by memory and graphics card)');
 process.exit(failures ? 1 : 0);

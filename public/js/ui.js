@@ -104,7 +104,90 @@ const panel = $('#panel');
 const panelWrap = $('#panel-wrap');
 const SHEET_QUERY = matchMedia('(max-width: 760px), (orientation: portrait) and (max-width: 1100px)');
 
-const game = new Game($('#world'), { onSelect: (id) => openAgent(id) });
+// ---------- graphics: how the hall is drawn on this device ----------
+// 'auto' (High; Low when this device draws without a graphics card or the map
+// draws slowly), 'high', 'low' or 'off' (no map: the panels take its place).
+// Kept on this device (it's about this device's drawing); ?graphics=off in the
+// address sets it too.
+const GRAPHICS = ['auto', 'high', 'low', 'off'];
+const graphics = { choice: 'auto', auto: 'high', why: '', offered: false, since: performance.now() };
+try {
+  const saved = localStorage.getItem('hq-graphics');
+  if (GRAPHICS.includes(saved)) graphics.choice = saved;
+} catch {
+  // (no storage here)
+}
+{
+  const fromUrl = new URLSearchParams(location.search).get('graphics');
+  if (GRAPHICS.includes(fromUrl)) {
+    graphics.choice = fromUrl;
+    try {
+      localStorage.setItem('hq-graphics', fromUrl);
+    } catch {
+      // (for this visit)
+    }
+  }
+}
+if (graphics.choice === 'auto' && drawsWithoutGpu()) {
+  graphics.auto = 'low';
+  graphics.why = 'noGpu';
+}
+const graphicsNow = () => (graphics.choice === 'auto' ? graphics.auto : graphics.choice);
+document.documentElement.dataset.graphics = graphicsNow();
+
+// Does this browser draw without a graphics card (software rendering)? Then
+// the full map costs most of a processor core. (A browser that would draw
+// WebGL in software refuses it when asked to fail on a major performance
+// caveat; otherwise its renderer's name says so.)
+function drawsWithoutGpu() {
+  try {
+    const c = document.createElement('canvas');
+    const gl = c.getContext('webgl', { failIfMajorPerformanceCaveat: true }) || c.getContext('experimental-webgl', { failIfMajorPerformanceCaveat: true });
+    if (!gl) return true;
+    const info = gl.getExtension('WEBGL_debug_renderer_info');
+    const name = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /swiftshader|llvmpipe|softpipe|software|basic render/i.test(name);
+  } catch {
+    return false;
+  }
+}
+
+const game = new Game($('#world'), { onSelect: (id) => openAgent(id), quality: graphicsNow() });
+
+function setGraphics(choice) {
+  graphics.choice = GRAPHICS.includes(choice) ? choice : 'auto';
+  try {
+    localStorage.setItem('hq-graphics', graphics.choice);
+  } catch {
+    // (for this visit)
+  }
+  applyGraphics();
+}
+
+function applyGraphics() {
+  const q = graphicsNow();
+  document.documentElement.dataset.graphics = q;
+  game.setQuality(q);
+  layout();
+}
+
+// Auto: High until the map can't keep up (fewer than 25 frames a second),
+// then Low; if even Low can't keep up, offer to turn the map off.
+setInterval(() => {
+  if (graphics.choice !== 'auto' || document.hidden || performance.now() - graphics.since < 5000) return;
+  const gap = game.frameGap();
+  if (!gap) return;
+  if (graphics.auto === 'high' && gap > 40) {
+    graphics.auto = 'low';
+    graphics.why = 'slow';
+    applyGraphics();
+    toast(t('graphics.autoLow'), { action: { label: t('graphics.turnOff'), run: () => setGraphics('off') } });
+  } else if (graphics.auto === 'low' && gap > 110 && !graphics.offered) {
+    graphics.offered = true;
+    toast(t('graphics.stillSlow'), { action: { label: t('graphics.turnOff'), run: () => setGraphics('off') } });
+  }
+}, 2500);
 // the look used last on this device, until the server says (no flash of the other colours)
 try {
   const saved = localStorage.getItem('hq-skin');
@@ -5856,6 +5939,7 @@ function openSettings() {
         ${features.connections ? `<div class="box row" style="margin-top:12px"><span class="note" style="margin:0">${esc(t('settings.connectionsHint'))}</span><button type="button" data-settings-action="connections">🔌 ${esc(t('conn.title'))}</button></div>` : ''}
         ${features.coach ? `<div class="box row" style="margin-top:8px"><span class="note" style="margin:0">${esc(t('settings.coachHint'))}</span><button type="button" data-settings-action="coach">🧠 ${esc(t('brains.settings'))}</button></div>` : ''}
         <div class="box row" style="margin-top:8px"><span class="note" style="margin:0">${esc(t('looks.settings', { name: `${themeById(s.theme).icon} ${t(`looks.${themeById(s.theme).id}`)}` }))}</span><button type="button" data-settings-action="looks">✨ ${esc(t('looks.change'))}</button></div>
+        ${graphicsSettings()}
         ${localSettings(s)}
         ${features.workHours ? workHoursSettings(s) : ''}
         ${features.notify ? notifySettings(s) : ''}
@@ -5872,6 +5956,19 @@ function openSettings() {
   bindSettingsForm(dlg);
   dlg.showModal();
   fillDeviceCheck();
+}
+
+// Graphics on this device: changed at once (not with Save; it's this device's, not the team's).
+function graphicsSettings() {
+  const now = graphicsNow();
+  const why = graphics.choice === 'auto' && graphics.why ? ` (${t(`graphics.why.${graphics.why}`)})` : '';
+  const label = (g) => (g === 'auto' ? t('graphics.autoNow', { mode: t(`graphics.short.${graphics.auto}`) }) + why : t(`graphics.${g}`));
+  return `
+        <div class="box" style="margin-top:8px">
+          <label for="set-graphics">🖼️ ${esc(t('graphics.title'))}</label>
+          <select id="set-graphics" data-settings-graphics>${GRAPHICS.map((g) => `<option value="${g}" ${g === graphics.choice ? 'selected' : ''}>${esc(label(g))}</option>`).join('')}</select>
+          <p class="note" style="margin:6px 0 0">${esc(t('graphics.hint'))}${now === 'off' ? ` ${esc(t('graphics.offNote'))}` : ''}</p>
+        </div>`;
 }
 
 // The hours the team works in (urgent tasks start at any time).
@@ -6410,7 +6507,7 @@ function setupStepAI(dlg) {
     else {
       box.innerHTML = `${esc(t(local.canInstall ? 'setup.notInstalled' : 'local.none'))}${local.canInstall ? '' : `<div class="row" style="margin-top:8px;flex-wrap:wrap"><a class="button-link" href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">${esc(t('local.download'))}</a><button type="button" data-local="check">↻ ${esc(t('local.check'))}</button></div><p class="note" style="margin:6px 0 0">${esc(t('local.downloadHint'))}</p>`}`;
     }
-    $('#setup-pc').innerHTML = local.ramGB ? `<span>💻 ${esc(t('setup.pc', { ram: local.ramGB }))}</span>` : '';
+    $('#setup-pc').innerHTML = local.ramGB ? `<span>💻 ${esc(t(local.noGpu ? 'setup.pcNoGpu' : 'setup.pc', { ram: local.ramGB }))}</span>` : '';
     // the models: downloaded first, then the recommended ones for this PC
     const select = form.localModel;
     const keep = select.value;
@@ -6677,6 +6774,10 @@ function perfFields(s) {
 function bindSettingsForm(dlg) {
   const form = $('#settings-form');
   const cleared = new Set();
+  form.querySelector('[data-settings-graphics]')?.addEventListener('change', (e) => {
+    setGraphics(e.target.value);
+    toast(t('graphics.changed', { mode: t(`graphics.short.${graphicsNow()}`) }));
+  });
   form.addEventListener('click', async (e) => {
     const name = e.target.dataset?.clear;
     if (name) {

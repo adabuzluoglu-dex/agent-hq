@@ -60,6 +60,12 @@ qwen3:8b      5.2 GB     16 GB RAM           good balance
 ornith-1.5:9b 6.6 GB     16 GB RAM           newer, also reads images
 qwen3.8:27b   18 GB      32 GB RAM or a 24 GB graphics card   strongest
 
+No graphics card (a mini PC, a server): the processor runs the AI, and the
+bigger the model the slower, so the setup picks qwen3:4b there. To keep the
+screen smooth too: Settings > Graphics on this device > Low (fewer frames and
+effects) or Off (no map, just the panels). Auto chooses Low by itself when
+the browser draws without a graphics card.
+
 Check the local AI (the doctor)
 -------------------------------
 Double-click "Check the local AI" (Agent HQ must be running), or click "Check

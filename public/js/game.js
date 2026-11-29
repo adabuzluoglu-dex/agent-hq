@@ -23,6 +23,11 @@ const SPOT_ICON = {
 const SPEED = 2.6; // tiles per second
 const CHAR_SCALE = 1.22;
 const MAX_PARTICLES = 450;
+// Graphics (set by the interface, setQuality): 'high' draws everything at the
+// screen's own sharpness, as often as the screen refreshes; 'low' draws fewer
+// frames at one pixel per pixel, without the effects that cost the most on a
+// PC that draws without a graphics card; 'off' draws nothing at all.
+const LOW_FPS = 12;
 
 // Where an idle agent likes to go, by weight.
 const HANGOUTS = [
@@ -63,7 +68,7 @@ class Resident {
 }
 
 export class Game {
-  constructor(canvas, { onSelect }) {
+  constructor(canvas, { onSelect, quality = 'high' }) {
     this.canvas = canvas;
     this.ctx = themed(canvas.getContext('2d'));
     this.onSelect = onSelect;
@@ -89,10 +94,48 @@ export class Game {
     this.last = performance.now();
     this.time = 0;
     this.clock = { hour: 12, minute: 0, at: 0 };
+    this.quality = ['high', 'low', 'off'].includes(quality) ? quality : 'high';
+    this.renderer.quality = this.quality;
+    this.frameTimes = []; // the time between the last frames drawn (ms), for the interface's Auto
     this.bindInput();
     window.addEventListener('resize', () => this.resize());
     this.resize();
+    this.loop();
+  }
+
+  // ---------- graphics ----------
+
+  // 'high' | 'low' | 'off'. Off stops drawing (and the loop) until another is set.
+  setQuality(q) {
+    const quality = ['high', 'low', 'off'].includes(q) ? q : 'high';
+    if (quality === this.quality) return;
+    this.quality = quality;
+    this.renderer.quality = quality;
+    this.frameTimes = [];
+    this.particles = [];
+    if (quality === 'off') return;
+    this.resize();
+    this.loop();
+  }
+
+  loop() {
+    if (this.looping || this.quality === 'off') return;
+    this.looping = true;
+    this.last = performance.now();
     requestAnimationFrame((t) => this.frame(t));
+  }
+
+  // The screen pixels per CSS pixel the map is drawn at.
+  pixelRatio() {
+    return this.quality === 'high' ? pixelRatio() : 1;
+  }
+
+  // The median time between the frames drawn lately (ms), or 0 before there
+  // are enough to tell. (High aims at the screen's rate, Low at LOW_FPS.)
+  frameGap() {
+    if (this.frameTimes.length < 40) return 0;
+    const sorted = [...this.frameTimes].sort((a, b) => a - b);
+    return sorted[sorted.length >> 1];
   }
 
   // ---------- data from the interface ----------
@@ -231,7 +274,7 @@ export class Game {
   }
 
   resize() {
-    const dpr = pixelRatio();
+    const dpr = this.pixelRatio();
     this.canvas.width = Math.round(this.canvas.clientWidth * dpr);
     this.canvas.height = Math.round(this.canvas.clientHeight * dpr);
     if (!this.userMovedCamera) this.fit();
@@ -387,6 +430,7 @@ export class Game {
   }
 
   emit(dt) {
+    if (this.quality !== 'high') return;
     const vis = this.visibleWorld();
     const inView = (x, y) => x > vis.x0 - 40 && x < vis.x1 + 40 && y > vis.y0 - 80 && y < vis.y1 + 40;
     for (const it of fires) {
@@ -434,6 +478,7 @@ export class Game {
   // What floats in the air in some looks (themes.js particles): sparkles,
   // drifting dust, rising bits of light. (Rain falls on the screen: drawWeather.)
   emitAmbient(dt) {
+    if (this.quality !== 'high') return;
     const kind = currentTheme().particles;
     if (!kind || kind === 'rain') return;
     const rate = kind === 'bits' ? 7 : kind === 'dust' ? 5 : 6;
@@ -452,7 +497,7 @@ export class Game {
 
   // Rain on the screen (the cyberpunk look's wet neon night).
   drawWeather(ctx, dpr) {
-    if (currentTheme().particles !== 'rain') {
+    if (currentTheme().particles !== 'rain' || this.quality !== 'high') {
       this.rain = null;
       return;
     }
@@ -634,7 +679,7 @@ export class Game {
 
   // Name plates, status icons, speech and quest markers, at a fixed size on screen.
   drawOverlays(ctx) {
-    const dpr = pixelRatio();
+    const dpr = this.pixelRatio();
     const { zoom, x: cx, y: cy } = this.cam;
     const k = Math.max(0.8, Math.min(1.15, 0.7 + zoom * 0.45));
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -931,12 +976,22 @@ export class Game {
   // ---------- loop ----------
 
   frame(now) {
-    const dt = Math.min(0.05, (now - this.last) / 1000);
-    this.last = now;
-    if (document.hidden) {
-      requestAnimationFrame((t) => this.frame(t));
+    if (this.quality === 'off') {
+      this.looping = false;
       return;
     }
+    requestAnimationFrame((t) => this.frame(t));
+    if (document.hidden) {
+      this.last = now;
+      this.frameTimes = [];
+      return;
+    }
+    // Low: a frame every 1/LOW_FPS s (the others are skipped, nothing is drawn)
+    const low = this.quality === 'low';
+    if (low && now - this.last < 1000 / LOW_FPS - 4) return;
+    const gap = now - this.last;
+    const dt = Math.min(low ? 0.15 : 0.05, gap / 1000);
+    this.last = now;
     this.time += dt;
     this.updateClock();
     for (const r of this.residents.values()) this.updateResident(r, dt);
@@ -946,8 +1001,9 @@ export class Game {
     this.updateParticles(dt);
     this.dt = dt;
     this.draw();
-    if (this.minimap && this.time - (this.minimapAt || 0) > 0.25) this.drawMinimap();
-    requestAnimationFrame((t) => this.frame(t));
+    if (this.minimap && this.time - (this.minimapAt || 0) > (low ? 1 : 0.25)) this.drawMinimap();
+    this.frameTimes.push(gap);
+    if (this.frameTimes.length > 90) this.frameTimes.shift();
   }
 
   updateCamera(dt) {
@@ -979,7 +1035,8 @@ export class Game {
     const th = currentTheme();
     const fx = th.render || {};
     const main = this.ctx;
-    const screenDpr = pixelRatio();
+    const high = this.quality === 'high';
+    const screenDpr = this.pixelRatio();
     // The pixel look draws the scene on a small canvas (one of its pixels is
     // fx.pixel pixels on screen) and blows it up without smoothing.
     let ctx = main;
@@ -1030,28 +1087,31 @@ export class Game {
     // (light, not things: drawn as they are in every look)
     ctx.setTransform(this.cam.zoom * dpr, 0, 0, this.cam.zoom * dpr, this.cam.x * dpr, this.cam.y * dpr);
     plain(ctx, () => {
-      if ((th.glow ?? 1) > 0) drawLightShafts(ctx, scene);
+      if (high && (th.glow ?? 1) > 0) drawLightShafts(ctx, scene);
       // the AI core's rings, and its streams of light to every agent at work
       drawCoreRings(ctx, scene.ai, this.time);
-      drawStreams(ctx, scene.ai, this.time, residents.filter((r) => this.atWork(r) && r.status !== 'waiting').map((r) => ({
-        point: iso(r.x, r.y, r.z + 40),
-        color: r.data.color,
-        tps: r.activity?.tps || 0,
-        seed: r.index * 0.37,
-      })));
-      this.drawParticles(ctx);
+      if (high) {
+        drawStreams(ctx, scene.ai, this.time, residents.filter((r) => this.atWork(r) && r.status !== 'waiting').map((r) => ({
+          point: iso(r.x, r.y, r.z + 40),
+          color: r.data.color,
+          tps: r.activity?.tps || 0,
+          seed: r.index * 0.37,
+        })));
+        this.drawParticles(ctx);
+      }
     });
     // the edges of the screen fade into the night
-    drawVignette(ctx, width, height, th.vignette ?? (scene.lightTheme ? 0.35 : 0.55));
+    if (high) drawVignette(ctx, width, height, th.vignette ?? (scene.lightTheme ? 0.35 : 0.55));
     if (fx.pixel) {
-      if (th.world?.palette) quantizeCanvas(this.low, th.world.palette);
+      // (the look's own colours: every pixel of every frame is looked at, so only on High)
+      if (high && th.world?.palette) quantizeCanvas(this.low, th.world.palette);
       main.setTransform(1, 0, 0, 1, 0, 0);
       main.imageSmoothingEnabled = false;
       main.drawImage(this.low, 0, 0, width * fx.pixel * screenDpr, height * fx.pixel * screenDpr);
       main.imageSmoothingEnabled = true;
     }
     this.drawWeather(main, screenDpr);
-    if (fx.scan) this.drawScanlines(main, screenDpr);
+    if (fx.scan && high) this.drawScanlines(main, screenDpr);
     // name plates and bubbles: in the screen's own colours, to stay readable
     inMode(main, 'ui', () => this.drawOverlays(main));
   }
@@ -1087,7 +1147,7 @@ export class Game {
   drawMinimap() {
     this.minimapAt = this.time;
     const c = this.minimap;
-    const dpr = pixelRatio();
+    const dpr = this.pixelRatio();
     if (c.width !== Math.round(c.clientWidth * dpr)) {
       c.width = Math.round(c.clientWidth * dpr);
       c.height = Math.round(c.clientHeight * dpr);

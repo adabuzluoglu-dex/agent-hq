@@ -41,9 +41,26 @@ export function bestModelFor(ramGB = os.totalmem() / 1024 ** 3, { vision = false
   return { 'qwen3:4b': 'bonsai-2:9b', 'qwen3:8b': 'ornith-1.5:9b' }[pick] || pick;
 }
 
-export function suggestedModel(ramGB = os.totalmem() / 1024 ** 3) {
+// The model for this PC: by its memory, and by its graphics card.
+//   gpu: { any, vramGB, shared } (noteGpus), or null while the cards aren't known
+// Without a graphics card that helps (none, or one with only a little memory
+// of its own) the processor runs the model, and bigger ones write a word or
+// two a second there: the small one keeps the team moving. With a card, the
+// strongest one only where it fits in the card's own memory (Apple chips
+// share the computer's).
+let knownGpu = null;
+export function noteGpus(list = []) {
+  if (!list) return (knownGpu = null);
+  const own = list.filter((g) => !g.shared).map((g) => g.vramGB || 0);
+  const shared = list.some((g) => g.shared);
+  knownGpu = { any: shared || own.some((v) => v >= 3.5), vramGB: Math.max(0, ...own), shared };
+  return knownGpu;
+}
+export function suggestedModel(ramGB = os.totalmem() / 1024 ** 3, gpu = knownGpu) {
   if (ramGB < 12) return 'qwen3:4b';
+  if (gpu && !gpu.any) return 'qwen3:4b';
   if (ramGB < 28) return 'qwen3:8b';
+  if (gpu && !gpu.shared && gpu.vramGB < 20) return 'qwen3:8b';
   return 'qwen3.8:27b';
 }
 
@@ -487,6 +504,7 @@ export async function localStatus(url) {
     ollamaInstalled: Boolean(ollamaBinary()),
     canInstall: process.platform === 'win32',
     ramGB: Math.round(ramGB * 10) / 10,
+    noGpu: Boolean(knownGpu && !knownGpu.any), // (the processor runs the model here)
     suggested: suggestedModel(ramGB),
     recommended: RECOMMENDED,
   };

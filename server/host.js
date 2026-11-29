@@ -4,7 +4,7 @@ import path from 'node:path';
 import { AGENTS } from './agents.js';
 import {
   OLLAMA_DOWNLOAD, RECOMMENDED, detect, hasModel, installOllama, isLocalHost, isMemoryError, keepAliveValue, lastStartError, latestOllamaVersion, listModels, loadedModels, localBase, modelInfo,
-  olderVersion, ollamaBinary, ollamaMessage, ownEngine, pullModel, runOptions, setStartDefaults, startOllama, stopOllama, suggestedModel, unloadModel, warmUp,
+  noteGpus, olderVersion, ollamaBinary, ollamaMessage, ownEngine, pullModel, runOptions, setStartDefaults, startOllama, stopOllama, suggestedModel, unloadModel, warmUp,
 } from './local.js';
 import { contextSteps } from './speed.js';
 import { freeDiskGB, gpuInfo, memoryInfo } from './system.js';
@@ -133,6 +133,8 @@ export class LocalHost extends EventEmitter {
   // Starts looking after the local AI: now, and every few seconds from here on.
   start() {
     if (this.timer) return;
+    // (the graphics cards decide which model suits this PC: known before any is picked)
+    this.cards = gpuInfo().then(noteGpus).catch(() => null);
     this.ensure().then(() => this.firstStart()).catch(() => {});
     this.timer = setInterval(() => this.watch().catch(() => {}), WATCH_MS);
     this.timer.unref?.();
@@ -402,6 +404,7 @@ export class LocalHost extends EventEmitter {
     const step = (s) => this.set({ setup: { detail: '', model: '', error: '', ...s, at: Date.now() } });
     try {
       step({ step: 'start' });
+      noteGpus(await gpuInfo().catch(() => []));
       await this.settle();
       await this.ensure({ force: true });
       await this.settle();
@@ -625,6 +628,7 @@ export class LocalHost extends EventEmitter {
   async hardware() {
     const mem = memoryInfo();
     const gpus = await gpuInfo();
+    noteGpus(gpus);
     const modelsDir = process.env.OLLAMA_MODELS || path.join(os.homedir(), '.ollama', 'models');
     const vramGB = Math.max(0, ...gpus.filter((g) => !g.shared).map((g) => g.vramGB || 0));
     return {

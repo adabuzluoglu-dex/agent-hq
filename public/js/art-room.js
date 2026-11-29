@@ -2,6 +2,7 @@
 // background (see render.js). Everything is procedural and seeded, so the
 // map looks the same every time without image files.
 import { iso, shade, mix, rgba, rng, hash, poly, faces, facePoint, faceQuad, INK, flame, glow } from './iso.js';
+import { themed, themeVersion } from './tint.js';
 
 export const BACK_H = 104; // the tall outer walls
 export const INNER_H = 34; // cut-away walls between rooms
@@ -578,42 +579,67 @@ function sky(hour, minute = 0) {
 }
 
 // Live parts of the back walls: window glass (sky colour, moon) and torch flames.
+// The glass only changes with the sky, so each window is painted once into a
+// small picture and that picture is drawn until the sky's colours change.
+const glassCache = new Map(); // window -> { key, canvas, x0, y0, w, h }
+const GLASS_SCALE = 2;
 export function drawWallDecorLive(ctx, wall, d, scene) {
   const f = faces(wall.x, wall.y, 0, wall.w, wall.d, BACK_H);
   const face = wall.dir === 'h' ? f.left : f.right;
   if (d.kind === 'window') {
     const [top, bottom] = sky(scene.hour, scene.minute);
-    const glass = archPath(face, 0.3, 0.7, 0.42, 0.82);
-    const [x0, y0] = facePoint(face, 0.5, 0.82);
-    const [, y1] = facePoint(face, 0.5, 0.42);
-    const g = ctx.createLinearGradient(0, y0, 0, y1);
-    g.addColorStop(0, top);
-    g.addColorStop(1, bottom);
-    ctx.fillStyle = g;
-    ctx.fill(glass);
     const night = scene.hour >= 20 || scene.hour < 5;
-    if (night) {
-      ctx.fillStyle = 'rgba(255,255,230,0.9)';
-      ctx.fillRect(x0 - 3, y0 + 8, 1.2, 1.2);
-      ctx.fillRect(x0 + 2, y0 + 14, 1, 1);
-      ctx.beginPath();
-      ctx.arc(x0 + 1, y0 + 20, 2.6, 0, Math.PI * 2);
-      ctx.fill();
+    const key = `${top}|${bottom}|${night}|${themeVersion()}`;
+    let c = glassCache.get(d);
+    if (!c || c.key !== key) {
+      const pts = [facePoint(face, 0.3, 0.42), facePoint(face, 0.7, 0.42), facePoint(face, 0.3, 0.82), facePoint(face, 0.7, 0.82)];
+      const x0 = Math.min(...pts.map((p) => p[0])) - 4;
+      const y0 = Math.min(...pts.map((p) => p[1])) - 4;
+      const w = Math.max(...pts.map((p) => p[0])) + 4 - x0;
+      const h = Math.max(...pts.map((p) => p[1])) + 4 - y0;
+      const canvas = c?.canvas || document.createElement('canvas');
+      canvas.width = Math.ceil(w * GLASS_SCALE);
+      canvas.height = Math.ceil(h * GLASS_SCALE);
+      const g = themed(canvas.getContext('2d'));
+      g.setTransform(GLASS_SCALE, 0, 0, GLASS_SCALE, -x0 * GLASS_SCALE, -y0 * GLASS_SCALE);
+      paintGlass(g, face, top, bottom, night);
+      c = { key, canvas, x0, y0, w, h };
+      glassCache.set(d, c);
     }
-    // mullions
-    ctx.strokeStyle = '#2a2420';
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(...facePoint(face, 0.5, 0.42));
-    ctx.lineTo(...facePoint(face, 0.5, 0.8));
-    ctx.moveTo(...facePoint(face, 0.3, 0.6));
-    ctx.lineTo(...facePoint(face, 0.7, 0.6));
-    ctx.stroke();
+    ctx.drawImage(c.canvas, c.x0, c.y0, c.w, c.h);
   }
   if (d.kind === 'torch') {
     const [x, y] = facePoint(face, 0.5, 0.56);
     flame(ctx, x, y - 4, 4.2, scene.time, wall.tx * 3 + wall.ty);
   }
+}
+
+function paintGlass(ctx, face, top, bottom, night) {
+  const glass = archPath(face, 0.3, 0.7, 0.42, 0.82);
+  const [x0, y0] = facePoint(face, 0.5, 0.82);
+  const [, y1] = facePoint(face, 0.5, 0.42);
+  const g = ctx.createLinearGradient(0, y0, 0, y1);
+  g.addColorStop(0, top);
+  g.addColorStop(1, bottom);
+  ctx.fillStyle = g;
+  ctx.fill(glass);
+  if (night) {
+    ctx.fillStyle = 'rgba(255,255,230,0.9)';
+    ctx.fillRect(x0 - 3, y0 + 8, 1.2, 1.2);
+    ctx.fillRect(x0 + 2, y0 + 14, 1, 1);
+    ctx.beginPath();
+    ctx.arc(x0 + 1, y0 + 20, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // mullions
+  ctx.strokeStyle = '#2a2420';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(...facePoint(face, 0.5, 0.42));
+  ctx.lineTo(...facePoint(face, 0.5, 0.8));
+  ctx.moveTo(...facePoint(face, 0.3, 0.6));
+  ctx.lineTo(...facePoint(face, 0.7, 0.6));
+  ctx.stroke();
 }
 
 // Low walls between rooms, cut away so you can see in.

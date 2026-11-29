@@ -547,13 +547,14 @@ const twinkles = (() => {
 })();
 
 // The sky, and what moves in it this frame.
-export function drawSky(ctx, width, height, time, light = false, th = currentTheme()) {
+// life: what moves in it too (not on Low graphics)
+export function drawSky(ctx, width, height, time, light = false, th = currentTheme(), life = true) {
   const w = Math.max(1, Math.round(width));
   const h = Math.max(1, Math.round(height));
   if (!sky || sky.w !== w || sky.h !== h || sky.light !== light || sky.v !== themeVersion()) sky = { canvas: paintSky(th, w, h, light), w, h, light, v: themeVersion() };
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.drawImage(sky.canvas, 0, 0);
-  drawSkyLife(ctx.raw || ctx, w, h, time, th, sky.canvas.extra, ctx);
+  if (life) drawSkyLife(ctx.raw || ctx, w, h, time, th, sky.canvas.extra, ctx);
 }
 
 // What moves in each sky: twinkling stars, drifting clouds, a scan line, blinking antennas.

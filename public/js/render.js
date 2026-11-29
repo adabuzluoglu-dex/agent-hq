@@ -7,11 +7,12 @@ import { iso, glow } from './iso.js';
 import { drawFloor, drawRug, drawBackWall, drawInnerWall, drawWallDecorLive, drawRoomLabel, drawRunesGlow, BACK_H, wallHeight } from './art-room.js';
 import { STATIC, LIVE } from './art-items.js';
 import { coreColor, drawGround, drawSky } from './atmosphere.js';
-import { currentTheme, plain, themed } from './tint.js';
+import { currentTheme, plain, themed, themeVersion } from './tint.js';
 
 
 const SPRITE_SCALE = 2; // cached art resolution (crisp on retina at zoom 1)
 const LIGHT_RES = 2; // the light map is half the screen size
+const LIGHT_RES_LOW = 4; // (a quarter, on Low graphics)
 const MARGIN = 26;
 
 export function worldBounds() {
@@ -51,6 +52,7 @@ export class Renderer {
     this.background = null;
     this.lightCanvas = null;
     this.glowCanvas = null;
+    this.quality = 'high'; // (Game.setQuality)
   }
 
   // look.office(i) -> { color, emoji } for the art that shows agents' colours
@@ -62,6 +64,7 @@ export class Renderer {
   }
 
   build() {
+    this.builds = (this.builds || 0) + 1; // (the cached base layers of Low are drawn again)
     const b = worldBounds();
     this.bounds = b;
     // ---- the background: floors, rugs and the tall back walls
@@ -189,14 +192,41 @@ export class Renderer {
     const { cam, dpr, width, height, scene } = view;
     const z = cam.zoom * dpr;
     // the sky behind the hall, and the shadow the hall casts on it (or the island it floats on)
-    plain(ctx, () => drawSky(ctx, width, height, scene.time, scene.lightTheme));
-    ctx.setTransform(z, 0, 0, z, cam.x * dpr, cam.y * dpr);
-    // (the pixel look: every sprite shrunk without smoothing, as an old console drew it)
-    ctx.imageSmoothingEnabled = !view.pixel;
-    ctx.imageSmoothingQuality = 'high';
-    drawGround(ctx);
+    const high = this.quality === 'high';
     const b = this.bounds;
-    ctx.drawImage(this.background, b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY);
+    // the sky, the ground under the hall and its floors and back walls
+    const base = (g) => {
+      plain(g, () => drawSky(g, width, height, scene.time, scene.lightTheme, undefined, high));
+      g.setTransform(z, 0, 0, z, cam.x * dpr, cam.y * dpr);
+      // (the pixel look: every sprite shrunk without smoothing, as an old console drew it)
+      g.imageSmoothingEnabled = !view.pixel;
+      // (shrinking the cached art the best way costs a lot without a graphics card)
+      g.imageSmoothingQuality = high ? 'high' : 'low';
+      drawGround(g);
+      g.drawImage(this.background, b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY);
+    };
+    if (high) base(ctx);
+    else {
+      // Low: those layers don't move while the camera stays, so they're drawn
+      // once into a picture the size of the screen, and that is drawn instead
+      const key = [width, height, cam.x, cam.y, cam.zoom, dpr, view.pixel, scene.lightTheme, themeVersion(), this.builds].join('|');
+      if (!this.baseCanvas || this.baseKey !== key) {
+        if (!this.baseCanvas || this.baseCanvas.width !== width || this.baseCanvas.height !== height) {
+          this.baseCanvas = canvas(width, height);
+          this.baseCtx = themed(this.baseCanvas.getContext('2d'));
+        }
+        const g = this.baseCtx;
+        g.setTransform(1, 0, 0, 1, 0, 0);
+        g.clearRect(0, 0, width, height);
+        base(g);
+        this.baseKey = key;
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(this.baseCanvas, 0, 0);
+    }
+    ctx.setTransform(z, 0, 0, z, cam.x * dpr, cam.y * dpr);
+    ctx.imageSmoothingEnabled = !view.pixel;
+    ctx.imageSmoothingQuality = high ? 'high' : 'low';
     const vis = { x0: -cam.x / cam.zoom, y0: -cam.y / cam.zoom, x1: (width / dpr - cam.x) / cam.zoom, y1: (height / dpr - cam.y) / cam.zoom };
 
     // live parts of the back walls (sky in the windows, torch flames)
@@ -225,8 +255,10 @@ export class Renderer {
   // Darkness everywhere except where lights shine; then their warm glow.
   lighting(ctx, view, vis) {
     const { cam, dpr, width, height, scene } = view;
-    const lw = Math.ceil(width / LIGHT_RES);
-    const lh = Math.ceil(height / LIGHT_RES);
+    const high = this.quality === 'high';
+    const res = high ? LIGHT_RES : LIGHT_RES_LOW;
+    const lw = Math.ceil(width / res);
+    const lh = Math.ceil(height / res);
     if (!this.lightCanvas || this.lightCanvas.width !== lw || this.lightCanvas.height !== lh) {
       this.lightCanvas = canvas(lw, lh);
       this.glowCanvas = canvas(lw, lh);
@@ -237,9 +269,9 @@ export class Renderer {
     }
     const l = this.lightCtx;
     const gl = this.glowCtx;
-    const k = (cam.zoom * dpr) / LIGHT_RES;
-    const ox = (cam.x * dpr) / LIGHT_RES;
-    const oy = (cam.y * dpr) / LIGHT_RES;
+    const k = (cam.zoom * dpr) / res;
+    const ox = (cam.x * dpr) / res;
+    const oy = (cam.y * dpr) / res;
     const darkness = scene.darkness;
     l.setTransform(1, 0, 0, 1, 0, 0);
     l.globalCompositeOperation = 'source-over';
@@ -265,7 +297,10 @@ export class Renderer {
       const sx = wx * k + ox;
       const sy = wy * k + oy;
       const r = rx * k * flick;
-      for (const [c2d, alpha, color] of [[l, Math.min(1, 0.95 * strength), null], [gl, 0.22 * strength * glowK, core ? coreColor(scene.ai) : L.color]]) {
+      // (Low: only the darkness lifts where the lights are, without their coloured glow)
+      const passes = [[l, Math.min(1, 0.95 * strength), null]];
+      if (high) passes.push([gl, 0.22 * strength * glowK, core ? coreColor(scene.ai) : L.color]);
+      for (const [c2d, alpha, color] of passes) {
         c2d.save();
         c2d.translate(sx, sy);
         c2d.scale(1, 0.62);
@@ -284,9 +319,11 @@ export class Renderer {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(this.lightCanvas, 0, 0, width, height);
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.drawImage(this.glowCanvas, 0, 0, width, height);
-    ctx.globalCompositeOperation = 'source-over';
+    if (high) {
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.drawImage(this.glowCanvas, 0, 0, width, height);
+      ctx.globalCompositeOperation = 'source-over';
+    }
   }
 }
 
