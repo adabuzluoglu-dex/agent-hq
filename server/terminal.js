@@ -235,6 +235,11 @@ export function stopRun(id) {
 
 export const running = () => RUNS.size;
 
+// Agent HQ is closing: nothing it started keeps running.
+export function stopAllRuns() {
+  for (const run of RUNS.values()) run.stop();
+}
+
 // Commands that help to look after the local AI, for the Terminal page.
 export function quickCommands() {
   if (WIN) {

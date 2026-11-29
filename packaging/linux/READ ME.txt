@@ -7,12 +7,16 @@ AGENT HQ for Linux
              that suits this computer and loads it.
 
   Start      ./agent-hq
-             It runs in the background and opens in your browser
-             (or open http://localhost:3000).
+             It opens in your browser (or open http://localhost:3000), and
+             the terminal becomes its console: type to talk to the local AI,
+             /help lists what else it can do. Closing the terminal stops it.
 
-  Stop       ./agent-hq stop   (or in Agent HQ: Settings > Stop Agent HQ)
+  Background ./agent-hq start   runs it without a terminal
+             ./agent-hq stop    stops it (or in Agent HQ: Settings > Stop)
 
   Problems?  ./agent-hq check  checks everything and fixes what it can.
+
+  Remove     ./agent-hq uninstall, then delete this folder.
 
 
 On a server

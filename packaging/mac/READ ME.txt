@@ -6,23 +6,27 @@ AGENT HQ for macOS
              rest: it downloads the model that suits your Mac and loads it.
 
   Start      Double-click "Start Agent HQ.command".
-             It opens in your browser and runs in the background.
-             The first time, macOS may say it can't check the file: open
-             System Settings > Privacy & Security and click "Open Anyway"
-             (or right-click the file > Open).
+             It opens in your browser, and its window stays open: type
+             there to talk to the local AI (/help lists what else it can
+             do). The first time, macOS may say it can't check the file:
+             open System Settings > Privacy & Security and click "Open
+             Anyway" (or right-click the file > Open).
 
-  Stop       In Agent HQ: Settings > Stop Agent HQ.
+  Stop       Close the Agent HQ window. (Or: Settings > Stop Agent HQ.)
+             To keep it running without the window, type /background in it.
 
   Problems?  Double-click "Check the local AI.command". It checks
              everything and fixes what it can.
+
+  Remove     Type /uninstall in the Agent HQ window, then delete the folder.
 
 
 Good to know
 ------------
 - Everything stays on this Mac. Your work and settings are in app/data.
 - iPad or iPhone: the 📱 button in Agent HQ opens it to your Wi-Fi.
-- A new version: replace this folder's files with the new ones, keeping
-  app/data.
+- A new version: close Agent HQ, replace this folder's files with the new
+  ones, keeping app/data.
 
 Website: https://adabuzluoglu-dex.github.io/agent-hq/
 Guide:   app/README.md

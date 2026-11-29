@@ -441,10 +441,13 @@ async function startNow(url, { logFile = '', parallel = 0, waitMs = 60_000, onWa
 // console. (Started detached it would have no console at all, and then
 // every runner, a console program, opens a black window of its own when a
 // model loads.) Not detached, it also stops with Agent HQ. Elsewhere it gets
-// its own process group, which is stopped as one.
+// its own process group, which is stopped as one. It works in the home
+// folder, not in Agent HQ's: a program working in a folder keeps Windows
+// from deleting that folder.
 export function ollamaSpawnOptions(env, out = 'ignore', platform = process.platform) {
-  if (platform === 'win32') return { detached: false, stdio: ['ignore', out === 'ignore' ? 'ignore' : 'pipe', out === 'ignore' ? 'ignore' : 'pipe'], windowsHide: true, env };
-  return { detached: true, stdio: ['ignore', out, out], windowsHide: true, env };
+  const cwd = os.homedir();
+  if (platform === 'win32') return { detached: false, stdio: ['ignore', out === 'ignore' ? 'ignore' : 'pipe', out === 'ignore' ? 'ignore' : 'pipe'], windowsHide: true, env, cwd };
+  return { detached: true, stdio: ['ignore', out, out], windowsHide: true, env, cwd };
 }
 
 // Ends a process and the processes it started.
@@ -676,7 +679,7 @@ export async function signatureOf(file) {
   const out = await new Promise((resolve) => {
     let text = '';
     try {
-      const child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true, env: windowsPowerShellEnv() });
+      const child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true, env: windowsPowerShellEnv(), cwd: os.homedir() });
       child.stdout.on('data', (d) => (text += d));
       child.stderr.on('data', (d) => (error += d));
       child.on('error', (err) => {
@@ -707,7 +710,7 @@ export function runOllamaSetup(file, { timeoutMs = 20 * 60_000 } = {}) {
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn(file, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-'], { windowsHide: true, stdio: 'ignore' });
+      child = spawn(file, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-'], { windowsHide: true, stdio: 'ignore', cwd: os.homedir() }); // (the Ollama app it starts must not work in Agent HQ's folder: see ollamaSpawnOptions)
     } catch (err) {
       return reject(err);
     }
@@ -733,7 +736,7 @@ function winget(onLine, upgrade) {
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn('winget', [upgrade ? 'upgrade' : 'install', '--id', 'Ollama.Ollama', '-e', '--silent', '--accept-package-agreements', '--accept-source-agreements'], { windowsHide: true });
+      child = spawn('winget', [upgrade ? 'upgrade' : 'install', '--id', 'Ollama.Ollama', '-e', '--silent', '--accept-package-agreements', '--accept-source-agreements'], { windowsHide: true, cwd: os.homedir() });
     } catch {
       return reject(new Error('local.noWinget'));
     }

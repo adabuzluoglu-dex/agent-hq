@@ -57,6 +57,33 @@ jobs:
           if ($found.Count) { throw "Microsoft Defender flagged: $($found -join ', ')" }
           $global:LASTEXITCODE = 0
 
+      # Extracted as a person does it: Explorer's own "Extract All" (the
+      # Shell's zip folder). Every file must arrive, and the launcher's check
+      # of app\files.txt must find none missing.
+      - name: Extract All, as Explorer does it
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = (Resolve-Path dist/AgentHQ-Windows-x64.zip).Path
+          $want = [IO.Compression.ZipFile]::OpenRead($zip).Entries.Count
+          $dest = Join-Path $env:RUNNER_TEMP 'Explorer extract'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          $shell = New-Object -ComObject Shell.Application
+          $shell.Namespace($dest).CopyHere($shell.Namespace($zip).Items(), 0x614)
+          $got = 0
+          foreach ($i in 1..180) {
+            $got = @(Get-ChildItem -Recurse -File $dest).Count
+            if ($got -ge $want) { break }
+            Start-Sleep -Seconds 1
+          }
+          Write-Host "Explorer extracted $got of $want files"
+          if ($got -eq 0) { Write-Host "::warning::Explorer's zip engine did not run on this runner"; exit 0 }
+          if ($got -lt $want) { throw "Explorer's Extract All left out $($want - $got) files" }
+          $node = Join-Path $dest 'AgentHQ\app\node\node.exe'
+          $launch = ([Uri](Join-Path $dest 'AgentHQ\app\scripts\launch.js')).AbsoluteUri
+          & $node --input-type=module -e "const m = await import('$launch'); const x = m.missingFiles(); if (x.length) { console.error(x.join('\n')); process.exit(1) } console.log('All of app\\files.txt is there')"
+          if ($LASTEXITCODE -ne 0) { throw 'Files are missing after Extract All' }
+
       - name: Smoke test (starts the real launcher)
         shell: pwsh
         run: |
@@ -417,6 +444,34 @@ jobs:
           try { Invoke-RestMethod http://127.0.0.1:3000/api/state | Out-Null; throw 'Agent HQ still answers after stop' } catch { if ($_.Exception.Message -like '*still answers*') { throw } }
           Write-Host 'Background start, no window, stop: OK'
 
+          # Started from the Agent HQ window, it stops when that window is closed
+          # (here a program stands in for the window, and ends).
+          $owner = Start-Process -FilePath ping -ArgumentList '-n', '600', '127.0.0.1' -PassThru -WindowStyle Hidden
+          $env:AGENT_HQ_OWNER_PID = "$($owner.Id)"
+          & "$app\node\node.exe" "$app\scripts\launch.js" start --no-open
+          $code = $LASTEXITCODE
+          Remove-Item Env:AGENT_HQ_OWNER_PID
+          if ($code -ne 0) { throw 'It did not start from the window' }
+          Stop-Process -Id $owner.Id -Force
+          $gone = $false
+          foreach ($i in 1..30) { try { Invoke-RestMethod http://127.0.0.1:3000/api/state | Out-Null; Start-Sleep -Seconds 1 } catch { $gone = $true; break } }
+          if (-not $gone) { throw 'Agent HQ kept running after its window was closed' }
+          Write-Host 'Closing the Agent HQ window stops it: OK'
+
+          # Uninstall, then the folder can be deleted: nothing of Agent HQ holds it.
+          & "$app\node\node.exe" "$app\scripts\launch.js" uninstall
+          if ($LASTEXITCODE -ne 0) { throw 'Uninstall failed' }
+          Set-Location $env:RUNNER_TEMP
+          $deleted = $false
+          foreach ($i in 1..10) {
+            try { Remove-Item -Recurse -Force $top -ErrorAction Stop; $deleted = $true; break } catch { Write-Host "Not yet: $($_.Exception.Message)"; Start-Sleep -Seconds 2 }
+          }
+          if (-not $deleted) {
+            Get-Process | Where-Object { $_.Path -like "$top*" } | Format-Table Id, ProcessName, Path | Out-Host
+            throw 'The AgentHQ folder could not be deleted'
+          }
+          Write-Host 'Uninstall, and deleting the folder: OK'
+
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         continue-on-error: true
@@ -454,6 +509,12 @@ jobs:
           app/node/bin/node app/scripts/launch.js status
           app/node/bin/node app/scripts/launch.js stop
           if curl -sf http://127.0.0.1:3000/api/state > /dev/null; then echo "still running after stop"; exit 1; fi
+          # started from its Terminal window (the console), it stops when that window goes
+          sleep 600 & owner=$!
+          AGENT_HQ_OWNER_PID=$owner app/node/bin/node app/scripts/launch.js start --no-open
+          kill $owner
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:3000/api/state > /dev/null || break; sleep 1; done
+          if curl -sf http://127.0.0.1:3000/api/state > /dev/null; then echo "kept running after its window closed"; exit 1; fi
           echo "macOS package: OK"
 
       - if: github.event_name != 'pull_request'
@@ -490,6 +551,19 @@ jobs:
           ./agent-hq start --no-open   # (again: it's already running)
           ./agent-hq stop
           if ./agent-hq status; then echo "still running after stop"; exit 1; fi
+          # started from a terminal (the console), it stops when that terminal goes
+          sleep 600 & owner=$!
+          AGENT_HQ_OWNER_PID=$owner ./agent-hq start --no-open
+          kill $owner
+          for i in $(seq 1 30); do ./agent-hq status > /dev/null || break; sleep 1; done
+          if ./agent-hq status; then echo "kept running after its terminal closed"; exit 1; fi
+          # a file the extraction lost is named, with what to do
+          mv app/server/agents.js "$RUNNER_TEMP/agents.js"
+          if ./agent-hq start --no-open 2> missing.txt; then echo "started with a file missing"; exit 1; fi
+          grep -q "server/agents.js" missing.txt || { echo "the missing file wasn't named:"; cat missing.txt; exit 1; }
+          cat missing.txt
+          mv "$RUNNER_TEMP/agents.js" app/server/agents.js
+          ./agent-hq uninstall
           echo "Linux package: OK"
 
       - if: github.event_name != 'pull_request'

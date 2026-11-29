@@ -1,11 +1,14 @@
 #!/bin/bash
-# Starts Agent HQ in the background and opens it in your browser.
-# To stop it: in Agent HQ, Settings > Stop Agent HQ.
-cd "$(dirname "$0")/app" || exit 1
-if ./node/bin/node scripts/launch.js start "$@"; then
+# Starts Agent HQ and opens it in your browser. This window stays open as
+# Agent HQ's console: type to talk to the local AI, /task gives an agent a
+# task, /help lists the rest. Closing this window stops Agent HQ
+# (/background keeps it running without the window).
+cd "$(dirname "$0")/app" 2>/dev/null && [ -x node/bin/node ] && [ -f scripts/console.js ] || {
   echo
-  echo "You can close this window: Agent HQ keeps running."
-else
+  echo "  Agent HQ isn't completely extracted. Double-click the downloaded .zip"
+  echo "  file again, open the new AgentHQ folder and start Agent HQ there."
   echo
   read -n 1 -s -r -p "Press any key to close."
-fi
+  exit 1
+}
+exec ./node/bin/node scripts/console.js "$@"

@@ -23,7 +23,8 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { execSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { unzipSync, zipSync } from 'fflate';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -94,31 +95,85 @@ async function nodeRuntime() {
   return { bin: files[`${NODE_DIST}/bin/node`], license: files[`${NODE_DIST}/LICENSE`], at: 'node/bin/node' };
 }
 
-// What the app never reads from its dependencies: type definitions, source
-// maps, change logs, and the Claude SDK's TypeScript sources (it runs from
-// its .mjs files). The licenses stay.
-function prune(dir) {
-  let files = 0;
-  let bytes = 0;
-  const drop = (p) => {
-    const st = fs.statSync(p);
-    bytes += st.isDirectory() ? 0 : st.size;
-    fs.rmSync(p, { recursive: true, force: true });
-    files += 1;
-  };
-  const walk = (d) => {
-    for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
-      const p = path.join(d, entry.name);
-      if (entry.isDirectory()) {
-        if (entry.name === 'src' && path.basename(d) === 'sdk' && path.basename(path.dirname(d)) === '@anthropic-ai') {
-          for (const f of fs.readdirSync(p, { recursive: true })) bytes += fs.statSync(path.join(p, f)).isFile() ? fs.statSync(path.join(p, f)).size : 0;
-          drop(p);
-        } else walk(p);
-      } else if (/\.(d\.ts|d\.mts|d\.cts|map)$/.test(entry.name) || /^CHANGELOG\.md$/i.test(entry.name)) drop(p);
+const countFiles = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).filter((f) => fs.statSync(path.join(dir, f)).isFile()).length : 0);
+
+// The dependencies, each as one file. Installed as they come they are over
+// 1,300 small files, deep in folders: Windows' "Extract All" is slow with
+// them and can leave some out (a long path, an antivirus scan), and the
+// folder takes long to delete. Each package becomes node_modules/<name>/
+// index.js (with its license); the app imports them by the same names.
+// qrcode-terminal, small and read with require(), stays as it is, without
+// its tests and examples.
+async function bundleDependencies(app) {
+  const { build } = await import('esbuild');
+  const nm = path.join(app, 'node_modules');
+  const before = countFiles(nm);
+  const deps = Object.keys(JSON.parse(fs.readFileSync(path.join(app, 'package.json'), 'utf8')).dependencies || {});
+  const AS_IS = { 'qrcode-terminal': ['package.json', 'LICENSE', 'lib', 'vendor'] };
+  const out = {};
+  for (const name of deps.filter((n) => !AS_IS[n])) {
+    const dir = path.join(nm, ...name.split('/'));
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    const bundle = (withDefault) =>
+      build({
+        stdin: { contents: `export * from ${JSON.stringify(name)};\n${withDefault ? `export { default } from ${JSON.stringify(name)};\n` : ''}`, resolveDir: app, loader: 'js' },
+        bundle: true,
+        platform: 'node',
+        format: 'esm',
+        target: 'node20',
+        write: false,
+        legalComments: 'eof',
+        logLevel: 'silent',
+        // (for the CommonJS parts, which may require() Node's own modules)
+        banner: { js: "import { createRequire as __agentHqRequire } from 'node:module';\nconst require = __agentHqRequire(import.meta.url);" },
+      });
+    let result;
+    try {
+      result = await bundle(true);
+    } catch {
+      result = await bundle(false); // (no default export)
     }
-  };
-  if (fs.existsSync(dir)) walk(dir);
-  console.log(`Left out ${files} files the app doesn't use (${(bytes / 1024 / 1024).toFixed(1)} MB)`);
+    const license = fs.readdirSync(dir).find((f) => /^(LICEN[CS]E|COPYING)(\.(md|txt))?$/i.test(f));
+    out[name] = { version: meta.version, license: meta.license, code: result.outputFiles[0].contents, licenseText: license ? fs.readFileSync(path.join(dir, license)) : null };
+  }
+  const asIs = {};
+  for (const [name, keep] of Object.entries(AS_IS)) {
+    const tmp = path.join(app, `.keep-${name.replace(/\//g, '-')}`);
+    for (const k of keep) if (fs.existsSync(path.join(nm, name, k))) fs.cpSync(path.join(nm, name, k), path.join(tmp, k), { recursive: true });
+    asIs[name] = tmp;
+  }
+  fs.rmSync(nm, { recursive: true, force: true });
+  for (const [name, b] of Object.entries(out)) {
+    const dir = path.join(nm, ...name.split('/'));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'package.json'), `${JSON.stringify({ name, version: b.version, license: b.license, type: 'module', main: 'index.js', exports: { '.': './index.js' } }, null, 2)}\n`);
+    fs.writeFileSync(path.join(dir, 'index.js'), b.code);
+    if (b.licenseText) fs.writeFileSync(path.join(dir, 'LICENSE'), b.licenseText);
+  }
+  for (const [name, tmp] of Object.entries(asIs)) fs.renameSync(tmp, path.join(nm, ...name.split('/')));
+  console.log(`Dependencies: ${before} files made into ${countFiles(nm)}`);
+  await checkDependencies(app);
+}
+
+// The bundled dependencies load and do what the app asks of them.
+async function checkDependencies(app) {
+  const at = (name) => pathToFileURL(path.join(app, 'node_modules', name, 'index.js')).href;
+  const fflate = await import(at('fflate'));
+  const zipped = fflate.zipSync({ 'a.txt': fflate.strToU8('Agent HQ') });
+  if (fflate.strFromU8(fflate.unzipSync(zipped)['a.txt']) !== 'Agent HQ') throw new Error('The bundled fflate does not work');
+  const Anthropic = (await import(at('@anthropic-ai/sdk'))).default;
+  if (typeof Anthropic !== 'function' || typeof new Anthropic({ apiKey: 'x', baseURL: 'http://127.0.0.1:9' }).messages?.create !== 'function') throw new Error('The bundled Claude SDK does not work');
+  const require = createRequire(path.join(app, 'server', 'connect.js'));
+  if (typeof require('qrcode-terminal').generate !== 'function' || typeof require('qrcode-terminal/vendor/QRCode') !== 'function') throw new Error('qrcode-terminal is incomplete');
+}
+
+// The list of the app's files (size and path), which the launcher checks at
+// every start: a file left out when the package was extracted (or removed
+// by an antivirus) is named, with what to do, instead of a cryptic error.
+function writeFileList(app) {
+  const lines = filesOf(app).map(([rel, abs]) => `${fs.statSync(abs).size}\t${rel.slice(path.basename(app).length + 1)}`);
+  fs.writeFileSync(path.join(app, 'files.txt'), `${lines.join('\n')}\n`);
+  return lines.length;
 }
 
 // Every file of the folder: [relative path, absolute path, executable?], in order.
@@ -206,14 +261,16 @@ async function main() {
 
   // the app
   for (const rel of ['server', 'public', 'package.json', 'package-lock.json', 'README.md', 'LICENSE']) copy(rel);
-  for (const rel of ['scripts/launch.js', 'scripts/hq.js', 'scripts/doctor.js', 'scripts/improve.js']) copy(rel);
+  for (const rel of ['scripts/launch.js', 'scripts/console.js', 'scripts/hq.js', 'scripts/doctor.js', 'scripts/improve.js']) copy(rel);
   console.log('Installing dependencies');
   execSync('npm ci --omit=dev --ignore-scripts --no-audit --no-fund', { cwd: APP, stdio: 'inherit' });
-  prune(path.join(APP, 'node_modules'));
+  await bundleDependencies(APP);
+  fs.rmSync(path.join(APP, 'package-lock.json')); // (it was for npm ci; node_modules is bundled now)
   const node = await nodeRuntime();
   fs.mkdirSync(path.dirname(path.join(APP, node.at)), { recursive: true });
   fs.writeFileSync(path.join(APP, node.at), node.bin, { mode: 0o755 });
   fs.writeFileSync(path.join(APP, 'node', 'LICENSE.txt'), node.license);
+  console.log(`The app has ${writeFileList(APP)} files`);
 
   // the launchers and the read-me, at the top (Windows' with Windows line endings)
   for (const name of fs.readdirSync(path.join(ROOT, 'packaging', OS))) {

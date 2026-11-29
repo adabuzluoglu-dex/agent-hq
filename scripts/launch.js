@@ -7,20 +7,23 @@
 //   node scripts/launch.js status                         does it run, and where
 //   node scripts/launch.js check                          start it if needed, then check the local AI
 //   node scripts/launch.js restart [--no-open]            wait for the running one to stop, start again
+//   node scripts/launch.js uninstall                      stop it and take it out of Start with Windows,
+//                                                         so the folder can be deleted
 //
 // What the server writes goes to data/agent-hq.log (the one before it to
 // data/agent-hq.old.log). When it can't start, the reason is shown, here and
-// in the browser.
+// in the browser. The Agent HQ window (scripts/console.js) starts it too:
+// started from there, it stops when that window is closed.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data'));
-const PORT = Number(process.env.PORT) || 3000;
-const LOG = path.join(DATA_DIR, 'agent-hq.log');
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data'));
+export const PORT = Number(process.env.PORT) || 3000;
+export const LOG = path.join(DATA_DIR, 'agent-hq.log');
 const START_WAIT_MS = 90_000;
 
 const args = process.argv.slice(2);
@@ -28,7 +31,7 @@ const command = args.find((a) => !a.startsWith('--')) || 'start';
 const flag = (name) => args.includes(`--${name}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function token() {
+export function token() {
   try {
     return fs.readFileSync(path.join(DATA_DIR, 'access-token'), 'utf8').trim();
   } catch {
@@ -37,7 +40,7 @@ function token() {
 }
 
 // The Agent HQ answering on this PC's port: { lan } or null.
-async function running() {
+export async function running() {
   try {
     const res = await fetch(`http://127.0.0.1:${PORT}/api/connect`, { headers: { 'X-Access-Token': token() }, signal: AbortSignal.timeout(3000) });
     if (!res.ok) return null;
@@ -58,7 +61,7 @@ async function portTaken() {
   }
 }
 
-function url() {
+export function url() {
   return `http://localhost:${PORT}/`;
 }
 
@@ -76,7 +79,38 @@ function moveOldData() {
   }
 }
 
-function openBrowser(target) {
+// A package lists its files (app/files.txt). Those that aren't there: the
+// .zip wasn't completely extracted, or an antivirus took some. (Found here,
+// they're named, instead of the server failing on the first one.)
+export function missingFiles(root = ROOT) {
+  let list;
+  try {
+    list = fs.readFileSync(path.join(root, 'files.txt'), 'utf8');
+  } catch {
+    return []; // (not a package)
+  }
+  const missing = [];
+  for (const line of list.split(/\r?\n/)) {
+    const rel = line.split('\t')[1];
+    if (rel && !fs.existsSync(path.join(root, rel))) missing.push(rel);
+  }
+  return missing;
+}
+
+export function missingMessage(missing) {
+  const win = process.platform === 'win32';
+  const shown = (rel) => path.join(path.basename(ROOT), rel);
+  return [
+    `${missing.length === 1 ? 'one of its files is missing' : `${missing.length} of its files are missing`}: ${missing.slice(0, 3).map(shown).join(', ')}${missing.length > 3 ? ', …' : ''}.`,
+    'The download was not completely extracted, or an antivirus removed files.',
+    win
+      ? 'Extract it again: right-click the .zip file > Extract All..., choose a short folder (such as your Desktop or C:\\AgentHQ), and start Agent HQ in the new folder. (Opening the .zip without extracting it is not enough.)'
+      : 'Extract the download again into a new folder, and start Agent HQ there.',
+    `Your data can come along: copy the old ${path.join(path.basename(ROOT), 'data')} folder into the new one.`,
+  ].join('\n');
+}
+
+export function openBrowser(target) {
   const [cmd, cmdArgs, opts] =
     process.platform === 'win32'
       ? ['cmd', ['/c', 'start', '""', target], { windowsVerbatimArguments: true }]
@@ -90,7 +124,7 @@ function openBrowser(target) {
   }
 }
 
-function logTail(lines = 30) {
+export function logTail(lines = 30) {
   try {
     return fs.readFileSync(LOG, 'utf8').trim().split(/\r?\n/).slice(-lines).join('\n');
   } catch {
@@ -119,8 +153,15 @@ ${tail ? `<p>The last lines of its log (<code>${esc(LOG)}</code>):</p><pre style
   }
 }
 
-async function start({ open = !flag('no-open') && !flag('background'), lan = flag('lan') } = {}) {
+// owner: the Agent HQ window that starts it (its process id): it stops when
+// that window is closed. (Passed on when it starts again, for the iPad.)
+export async function start({ open = !flag('no-open') && !flag('background'), lan = flag('lan'), owner = Number(process.env.AGENT_HQ_OWNER_PID) || 0 } = {}) {
   moveOldData();
+  const missing = missingFiles();
+  if (missing.length) {
+    failed(missingMessage(missing), { log: false });
+    return 1;
+  }
   const now = await running();
   if (now) {
     console.log(`Agent HQ is already running: ${url()}`);
@@ -145,7 +186,7 @@ async function start({ open = !flag('no-open') && !flag('background'), lan = fla
     detached: true,
     windowsHide: true,
     stdio: ['ignore', out, out],
-    env: { ...process.env, AGENT_HQ_LAUNCHER: '1' },
+    env: { ...process.env, AGENT_HQ_LAUNCHER: '1', AGENT_HQ_OWNER_PID: owner ? String(owner) : '' },
   });
   let exited = null;
   child.on('exit', (code) => (exited = code ?? -1));
@@ -161,7 +202,7 @@ async function start({ open = !flag('no-open') && !flag('background'), lan = fla
     if (up) {
       console.log(`\nAgent HQ is running: ${url()}`);
       if (up.lan) console.log('It is open to the devices on your Wi-Fi: the 📱 button in Agent HQ shows the address and a QR code for them.');
-      console.log('It runs in the background. To stop it: Settings › Stop Agent HQ.');
+      if (!owner) console.log('It runs in the background. To stop it: Settings › Stop Agent HQ.');
       if (open) openBrowser(url());
       return 0;
     }
@@ -172,7 +213,7 @@ async function start({ open = !flag('no-open') && !flag('background'), lan = fla
   return 1;
 }
 
-async function stop() {
+export async function stop() {
   if (!(await running())) {
     console.log('Agent HQ is not running.');
     return 0;
@@ -207,7 +248,30 @@ async function restart() {
   return start({ open: flag('open'), lan: false });
 }
 
-async function check() {
+// Before the folder is deleted: Agent HQ stopped (with the Ollama it
+// started), and not starting with Windows any more. (Ollama itself and its
+// models stay: they're a program of their own.)
+export async function uninstall() {
+  const code = await stop();
+  if (code) return code;
+  let removed = false;
+  if (process.platform === 'win32') {
+    const { startupShortcut } = await import('../server/shortcut.js'); // (here: missing files are found before)
+    try {
+      removed = fs.existsSync(startupShortcut());
+      fs.rmSync(startupShortcut(), { force: true });
+    } catch {
+      console.error(`Couldn't remove ${startupShortcut()}: delete it by hand.`);
+      return 1;
+    }
+  }
+  if (removed) console.log('It no longer starts with Windows.');
+  console.log(`\nNothing of Agent HQ is running now: you can delete its folder,\n  ${path.resolve(ROOT, path.basename(ROOT) === 'app' ? '..' : '.')}`);
+  console.log('(Ollama and its models stay. If you no longer need them, uninstall Ollama like any other program.)');
+  return 0;
+}
+
+export async function check() {
   if (!(await running())) {
     const code = await start({ open: false });
     if (code) return code;
@@ -216,9 +280,12 @@ async function check() {
   return new Promise((resolve) => doctor.on('exit', (code) => resolve(code ?? 1)));
 }
 
-const commands = { start, stop, status, restart, check };
-if (!commands[command]) {
-  console.log('Usage: launch.js [start|stop|status|check|restart] [--no-open] [--lan]');
-  process.exit(2);
+// (run as a script; the console imports these instead)
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const commands = { start, stop, status, restart, check, uninstall };
+  if (!commands[command]) {
+    console.log('Usage: launch.js [start|stop|status|check|restart|uninstall] [--no-open] [--lan]');
+    process.exit(2);
+  }
+  process.exitCode = await commands[command]();
 }
-process.exitCode = await commands[command]();

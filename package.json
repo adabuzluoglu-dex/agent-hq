@@ -1,6 +1,6 @@
 {
   "name": "ai-agent-hq",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "A local AI host and manager with a 2.5D guild hall: ten AI agents live and work on your tasks 24/7, on models that run on your own PC.",
   "type": "module",
   "main": "server/index.js",
@@ -24,5 +24,8 @@
     "@anthropic-ai/sdk": "^1.8.0",
     "fflate": "^0.8.3",
     "qrcode-terminal": "^0.12.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.10"
   }
 }

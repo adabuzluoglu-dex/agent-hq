@@ -22,7 +22,7 @@
     <a class="brand" href="#top" aria-label="Agent HQ">
       <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2 30 16 16 30 2 16Z" fill="var(--gold-btn)"/><path d="M16 8 24 16 16 24 8 16Z" fill="var(--bg)"/><path d="M16 12 20 16 16 20 12 16Z" fill="var(--teal)"/></svg>
       <span>Agent HQ</span>
-      <span class="ver">0.12</span>
+      <span class="ver">0.13</span>
     </a>
     <nav class="links" aria-label="Sections">
       <a href="#new" data-i18n="nav.new">What's new</a>
@@ -48,11 +48,11 @@
 <section class="hero" id="top">
   <div class="wrap hero-grid">
     <div class="hero-copy">
-      <a class="release-pill" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.12.0">
-        <span class="tag">v0.12.0</span><span data-i18n="hero.pill">Now on Windows, macOS and Linux</span><span aria-hidden="true">→</span>
+      <a class="release-pill" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.13.0">
+        <span class="tag">v0.13.0</span><span data-i18n="hero.pill">Now on Windows, macOS and Linux</span><span aria-hidden="true">→</span>
       </a>
       <h1><span data-i18n="hero.h1a">Talk to the AI on your own PC.</span> <em data-i18n="hero.h1b">Watch it think.</em></h1>
-      <p class="lede" data-i18n="hero.lede">Agent HQ gives you a chat with the local AI of your choice. Its thinking shows as it thinks, it runs commands in your PC's terminal when you say so, and it looks things up in Local Web, a search engine over the articles on your PC. It runs quietly in the background, on Windows, macOS and Linux.</p>
+      <p class="lede" data-i18n="hero.lede">Agent HQ gives you a chat with the local AI of your choice. Its thinking shows as it thinks, it runs commands in your PC's terminal when you say so, and it looks things up in Local Web, a search engine over the articles on your PC. It runs on your own computer, on Windows, macOS and Linux, with one small window to talk to it.</p>
       <div class="cta-row">
         <a class="btn btn-gold" id="hero-dl" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Windows-x64.zip">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 19h16"/></svg>
@@ -109,24 +109,31 @@
 <section class="band" id="new">
   <div class="wrap new-grid">
     <div class="new-head">
-      <p class="eyebrow mono">v0.12.0</p>
+      <p class="eyebrow mono">v0.13.0</p>
       <h2 data-i18n="new.h2">What's new</h2>
       <p class="muted" data-i18n="new.p">The newest first. All of it runs on your own computer; the places in the app have their own button in the rail on the left, and most have a key.</p>
-      <a class="text-link" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.12.0" data-i18n="new.notes">Release notes on GitHub →</a>
+      <a class="text-link" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.13.0" data-i18n="new.notes">Release notes on GitHub →</a>
     </div>
     <ol class="changes" role="list">
+      <li>
+        <a href="#download">
+          <span class="ic" aria-hidden="true">🪟</span>
+          <span class="ch-name"><b data-i18n="new.bg">One window: the console</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-text" data-i18n="new.bgText">Start Agent HQ opens one window that stays open: type there to talk to the local AI or give an agent a task. Closing it stops everything; /background keeps it running.</span>
+        </a>
+      </li>
+      <li>
+        <a href="#download">
+          <span class="ic" aria-hidden="true">📦</span>
+          <span class="ch-name"><b data-i18n="new.pack">Extracts and removes cleanly</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-text" data-i18n="new.packText">The package is about 140 files, so Extract All gets every one; if one is missing, it says which and what to do. /uninstall stops everything, so the folder can be deleted.</span>
+        </a>
+      </li>
       <li>
         <a href="#download">
           <span class="ic" aria-hidden="true">🍎</span>
           <span class="ch-name"><b data-i18n="new.os">macOS and Linux</b><span class="new-tag" data-i18n="new.tag">New</span></span>
           <span class="ch-text" data-i18n="new.osText">Ready-to-run packages for Macs (Apple Silicon and Intel) and Linux (x64 and ARM), next to the Windows one.</span>
-        </a>
-      </li>
-      <li>
-        <a href="#download">
-          <span class="ic" aria-hidden="true">🫥</span>
-          <span class="ch-name"><b data-i18n="new.bg">No windows</b><span class="new-tag" data-i18n="new.tag">New</span></span>
-          <span class="ch-text" data-i18n="new.bgText">Agent HQ and its local AI run in the background: nothing to keep open, no black window popping up. Stop it in Settings.</span>
         </a>
       </li>
       <li>
@@ -353,12 +360,12 @@
 <section class="feature" id="download">
   <div class="wrap dl-grid">
     <div class="copy">
-      <p class="eyebrow mono">v0.12.0</p>
+      <p class="eyebrow mono">v0.13.0</p>
       <h2 data-i18n="dl.h2">Get Agent HQ</h2>
       <p class="muted" data-i18n="dl.p">For Windows, macOS and Linux. Free, with Node.js inside: nothing else to install.</p>
       <ol class="dl-steps" role="list">
         <li data-i18n-html="dl.s1">Download the package for your computer and unzip it (on Windows: right-click › <b>Extract All</b>).</li>
-        <li data-i18n-html="dl.s2">Start <b>Start Agent HQ</b> in the folder (on Linux: <code>./agent-hq</code>). It opens in your browser and runs in the background.</li>
+        <li data-i18n-html="dl.s2">Start <b>Start Agent HQ</b> in the folder (on Linux: <code>./agent-hq</code>). It opens in your browser, and its window stays open for you to type to it. Closing that window stops it.</li>
         <li data-i18n-html="dl.s3">Windows sets up the local AI by itself the first time. On a Mac or Linux, install <a href="https://ollama.com/download">Ollama</a> first; Agent HQ does the rest.</li>
         <li data-i18n-html="dl.s4">“Windows protected your PC”? <b>More info › Run anyway</b>. A Mac that can't check the file? <b>System Settings › Privacy &amp; Security › Open Anyway</b>.</li>
       </ol>
@@ -385,7 +392,7 @@
           <a class="btn btn-line" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Linux-arm64.tar.gz" data-i18n="dl.linuxArm">ARM (Raspberry Pi 5)</a>
         </div>
       </div>
-      <a class="text-link" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.12.0" data-i18n="dl.notes">Release notes, and the SHA-256 of every file →</a>
+      <a class="text-link" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.13.0" data-i18n="dl.notes">Release notes, and the SHA-256 of every file →</a>
       <dl class="reqs">
         <div><dt data-i18n="dl.memory">Memory</dt><dd data-i18n="dl.memoryV">8 GB, 16 GB or more is better</dd></div>
         <div><dt data-i18n="dl.disk">Disk</dt><dd data-i18n="dl.diskV">6 GB free for a small model</dd></div>
@@ -429,8 +436,8 @@
         <p data-i18n="faq.a7">Yes: there are packages for Macs (Apple Silicon and Intel) and for Linux (x64 and ARM). Install Ollama first; Agent HQ downloads the model that suits the computer and does the rest.</p>
       </details>
       <details>
-        <summary data-i18n="faq.q8">There's no window. How do I stop it?</summary>
-        <p data-i18n="faq.a8">Agent HQ runs in the background, so nothing needs to stay open. To stop it, use Settings › Stop Agent HQ (on Linux also ./agent-hq stop). Start Agent HQ again opens it, and starts it if it isn't running.</p>
+        <summary data-i18n="faq.q8">How do I stop it, or remove it?</summary>
+        <p data-i18n="faq.a8">Close the Agent HQ window: that stops it, and the local AI it started. (Or Settings › Stop Agent HQ; on Linux also ./agent-hq stop.) To remove it, type /uninstall in that window, then delete the folder.</p>
       </details>
     </div>
   </div>

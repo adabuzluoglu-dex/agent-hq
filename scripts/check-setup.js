@@ -10,6 +10,7 @@ import zlib from 'node:zlib';
 import { downloadOllamaSetup, installOllama, ollamaSpawnOptions, signatureOf, signedByOllama, windowsPowerShellEnv } from '../server/local.js';
 import { launcherOf } from '../server/shortcut.js';
 import { tarGz, untar } from './build-package.js';
+import { missingFiles, missingMessage } from './launch.js';
 import { Config } from '../server/config.js';
 import { LocalHost } from '../server/host.js';
 
@@ -135,6 +136,7 @@ try {
   ok(ollamaSpawnOptions({}, 'ignore', 'win32').stdio.join() === 'ignore,ignore,ignore', '…and without a log, nothing at all');
   const nix = ollamaSpawnOptions({}, 7, 'linux');
   ok(nix.detached === true && nix.stdio[1] === 7, 'elsewhere: its own process group, writing to the log');
+  ok(win.cwd === os.homedir() && nix.cwd === os.homedir(), 'Ollama works in the home folder, so it never keeps Agent HQ\'s folder from being deleted');
 }
 
 // ---------- the packages: the launcher next to the app, a .tar.gz that keeps the permissions ----------
@@ -150,5 +152,18 @@ try {
   ok(files['AgentHQ/agent-hq']?.toString() === '#!/bin/sh\n' && files[long]?.length === 1000, `a .tar.gz reads back whole, long names too (${Object.keys(files).length} files)`);
 }
 
-console.log(failures ? `${failures} checks of the setup failed` : 'OK: the setup by itself (Ollama\'s installer downloaded and checked, the first start sets up the local AI once), Ollama without windows, the packages');
+// ---------- the package's list of files: what wasn't extracted is named ----------
+{
+  const app = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-files-'));
+  ok(missingFiles(app).length === 0, 'not a package (no files.txt): nothing to check');
+  fs.mkdirSync(path.join(app, 'server'), { recursive: true });
+  fs.writeFileSync(path.join(app, 'server', 'index.js'), '// here');
+  fs.writeFileSync(path.join(app, 'files.txt'), '7\tserver/index.js\n1318228\tnode_modules/@anthropic-ai/sdk/index.js\n');
+  const missing = missingFiles(app);
+  ok(missing.join() === 'node_modules/@anthropic-ai/sdk/index.js', `a file the .zip didn't give is found (${missing.join()})`);
+  ok(/Extract|extract/.test(missingMessage(missing)) && missingMessage(missing).includes(path.join('sdk', 'index.js')), 'and the message names it and says to extract again');
+  fs.rmSync(app, { recursive: true, force: true });
+}
+
+console.log(failures ? `${failures} checks of the setup failed` : 'OK: the setup by itself (Ollama\'s installer downloaded and checked, the first start sets up the local AI once), Ollama without windows, the packages and their list of files');
 process.exit(failures ? 1 : 0);

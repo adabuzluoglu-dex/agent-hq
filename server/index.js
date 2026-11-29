@@ -43,7 +43,7 @@ import { LEARN_MINUTES, LIBRARY_FEED, OWN_JOBS, OwnAI, WEB_PER_DAY } from './own
 import { Bunker } from './bunker/index.js';
 import { Documents } from './documents.js';
 import { ImageAI } from './images.js';
-import { Terminal } from './terminal.js';
+import { Terminal, stopAllRuns } from './terminal.js';
 import { Chats } from './chat.js';
 import { findLocalAis, startLmStudio } from './finder.js';
 import { LocalWeb } from './localweb.js';
@@ -568,8 +568,20 @@ async function api(req, res, url) {
   if (a === 'quit' && method === 'POST') {
     if (!fromThisPc(req)) return send(res, 403, { error: 'term.onlyHere' });
     send(res, 200, { ok: true });
+    broadcast('closing', { restart: false });
     setTimeout(shutdown, 300);
     return;
+  }
+  // The Agent HQ window (the console) that started it: "/background" there
+  // keeps it running once the window is closed.
+  if (a === 'console' && method === 'POST') {
+    if (!fromThisPc(req)) return send(res, 403, { error: 'term.onlyHere' });
+    const body = await readJson(req);
+    if (body.background === true) {
+      ownerPid = 0;
+      delete process.env.AGENT_HQ_OWNER_PID; // (not passed on when it starts again)
+    }
+    return send(res, 200, { owned: Boolean(ownerPid) });
   }
   if (a === 'restart' && method === 'POST') {
     if (!fromThisPc(req)) return send(res, 403, { error: 'term.onlyHere' });
@@ -584,6 +596,7 @@ async function api(req, res, url) {
       return send(res, 500, { error: err.message });
     }
     send(res, 200, { ok: true });
+    broadcast('closing', { restart: true });
     setTimeout(shutdown, 300);
     return;
   }
@@ -1753,6 +1766,7 @@ let closing = false;
 async function shutdown() {
   if (closing) return;
   closing = true;
+  stopAllRuns(); // the commands still running in the terminal
   runtime.stop();
   own.shutdown();
   bunker.stop();
@@ -1766,6 +1780,25 @@ async function shutdown() {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 process.on('SIGHUP', shutdown); // the window was closed
+
+// Started from the Agent HQ window (the console): it stops when that window
+// is closed (or its program ends), so nothing is left running unseen that
+// holds the folder. Started in the background (Start with Windows, the Linux
+// "start", or "/background" in the window), it runs until it's stopped.
+let ownerPid = Number(process.env.AGENT_HQ_OWNER_PID) || 0;
+const isRunning = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+};
+setInterval(() => {
+  if (!ownerPid || closing || isRunning(ownerPid)) return;
+  console.log('The Agent HQ window was closed: Agent HQ stops.');
+  shutdown();
+}, 2000).unref();
 // The agents work around the clock: an unexpected error in the background is
 // logged, not allowed to stop everything.
 process.on('unhandledRejection', (err) => console.error('Unexpected error (Agent HQ keeps running):', err));

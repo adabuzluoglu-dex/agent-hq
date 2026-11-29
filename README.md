@@ -79,19 +79,32 @@ Every package includes Node.js, so nothing else is needed. All of them are on th
 
 ```
 AgentHQ/
-  Start Agent HQ          starts it in the background and opens it in your browser
+  Start Agent HQ          starts it, opens it in your browser, and stays open as its console
   Check the local AI      checks the local AI from end to end and fixes what it can
   READ ME.txt             the same, in a few lines
   app/                    the program, Node.js, and your data (app/data)
 ```
 
-On macOS the two launchers end in `.command`; on Linux there's one script for everything: `./agent-hq` (start), `./agent-hq stop`, `./agent-hq status`, `./agent-hq check`.
+On macOS the two launchers end in `.command`; on Linux there's one script for everything: `./agent-hq` (start, with its console), `./agent-hq start` (in the background), `./agent-hq stop`, `./agent-hq status`, `./agent-hq check`, `./agent-hq uninstall`.
 
-**It runs in the background**, with no window: Agent HQ, and the Ollama it starts. To stop it, use **⚙️ Settings › Stop Agent HQ** (or `./agent-hq stop`); an Ollama that Agent HQ started stops with it and frees the memory. If it can't start (another program on its port, say), it says why in the browser. What it writes goes to `app/data/agent-hq.log`.
+**One window: the Agent HQ console.** *Start Agent HQ* opens one window that stays open (Agent HQ itself, and the Ollama it starts, run without windows of their own). Type there to talk to the local AI, as in 💬 Chat: the reply streams in, the model's thinking shows on one line, and a command it wants to run in the terminal asks first (`y` once, `a` always in this chat, `n` no). Finished tasks show up there too.
+
+```
+/task <agent> <what>   give an agent a task, e.g. /task nova find the best planners
+/agents                what every agent is doing        /status   Agent HQ and the local AI
+/new                   a new chat                       /open     open it in the browser
+/check                 check the local AI               /log      the last lines of its log
+/background            keep it running without this window, and close it
+/stop                  stop Agent HQ                    /uninstall   stop everything, to delete the folder
+```
+
+**Closing the window stops Agent HQ** (and an Ollama it started, which frees the memory), so nothing keeps running unseen. To keep it running without the window, type `/background` (or turn on 🔌 Connections › Start with Windows); then ⚙️ **Settings › Stop Agent HQ** (or `./agent-hq stop`) stops it. If it can't start (another program on its port, say), it says why, in the window and in the browser. What it writes goes to `app/data/agent-hq.log`.
+
+**Removing it:** type `/uninstall` in its window (or `./agent-hq uninstall`): it stops everything and turns off Start with Windows. Then the folder can be deleted. Ollama and its models stay; uninstall Ollama like any other program if you no longer need it.
 
 **Phones and iPads**, **starting with Windows** and the **Improve** round are in the app itself: the 📱 button, 🔌 Connections › Start with Windows, and 🎓 Training.
 
-**A new version:** extract it to the same place and replace the files; your data in `app/data` stays (the data of a 1.x package, next to the launchers, moves into `app/data` by itself).
+**A new version:** close Agent HQ, extract the new one to the same place and replace the files; your data in `app/data` stays (the data of a 1.x package, next to the launchers, moves into `app/data` by itself).
 
 ### Windows: everything is set up the first time
 
@@ -99,19 +112,21 @@ On macOS the two launchers end in `.command`; on Linux there's one script for ev
 
 If Windows shows "Windows protected your PC", click **More info › Run anyway**: the app isn't from the Microsoft Store.
 
+**Extract it first** (right-click › **Extract All**): started from inside the opened .zip, *Start Agent HQ* says so. Every start checks that all of the package's files are there (they're listed in `app/files.txt`); if some are missing, it names them and says what to do: extract the .zip again into a short folder (your Desktop, or `C:\AgentHQ`). The package is small for that: its few libraries are bundled into one file each, about 140 files in all.
+
 If Windows says *Access to the Compressed (zipped) Folder is denied*, or files are missing after you extract it, your antivirus blocked the package. Every Windows package is scanned with Microsoft Defender before it's published, so it's a false alarm: in **Windows Security › Virus & threat protection › Protection history**, open the blocked item and choose **Allow**, then download the zip again and extract it with **Extract All**.
 
 ### macOS and Linux
 
 Install [Ollama](https://ollama.com/download) first (on Linux: `curl -fsSL https://ollama.com/install.sh | sh`). Agent HQ does the rest: it starts Ollama, downloads the model that suits the computer and loads it.
 
-On a Mac, the first time, macOS may say it can't check **Start Agent HQ.command**: open **System Settings › Privacy & Security** and click **Open Anyway** (or right-click the file › Open). A Terminal window shows while it starts; it can be closed, Agent HQ keeps running.
+On a Mac, the first time, macOS may say it can't check **Start Agent HQ.command**: open **System Settings › Privacy & Security** and click **Open Anyway** (or right-click the file › Open). Its Terminal window is Agent HQ's console, as on Windows.
 
 On a Linux server: `./agent-hq start --lan --no-open` opens it to the other devices on your network, with a private code in the link (`./agent-hq status` prints the address).
 
 ### Building the packages
 
-`npm run build:all` builds all five in `dist/` (on any OS: the dependencies are plain JavaScript), or one at a time: `npm run build:windows`, `npm run build:mac`, `npm run build:linux`.
+`npm run build:all` builds all five in `dist/` (on any OS: the dependencies are plain JavaScript), or one at a time: `npm run build:windows`, `npm run build:mac`, `npm run build:linux`. Each dependency is bundled into one file (with esbuild, a development dependency), and the build checks that the bundles work before it packs them.
 
 ### PC requirements
 
@@ -844,7 +859,8 @@ scripts/
   hq.js             Shared helpers for the scripts below: finds and talks to a running Agent HQ
   doctor.js         Checks the local AI from the command line (`npm run doctor`, `--fix` repairs)
   improve.js        Runs the exam and tunes the model now (`npm run improve`)
-  launch.js         Starts Agent HQ in the background, opens it, stops it (the packages' launchers)
+  launch.js         Starts Agent HQ in the background, opens it, stops it, uninstalls it (the packages' launchers)
+  console.js        The Agent HQ window: talk to the local AI, give tasks, /help (what Start Agent HQ opens)
   build-package.js  Builds the packages (`npm run build:all`, or build:windows, build:mac, build:linux)
   check.js          Checks that every room and spot is reachable (`npm run check`)
 .github/workflows/packages.yml  Builds and tests the packages on Windows, macOS and Linux for every push; makes the releases

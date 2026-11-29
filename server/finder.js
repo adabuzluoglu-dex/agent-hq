@@ -344,7 +344,7 @@ export async function startLmStudio() {
   const lms = lmsBinary();
   if (!lms) return false;
   try {
-    const child = spawn(lms, ['server', 'start'], { detached: true, stdio: 'ignore', windowsHide: true });
+    const child = spawn(lms, ['server', 'start'], { detached: true, stdio: 'ignore', windowsHide: true, cwd: os.homedir() }); // (not in Agent HQ's folder, which it would keep from being deleted)
     child.on('error', () => {});
     child.unref();
   } catch {

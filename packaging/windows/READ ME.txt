@@ -1,28 +1,40 @@
 AGENT HQ for Windows
 ====================
 
+  First      Extract the .zip: right-click it > Extract All... (opening
+             it is not enough). Then use the AgentHQ folder it makes.
+
   Start      Double-click "Start Agent HQ".
-             It opens in your browser and runs in the background, with no
-             window. The first time, it sets up the local AI by itself
+             It opens in your browser, and its window stays open: type
+             there to talk to the local AI (/help lists what else it can
+             do). The first time, it sets up the local AI by itself
              (Ollama, and the model that suits this PC): follow it on screen.
 
-  Stop       In Agent HQ: Settings > Stop Agent HQ.
+  Stop       Close the Agent HQ window. (Or: Settings > Stop Agent HQ.)
+             To keep it running without the window, type /background in it.
 
   Problems?  Double-click "Check the local AI". It checks everything and
              fixes what it can.
+
+  Remove     Type /uninstall in the Agent HQ window (it stops everything
+             and turns off Start with Windows), then delete the folder.
 
 
 Good to know
 ------------
 - Everything stays on this PC. Your work and settings are in app\data.
 - Phone or iPad: the 📱 button in Agent HQ opens it to your Wi-Fi.
-- Start with Windows: in Agent HQ, Connections > Start with Windows.
+- Start with Windows: in Agent HQ, Connections > Start with Windows. Then
+  it runs in the background, without a window.
 - No graphics card? Settings > Graphics on this device > Low (or Off)
   keeps it smooth.
 - "Windows protected your PC"? Click More info > Run anyway: the app
   isn't from the Microsoft Store.
-- A new version: extract it to the same place and replace the files.
-  Your data (app\data) stays.
+- "Some of its files are missing"? Extract the .zip again into a short
+  folder (your Desktop, or C:\AgentHQ). An antivirus may have taken files:
+  allow the folder, then extract again.
+- A new version: close Agent HQ, extract the new one to the same place
+  and replace the files. Your data (app\data) stays.
 
 Website: https://adabuzluoglu-dex.github.io/agent-hq/
 Guide:   app\README.md

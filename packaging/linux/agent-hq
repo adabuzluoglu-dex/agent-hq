@@ -1,11 +1,20 @@
 #!/bin/sh
 # Agent HQ for Linux.
-#   ./agent-hq            start it (it opens in your browser, if there is one)
+#   ./agent-hq            start it and open its console here: type to talk to
+#                         the local AI, /task gives an agent a task, /help.
+#                         Closing the terminal stops it (/background in the
+#                         console keeps it running).
+#   ./agent-hq start      start it in the background (and open the browser)
+#   ./agent-hq console    the console for the one in the background
 #   ./agent-hq stop       stop it
 #   ./agent-hq status     does it run, and where
 #   ./agent-hq check      check the local AI and fix what it can
+#   ./agent-hq uninstall  stop it, before deleting this folder
 #   ./agent-hq start --lan       open it to the other devices on your network
 #   ./agent-hq start --no-open   start without opening a browser (a server)
-cd "$(dirname "$0")/app" || exit 1
-[ $# -eq 0 ] && set -- start
+cd "$(dirname "$0")/app" 2>/dev/null && [ -x node/bin/node ] || { echo "Agent HQ isn't completely extracted: extract the .tar.gz again (tar xzf ...)." >&2; exit 1; }
+if [ $# -eq 0 ] || [ "$1" = "console" ]; then
+  [ "$1" = "console" ] && shift
+  exec ./node/bin/node scripts/console.js "$@"
+fi
 exec ./node/bin/node scripts/launch.js "$@"
