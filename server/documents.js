@@ -37,7 +37,8 @@ function systemFolder(dir) {
     return [env.SystemRoot || 'C:\\Windows', env.ProgramFiles || 'C:\\Program Files', env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', env.ProgramData || 'C:\\ProgramData', env.APPDATA, env.LOCALAPPDATA]
       .filter(Boolean).some(under);
   }
-  return ['/proc', '/sys', '/dev', '/etc', '/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/boot', '/run', '/var', '/opt', '/srv', '/System', '/Library', '/Applications', '/private', '/cores'].some(under);
+  // (not /srv: on a server, that's where data is kept)
+  return ['/proc', '/sys', '/dev', '/etc', '/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/boot', '/run', '/var', '/opt', '/System', '/Library', '/Applications', '/private', '/cores'].some(under);
 }
 
 // What can be read, by extension.

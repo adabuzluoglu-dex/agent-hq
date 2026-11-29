@@ -242,7 +242,9 @@ function encryptedPdf({ userPassword = '' } = {}) {
 
 // ---------- the documents folder ----------
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-docs-'));
+// (macOS keeps its temporary files under /var, which isn't offered as a
+// documents folder: there the test folder is in the home folder)
+const tmp = fs.mkdtempSync(path.join(process.platform === 'darwin' ? os.homedir() : os.tmpdir(), 'hq-docs-'));
 const folder = path.join(tmp, 'Belgeler');
 fs.mkdirSync(path.join(folder, 'Faturalar'), { recursive: true });
 fs.mkdirSync(path.join(folder, '.gizli'));
