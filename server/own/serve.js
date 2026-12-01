@@ -7,7 +7,8 @@
 //   POST /own/v1/chat/completions   { messages, stream?, max_tokens?, temperature? }
 //
 // It answers the last message written to it, the way it learned the team's
-// tasks are answered (it's small: no tools, no thinking, a short answer).
+// tasks are answered, after the conversation so far (as much of it as fits
+// in what it can see). It's small: no tools, no thinking, a short answer.
 // Before it is Brain 3, it says how far it is.
 
 import crypto from 'node:crypto';
@@ -26,6 +27,22 @@ export function textOf(content) {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) return content.map((p) => (typeof p === 'string' ? p : p?.type === 'text' ? p.text || '' : '')).join('\n');
   return '';
+}
+
+// The conversation before the last message: [{ q, a }], each a user's
+// message and the answer to it (the newest 8; the system message aside).
+export function turnsOf(messages) {
+  const list = (Array.isArray(messages) ? messages : []).filter((m) => m && (m.role === 'user' || m.role === 'assistant'));
+  let last = list.length - 1;
+  while (last >= 0 && list[last].role !== 'user') last--;
+  const turns = [];
+  for (let i = 0; i < last; i++) {
+    if (list[i].role !== 'user') continue;
+    const reply = list[i + 1]?.role === 'assistant' ? textOf(list[i + 1].content).trim() : '';
+    const q = textOf(list[i].content).trim();
+    if (q) turns.push({ q, a: reply });
+  }
+  return turns.slice(-8);
 }
 
 // What it's asked: the last thing the user wrote.
@@ -68,15 +85,16 @@ export async function serveOwn(req, res, url, { own, readJson }) {
     const id = `chatcmpl-${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
     const created = Math.floor(Date.now() / 1000);
     const usage = (tokens) => ({ prompt_tokens: Math.ceil(prompt.length / 3), completion_tokens: tokens, total_tokens: Math.ceil(prompt.length / 3) + tokens });
+    const turns = turnsOf(body.messages);
     if (!body.stream) {
-      const out = await own.answer(prompt, { count, temperature });
+      const out = await own.answer(prompt, { turns, count, temperature });
       if (!out) return oops(res, 503, 'Our own AI could not answer just now.', 'not_ready');
       return json(res, 200, { id, object: 'chat.completion', created, model: OWN_MODEL, choices: [{ index: 0, message: { role: 'assistant', content: out.text }, finish_reason: 'stop' }], usage: usage(out.tokens) });
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     const chunk = (delta, finish = null, extra = {}) => res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: OWN_MODEL, choices: [{ index: 0, delta, finish_reason: finish }], ...extra })}\n\n`);
     chunk({ role: 'assistant', content: '' });
-    const out = await own.answer(prompt, { count, temperature, onPart: (part) => part && chunk({ content: part }) });
+    const out = await own.answer(prompt, { turns, count, temperature, onPart: (part) => part && chunk({ content: part }) });
     if (!out) {
       res.write(`data: ${JSON.stringify({ error: { message: 'Our own AI could not answer just now.', type: 'not_ready' } })}\n\n`);
     } else {

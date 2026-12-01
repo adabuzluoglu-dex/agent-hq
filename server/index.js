@@ -15,7 +15,8 @@ import { openBrowser, systemInfo } from './system.js';
 import { Memory } from './memory.js';
 import { Library } from './library.js';
 import { testConnection } from './errors.js';
-import { normalizeApps, runApp } from './apps.js';
+import { normalizeApps, runApp, stopAllApps } from './apps.js';
+import { ImportError, createInOllama, goodModelName, receiveFile } from './importer.js';
 import { normalizeSchedule } from './schedule.js';
 import { sendNotification } from './notify.js';
 import { createBackup, readBackup, restoreBackup } from './backup.js';
@@ -1048,6 +1049,42 @@ async function api(req, res, url) {
   // model into memory or take it out, remove a model, and the doctor.
   if (a === 'host') {
     if (!b && method === 'GET') return send(res, 200, await host.overview());
+    // A model file (.gguf) brought into Ollama (importer.js). The file is the
+    // body; its progress shows as the host's "importing".
+    if (b === 'import' && method === 'POST') {
+      if (!fromThisPc(req)) return send(res, 403, { error: 'term.onlyHere' });
+      const name = String(url.searchParams.get('name') || '').trim().toLowerCase();
+      const filename = String(url.searchParams.get('file') || 'model.gguf').slice(0, 200);
+      if (!goodModelName(name)) return send(res, 400, { error: 'models.import.badName' });
+      if (host.state.importing && !['done', 'failed'].includes(host.state.importing.phase)) return send(res, 409, { error: 'models.import.busy' });
+      if (host.state.kind !== 'ollama') return send(res, 409, { error: 'models.import.noOllama' });
+      const total = Number(req.headers['content-length']) || 0;
+      const job = { name, file: filename, phase: 'receiving', bytes: 0, total, status: '', error: '', at: Date.now() };
+      let shown = 0;
+      const show = (patch, now = false) => {
+        Object.assign(job, patch);
+        if (!now && Date.now() - shown < 500) return;
+        shown = Date.now();
+        host.set({ importing: { ...job } });
+      };
+      show({}, true);
+      let got = null;
+      try {
+        got = await receiveFile(req, path.join(DATA_DIR, 'imports'), { onBytes: (bytes) => show({ bytes }) });
+        show({ bytes: got.bytes, total: got.bytes }, true);
+        await createInOllama({ base: host.url, file: got.file, sha256: got.sha256, name, filename, onStatus: (st) => show(st, true) });
+        show({ phase: 'done', status: '' }, true);
+        host.watch().catch(() => {}); // (its list of models, with the new one)
+        return send(res, 200, { model: name, bytes: got.bytes });
+      } catch (err) {
+        const key = err instanceof ImportError ? err.key : 'models.import.failed';
+        show({ phase: 'failed', error: key, detail: err instanceof ImportError ? err.detail : String(err?.message || '').slice(0, 300) }, true);
+        if (!res.headersSent) return send(res, 400, { error: key, detail: err.detail || '' });
+        return;
+      } finally {
+        if (got) fs.rmSync(got.file, { force: true });
+      }
+    }
     if (b === 'doctor' && method === 'GET') return send(res, 200, await host.doctor({ test: url.searchParams.get('test') !== '0' }));
     if (method === 'POST') {
       const body = await readJson(req);
@@ -1825,6 +1862,7 @@ server.on('error', async (err) => {
 
 server.listen(PORT, HOST, async () => {
   listening = true;
+  fs.rmSync(path.join(DATA_DIR, 'imports'), { recursive: true, force: true }); // (a model file left half-imported by a crash)
   runtime.start();
   bunker.start().catch((err) => console.warn(`Bunker: ${err.message}`));
   documents.open().then(() => documents.start()).catch((err) => console.warn(`Documents: ${err.message}`));
@@ -1854,6 +1892,7 @@ async function shutdown() {
   if (closing) return;
   closing = true;
   stopAllRuns(); // the commands still running in the terminal
+  stopAllApps(); // and the agents' apps (a "Test" run too)
   runtime.stop();
   own.shutdown();
   bunker.stop();

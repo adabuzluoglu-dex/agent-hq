@@ -203,6 +203,7 @@ If Ollama won't start, its own words are shown (its log is kept in `data/ollama.
 - **This PC**: memory (and how much is free), the graphics card and its memory, processor cores, and free disk space for models.
 - **Models on this PC**: each with its size, parameters, quantization, how much text it reads at once, and what it can do (🛠️ tools, 👁️ images, 💭 thinking), whether it's in memory, which agents use it and its speed test. Per model: **Use for the team**, **Load** / **Unload**, **⚡ Test speed**, **💬 Try it** (ask it anything, straight to the model, with its speed), **⬆️ Update** (download its newest version) and **🗑 Remove**.
 - **Get more models**: the recommended ones, each marked *fits this PC*, *tight* or *too big*, with ★ on the best one; or any model from [ollama.com](https://ollama.com/search) by its name. Downloads show their progress here and in a banner on every screen, and can be cancelled.
+- **📥 Import a model file**: a `.gguf` file you already have (from Hugging Face, LM Studio or elsewhere) becomes an Ollama model the team can use, without downloading it again. **Choose a .gguf file…**, check its name in Ollama (made from the file's name: `Qwen2.5-7B-Instruct-Q4_K_M.gguf` becomes `qwen2.5-7b-instruct:q4_k_m`), **Import**. The file is read with its SHA-256 (anything that doesn't start like a GGUF file is refused at once), handed to Ollama as a blob, and Ollama makes the model from it; the progress shows here, and the model is in the list when it's done. Ollama keeps its own copy, so it needs free space for the file twice while it imports; the copy Agent HQ kept meanwhile is deleted. On this PC only, with Ollama as the local AI (one that can make models from files: Local AI › Update if it says it's too old).
 - **How the local AI runs**: start it with Agent HQ, load the team's model at once, how long a model stays in memory after its last answer (5 minutes, 30 minutes, 2 hours or always), how much text it reads at once, and how many agents use it at the same time.
 
 | Model | Download | Your PC should have | |
@@ -288,7 +289,7 @@ What it honestly is: tiny. It starts as a *seed* of about 170,000 numbers; `gemm
 - in the *Ask it* box on the Training page;
 - from **any program on this PC** that talks to a local AI the OpenAI way (as to LM Studio or llama.cpp): the address is `http://localhost:3000/own/v1`, the model `our-own-ai` (`GET /own/v1/models`, `POST /own/v1/chat/completions`, streamed or not). When Agent HQ is open to your Wi-Fi, other devices send its access code as their API key.
 
-It answers the last thing you wrote, the way it learned your team's tasks are answered. Be honest with yourself about what to expect: at 10 million tokens its answers are short and often wrong; they get better as it grows and learns from its tutor. Read 10 million tokens is a long way at first: the [bunker's library](#️-bunker-mode-ready-for-the-internet-going-away) (*Feed it the library*) and the web get it there much sooner than the team's work alone. Achievement: 🧠 *Three Brains*.
+It answers what you wrote last, after the conversation so far (as much of it as fits in what it can see: its context is 64 to 512 tokens, by its size), the way it learned your team's tasks are answered. Be honest with yourself about what to expect: at 10 million tokens its answers are short and often wrong; they get better as it grows and learns from its tutor. Read 10 million tokens is a long way at first: the [bunker's library](#️-bunker-mode-ready-for-the-internet-going-away) (*Feed it the library*) and the web get it there much sooner than the team's work alone. Achievement: 🧠 *Three Brains*.
 
 **📦 Versions, export and import.** Our own AI keeps **versions** of itself by itself: each time it grows a size, when it becomes Brain 3, and before an import or a going back; **Save a version** keeps one now. The newest six are kept, each with its version number: the size it is (1 to 6) and the millions of tokens it has read (version **4.12** = the fourth size, 12 million tokens). Any version can be exported, or used again (**Use this one**; what it was is kept as a version first).
 
@@ -800,6 +801,7 @@ server/
                 downloads, loading models into memory, hardware, the doctor
   providers.js  Talking to the local AI: Ollama's API and OpenAI-compatible local servers
   local.js      Local AI on this PC: finds Ollama/LM Studio, downloads models, starts and installs Ollama
+  importer.js   A model file (.gguf) brought into Ollama: read with its SHA-256, a blob, the model made from it
   improve.js    Getting better over time: review and playbook prompts, the exam and its scoring
   speed.js      Speed tuning: measures how a model runs fastest on this PC and keeps its speed profile
   advisor.js    Best AI for this PC: the facts of this PC and its models, Brain 1's or the local AI's pick, checked

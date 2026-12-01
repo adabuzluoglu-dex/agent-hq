@@ -132,3 +132,16 @@ export class Tokenizer {
     return new TextDecoder('utf-8', { fatal: false }).decode(out).replace(/�+$/, '');
   }
 }
+
+// A conversation as tokens: the turns so far (each a task and its answer, as
+// many of the newest as fit in `room`), then the question, ready for its answer.
+export function conversationTokens(tok, prompt, turns = [], room = Infinity) {
+  const now = [MARKS.task, ...tok.encode(String(prompt || '').slice(-2000)), MARKS.answer];
+  const before = [];
+  for (const t of [...(Array.isArray(turns) ? turns : [])].reverse()) {
+    const turn = [MARKS.task, ...tok.encode(String(t?.q || '').slice(-1000)), MARKS.answer, ...tok.encode(String(t?.a || '').slice(0, 1500)), MARKS.end];
+    if (before.length + turn.length + now.length > room) break;
+    before.unshift(...turn);
+  }
+  return [...before, ...now];
+}

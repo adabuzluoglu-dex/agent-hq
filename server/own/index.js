@@ -476,7 +476,7 @@ export class OwnAI extends EventEmitter {
   // An answer of its own to a question or task, the way it saw the team
   // answer them. onPart gets each piece as it's written. null when its mind
   // can't answer (switched off, or not in time).
-  answer(prompt, { count = 160, temperature = 0.7, onPart = null, ms = 90_000 } = {}) {
+  answer(prompt, { turns = [], count = 160, temperature = 0.7, onPart = null, ms = 90_000 } = {}) {
     const child = this.mind();
     if (!child) return Promise.resolve(null);
     this.lastUsed = Date.now();
@@ -496,7 +496,7 @@ export class OwnAI extends EventEmitter {
         resolve(m.error ? null : { text: m.text || '', tokens: m.tokens || 0 });
       });
       try {
-        child.send({ cmd: 'answer', id, prompt: String(prompt || '').slice(-4000), count, temperature });
+        child.send({ cmd: 'answer', id, prompt: String(prompt || '').slice(-4000), turns: (Array.isArray(turns) ? turns : []).slice(-8), count, temperature });
       } catch {
         clearTimeout(timer);
         this.asked.delete(id);

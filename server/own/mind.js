@@ -5,9 +5,10 @@
 //   { cmd: 'pause' }            stop learning now (a task started)
 //   { cmd: 'score', id, text }  how surprising is this text to it? -> { id, loss }
 //   { cmd: 'say', id, start }   write a few words on from a start -> { id, text }
-//   { cmd: 'answer', id, prompt, count }   answer a question or task, the way
-//                               it saw the team answer them -> { id, part } as
-//                               it writes, then { id, text, tokens }
+//   { cmd: 'answer', id, prompt, turns, count }   answer a question or task,
+//                               the way it saw the team answer them, after the
+//                               conversation so far (turns: [{ q, a }]) ->
+//                               { id, part } as it writes, then { id, text, tokens }
 //   { cmd: 'snapshot', id, to } write the model in use (without what it needs
 //                               to go on learning) to a file, for an export or
 //                               a version -> { id, ok, meta }
@@ -32,7 +33,7 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { Net, STAGES, flopsPerToken, paramCount, rng, surprise, write } from './net.js';
-import { MARKS, Tokenizer, trainBpe } from './bpe.js';
+import { MARKS, Tokenizer, conversationTokens, trainBpe } from './bpe.js';
 import { versionOf } from './package.js';
 
 const VOCAB = 1024;
@@ -542,13 +543,15 @@ function view() {
 }
 
 // An answer, the way it saw the team's tasks answered: the task, then its
-// answer, until it marks the end. Written in small pieces, so they can be
+// answer, until it marks the end. The conversation so far comes first, each
+// turn a task and its answer, as many as fit in what it can see (the
+// newest; its context is small). Written in small pieces, so they can be
 // shown as it writes.
 function answer(msg) {
   const tok = tokenizer();
-  const prompt = String(msg.prompt || '').slice(-2000);
   const count = Math.min(400, Math.max(8, Number(msg.count) || 160));
-  const start = [MARKS.task, ...tok.encode(prompt), MARKS.answer];
+  // (what it reads at once: half its context, so the other half is left for writing)
+  const start = conversationTokens(tok, msg.prompt, msg.turns, Math.max(8, Math.floor(mind.voice.cfg.ctx / 2)));
   const banned = UNWRITTEN.filter((t) => t !== MARKS.end);
   const out = [];
   let shown = '';

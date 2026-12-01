@@ -137,6 +137,17 @@ function command(app, args) {
   return { file: app.path, args, verbatim: false };
 }
 
+// The apps running now: Agent HQ stops them when it closes (a task's run
+// stops with its task too; a "Test" in the Apps tab has nothing else to stop it).
+const RUNNING = new Set();
+
+export function stopAllApps() {
+  for (const child of RUNNING) killTree(child);
+  return RUNNING.size;
+}
+
+export const appsRunning = () => RUNNING.size;
+
 function killTree(child) {
   if (!child.pid) return;
   if (WINDOWS) execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], () => {});
@@ -186,6 +197,7 @@ export async function runApp(app, { args, input = '', signal, env = {}, dataDir 
         detached: !WINDOWS, // its own process group, so it can be stopped with everything it started
         stdio: ['pipe', 'pipe', 'pipe'],
       });
+      RUNNING.add(child);
       const chunks = [];
       let size = 0;
       let timedOut = false;
@@ -205,11 +217,13 @@ export async function runApp(app, { args, input = '', signal, env = {}, dataDir 
       const onAbort = () => killTree(child);
       signal?.addEventListener('abort', onAbort, { once: true });
       child.on('error', (err) => {
+        RUNNING.delete(child);
         clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
         reject(err);
       });
       child.on('close', (code) => {
+        RUNNING.delete(child);
         clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
         const { text: output, clipped } = clip(decode(Buffer.concat(chunks)).trim());

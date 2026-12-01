@@ -8,7 +8,7 @@ This file is for an AI picking up work on **Agent HQ**. It covers:
 - where things stand right now
 - what comes next
 
-It was written on 2026-12-01, at commit `fad5441` on `main`.
+It was written on 2026-12-01 and last updated after the commit that added the .gguf import (see §4).
 
 ---
 
@@ -101,6 +101,8 @@ server/
   bunker/         offline library (ZIM files: Wikipedia etc.) + index
   chat.js         Chat page backend (any local AI, thinking, terminal tool with approval)
   terminal.js     shared terminal; stopAllRuns() on shutdown
+  importer.js     a .gguf file brought into Ollama (blob + /api/create)
+  apps.js         the user's own programs agents may run; stopAllApps() on shutdown
   documents.js, pdf.js, images.js, localweb.js, finder.js, shortcut.js (Start with Windows .lnk)
 public/
   index.html, style.css, js/ui.js (all UI, about 9,000 lines), js/game.js (the hall), locales/
@@ -144,6 +146,7 @@ AgentHQ/
 | **0.12.0** (`3bfc843`) | The user asked for "version 0.12", so the numbering went from 1.1 to 0.12. Changes: no visible windows (hidden server and hidden Ollama console); clean folder (only *Start Agent HQ*, *Check the local AI*, *READ ME*, `app/`); **macOS and Linux packages**; CI on 3 OS; release with 5 packages |
 | **0.13.0** (`791dc22`) | See below |
 | `fad5441` (on main, **not released**) | See below |
+| next commit (on main, **not released**) | See below |
 
 The newest release is **v0.13.0**, so `releases/latest` serves 0.13.0. There are older tags v1.0.0 and v1.1.0.
 
@@ -203,6 +206,24 @@ These are our own AI features the user asked for:
 - **UI fix:** the brain cards stack when the panel is narrow.
 - **CI:** green on all 3 OS.
 
+### The commit after `fad5441` (on main, **not released**)
+
+It followed the user's "continue the code":
+
+- **Import a .gguf model file into Ollama** (`server/importer.js`):
+  - It lives on the Local AI page, under "Import a model file".
+  - The upload streams to `data/imports` while its SHA-256 is computed; anything without the `GGUF` magic is refused.
+  - Then `HEAD`/`POST /api/blobs/sha256:<hex>` (201), then `POST /api/create {model, files: {"<file>.gguf": "sha256:<hex>"}}`, reading the streamed status lines.
+  - Progress shows as `host.state.importing`. The route is `POST /api/host/import?name=&file=` (this PC only).
+  - The Ollama API was checked against its docs.
+- **Brain 3 remembers the conversation:**
+  - `serve.js turnsOf()` reads the earlier turns.
+  - `bpe.js conversationTokens()` writes them as task/answer pairs, newest first, within half its context.
+- **The agents' apps stop on shutdown on every OS:**
+  - `apps.js` tracks the running apps, and `stopAllApps()` runs in `shutdown()`.
+  - A task's runs already stopped when the task was aborted; a "Test" run in the Apps tab did not.
+- **Tests:** in `check-setup.js` (a fake Ollama for the import; an app with a child process, stopped) and in `check-brain3.js` (conversation tokens).
+
 ---
 
 ## 5. Current state (where things stand)
@@ -240,17 +261,14 @@ The last request ended with **"…also add"**. Ask the user what they wanted add
 
 ### Ideas discussed but not built (only if the user wants them)
 
-- **Import a GGUF model into Ollama** (another meaning of "import a new local AI"):
-  - Stream-upload to `/api/blobs/sha256:<digest>`, then `POST /api/create` with `files`.
-  - Not done; we interpreted "import" as importing our own AI.
-- **Brain 3 with conversation context.** Right now it answers only the last user message, because its context is small (64–512 tokens).
 - **Agents running on Brain 3.** It is technically reachable as an OpenAI-style local AI, but it has no tools and is weak.
+- Importing a model from a **path on this PC** instead of uploading it through the browser (saves one copy of a multi-GB file).
+- **Split GGUF files** (several shards): the importer takes one file.
 
 ### Honest limits to keep in mind
 
 - Our own AI is tiny: about 170K parameters at "seed", about 32M at "forest". At 10M tokens its answers are short and often wrong. Don't promise more.
 - Brain 2 tutoring needs the local model to return parseable JSON. Failures wait 30 minutes and show the error.
-- On Linux and macOS, apps that agents launch (`server/apps.js`, run detached) are not killed on shutdown. On Windows they are, through the job object.
 - The console-close behaviour is tested in CI with a stand-in process, not with a real closed window on a real PC.
 
 ---

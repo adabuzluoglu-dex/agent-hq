@@ -4643,6 +4643,17 @@ function renderLocalAi() {
       <button type="submit">⬇️ ${esc(t('localai.download'))}</button>
     </form>
     <p class="note" style="margin-top:4px">${esc(t('localai.anyHint'))} <a href="https://ollama.com/search" target="_blank" rel="noopener noreferrer">ollama.com/search</a></p>
+    ${state.here === false ? '' : `<div class="box lp-import">
+      <b>📥 ${esc(t('localai.import.title'))}</b>
+      <p class="note">${esc(t('localai.import.hint'))}</p>
+      <div class="row lp-import-row">
+        <label class="button-link">📂 ${esc(t('localai.import.choose'))}<input type="file" accept=".gguf" id="lai-import-file" hidden /></label>
+        <input id="lai-import-name" maxlength="120" spellcheck="false" placeholder="${esc(t('localai.import.name'))}" aria-label="${esc(t('localai.import.name'))}" hidden />
+        <button type="button" class="primary" id="lai-import-go" hidden>📥 ${esc(t('localai.import.go'))}</button>
+      </div>
+      <small class="note" id="lai-import-picked" hidden></small>
+      <div id="lai-import-state"></div>
+    </div>`}
     <h3>⚙️ ${esc(t('localai.perf'))}</h3>
     <form id="lai-perf" class="box">${perfFields(state.settings)}
       <div class="row" style="margin-top:8px"><span></span><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
@@ -4661,6 +4672,20 @@ function renderLocalAi() {
     await laiPull(model);
     e.target.model.value = '';
   });
+  $('#lai-import-file')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    laiImportFile = file;
+    const name = $('#lai-import-name');
+    name.value = suggestModelName(file.name);
+    name.hidden = false;
+    $('#lai-import-go').hidden = false;
+    const picked = $('#lai-import-picked');
+    picked.textContent = t('localai.import.picked', { file: file.name, size: file.size >= 1e9 ? `${gbOf(file.size)} GB` : `${Math.max(1, Math.round(file.size / 1e6))} MB` });
+    picked.hidden = false;
+    name.focus();
+  });
+  $('#lai-import-go')?.addEventListener('click', laiImport);
   $('#lai-perf').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
@@ -4832,6 +4857,54 @@ function renderLaiPulls() {
   if (h.pullError) rows.push(`<p class="note bad">⚠️ ${esc(t('host.banner.pullFailed', { model: h.pullError.model, error: h.pullError.error }))}</p>`);
   setHtml(box, rows.join(''));
   renderLaiGet();
+  renderLaiImport();
+}
+
+// ---------- a model file (.gguf) brought into Ollama ----------
+
+let laiImportFile = null;
+
+// Ollama's name for it, from the file's name (the same rule as the server's importer.js).
+function suggestModelName(filename) {
+  const clean = (s) => s.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/-{2,}/g, '-').replace(/^[-._]+|[-._]+$/g, '').slice(0, 60);
+  const base = String(filename || '').split(/[\\/]/).pop().replace(/\.gguf$/i, '');
+  const m = /^(.*?)[-_.]((?:i?q\d[\w]*)|f16|f32|bf16)$/i.exec(base);
+  const name = clean(m ? m[1] : base) || 'imported-model';
+  return m ? `${name}:${clean(m[2])}` : name;
+}
+
+async function laiImport() {
+  const file = laiImportFile;
+  const name = $('#lai-import-name')?.value.trim().toLowerCase() || '';
+  if (!file) return;
+  if (!/^[a-z0-9][a-z0-9._-]{0,79}(:[a-z0-9][a-z0-9._-]{0,79})?$/.test(name)) return toast(t('models.import.badName'));
+  const go = $('#lai-import-go');
+  go.disabled = true;
+  try {
+    await sendFile(`/api/host/import?${new URLSearchParams({ name, file: file.name })}`, file);
+    toast(t('localai.import.done', { name }), { gold: true });
+    laiImportFile = null;
+    loadLocalAi();
+  } catch (err) {
+    // (refused while the file still came in: the reason is in the host's state)
+    const failed = state.host?.importing?.phase === 'failed' ? state.host.importing.error : '';
+    toast(t(failed || err.message || 'models.import.failed'));
+  }
+  if (go.isConnected) go.disabled = false;
+}
+
+function renderLaiImport() {
+  const box = $('#lai-import-state');
+  if (!box) return;
+  const j = state.host?.importing;
+  if (!j || Date.now() - j.at > 6 * 3600_000) return setHtml(box, '');
+  const pct = j.total ? Math.min(100, Math.round((j.bytes / j.total) * 100)) : 0;
+  const line = j.phase === 'receiving' ? t('localai.import.receiving', { name: j.name, pct, done: gbOf(j.bytes), total: gbOf(j.total) })
+    : j.phase === 'sending' ? t('localai.import.sending', { name: j.name })
+      : j.phase === 'creating' ? t('localai.import.creating', { name: j.name, status: j.status || '…' })
+        : j.phase === 'done' ? t('localai.import.done', { name: j.name })
+          : t('localai.import.failed', { name: j.name, error: `${t(j.error)}${j.detail ? ` (${j.detail})` : ''}` });
+  setHtml(box, `<div class="lp-pull"><span class="${j.phase === 'failed' ? 'bad' : ''}">${j.phase === 'done' ? '✅' : j.phase === 'failed' ? '⚠️' : '⏳'} ${esc(line)}</span>${['receiving', 'sending', 'creating'].includes(j.phase) ? `<div class="meter wide"><span style="width:${j.phase === 'receiving' ? pct : 100}%"></span></div>` : ''}</div>`);
 }
 
 async function laiPull(model) {

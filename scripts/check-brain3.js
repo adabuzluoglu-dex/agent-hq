@@ -16,7 +16,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { OwnAI, BRAIN3_TOKENS } = await import('../server/own/index.js');
 const { readOwnPackage, packOwn, versionOf, stageOf } = await import('../server/own/package.js');
 const { Tutor, cleanLesson, gradeTrend } = await import('../server/own/tutor.js');
-const { serveOwn, promptOf } = await import('../server/own/serve.js');
+const { serveOwn, promptOf, turnsOf } = await import('../server/own/serve.js');
+const { MARKS, Tokenizer, conversationTokens, trainBpe } = await import('../server/own/bpe.js');
 const { cleanOwn } = await import('../server/config.js');
 const { unzipSync, zipSync } = await import('fflate');
 
@@ -82,6 +83,16 @@ try {
   ok(said && typeof said.text === 'string' && said.tokens > 0, `it answers a question (${said?.tokens} tokens: ${JSON.stringify(said?.text?.slice(0, 60))})`);
   ok(parts.length >= 1 && parts.join('').trim() === said.text, `…in pieces, as it writes (${parts.length})`);
   ok(promptOf([{ role: 'system', content: 'x' }, { role: 'user', content: [{ type: 'text', text: 'Merhaba' }] }]) === 'Merhaba', 'it answers what the user wrote last');
+  // the conversation so far: each user message with its answer, the system message aside
+  const convo = [{ role: 'system', content: 'Be brief.' }, { role: 'user', content: 'Hi' }, { role: 'assistant', content: 'Hello!' }, { role: 'user', content: 'Plan my week' }, { role: 'assistant', content: 'Monday: …' }, { role: 'user', content: 'And Friday?' }];
+  ok(JSON.stringify(turnsOf(convo)) === JSON.stringify([{ q: 'Hi', a: 'Hello!' }, { q: 'Plan my week', a: 'Monday: …' }]) && promptOf(convo) === 'And Friday?', 'it reads the conversation so far, and what to answer now');
+  const tk = new Tokenizer(trainBpe(['Hi Hello Plan my week Monday And Friday '.repeat(30)], 300));
+  const all = conversationTokens(tk, 'And Friday?', turnsOf(convo));
+  ok(all[0] === MARKS.task && all.at(-1) === MARKS.answer && all.filter((x) => x === MARKS.end).length === 2 && all.filter((x) => x === MARKS.task).length === 3, 'the conversation is written as tasks and their answers, then the question');
+  const fits = conversationTokens(tk, 'And Friday?', turnsOf(convo), tk.encode('And Friday?').length + 2 + tk.encode('Plan my week').length + tk.encode('Monday: …').length + 4);
+  ok(fits.filter((x) => x === MARKS.task).length === 2 && fits.length < all.length, 'only the newest turns that fit in what it can see');
+  const withTalk = await a.answer('And Friday?', { turns: turnsOf(convo), count: 20 });
+  ok(withTalk && withTalk.tokens > 0, 'it answers after a conversation');
   const readJson = (req) => new Promise((resolve, reject) => {
     let s = '';
     req.on('data', (c) => (s += c));
@@ -182,5 +193,5 @@ try {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-console.log(failures ? `${failures} checks of Brain 3 and our own AI's files failed` : 'OK: our own AI as Brain 3 (it learns, answers the OpenAI way, versions, export, import, a damaged file refused, its tutor)');
+console.log(failures ? `${failures} checks of Brain 3 and our own AI's files failed` : 'OK: our own AI as Brain 3 (it learns, answers the OpenAI way and after a conversation, versions, export, import, a damaged file refused, its tutor)');
 process.exit(failures ? 1 : 0);
