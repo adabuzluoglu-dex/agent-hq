@@ -1,0 +1,308 @@
+# Agent HQ — handoff for the next AI
+
+This file is for an AI picking up work on **Agent HQ**. It covers:
+
+- what the project is
+- how the user wants you to work
+- what has been done
+- where things stand right now
+- what comes next
+
+It was written on 2026-12-01, at commit `fad5441` on `main`.
+
+---
+
+## 1. The project in one minute
+
+**Agent HQ** is a local AI host and manager. It has a 2.5D "guild hall" where **10 AI agents** work on the user's tasks around the clock. The models run on the user's own PC, usually through Ollama (LM Studio, llama.cpp and Jan also work).
+
+- **Repo:** `adabuzluoglu-dex/agent-hq`, public, branch `main`.
+  - Push with `git -c push.negotiate=true push origin main`.
+- **Website:** https://adabuzluoglu-dex.github.io/agent-hq/
+  - It is built from `site/` by `.github/workflows/pages.yml` on every push.
+- **Releases:** https://github.com/adabuzluoglu-dex/agent-hq/releases
+  - Each release has 5 packages: Windows x64, macOS arm64 and x64, Linux x64 and arm64.
+- **Stack:**
+  - Node.js 22, ES modules. The server is plain `node:http` with no framework.
+  - The front end is vanilla JS plus a canvas (`public/`).
+  - There are three dependencies: `@anthropic-ai/sdk`, `fflate` and `qrcode-terminal`. The only dev dependency is `esbuild`, used for packaging.
+- **Languages:** the UI is in English and Turkish.
+  - Every user-facing string lives in `public/locales/en.json` and `tr.json`.
+  - The two files always have the same keys.
+
+### The three brains (central idea)
+
+- **Brain 2:** the local model (Ollama…). It does **all** the team's work.
+- **Brain 1:** optional. It runs on Claude or Gemini with the user's own API key (`server/coach.js`).
+  - It only **checks and coaches**: reviews, sending weak work back once, playbooks, a weekly check-up, debug reports, and tutoring our own AI.
+  - It never does a task. It has a calls-per-day limit.
+- **Brain 3 / "our own AI":** a tiny transformer written from scratch in `server/own/`, with no ML library.
+  - It trains only on this PC.
+  - It becomes "Brain 3" (a usable local AI) after reading **10 million tokens**.
+
+---
+
+## 2. How the user wants you to work (read this first)
+
+- **Language:** the user writes in Turkish, sometimes English. **Answer in Turkish.** Keep answers short and concrete.
+- **Releases:**
+  - **Do not publish a GitHub release, and do not bump the version, unless the user says so.**
+  - The user said: *"don't release every version with every command, in 5–6 commands I will tell you"*.
+  - Pushing code to `main` is fine and expected.
+- **"Give me the zip file"** means:
+  1. Build the Windows package: `node scripts/build-package.js --os windows --arch x64`.
+  2. Send `dist/AgentHQ-Windows-x64.zip` to the user as a file. It is about 33 MB.
+  3. Check first that it was built from the current `main`.
+- **No pull requests.** Commit straight to `main` of `agent-hq`.
+- **Commit messages:**
+  - Write a clear body that says what changed and why.
+  - End it with the attribution lines your environment asks for.
+  - Don't put your model name in code, docs or commits.
+- **Privacy:** never put the user's personal details (email, name) in commits, files or requests to outside services.
+- **Before you push:**
+  - Run `npm run check`. It has 12 suites and all must print `OK`.
+  - For UI changes, take a Playwright screenshot and look at it. Chromium is preinstalled; `require('playwright')` works.
+  - Check at 400 px width: no horizontal scroll.
+- **After a push:**
+  - CI (`.github/workflows/packages.yml`) builds and smoke-tests real packages on Windows, macOS and Linux. Wait for it to pass.
+  - Read the runs from the public API, e.g. `curl -s https://api.github.com/repos/adabuzluoglu-dex/agent-hq/actions/runs/<id>/jobs`.
+  - The GitHub MCP tools were retired in this environment. `gh api` (REST) may work.
+- **Code style:**
+  - Comments explain *why*, in plain English sentences.
+  - Interface texts are short and friendly.
+  - New features get a test in `scripts/check-*.js` and a section in `README.md`.
+- **The user's messages are terse and sometimes cut off.** The last feature request ended with "…also add". It was never finished; see §6.
+
+---
+
+## 3. Map of the code
+
+```
+server/
+  index.js        HTTP server, every /api route, SSE /api/events, guard (access token),
+                  /own/v1 (Brain 3), shutdown, the "owner window" watch
+  runtime.js      the agents' work loop (tasks, steps, tools), training, reviews, think()
+  providers.js    talks to local AIs (Ollama / OpenAI-style), runTask()
+  host.js         keeps the local AI (Ollama) running; phases: notInstalled/down/ready…
+  local.js        Ollama: detect, install (winget or its own installer), start hidden, models
+  coach.js        Brain 1 (Claude via the official SDK, or Gemini): ask(), jobs, daily limit
+  config.js       data/config.json, cleaners (cleanOwn, cleanCoach…), COACH_JOBS
+  own/            our own AI (Brain 3):
+    net.js        transformer + hand-written backprop + Adam; STAGES (seed…forest, 6 sizes)
+    bpe.js        byte-pair tokenizer (1024 tokens), MARKS {doc, task, answer, end}
+    mind.js       child process that learns; commands: learn, pause, score, say, answer,
+                  snapshot, state, exit
+    index.js      OwnAI: what it reads, its instinct jobs (plan/ready/lane), Brain 3,
+                  versions, export/import, view()
+    tutor.js      Brain 1 or Brain 2 gives it lessons (lessons.jsonl)
+    package.js    export .zip format, readOwnPackage() validation, versionOf()
+    serve.js      OpenAI-compatible endpoint /own/v1/models, /own/v1/chat/completions
+    instinct.js   small logistic learners + Job (earned/lost by accuracy)
+  bunker/         offline library (ZIM files: Wikipedia etc.) + index
+  chat.js         Chat page backend (any local AI, thinking, terminal tool with approval)
+  terminal.js     shared terminal; stopAllRuns() on shutdown
+  documents.js, pdf.js, images.js, localweb.js, finder.js, shortcut.js (Start with Windows .lnk)
+public/
+  index.html, style.css, js/ui.js (all UI, about 9,000 lines), js/game.js (the hall), locales/
+scripts/
+  launch.js       start/stop/status/check/restart/uninstall; missingFiles() check of app/files.txt
+  console.js      the "Agent HQ window" REPL (talk to the local AI, /task, /stop, /background…)
+  build-package.js  builds the 5 packages; bundles deps with esbuild; writes app/files.txt
+  doctor.js, improve.js, hq.js, check*.js (tests)
+packaging/        launchers + READ ME per OS (windows/*.cmd, mac/*.command, linux/agent-hq)
+site/             the website (index.html, site.css, site.js with the Turkish texts)
+.github/workflows/packages.yml   CI for 3 OS + the release job
+.github/release-notes.md         notes of the next release (body of the GitHub release)
+```
+
+**Data folder** (`data/`, or `app/data` in packages): `config.json`, `state.json`, `chats/`, `workspace/`, plus `own/`. The `own/` folder holds:
+
+- `tokenizer.json`, `model.bin`, `mind.json`
+- `experience.jsonl`, `pages.jsonl`, `library.jsonl`, `lessons.jsonl`
+- `own.json`
+- `versions/<id>/`
+
+**Package layout** (what the user extracts):
+
+```
+AgentHQ/
+  Start Agent HQ(.cmd/.command)  (Linux: agent-hq)
+  Check the local AI(.cmd/.command)
+  READ ME.txt
+  app/   node runtime, server, public, scripts, node_modules (bundled), files.txt, data/
+```
+
+---
+
+## 4. What has been done (history)
+
+| Version / commit | What |
+|---|---|
+| **1.0.0** (release) | Guild hall, 10 agents, Ollama host, Brain 1 coach, our own AI (learning, instincts), bunker mode, missions, money engine, research lab, earnings, training, achievements, 8 looks, iPad/LAN mode with QR + access token, backups, PDF and documents, voice, pictures (ComfyUI / SD WebUI), Windows package |
+| **1.1.0** (`f5612c7`) | 💬 Chat with any local AI (thinking shown, terminal tool asks first); 🌐 Local Web (search engine over downloaded articles); one shared ⌨️ Terminal; local-AI finder (searches every port); Ollama installs itself without winget; first start sets everything up; new website |
+| `8efa8ea` | Graphics: **High / Low / Off**, Auto picks Low on a PC without a GPU; GPU-aware model choice (a small `qwen3:4b` on CPU only) |
+| **0.12.0** (`3bfc843`) | The user asked for "version 0.12", so the numbering went from 1.1 to 0.12. Changes: no visible windows (hidden server and hidden Ollama console); clean folder (only *Start Agent HQ*, *Check the local AI*, *READ ME*, `app/`); **macOS and Linux packages**; CI on 3 OS; release with 5 packages |
+| **0.13.0** (`791dc22`) | See below |
+| `fad5441` (on main, **not released**) | See below |
+
+The newest release is **v0.13.0**, so `releases/latest` serves 0.13.0. There are older tags v1.0.0 and v1.1.0.
+
+### 0.13.0 (`791dc22`)
+
+- **Extraction bug fixed.** Windows' *Extract All* was leaving files out (e.g. the SDK's `api.js`).
+  - Dependencies are now bundled into one file each with esbuild.
+  - The zip went from 1,434 to about 139 files; the longest path is 77 characters.
+- **Missing-file check.** Every start checks `app/files.txt` and names any missing file.
+- **Launchers detect a non-extracted .zip.** If started from inside the .zip, they say to extract it first.
+- **Closing and deleting fixed.**
+  - *Start Agent HQ* opens **one console window that stays open** (`scripts/console.js`). In it you can type to talk to the local AI, and use `/task <agent> <what>`, `/agents`, `/status`, `/new`, `/open`, `/check`, `/log`, `/background`, `/stop`, `/quit` and `/uninstall`.
+  - Closing the window **stops Agent HQ**: the server watches the window's process ID (`AGENT_HQ_OWNER_PID`).
+  - `/background` keeps it running.
+  - `/uninstall` stops everything and removes the Start-with-Windows shortcut, so the folder can be deleted.
+  - Ollama and its installer now run with the home folder as working directory, so they don't lock the app folder.
+- **CI additions:**
+  - Windows extracts the zip with Explorer's own engine (Shell.Application) and checks every file.
+  - It tests that closing the window stops the server, then runs uninstall and deletes the folder.
+
+### `fad5441` (on main, **not released**)
+
+These are our own AI features the user asked for:
+
+- **Tutor** (`server/own/tutor.js`):
+  - While the team is idle (lessons per day: 0, 5, 10, 25 or 50; default 10), our own AI answers one of the team's recent tasks.
+  - Brain 1 or Brain 2 marks the answer 0–10 and writes a better answer, 2–3 short lessons, and 0–2 topics to read.
+  - The lessons go to `lessons.jsonl`. The mind learns from them, reading each one twice, and reads the suggested topics on the web.
+  - Setting `own.tutor`: `auto` (Brain 1 if it can, else Brain 2), `coach`, `local` or `off`.
+  - Brain 1 has a new job switch, `teach`.
+- **Brain 3** (`server/own/serve.js`):
+  - At `BRAIN3_TOKENS` (10M; the env var `HQ_BRAIN3_TOKENS` overrides it), our own AI is promoted.
+  - It answers OpenAI-style at **`/own/v1`** (`/models` and `/chat/completions`, streamed or not; model id `our-own-ai`).
+  - The Chat lists it as "Our own AI · Brain 3".
+  - The Training page has an "Ask it" box and shows three brains.
+  - New achievement: `three_brains`.
+  - A Bearer token counts as the access code (LAN mode).
+- **Versions, export and import** (`server/own/package.js`, plus methods in `server/own/index.js`):
+  - **Versions:**
+    - Saved by themselves when it grows a size, when it becomes Brain 3, and before an import or a restore; they can also be saved by hand.
+    - The newest 6 are kept in `data/own/versions/`.
+    - Version number = `stage+1 . millions of tokens read` (e.g. 4.12).
+  - **Export** is one `.zip` containing:
+    - `own-ai.json` (manifest with SHA-256 of each file)
+    - `tokenizer.json`
+    - `model.bin` (weights only, without the Adam state)
+    - `mind.json`
+    - `lessons.jsonl`, only when asked
+  - **Import** validates everything first: format, hashes, tokenizer, and that the model shape matches a STAGE. It saves the current one as a version, swaps the files, and restarts the mind.
+- **API routes:**
+  - `GET/PUT /api/own`
+  - `POST /api/own/lesson`, `/api/own/answer`
+  - `GET/POST /api/own/versions`, `POST /api/own/versions/:id/restore`, `DELETE /api/own/versions/:id`
+  - `GET /api/own/export?version=&lessons=1`
+  - `POST /api/own/import?name=` (raw zip body)
+- **Test:** `scripts/check-brain3.js` runs a real mind process with these env vars: `HQ_OWN_MAX_STAGE=0`, `HQ_OWN_THREADS=1`, `HQ_BRAIN3_TOKENS=4000`, `HQ_TUTOR_EVERY_MS=1000`.
+- **UI fix:** the brain cards stack when the panel is narrow.
+- **CI:** green on all 3 OS.
+
+---
+
+## 5. Current state (where things stand)
+
+- `main` = `fad5441`, pushed. CI is green. The working tree is clean except for this file.
+- `package.json` version is still **0.13.0**. The tutor, Brain 3 and export/import are **unreleased**.
+- The user has a Windows zip of `fad5441`, sent directly as a file.
+- **Out of date** (to update at the next release):
+  - The website (`site/`) shows **v0.13** and its "What's new" list. It does not mention the tutor, Brain 3 or export/import yet.
+  - `.github/release-notes.md` describes 0.13 and needs a new top section.
+- **Leftovers:**
+  - The remote branch `claude/v0.12` still exists: deleting it was refused by the git proxy. The user can delete it on GitHub.
+  - The old private repo `game-ai` is gone (404); everything lives in `agent-hq`.
+
+---
+
+## 6. What comes next
+
+### First: ask the user what the cut-off request was
+
+The last request ended with **"…also add"**. Ask the user what they wanted added.
+
+### When the user says "release" (they said they'll say so every 5–6 requests)
+
+1. Bump the version in `package.json` and `package-lock.json` with `npm version 0.14.0 --no-git-tag-version`. Use whatever number the user wants; the scheme so far is 0.12 → 0.13 → 0.14.
+2. Add a "New in 0.14" section on top of `.github/release-notes.md` covering the tutor, Brain 3 and export/import.
+3. Update `site/index.html` (English) and `site/site.js` (Turkish) in the same places as before:
+   - the version (`<span class="ver">`)
+   - the release pill
+   - the eyebrow
+   - the links to the release tag
+   - the rows in the "What's new" list
+4. Commit and push, then wait for CI to pass.
+5. Make the release by running the **Packages** workflow by hand with input `release=v0.14.0`, or by pushing tag `v0.14.0`. The `release` job rebuilds all 5 packages and publishes them with the notes.
+
+### Ideas discussed but not built (only if the user wants them)
+
+- **Import a GGUF model into Ollama** (another meaning of "import a new local AI"):
+  - Stream-upload to `/api/blobs/sha256:<digest>`, then `POST /api/create` with `files`.
+  - Not done; we interpreted "import" as importing our own AI.
+- **Brain 3 with conversation context.** Right now it answers only the last user message, because its context is small (64–512 tokens).
+- **Agents running on Brain 3.** It is technically reachable as an OpenAI-style local AI, but it has no tools and is weak.
+
+### Honest limits to keep in mind
+
+- Our own AI is tiny: about 170K parameters at "seed", about 32M at "forest". At 10M tokens its answers are short and often wrong. Don't promise more.
+- Brain 2 tutoring needs the local model to return parseable JSON. Failures wait 30 minutes and show the error.
+- On Linux and macOS, apps that agents launch (`server/apps.js`, run detached) are not killed on shutdown. On Windows they are, through the job object.
+- The console-close behaviour is tested in CI with a stand-in process, not with a real closed window on a real PC.
+
+---
+
+## 7. Handy commands
+
+```bash
+npm ci                                   # install (dev deps include esbuild)
+npm start                                # run from source (http://localhost:3000)
+npm run check                            # all 12 test suites
+node scripts/check-brain3.js             # just our own AI / Brain 3 (about 25 s)
+node scripts/build-package.js --os windows --arch x64   # -> dist/AgentHQ-Windows-x64.zip
+npm run build:all                        # all 5 packages
+node scripts/launch.js status|stop|uninstall
+
+# a quick live test of Brain 3 (promotes after 4,000 tokens instead of 10M)
+PORT=3941 DATA_DIR=/tmp/hq HQ_BRAIN3_TOKENS=4000 HQ_OWN_MAX_STAGE=0 HQ_OWN_QUIET_MS=1000 \
+  HQ_CLAUDE_URL=http://127.0.0.1:59999 node server/index.js
+curl -X POST localhost:3941/api/own/teach -H 'Content-Type: application/json' -d '{"minutes":2}'
+curl localhost:3941/own/v1/models
+```
+
+**Useful env vars:**
+
+- `PORT`, `DATA_DIR`
+- `HQ_OWN=off`
+- `HQ_OWN_MAX_STAGE`, `HQ_OWN_THREADS`, `HQ_OWN_QUIET_MS`
+- `HQ_BRAIN3_TOKENS`, `HQ_TUTOR_EVERY_MS`
+- `HQ_CLAUDE_URL`, `HQ_GEMINI_URL` (point Brain 1 at a fake server in tests)
+- `AGENT_HQ_OWNER_PID` (the console window that owns the server)
+
+---
+
+## 8. Lessons learned (gotchas)
+
+### Windows processes
+
+- `detached: true` → no console at all. Console children (Ollama's model runners) then pop up black windows.
+- Not detached + `windowsHide` + piped stdio → a hidden console that the children share, and libuv's job object kills them with the parent.
+- Ollama is started the second way. The server itself is started detached by `launch.js`.
+
+### Windows Explorer "Extract All"
+
+- It was leaving files out of the original 1,434-file zip (e.g. `api.js`). Bundling cut it to about 139 files with a longest path of 77 characters, and the missing files stopped.
+- Long paths (over 260 characters) and antivirus scans were the suspects; neither was proven.
+- `app/files.txt` plus `missingFiles()` now catch it either way.
+
+### The mind's messages
+
+- The mind's `state` reply has **no `id`**, so don't `ask('state')` and wait for it. The mind announces `{ready:true, view}` by itself when it starts.
+
+### Other
+
+- `serve.js` imports `BRAIN3_TOKENS` from `own/index.js`. Don't make `own/index.js` import `serve.js` (that would be a cycle).
+- Build artefacts (`build/`, `dist/`) are git-ignored.
