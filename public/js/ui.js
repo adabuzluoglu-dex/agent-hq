@@ -104,13 +104,15 @@ const panel = $('#panel');
 const panelWrap = $('#panel-wrap');
 const SHEET_QUERY = matchMedia('(max-width: 760px), (orientation: portrait) and (max-width: 1100px)');
 
-// ---------- graphics: how the hall is drawn on this device ----------
-// 'auto' (High; Low when this device draws without a graphics card or the map
-// draws slowly), 'high', 'low' or 'off' (no map: the panels take its place).
+// ---------- graphics: how the headquarters is drawn on this device ----------
+// 'auto' (3D; the 2.5D hall when this device draws without a graphics card,
+// can't draw 3D, or the map draws slowly), '3d' (High: the realistic 3D
+// headquarters), 'high' (Medium: the 2.5D hall), 'low' (the 2.5D hall with
+// fewer frames and effects) or 'off' (no map: the panels take its place).
 // Kept on this device (it's about this device's drawing); ?graphics=off in the
 // address sets it too.
-const GRAPHICS = ['auto', 'high', 'low', 'off'];
-const graphics = { choice: 'auto', auto: 'high', why: '', offered: false, since: performance.now() };
+const GRAPHICS = ['auto', '3d', 'high', 'low', 'off'];
+const graphics = { choice: 'auto', auto: '3d', why: '', offered: false, since: performance.now() };
 try {
   const saved = localStorage.getItem('hq-graphics');
   if (GRAPHICS.includes(saved)) graphics.choice = saved;
@@ -153,7 +155,20 @@ function drawsWithoutGpu() {
   }
 }
 
-const game = new Game($('#world'), { onSelect: (id) => openAgent(id), quality: graphicsNow() });
+const game = new Game($('#world'), {
+  onSelect: (id) => openAgent(id),
+  quality: graphicsNow(),
+  canvas3d: $('#world3d'),
+  labels3d: $('#world3d-labels'),
+  // no WebGL 2 here (or it failed): the 2.5D hall stays
+  on3dFail: () => {
+    if (graphics.choice === 'auto') {
+      graphics.auto = 'high';
+      graphics.why = 'no3d';
+    } else toast(t('graphics.no3d'));
+    document.documentElement.dataset.graphics = game.quality;
+  },
+});
 
 function setGraphics(choice) {
   graphics.choice = GRAPHICS.includes(choice) ? choice : 'auto';
@@ -172,13 +187,19 @@ function applyGraphics() {
   layout();
 }
 
-// Auto: High until the map can't keep up (fewer than 25 frames a second),
-// then Low; if even Low can't keep up, offer to turn the map off.
+// Auto: 3D until the map can't keep up (fewer than 25 frames a second, even
+// once the 3D view turned its effects off), then the 2.5D hall, then Low; if
+// even Low can't keep up, offer to turn the map off.
 setInterval(() => {
   if (graphics.choice !== 'auto' || document.hidden || performance.now() - graphics.since < 5000) return;
   const gap = game.frameGap();
   if (!gap) return;
-  if (graphics.auto === 'high' && gap > 40) {
+  if (graphics.auto === '3d' && gap > 40 && game.effects3d() <= 0) {
+    graphics.auto = 'high';
+    graphics.why = 'slow3d';
+    applyGraphics();
+    toast(t('graphics.auto2d'));
+  } else if (graphics.auto === 'high' && gap > 40) {
     graphics.auto = 'low';
     graphics.why = 'slow';
     applyGraphics();
@@ -621,6 +642,10 @@ function updateGameLabels() {
   const labels = Object.fromEntries(['hall', 'tavern', 'warroom', 'vault', 'treasury', 'library', 'forge'].map((id) => [id, t(`rooms.${id}`)]));
   for (const a of state.agents) labels[`office${a.office}`] = `${a.emoji} ${t('rooms.office', { name: a.name.toLocaleUpperCase() })}`;
   game.setLabels(labels);
+  // the same rooms in the 3D headquarters: a modern AI company's floor
+  const labels3d = Object.fromEntries(['hall', 'tavern', 'warroom', 'vault', 'treasury', 'library', 'forge'].map((id) => [id, t(`rooms3d.${id}`)]));
+  for (const a of state.agents) labels3d[`office${a.office}`] = `${a.emoji} ${t('rooms3d.office', { name: a.name })}`;
+  game.labels3d = labels3d;
 }
 
 function updateWorld() {
@@ -6221,7 +6246,7 @@ function graphicsSettings() {
         <div class="box" style="margin-top:8px">
           <label for="set-graphics">🖼️ ${esc(t('graphics.title'))}</label>
           <select id="set-graphics" data-settings-graphics>${GRAPHICS.map((g) => `<option value="${g}" ${g === graphics.choice ? 'selected' : ''}>${esc(label(g))}</option>`).join('')}</select>
-          <p class="note" style="margin:6px 0 0">${esc(t('graphics.hint'))}${now === 'off' ? ` ${esc(t('graphics.offNote'))}` : ''}</p>
+          <p class="note" style="margin:6px 0 0">${esc(t('graphics.hint'))}${now === 'off' ? ` ${esc(t('graphics.offNote'))}` : ''}${now === '3d' ? ` ${esc(t('graphics.controls3d'))}` : ''}</p>
         </div>`;
 }
 

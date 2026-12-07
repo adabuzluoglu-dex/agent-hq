@@ -23,10 +23,13 @@ const SPOT_ICON = {
 const SPEED = 2.6; // tiles per second
 const CHAR_SCALE = 1.22;
 const MAX_PARTICLES = 450;
-// Graphics (set by the interface, setQuality): 'high' draws everything at the
-// screen's own sharpness, as often as the screen refreshes; 'low' draws fewer
-// frames at one pixel per pixel, without the effects that cost the most on a
-// PC that draws without a graphics card; 'off' draws nothing at all.
+// Graphics (set by the interface, setQuality): '3d' draws the realistic 3D
+// headquarters (world3d.js, WebGL; the 2.5D hall until it's ready, or when
+// this device can't); 'high' draws the 2.5D hall at the screen's own
+// sharpness, as often as the screen refreshes; 'low' draws fewer frames at
+// one pixel per pixel, without the effects that cost the most on a PC that
+// draws without a graphics card; 'off' draws nothing at all.
+const QUALITIES = ['3d', 'high', 'low', 'off'];
 const LOW_FPS = 12;
 
 // Where an idle agent likes to go, by weight.
@@ -68,8 +71,12 @@ class Resident {
 }
 
 export class Game {
-  constructor(canvas, { onSelect, quality = 'high' }) {
+  constructor(canvas, { onSelect, quality = 'high', canvas3d = null, labels3d = null, on3dFail = null }) {
     this.canvas = canvas;
+    this.canvas3d = canvas3d;
+    this.labelLayer3d = labels3d; // (the element for the 3D name tags; game.labels3d: the rooms' names there)
+    this.on3dFail = on3dFail;
+    this.view3d = null; // the 3D headquarters, while Graphics is 3D
     this.ctx = themed(canvas.getContext('2d'));
     this.onSelect = onSelect;
     this.renderer = new Renderer();
@@ -94,28 +101,84 @@ export class Game {
     this.last = performance.now();
     this.time = 0;
     this.clock = { hour: 12, minute: 0, at: 0 };
-    this.quality = ['high', 'low', 'off'].includes(quality) ? quality : 'high';
-    this.renderer.quality = this.quality;
+    this.quality = QUALITIES.includes(quality) ? quality : 'high';
+    this.renderer.quality = this.quality === '3d' ? 'high' : this.quality;
     this.frameTimes = []; // the time between the last frames drawn (ms), for the interface's Auto
     this.bindInput();
     window.addEventListener('resize', () => this.resize());
     this.resize();
     this.loop();
+    if (this.quality === '3d') this.start3d();
   }
 
   // ---------- graphics ----------
 
-  // 'high' | 'low' | 'off'. Off stops drawing (and the loop) until another is set.
+  // '3d' | 'high' | 'low' | 'off'. Off stops drawing (and the loop) until another is set.
   setQuality(q) {
-    const quality = ['high', 'low', 'off'].includes(q) ? q : 'high';
+    const quality = QUALITIES.includes(q) ? q : 'high';
     if (quality === this.quality) return;
     this.quality = quality;
-    this.renderer.quality = quality;
+    this.renderer.quality = quality === '3d' ? 'high' : quality;
     this.frameTimes = [];
     this.particles = [];
+    if (quality === '3d') this.start3d();
+    else this.stop3d();
     if (quality === 'off') return;
     this.resize();
     this.loop();
+  }
+
+  // The 3D headquarters: loaded the first time it's chosen (three.js is big),
+  // the 2.5D hall in its place meanwhile. Without WebGL 2 it says so
+  // (on3dFail) and the 2.5D hall stays, at High.
+  async start3d() {
+    if (this.view3d || this.loading3d || !this.canvas3d) return;
+    this.loading3d = true;
+    try {
+      const { World3D } = await import('./world3d.js');
+      if (this.quality !== '3d') return;
+      this.canvas3d.hidden = false;
+      this.labelLayer3d.hidden = false;
+      this.view3d = new World3D(this.canvas3d, this, { labels: this.labelLayer3d });
+      this.view3d.setInsets(this.rightInset, this.bottomInset, this.topInset, this.leftInset);
+      if (this.followId) this.view3d.follow(this.followId);
+      document.documentElement.dataset.view3d = '';
+      this.frameTimes = [];
+    } catch (err) {
+      console.warn('The 3D headquarters could not start here:', err);
+      this.stop3d();
+      if (this.quality === '3d') {
+        this.quality = 'high';
+        this.renderer.quality = 'high';
+        this.on3dFail?.(err);
+      }
+    } finally {
+      this.loading3d = false;
+    }
+  }
+
+  stop3d() {
+    if (this.view3d) {
+      try {
+        this.view3d.dispose();
+      } catch {
+        // (it's going anyway)
+      }
+      this.view3d = null;
+      // a canvas whose WebGL was let go can't get another: a fresh one
+      const fresh = this.canvas3d.cloneNode(false);
+      this.canvas3d.replaceWith(fresh);
+      this.canvas3d = fresh;
+    }
+    if (this.canvas3d) this.canvas3d.hidden = true;
+    if (this.labelLayer3d) this.labelLayer3d.hidden = true;
+    delete document.documentElement.dataset.view3d;
+  }
+
+  // The 3D view's effects still on (2: all, 1: fewer, 0: none), or -1 without it.
+  // The interface's Auto lowers the graphics only once they are all off.
+  effects3d() {
+    return this.view3d ? this.view3d.quality : -1;
   }
 
   loop() {
@@ -127,7 +190,7 @@ export class Game {
 
   // The screen pixels per CSS pixel the map is drawn at.
   pixelRatio() {
-    return this.quality === 'high' ? pixelRatio() : 1;
+    return this.quality === 'high' || this.quality === '3d' ? pixelRatio() : 1;
   }
 
   // The median time between the frames drawn lately (ms), or 0 before there
@@ -242,9 +305,11 @@ export class Game {
   follow(id) {
     this.followId = id;
     if (id) this.userMovedCamera = true;
+    this.view3d?.follow(id);
   }
 
   focus(id) {
+    if (this.view3d) return this.view3d.focus(id);
     const r = this.residents.get(id);
     if (!r) return;
     const [wx, wy] = iso(r.x, r.y, 30);
@@ -260,6 +325,7 @@ export class Game {
     this.bottomInset = bottom;
     this.topInset = top;
     this.leftInset = left;
+    this.view3d?.setInsets(right, bottom, top, left);
     if (!this.userMovedCamera) this.fit();
   }
 
@@ -995,12 +1061,16 @@ export class Game {
     this.time += dt;
     this.updateClock();
     for (const r of this.residents.values()) this.updateResident(r, dt);
-    this.updateCamera(dt);
-    this.emit(dt);
-    this.emitAmbient(dt);
-    this.updateParticles(dt);
     this.dt = dt;
-    this.draw();
+    if (this.view3d) {
+      this.view3d.render(dt);
+    } else {
+      this.updateCamera(dt);
+      this.emit(dt);
+      this.emitAmbient(dt);
+      this.updateParticles(dt);
+      this.draw();
+    }
     if (this.minimap && this.time - (this.minimapAt || 0) > (low ? 1 : 0.25)) this.drawMinimap();
     this.frameTimes.push(gap);
     if (this.frameTimes.length > 90) this.frameTimes.shift();
@@ -1125,6 +1195,11 @@ export class Game {
       const m = this.minimapTransform();
       const wx = (e.clientX - rect.left - m.ox) / m.k;
       const wy = (e.clientY - rect.top - m.oy) / m.k;
+      if (this.view3d) {
+        const [gx, gy] = screenToGrid(wx, wy);
+        this.view3d.lookAt(gx, gy);
+        return;
+      }
       const { x, y } = this.viewCenter();
       this.followId = null;
       this.camTarget = { x: x - wx * this.cam.zoom, y: y - wy * this.cam.zoom, zoom: this.cam.zoom };
@@ -1180,9 +1255,18 @@ export class Game {
       ctx.lineWidth = r.status === 'asking' ? 12 : 6;
       ctx.stroke();
     }
-    const v = this.visibleWorld();
     ctx.strokeStyle = 'rgba(255,230,160,0.9)';
     ctx.lineWidth = 10;
+    if (this.view3d) {
+      // what the 3D camera sees of the floor
+      const pts = this.view3d.viewOnGrid().map((p) => iso(p.x, p.y));
+      ctx.beginPath();
+      pts.forEach((p, i) => (i ? ctx.lineTo(...p) : ctx.moveTo(...p)));
+      ctx.closePath();
+      ctx.stroke();
+      return;
+    }
+    const v = this.visibleWorld();
     ctx.strokeRect(v.x0, v.y0, v.x1 - v.x0, v.y1 - v.y0);
   }
 
@@ -1301,12 +1385,14 @@ export class Game {
 
   // keyboard and buttons
   zoomBy(factor) {
+    if (this.view3d) return this.view3d.zoomBy(factor);
     const { x, y } = this.viewCenter();
     const rect = this.canvas.getBoundingClientRect();
     this.zoomAt(rect.left + x, rect.top + y, (this.camTarget?.zoom || this.cam.zoom) * factor, true);
   }
 
   panBy(dx, dy) {
+    if (this.view3d) return this.view3d.panBy(dx, dy);
     const base = this.camTarget || this.cam;
     this.followId = null;
     this.camTarget = { x: base.x + dx, y: base.y + dy, zoom: base.zoom };
@@ -1316,6 +1402,7 @@ export class Game {
   resetCamera() {
     this.userMovedCamera = false;
     this.followId = null;
+    this.view3d?.resetCamera();
     this.fit();
   }
 }

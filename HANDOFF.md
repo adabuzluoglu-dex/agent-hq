@@ -8,13 +8,13 @@ This file is for an AI picking up work on **Agent HQ**. It covers:
 - where things stand right now
 - what comes next
 
-It was written on 2026-12-01 and last updated after the commit that added the .gguf import (see §4).
+It was written on 2026-12-01 and last updated on 2026-12-07, after Claude Code in the Chat and the 3D headquarters (see §4).
 
 ---
 
 ## 1. The project in one minute
 
-**Agent HQ** is a local AI host and manager. It has a 2.5D "guild hall" where **10 AI agents** work on the user's tasks around the clock. The models run on the user's own PC, usually through Ollama (LM Studio, llama.cpp and Jan also work).
+**Agent HQ** is a local AI host and manager. It has a **realistic 3D headquarters** (and, on weak PCs, the older 2.5D "guild hall") where **10 AI agents** work on the user's tasks around the clock. The models run on the user's own PC, usually through Ollama (LM Studio, llama.cpp and Jan also work).
 
 - **Repo:** `adabuzluoglu-dex/agent-hq`, public, branch `main`.
   - Push with `git -c push.negotiate=true push origin main`.
@@ -24,7 +24,7 @@ It was written on 2026-12-01 and last updated after the commit that added the .g
   - Each release has 5 packages: Windows x64, macOS arm64 and x64, Linux x64 and arm64.
 - **Stack:**
   - Node.js 22, ES modules. The server is plain `node:http` with no framework.
-  - The front end is vanilla JS plus a canvas (`public/`).
+  - The front end is vanilla JS plus a canvas (`public/`), and three.js r170 for the 3D view, vendored in `public/vendor/three/` and loaded through the import map in `index.html` (no bundler).
   - There are three dependencies: `@anthropic-ai/sdk`, `fflate` and `qrcode-terminal`. The only dev dependency is `esbuild`, used for packaging.
 - **Languages:** the UI is in English and Turkish.
   - Every user-facing string lives in `public/locales/en.json` and `tr.json`.
@@ -60,7 +60,7 @@ It was written on 2026-12-01 and last updated after the commit that added the .g
   - Don't put your model name in code, docs or commits.
 - **Privacy:** never put the user's personal details (email, name) in commits, files or requests to outside services.
 - **Before you push:**
-  - Run `npm run check`. It has 12 suites and all must print `OK`.
+  - Run `npm run check`. It has 14 suites and all must print `OK`.
   - For UI changes, take a Playwright screenshot and look at it. Chromium is preinstalled; `require('playwright')` works.
   - Check at 400 px width: no horizontal scroll.
 - **After a push:**
@@ -99,13 +99,26 @@ server/
     serve.js      OpenAI-compatible endpoint /own/v1/models, /own/v1/chat/completions
     instinct.js   small logistic learners + Job (earned/lost by accuracy)
   bunker/         offline library (ZIM files: Wikipedia etc.) + index
-  chat.js         Chat page backend (any local AI, thinking, terminal tool with approval)
+  chat.js         Chat page backend (any local AI, thinking, terminal tool with approval);
+                  a chat whose AI is "claude-code" goes to claudecode.js
+  claudecode.js   Claude Code in the Chat: finds or downloads the native Claude Code program,
+                  runs it per message (-p, stream-json), maps its messages to chat parts
+  cc-approve.js   tiny MCP server Claude Code starts for "ask first" modes: its approve tool
+                  asks the user in the chat (POST /api/chat/<id>/cc-approve)
+  manifesto.js    the manifesto appended to Claude Code's system prompt (this PC, Agent HQ,
+                  its API, what it can and can't do, the permission mode)
   terminal.js     shared terminal; stopAllRuns() on shutdown
   importer.js     a .gguf file brought into Ollama (blob + /api/create)
   apps.js         the user's own programs agents may run; stopAllApps() on shutdown
   documents.js, pdf.js, images.js, localweb.js, finder.js, shortcut.js (Start with Windows .lnk)
 public/
-  index.html, style.css, js/ui.js (all UI, about 9,000 lines), js/game.js (the hall), locales/
+  index.html, style.css, js/ui.js (all UI, about 9,300 lines), locales/
+  js/game.js      the agents' behaviour, camera, minimap; draws the 2.5D hall or hands each
+                  frame to the 3D view (Graphics '3d')
+  js/world.js     the floor plan both views share (rooms, items, spots, walls, pathfinding)
+  js/world3d.js   the 3D headquarters (class World3D): materials painted in code, the city,
+                  furniture per item kind (make_<kind>), the people, labels (CSS2D), camera
+  vendor/three/   three.js r170 + the addons used (OrbitControls, RoomEnvironment, GTAO, bloom…)
 scripts/
   launch.js       start/stop/status/check/restart/uninstall; missingFiles() check of app/files.txt
   console.js      the "Agent HQ window" REPL (talk to the local AI, /task, /stop, /background…)
@@ -147,6 +160,8 @@ AgentHQ/
 | **0.13.0** (`791dc22`) | See below |
 | `fad5441` (on main, **not released**) | See below |
 | next commit (on main, **not released**) | See below |
+| `df293f4` (on main, **not released**) | ✳️ Claude Code in the Chat, with the manifesto. See below |
+| the 3D commit (on main, **not released**) | 🏙️ The realistic 3D headquarters (Graphics: High). See below |
 
 The newest release is **v0.13.0**, so `releases/latest` serves 0.13.0. There are older tags v1.0.0 and v1.1.0.
 
@@ -224,15 +239,43 @@ It followed the user's "continue the code":
   - A task's runs already stopped when the task was aborted; a "Test" run in the Apps tab did not.
 - **Tests:** in `check-setup.js` (a fake Ollama for the import; an app with a child process, stopped) and in `check-brain3.js` (conversation tokens).
 
+### `df293f4`: Claude Code in the Chat (on main, **not released**)
+
+The user asked (in Turkish) to connect Claude Code to the Chat through the API key, so it writes code and takes over the computer, with a manifesto sent first (optional) so it knows the system and what it can and can't do.
+
+- **The AI list of the Chat** has "Claude Code" (`url: 'claude-code'`). It uses Brain 1's Claude API key (Settings › Brain 1); without one, the chat says so and offers to open Brain 1.
+- **The program** (`server/claudecode.js`): Claude Code's own native binary.
+  - An installed `claude` (PATH, `~/.local/bin`, `~/.claude/local`) is used if found; else it is downloaded **on demand** from npm (`@anthropic-ai/claude-agent-sdk-<os>-<arch>`, sha512 checked, extracted as it streams) into `data/claude-code/<version>/`. It is not bundled: its licence is commercial.
+  - `HQ_CLAUDE_BIN` overrides it (a `.js`/`.mjs` runs under node; the tests use a fake one).
+  - Each message runs `claude -p --output-format stream-json --verbose --include-partial-messages --model M --permission-mode X [--resume S] [--append-system-prompt-file F]`, the prompt on stdin. The session id is kept per chat, so the conversation continues.
+- **Modes** (per chat): `full` (bypassPermissions, the user's chosen default), `edits` (acceptEdits), `ask` (default: every tool asks), `plan`. As root, `full` falls back to `edits` (Claude Code refuses bypass as root) and the chat says so.
+- **Asking first:** for `edits`/`ask`, `server/cc-approve.js` is passed as an MCP server with `--permission-prompt-tool mcp__agenthq__approve`; the question shows in the chat with Yes / Always / No.
+- **The manifesto** (`server/manifesto.js`, on by default, a chip to switch it off, 👁 to read it): made fresh for each message from the live state; appended to Claude Code's system prompt.
+- **The chat shows** its text, thinking, each tool as a card (command, file, output), the cost and turns of each answer.
+- **Test:** `scripts/check-claude-code.js` (a fake claude, a fake registry, the root fallback).
+
+### The 3D commit: the realistic 3D headquarters (on main, **not released**)
+
+The same request ended: *"we'll change the system's design, a full remake: design a hyperrealistic 3D game, but take care to keep the same features"*. The user chose: a **modern AI headquarters** (glass and steel office floor, city view), **stylized humans**, and **keep the 2.5D view for weak PCs**.
+
+- **Graphics** now has 5 choices: Auto, **High = 3D** (`'3d'`), **Medium = the 2.5D hall** (`'high'`, the old High), Low (2.5D), Off. Auto picks 3D with a GPU and Low without one; if 3D is slow even after it turned its effects off, Auto steps down to the 2.5D hall. No WebGL 2 → the 2.5D hall (`on3dFail`).
+- **How it hangs together:** `Game` (game.js) keeps all behaviour (walking, spots, statuses, chats, celebrations). With quality `'3d'` it lazily imports `world3d.js`, and each frame calls `view3d.render(dt)` instead of `draw()`. Camera calls (focus, follow, zoomBy, panBy, resetCamera, setInsets) and the minimap are passed on. `game.followId` is shared (World3D reads and writes the game's).
+- **World3D** maps the grid 1:1 to metres (x → X, y → Z). Every item kind of `world.js` has a `make_<kind>` model (checked by `check-3d.js`); static meshes are merged per material. The office screens are canvas textures showing the agent's work; the AI core's colour follows `game.world.aiState`; the gold bars follow `hoard`; sun, sky, lamps and the city's windows follow `game.clock`.
+- **People:** a capsule rig per agent (shirt in its colour, skin from the same 10 tones as the 2.5D sprites, hair colour); poses stand / walk / sit (typing at the desk while working) / sleep (on the daybed).
+- **Labels** are HTML (CSS2DRenderer in `#world3d-labels`): name, level, status icon, activity with a progress line, speech, ❗ when asking, 📜 unread. Room names come from `game.labels3d` (locale keys `rooms3d.*`), hidden when far away on small screens.
+- **Effects:** PMREM RoomEnvironment, PCF soft shadows (4096), GTAO, bloom (threshold 1.2: only lights glow), ACES. `adapt()` drops GTAO, then all effects and the pixel ratio, when frames are slow.
+- **Camera:** OrbitControls (left drag pans, right drag turns, wheel zooms to the cursor; one finger pans, two turn and zoom). `fit()` searches the distance at which the floor's corners fit the uncovered part of the screen (portrait screens look along the floor from the east).
+- **Test:** `scripts/check-3d.js` (static: imports resolve through the import map, a model for each item kind, locales). `node scripts/check-3d.js --browser` also opens it in headless Chromium (SwiftShader): it starts, 10 name tags, a click opens the agent, switching to 2.5D and back.
+- **Gotcha:** in headless Chromium the page draws with SwiftShader (seconds per frame), so Playwright's `click()` times out on the 3D page; dispatch events with `page.evaluate` instead. Auto never picks 3D there (no GPU), so use `?graphics=3d`.
+
 ---
 
 ## 5. Current state (where things stand)
 
-- `main` = `fad5441`, pushed. CI is green. The working tree is clean except for this file.
-- `package.json` version is still **0.13.0**. The tutor, Brain 3 and export/import are **unreleased**.
-- The user has a Windows zip of `fad5441`, sent directly as a file.
+- `main` has the Claude Code and the 3D commits, pushed. The working tree is clean.
+- `package.json` version is still **0.13.0**. The tutor, Brain 3, export/import, the .gguf import, Claude Code in the Chat and the 3D headquarters are all **unreleased**.
 - **Out of date** (to update at the next release):
-  - The website (`site/`) shows **v0.13** and its "What's new" list. It does not mention the tutor, Brain 3 or export/import yet.
+  - The website (`site/`) shows **v0.13** and its "What's new" list, with 2.5D screenshots. It mentions none of the unreleased features; new screenshots of the 3D headquarters would be good.
   - `.github/release-notes.md` describes 0.13 and needs a new top section.
 - **Leftovers:**
   - The remote branch `claude/v0.12` still exists: deleting it was refused by the git proxy. The user can delete it on GitHub.
@@ -249,7 +292,7 @@ The last request ended with **"…also add"**. Ask the user what they wanted add
 ### When the user says "release" (they said they'll say so every 5–6 requests)
 
 1. Bump the version in `package.json` and `package-lock.json` with `npm version 0.14.0 --no-git-tag-version`. Use whatever number the user wants; the scheme so far is 0.12 → 0.13 → 0.14.
-2. Add a "New in 0.14" section on top of `.github/release-notes.md` covering the tutor, Brain 3 and export/import.
+2. Add a "New in 0.14" section on top of `.github/release-notes.md` covering the 3D headquarters, Claude Code in the Chat, the tutor, Brain 3, export/import and the .gguf import.
 3. Update `site/index.html` (English) and `site/site.js` (Turkish) in the same places as before:
    - the version (`<span class="ver">`)
    - the release pill
@@ -278,7 +321,8 @@ The last request ended with **"…also add"**. Ask the user what they wanted add
 ```bash
 npm ci                                   # install (dev deps include esbuild)
 npm start                                # run from source (http://localhost:3000)
-npm run check                            # all 12 test suites
+npm run check                            # all 14 test suites
+node scripts/check-3d.js --browser       # the 3D headquarters in headless Chromium (about 40 s)
 node scripts/check-brain3.js             # just our own AI / Brain 3 (about 25 s)
 node scripts/build-package.js --os windows --arch x64   # -> dist/AgentHQ-Windows-x64.zip
 npm run build:all                        # all 5 packages

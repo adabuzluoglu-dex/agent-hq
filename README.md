@@ -2,7 +2,7 @@
 
 **A local AI host and manager, with a guild hall to watch it work.** Agent HQ runs AI models on your own PC (with [Ollama](https://ollama.com), or LM Studio, llama.cpp, Jan…), keeps them running, and puts **10 AI agents** to work on your tasks around the clock: research, writing, plans, products to sell, code. There's no API key, nothing to pay per task, and what the agents read and write never leaves your PC (only their web searches go out, and **Offline mode** stops those too). With **bunker mode** they keep working when the internet is gone, from an offline library of Wikipedia, medical and survival guides on a drive of yours (see [🛡️ Bunker mode](#️-bunker-mode-ready-for-the-internet-going-away)). If you want, you can give Agent HQ a second brain on Claude or Gemini whose only job is to check the local AI's work and make the local AI better (see [🧠 Two brains](#-two-brains-brain-1-checks-and-coaches-the-local-ai)); it never does your tasks.
 
-It's also a 2.5D isometric dungeon guild hall where the agents live. Each agent has a stone chamber of their own, with a bed, a desk, a bookshelf, a chest and their banner. Around the chambers lie the **Great Hall** with its long feast table and fireplace, the **Tavern**, the **War Room** with its map table, the **Arcane Vault** with the **AI core** (a great crystal that shows how the AI on your PC is doing), the **Treasury**, the **Library** and the **Forge**. The hall floats over a starry night sky; torches flicker and day and night follow your clock.
+It's also a **realistic 3D headquarters** where the agents live and work: a modern AI company's floor high in a glass tower, with daylight that follows your clock, the city all around, and the agents as people at their desks (see [🏙️ The 3D headquarters](#️-the-3d-headquarters)). On a PC without a graphics card it is the 2.5D isometric dungeon guild hall instead. Each agent has a stone chamber of their own, with a bed, a desk, a bookshelf, a chest and their banner. Around the chambers lie the **Great Hall** with its long feast table and fireplace, the **Tavern**, the **War Room** with its map table, the **Arcane Vault** with the **AI core** (a great crystal that shows how the AI on your PC is doing), the **Treasury**, the **Library** and the **Forge**. The hall floats over a starry night sky; torches flicker and day and night follow your clock.
 
 When agents are idle they wander: they warm up by the fire, have an ale in the tavern, read in the library, or go to bed at night. When you give them a task they walk to their desk, a stream of light runs from the AI core to them, and a label shows what they're doing (🔎 searching, 🌐 reading a page, 📝 writing…). They study in the library while using the team library, hammer at the forge while running your apps, gather in the War Room while waiting for teammates, and stand at the quest board with a ❗ when they need your answer.
 
@@ -41,18 +41,44 @@ When Agent HQ first opens, you pick its look; **Settings** › *Look* (or `V`) c
 
 The picker shows each one drawn in its own style with your agents; a click tries it on the whole app behind the window. Retro Pixel is the lightest on the PC (it draws a smaller picture).
 
+### 🏙️ The 3D headquarters
+
+With **Graphics: High** (the default on a PC with a graphics card) the agents work in a realistic 3D building drawn with WebGL ([three.js](https://threejs.org), included). It is the same floor plan as the 2.5D hall, and everything in it works the same way:
+
+| In the 2.5D hall | In the 3D headquarters |
+|---|---|
+| an agent's stone chamber (bed, desk, chest, banner) | its private office behind glass: oak floor, a rug in its colour, a daybed, a desk with **two screens that show its work** while it works, its own tools (the analyst's curved screen, the engineer's server rack, the designer's easel…) |
+| Great Hall, quest board | the **lobby** with a fireplace, sofa and long table; the **task board** screen lists who waits for your answer |
+| Tavern | the **café**: coffee bar, espresso machine, fridges, tables |
+| War Room | the **meeting room**: conference table, wall screen |
+| Arcane Vault, the AI core | the **server room**: racks around the **AI core**, a glowing sphere in a glass column (blue when the local AI is ready, amber while it starts, red when it's down, grey without a model) |
+| Treasury | the **treasury**: gold bars in a glass case, fewer as the day's budget goes |
+| Forge | the **maker lab**: an industrial 3D printer, a robot arm, benches |
+| Library | the **library**: tall shelves, a reading desk, a hologram |
+
+The agents are people with simple, clean shapes in their own colours: they walk the halls, sit and type at their desks while they work, chat on the sofa, rest on their daybed at night, and jump for joy when a task is done. Above each one floats its name tag with its level, what it is doing right now (and how far), what it says, ❗ when it needs you and 📜 for results you haven't seen. The sun moves with your clock: morning light, warm evenings, and at night the city's windows and the desk lamps light up.
+
+The light does the realism: reflections of an environment, soft sun shadows, ambient occlusion in the corners, a glow on screens and lights, filmic colours. Everything is made in code (no downloads), and the furniture is merged into a few meshes so it draws quickly.
+
+**Moving around:** drag to move, right-drag (or two fingers) to turn, scroll or pinch to zoom, double-click to look somewhere; the 🎯 ＋ − buttons, the keyboard and the minimap work as before. A click on an agent (or on its office) opens its panel; *Follow* keeps the camera on it.
+
+If the 3D view draws slowly it first turns off its most costly effects (ambient occlusion, then the rest); if that's not enough, Auto switches to the 2.5D hall. A browser without WebGL 2 gets the 2.5D hall.
+
 ### 🖼️ Graphics: smooth without a graphics card
 
-**Settings** › *Graphics on this device* sets how the hall is drawn in this browser:
+**Settings** › *Graphics on this device* sets how the headquarters is drawn in this browser:
 
 | | What you get | Where it helps |
 |---|---|---|
-| **Auto** (the default) | High, or Low when this browser draws without a graphics card (or the map can't keep 25 frames a second) | everywhere |
-| **High** | everything, as smooth as the screen | a PC with a graphics card |
-| **Low** | the hall at 12 frames a second, one pixel per pixel, without the coloured glow, sparks, rain and the blur behind the panels | a server, a virtual machine or remote desktop, an old laptop |
+| **Auto** (the default) | High (3D), or the 2.5D hall when this browser draws without a graphics card, can't draw 3D, or the map can't keep 25 frames a second | everywhere |
+| **High** | the realistic 3D headquarters | a PC with a graphics card |
+| **Medium** | the 2.5D hall, with everything, as smooth as the screen | a PC with a weak graphics card |
+| **Low** | the 2.5D hall at 12 frames a second, one pixel per pixel, without the coloured glow, sparks, rain and the blur behind the panels | a server, a virtual machine or remote desktop, an old laptop |
 | **Off** | no map at all: the panels take its place, the live feed runs along the bottom | the lightest; the agents work the same |
 
-Without a graphics card the browser draws everything with the processor. On such a machine, with six agents at work, High kept almost two processor cores busy and still managed only about 19 frames a second. Low used about a quarter of that, and Off about a sixteenth. When even Low is slow, Auto offers to turn the map off. The choice is kept per device, so a phone can show the map while the server's own screen doesn't; `?graphics=off` (or `low`, `high`, `auto`) in the address sets it too.
+The looks (🎨) change the 2.5D hall and the colours of the panels; the 3D headquarters keeps its own look.
+
+Without a graphics card the browser draws everything with the processor. On such a machine, with six agents at work, the 2.5D hall at Medium kept almost two processor cores busy and still managed only about 19 frames a second. Low used about a quarter of that, and Off about a sixteenth. When even Low is slow, Auto offers to turn the map off. The choice is kept per device, so a phone can show the map while the server's own screen doesn't; `?graphics=off` (or `3d`, `high`, `low`, `auto`) in the address sets it too (`high` is Medium).
 
 ## 📡 See what they're doing, and what they did
 
@@ -869,6 +895,9 @@ server/
   system.js     PC check: memory, graphics card and disk; opening the browser
 public/
   js/world.js   Floor plan: rooms, doors, furniture, hangout spots, pathfinding
+  js/world3d.js The realistic 3D headquarters (Graphics: High): the same floor plan as a modern office floor,
+                the agents as people, the sun and the city, made in code with three.js
+  vendor/three/ three.js r170 and the addons the 3D view uses (MIT licence), loaded through the page's import map
   js/iso.js     Isometric geometry and drawing helpers
   js/art-room.js   Floors, stone walls, rugs, banners, torches
   js/art-items.js  Furniture and props, still and animated (fire, crystals, forge)
@@ -880,7 +909,8 @@ public/
   js/render.js  The renderer: cached sprites, depth sorting, light and shadow
   js/atmosphere.js The skies (night, day, space, paper, grid, city, retro), the hall's shadow or its island,
                    the AI core's rings and light streams, the vignette
-  js/game.js    Agent movement and behaviour, chats, camera, minimap
+  js/game.js    Agent movement and behaviour, chats, camera, minimap; draws the 2.5D hall, or hands the
+                frame to the 3D view
   js/ui.js      The interface: rail, panel views, the Local AI page, live feed, missions, research,
                 training and getting better, AI usage, settings
   js/missions.js   The 35 ready-made missions (shared with the server)
@@ -903,6 +933,8 @@ scripts/
   console.js        The Agent HQ window: talk to the local AI, give tasks, /help (what Start Agent HQ opens)
   build-package.js  Builds the packages (`npm run build:all`, or build:windows, build:mac, build:linux)
   check.js          Checks that every room and spot is reachable (`npm run check`)
+  check-3d.js       Checks the 3D headquarters: three.js complete, a 3D model for every piece of furniture, the
+                    settings and languages (`--browser`: opens it in a headless browser too)
 .github/workflows/packages.yml  Builds and tests the packages on Windows, macOS and Linux for every push; makes the releases
 .github/workflows/pages.yml     Publishes the website (site/) on GitHub Pages
 .github/release-notes.md        The notes of the next release
