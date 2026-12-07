@@ -597,6 +597,15 @@ Agent HQ finds it by itself (checking again every few minutes) and uses the mode
 - **⌨️ Terminal** at the top opens the PC's terminal under the conversation: the same one as the Terminal page (below), so you see the AI's commands run there and can type your own.
 - **🌐 Local Web** (on by default): the AI can search the articles downloaded to this PC, your documents and the team library, and read a page. Its searches show as cards with their results, and the pages it names in its answer are links that open them in Local Web.
 
+### ✳️ Claude Code in the Chat
+
+Pick **Claude Code** at the top of 💬 Chat and you talk to Anthropic's coding agent, running **on this PC** with your Claude API key (the one Brain 1 uses: connect Claude in 🎓 Training first). It writes code and whole projects, runs commands, installs programs, edits any file your user account can, searches the web, and drives Agent HQ itself through its local API (it can give the agents tasks and read their results). Its words stream in as it writes, its thinking shows, and every tool it uses is a card in the chat: the command or file, and what came back. Each message shows what it cost (`$0.0123 · 3 steps · 12 s`); it is billed to your Claude account.
+
+- **What it may do** (per chat, at the top): **Full control** (the default: everything without asking, as your user account; ⏹ stops it at once), **Edits freely, asks for commands**, **Asks before commands and edits**, or **Only reads and plans**. When it asks, the card shows **Allow**, **Always** (that tool, in this chat) and **Don't run**; only this PC can answer, and Claude Code only works from this PC. (Run as root, as on some Linux servers, Claude Code allows no full control: there it changes files by itself and asks before commands.)
+- **📜 The manifesto** (on by default, the 👁 button shows it): before Claude Code starts, it's told what Agent HQ is, where everything is on this PC, what runs right now (the local AI and its models, the agents and their tasks, Brain 1, Brain 3), how to drive Agent HQ through its API (in PowerShell on Windows, curl elsewhere), and what it can and can't do here (no screen or mouse control; don't stop Agent HQ, delete its data or touch its app folder unless asked; never reveal the keys). It works faster that way, knowing the system. It's made anew for every message, from the live state, and added to Claude Code's own instructions; switch it off with 📜.
+- **Getting it**: Claude Code's program isn't part of Agent HQ's download (it's about 400 MB, and it's Anthropic's software, under Anthropic's terms). The first time, **Get Claude Code** downloads it from Anthropic's official npm package for this system (`@anthropic-ai/claude-agent-sdk-<system>-<processor>`, about 130 MB), checks it against the SHA-512 the npm registry publishes, and keeps it in `data/claude-code`. A Claude Code already installed on this PC is used instead.
+- One conversation is one Claude Code session: each message goes on with it (`--resume`), so it remembers what it did. Under the hood it's Claude Code's print mode (`claude -p --output-format stream-json`); asking first goes through a small MCP server of Agent HQ's (`server/cc-approve.js`, `--permission-prompt-tool`).
+
 ### 🌐 Local Web
 
 **🌐 Local Web** on the rail (or `Z`) is a search engine over what's downloaded to the PC, with the look of a web search: the articles of the offline library (Wikipedia, WikiVoyage, medical and repair guides… downloaded in 🛡️ **Bunker**), your documents and the team library. Nothing you search leaves the PC.
@@ -802,6 +811,9 @@ server/
   providers.js  Talking to the local AI: Ollama's API and OpenAI-compatible local servers
   local.js      Local AI on this PC: finds Ollama/LM Studio, downloads models, starts and installs Ollama
   importer.js   A model file (.gguf) brought into Ollama: read with its SHA-256, a blob, the model made from it
+  claudecode.js Claude Code in the Chat: its program (found or downloaded and checked), each message a run, its lines as the chat's parts
+  cc-approve.js The MCP server Claude Code asks "may I?" through, in the chats where it asks first
+  manifesto.js  What Claude Code is told first: Agent HQ, this PC, what runs now, its API, what it can and can't do
   improve.js    Getting better over time: review and playbook prompts, the exam and its scoring
   speed.js      Speed tuning: measures how a model runs fastest on this PC and keeps its speed profile
   advisor.js    Best AI for this PC: the facts of this PC and its models, Brain 1's or the local AI's pick, checked

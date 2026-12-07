@@ -7545,6 +7545,7 @@ function renderChat() {
   renderChatTerm();
   if (!chat.list) loadChats();
   loadChatAis();
+  loadCcStatus();
 }
 
 // The PC's terminal under the conversation: the same one as the Terminal
@@ -7588,11 +7589,44 @@ function renderChatParts({ scroll = false } = {}) {
   const s = chatSettings();
   $('#chat-input').placeholder = t('chat.placeholder', { model: modelName(s.model) || t('chat.noModel') });
   const ai = chat.ais?.find((x) => x.url === s.url);
-  setHtml($('#chat-foot'), ai && !ai.running ? `⚠️ ${esc(t('chat.aiDown', { name: chatAiName(ai) }))} <button type="button" class="link" data-chat="localai">${esc(t('chat.openLocalAi'))}</button>` : esc(t(chat.here ? 'chat.footnote' : 'chat.footnoteRemote')));
+  setHtml($('#chat-foot'), isCc(s) ? ccFootHtml(s) : ai && !ai.running ? `⚠️ ${esc(t('chat.aiDown', { name: chatAiName(ai) }))} <button type="button" class="link" data-chat="localai">${esc(t('chat.openLocalAi'))}</button>` : esc(t(chat.here ? 'chat.footnote' : 'chat.footnoteRemote')));
   renderChatBadge();
 }
 
 const chatAiName = (ai) => ai.name || localType(ai.type).name || ai.url;
+
+// Under the box, for Claude Code: what it still needs (its program, the Claude
+// key), what it may do here, and the manifesto when asked for.
+function ccFootHtml(s) {
+  const st = chat.cc || chat.ais?.find((x) => x.url === 'claude-code')?.cc || null;
+  const lines = [];
+  if (!chat.here) lines.push(`🔒 ${esc(t('cc.onlyHere'))}`);
+  if (st && !st.key) lines.push(`🔑 ${esc(t('cc.needKey'))} <button type="button" class="link" data-chat="cc-key">${esc(t('brains.connect'))}</button>`);
+  const inst = st?.installing;
+  if (st && st.program === 'missing') {
+    if (inst && ['looking', 'downloading', 'unpacking'].includes(inst.phase)) {
+      const pct = inst.total ? Math.round((inst.bytes / inst.total) * 100) : 0;
+      lines.push(`⏳ ${esc(t(`cc.install.${inst.phase}`, { pct, mb: Math.round(inst.bytes / 1e6) }))}${inst.total ? `<span class="meter wide"><span style="width:${pct}%"></span></span>` : ''}`);
+    } else {
+      lines.push(`📦 ${esc(t('cc.needProgram'))} ${chat.here ? `<button type="button" class="primary small" data-chat="cc-install">⬇️ ${esc(t('cc.install'))}</button>` : ''}${inst?.phase === 'failed' ? ` <span class="bad">⚠️ ${esc(t(inst.error))}${inst.detail ? ` (${esc(inst.detail)})` : ''}</span>` : ''}`);
+    }
+  }
+  if (st?.ready || st?.program !== 'missing') {
+    const mode = ccOf(s).mode;
+    lines.push(`${mode === 'full' ? '⚠️' : '🛡️'} ${esc(t(`cc.modeHint.${mode}`))}`);
+  }
+  if (chat.ccManifestoText) lines.push(`<details class="cc-manifesto" open><summary>📜 ${esc(t('cc.manifestoTitle'))}</summary><pre>${esc(chat.ccManifestoText)}</pre></details>`);
+  return lines.map((l) => `<div class="cc-foot-line">${l}</div>`).join('');
+}
+
+async function loadCcStatus() {
+  try {
+    chat.cc = await api('/api/claude-code');
+  } catch {
+    // (shown again on the next look)
+  }
+  if (state.view.name === 'chat') renderChatParts();
+}
 
 // The conversation, message by message: only a message that changed is drawn
 // again (a reply as it's written), not the whole chat with all its Markdown.
@@ -7661,13 +7695,28 @@ function chatListHtml() {
     </li>`).join('')}</ol>` : `<p class="empty">${esc(t('chat.none'))}</p>`}`;
 }
 
+// Claude Code's settings of a chat (or of the next one): how much it may do, the manifesto first.
+const CC_MODES = ['full', 'edits', 'ask', 'plan'];
+const ccOf = (s) => ({ mode: s?.cc?.mode || s?.ccMode || 'full', manifesto: (s?.cc ? s.cc.manifesto : s?.ccManifesto) !== false });
+const isCc = (s) => s?.url === 'claude-code';
+const aiIcon = (ai) => (ai.type === 'claude-code' ? '✳️' : localType(ai.type).icon);
+
 function chatPickersHtml() {
   const s = chatSettings();
   const ais = chat.ais || [];
   const options = ais
     .filter((ai) => ai.running && ai.models.length)
-    .map((ai) => `<optgroup label="${esc(`${localType(ai.type).icon} ${chatAiName(ai)}`)}">${ai.models.map((m) => `<option value="${esc(`${ai.url}|${m}`)}" ${ai.url === s.url && m === s.model ? 'selected' : ''}>${esc(modelName(m))}</option>`).join('')}</optgroup>`)
+    .map((ai) => `<optgroup label="${esc(`${aiIcon(ai)} ${chatAiName(ai)}`)}">${ai.models.map((m) => `<option value="${esc(`${ai.url}|${m}`)}" ${ai.url === s.url && m === s.model ? 'selected' : ''}>${esc(modelName(m))}</option>`).join('')}</optgroup>`)
     .join('');
+  if (isCc(s)) {
+    const cc = ccOf(s);
+    return `<label class="chat-model"><span class="sr-only">${esc(t('chat.model'))}</span><select id="chat-model" data-chat-set="model" aria-label="${esc(t('chat.model'))}">${options}</select></label>
+      <label class="chat-ai-term cc-mode${cc.mode === 'full' ? ' full' : ''}" title="${esc(t('cc.modeTip'))}"><span aria-hidden="true">🛡️</span><select id="chat-cc-mode" data-chat-set="ccMode" aria-label="${esc(t('cc.mode'))}" ${chat.here ? '' : 'disabled'}>
+        ${CC_MODES.map((v) => `<option value="${v}" ${cc.mode === v ? 'selected' : ''}>${esc(t(`cc.mode.${v}`))}</option>`).join('')}
+      </select></label>
+      <button type="button" class="chip-toggle" data-chat="cc-manifesto" aria-pressed="${cc.manifesto ? 'true' : 'false'}" title="${esc(t('cc.manifestoTip'))}" aria-label="${esc(t('cc.manifesto'))}">📜<span class="ct-label"> ${esc(t('cc.manifesto'))}</span></button>
+      <button type="button" class="ghost small" data-chat="cc-manifesto-show" title="${esc(t('cc.manifestoShow'))}" aria-label="${esc(t('cc.manifestoShow'))}">👁</button>`;
+  }
   const known = ais.some((ai) => ai.url === s.url && ai.models.includes(s.model));
   return `<label class="chat-model"><span class="sr-only">${esc(t('chat.model'))}</span><select id="chat-model" data-chat-set="model" aria-label="${esc(t('chat.model'))}">
       ${!known && s.model ? `<option value="${esc(`${s.url}|${s.model}`)}" selected>${esc(modelName(s.model))}</option>` : ''}
@@ -7682,11 +7731,12 @@ function chatPickersHtml() {
 }
 
 function chatWelcomeHtml() {
-  const ideas = ['chat.idea.explain', 'chat.idea.disk', 'chat.idea.models', 'chat.idea.email'];
+  const cc = isCc(chatSettings());
+  const ideas = cc ? ['cc.idea.app', 'cc.idea.tidy', 'cc.idea.agents', 'cc.idea.fix'] : ['chat.idea.explain', 'chat.idea.disk', 'chat.idea.models', 'chat.idea.email'];
   return `<div class="chat-welcome">
-    <div class="chat-hello" aria-hidden="true">💬</div>
-    <h2>${esc(t('chat.hello'))}</h2>
-    <p class="hint">${esc(t('chat.helloHint'))}</p>
+    <div class="chat-hello" aria-hidden="true">${cc ? '✳️' : '💬'}</div>
+    <h2>${esc(t(cc ? 'cc.hello' : 'chat.hello'))}</h2>
+    <p class="hint">${esc(t(cc ? 'cc.helloHint' : 'chat.helloHint'))}</p>
     <div class="chat-ideas">${ideas.map((k) => `<button type="button" class="chip" data-chat="idea" data-text="${esc(t(k))}">${esc(t(k))}</button>`).join('')}</div>
   </div>`;
 }
@@ -7703,12 +7753,14 @@ function chatMessageHtml(m) {
   const answer = m.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n\n');
   const speaking = speakingId() === `chat-${m.id}`;
   const lastReply = chat.chats.get(chat.current)?.messages.at(-1)?.id === m.id;
-  const stats = m.stats?.tps ? `${t('chat.tps', { n: m.stats.tps })} · ${secondsOf(m.stats.ms)}` : m.stats?.ms ? secondsOf(m.stats.ms) : '';
+  const stats = m.stats?.cost !== undefined ? [m.stats.cost ? `$${m.stats.cost.toFixed(m.stats.cost < 0.1 ? 4 : 2)}` : '', m.stats.turns ? t('cc.steps', { n: m.stats.turns }) : '', m.stats.ms ? secondsOf(m.stats.ms) : ''].filter(Boolean).join(' · ')
+    : m.stats?.tps ? `${t('chat.tps', { n: m.stats.tps })} · ${secondsOf(m.stats.ms)}` : m.stats?.ms ? secondsOf(m.stats.ms) : '';
   return `<div class="cm ai${live ? ' live' : ''}" id="cm-${esc(m.id)}">
     <div class="cm-who"><span aria-hidden="true">✨</span> ${esc(modelName(m.model))}</div>
     ${parts}
     ${waiting ? `<div class="cm-dots" aria-label="${esc(t('chat.writing'))}"><i></i><i></i><i></i></div>` : ''}
     ${m.tools === 'unsupported' || m.terminal === 'unsupported' ? `<p class="cm-note">🧰 ${esc(t('chat.noTools'))}</p>` : ''}
+    ${m.ccNote ? `<p class="cm-note">🛡️ ${esc(t(m.ccNote))}</p>` : ''}
     ${m.status === 'error' ? `<div class="cm-error">⚠️ ${esc(t(m.error || 'chat.err.ai', { url: m.url }))}${m.detail ? `<small>${esc(m.detail)}</small>` : ''}</div>` : ''}
     ${m.status === 'stopped' ? `<p class="cm-note">⏹ ${esc(t('chat.stopped'))}</p>` : ''}
     ${!live ? `<div class="cm-acts">
@@ -7739,6 +7791,7 @@ function chatPartHtml(m, p, i, live) {
       ${p.results.length ? `<ol class="cm-web-list">${p.results.map((r) => `<li><button type="button" class="cm-web-link" data-chat="web-open" data-ref="${esc(r.ref)}">${esc(r.title)}</button> <small>${esc(r.source || r.site)}</small></li>`).join('')}</ol>` : ''}
     </details>`;
   }
+  if (p.type === 'tool' && p.cc) return ccToolHtml(p, key);
   if (p.type === 'tool') {
     const status = {
       asking: `<span class="cm-tool-st ask">⏸ ${esc(t('chat.tool.asking'))}</span>`,
@@ -7762,6 +7815,31 @@ function chatPartHtml(m, p, i, live) {
     </div>`;
   }
   return '';
+}
+
+// A tool Claude Code uses: what it does, its state, the question when it asks, what came back.
+const CC_ICONS = { Bash: '⌨️', PowerShell: '⌨️', Read: '📖', Write: '📝', Edit: '✏️', MultiEdit: '✏️', NotebookEdit: '✏️', Glob: '🔎', Grep: '🔎', WebFetch: '🌐', WebSearch: '🌐', Task: '🤖', Agent: '🤖', TodoWrite: '✅' };
+function ccToolHtml(p, key) {
+  const status = {
+    asking: `<span class="cm-tool-st ask">⏸ ${esc(t('chat.tool.asking'))}</span>`,
+    running: `<span class="cm-tool-st run">⏳ ${esc(t('chat.tool.running'))}</span>`,
+    done: `<span class="cm-tool-st ${p.code ? 'bad' : 'ok'}">${p.code ? `✗ ${esc(t('cc.toolError'))}` : '✓'}${p.ms ? ` · ${esc(secondsText(p.ms))}` : ''}</span>`,
+    denied: `<span class="cm-tool-st bad">🚫 ${esc(t('chat.tool.denied'))}</span>`,
+    stopped: `<span class="cm-tool-st bad">⏹ ${esc(t('term.stopped'))}</span>`,
+  }[p.status] || '';
+  const shell = p.tool === 'Bash' || p.tool === 'PowerShell';
+  const shown = p.output ? screenOf(p.output) : '';
+  const open = chat.open.has(key);
+  return `<div class="cm-tool cc ${esc(p.status)}">
+    <div class="cm-tool-head"><span aria-hidden="true">${CC_ICONS[p.tool] || '🧰'}</span> <b>${esc(p.tool || t('chat.tool.title'))}</b>${status}</div>
+    <pre class="cm-tool-cmd">${shell ? `<span class="term-prompt">${esc(term.info?.shell === 'PowerShell' ? 'PS>' : '$')}</span> ` : ''}${esc(p.command)}</pre>
+    ${p.status === 'asking' ? (chat.here ? `<div class="cm-ask">
+      <button type="button" class="primary small" data-chat="allow" data-tool="${esc(p.id)}">✓ ${esc(t('chat.tool.allow'))}</button>
+      <button type="button" class="small" data-chat="always" data-tool="${esc(p.id)}" title="${esc(t('cc.alwaysTip', { tool: p.tool }))}">${esc(t('cc.always', { tool: p.tool }))}</button>
+      <button type="button" class="ghost small" data-chat="deny" data-tool="${esc(p.id)}">${esc(t('chat.tool.deny'))}</button>
+    </div>` : `<p class="cm-note">🔒 ${esc(t('chat.tool.onlyHere'))}</p>`) : ''}
+    ${shown ? `<details class="cm-tool-out" data-key="${esc(key)}" ${open ? 'open' : ''}><summary>${esc(t('chat.tool.output', { n: shown.split('\n').length }))}</summary><pre>${esc(shown.slice(-40_000))}</pre></details>` : ''}
+  </div>`;
 }
 
 // Local Web addresses in an answer (bunker://pack/Page) become links that open the page.
@@ -7804,7 +7882,7 @@ async function sendChat(text) {
   try {
     let id = chat.current;
     if (!id) {
-      const created = await api('/api/chat', { method: 'POST', body: { url: s.url, model: s.model, think: s.think, terminal: s.terminal, web: s.web !== false } });
+      const created = await api('/api/chat', { method: 'POST', body: { url: s.url, model: s.model, think: s.think, terminal: s.terminal, web: s.web !== false, ccMode: ccOf(s).mode, ccManifesto: ccOf(s).manifesto } });
       chat.chats.set(created.id, created);
       chat.current = id = created.id;
     }
@@ -7914,6 +7992,8 @@ panel.addEventListener('change', async (e) => {
     patch.model = rest.join('|');
   }
   if (what === 'terminal') patch.terminal = e.target.value;
+  if (what === 'ccMode') patch.ccMode = e.target.value;
+  if (patch.url === 'claude-code') loadCcStatus();
   await changeChat(patch);
 });
 
@@ -7989,6 +8069,23 @@ panel.addEventListener('click', async (e) => {
       renderChatParts();
     }
     if (what === 'think') await changeChat({ think: !chatSettings().think });
+    if (what === 'cc-manifesto') {
+      const on = !ccOf(chatSettings()).manifesto;
+      const cur = chat.current ? chat.chats.get(chat.current) : null;
+      if (cur?.cc) cur.cc.manifesto = on;
+      await changeChat({ ccManifesto: on });
+    }
+    if (what === 'cc-manifesto-show') {
+      if (chat.ccManifestoText) chat.ccManifestoText = '';
+      else chat.ccManifestoText = (await api(`/api/claude-code/manifesto?${new URLSearchParams(chat.current ? { chat: chat.current } : { mode: ccOf(chatSettings()).mode })}`)).text;
+      renderChatParts();
+    }
+    if (what === 'cc-install') {
+      chat.cc = await api('/api/claude-code/install', { method: 'POST', body: {} });
+      toast(t('cc.installStarted'));
+      renderChatParts();
+    }
+    if (what === 'cc-key') openCoach();
     if (what === 'web') await changeChat({ web: chatSettings().web === false });
     if (what === 'web-open') openWeb(b.dataset.ref);
     if (what === 'term') {
@@ -9109,6 +9206,11 @@ function connect() {
       case 'chat':
         // a reply as it's written, a question about a command, the list of chats
         chatEvent(data);
+        break;
+      case 'claudecode':
+        // Claude Code's program being downloaded, or ready
+        chat.cc = data;
+        if (state.view.name === 'chat') renderChatParts();
         break;
       case 'terminal':
         // the PC's terminal (this PC's pages only): a command as it runs, the folder

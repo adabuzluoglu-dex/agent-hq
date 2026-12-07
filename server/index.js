@@ -44,6 +44,8 @@ import { LEARN_MINUTES, LIBRARY_FEED, OWN_JOBS, OwnAI, WEB_PER_DAY } from './own
 import { LESSONS_PER_DAY, TUTORS, Tutor } from './own/tutor.js';
 import { MAX_IMPORT_BYTES } from './own/package.js';
 import { OWN_MODEL, serveOwn } from './own/serve.js';
+import { CLAUDE_CODE, ClaudeCode } from './claudecode.js';
+import { manifesto } from './manifesto.js';
 import { Bunker } from './bunker/index.js';
 import { Documents } from './documents.js';
 import { ImageAI } from './images.js';
@@ -105,7 +107,9 @@ const images = new ImageAI({ config });
 const terminal = new Terminal();
 // Local Web: a search engine over what's downloaded to this PC (the offline library, your documents, the team library) (localweb.js).
 const localWeb = new LocalWeb({ bunker, documents, library });
-const chats = new Chats({ config, dataDir: DATA_DIR, teamModel: () => host.teamModel(), terminal, localWeb });
+// Claude Code in the Chat, on the user's Claude key (Brain 1's): it writes code and runs commands on this PC (claudecode.js).
+const claudeCode = new ClaudeCode({ config, dataDir: DATA_DIR, port: PORT, token: () => ACCESS_TOKEN, manifesto: ({ chat }) => manifesto(manifestoFacts(chat)) });
+const chats = new Chats({ config, dataDir: DATA_DIR, teamModel: () => host.teamModel(), terminal, localWeb, claudeCode });
 const runtime = new Runtime({
   store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own, bunker, documents, images,
 });
@@ -253,6 +257,32 @@ setInterval(() => {
 }, 25000);
 
 // ---------- helpers ----------
+
+// What the manifesto says of Agent HQ right now (manifesto.js), for one chat.
+function manifestoFacts(chat) {
+  const h = host.status();
+  const tasks = [...store.tasks.values()];
+  const c = config.data.coach || {};
+  return {
+    version: APP_VERSION,
+    port: PORT,
+    root: ROOT,
+    dataDir: DATA_DIR,
+    workspaceDir: WORKSPACE_DIR,
+    documentsDir: (config.data.documents?.folders || [])[0] || '',
+    workFolder: config.data.workFolder || '',
+    lan: !LOOPBACK,
+    offline: Boolean(config.data.offline),
+    platform: process.platform,
+    cwd: chat?.cwd || '',
+    mode: claudeCode.modeOf(chat || {}),
+    host: { app: h.app || 'Ollama', url: h.url, phase: h.phase, model: host.teamModel(), models: h.models || [] },
+    agents: AGENTS.map((a) => ({ id: a.id, name: agentView(a).name, role: a.role, status: runtime.live[a.id]?.status || 'idle' })),
+    tasks: { running: tasks.filter((t) => t.status === 'running').length, queued: tasks.filter((t) => t.status === 'queued').length, waiting: tasks.filter((t) => t.status === 'waiting').length },
+    brain1: c.provider ? { provider: c.provider, model: c.model } : null,
+    brain3: own.enabled ? { tokens: own.mindView?.tokens || 0, is: own.isBrain3 } : null,
+  };
+}
 
 function agentView(agent) {
   const cfg = config.publicAgentConfig(agent.id);
@@ -1195,10 +1225,13 @@ async function api(req, res, url) {
           lastFind = { at: Date.now(), running: (await findLocalAis({ skipPorts: [PORT] }).catch(() => ({ running: [] }))).running };
         }
         const extra = lastFind.running.filter((r) => !r.needsKey && r.models.length && !all.some((x) => x.url === localBase(r.url)));
+        // and Claude Code, on the user's Claude key (set up from the chat when it isn't yet)
+        const cc = claudeCode.status();
+        const claude = [{ url: CLAUDE_CODE, name: 'Claude Code', type: 'claude-code', kind: 'claude-code', running: true, models: [cc.model], cc }];
         // and Brain 3, our own AI, once it is one
-        const brain3 = own.isBrain3 ? [{ url: `http://127.0.0.1:${PORT}/own`, name: 'Our own AI · Brain 3', type: 'custom', kind: 'openai', running: true, models: [{ id: OWN_MODEL, size: 0, params: String(own.mindView?.params || '') }], own: true }] : [];
+        const brain3 = own.isBrain3 ? [{ url: `http://127.0.0.1:${PORT}/own`, name: 'Our own AI · Brain 3', type: 'custom', kind: 'openai', running: true, models: [OWN_MODEL], own: true }] : [];
         return send(res, 200, {
-          ais: [...probed.map((x) => ({ ...x, type: x.type || guessType(x.url, x.kind), main: x.url === main })), ...extra.map((r) => ({ url: localBase(r.url), name: r.name, type: r.type, kind: r.kind, running: true, models: r.models, found: true })), ...brain3],
+          ais: [...probed.map((x) => ({ ...x, type: x.type || guessType(x.url, x.kind), main: x.url === main })), ...extra.map((r) => ({ url: localBase(r.url), name: r.name, type: r.type, kind: r.kind, running: true, models: r.models, found: true })), ...brain3, ...claude],
           teamModel: host.teamModel(),
         });
       }
@@ -1210,6 +1243,12 @@ async function api(req, res, url) {
       if (c === 'send' && method === 'POST') return send(res, 202, chats.send(b, { text: (await readJson(req)).text, fromThisPc: here }));
       if (c === 'retry' && method === 'POST') return send(res, 202, chats.retry(b, { fromThisPc: here }));
       if (c === 'stop' && method === 'POST') return send(res, 200, { stopped: chats.stopTurn(b) });
+      // Claude Code asks (through cc-approve.js) whether a tool may run: it waits for the user's answer
+      if (c === 'cc-approve' && method === 'POST') {
+        if (!here) return send(res, 403, { error: 'term.onlyHere' });
+        const body = await readJson(req);
+        return send(res, 200, await claudeCode.approve({ chatId: b, turnId: String(body.turn || ''), toolName: String(body.toolName || ''), input: body.input && typeof body.input === 'object' ? body.input : {}, toolUseId: String(body.toolUseId || '') }));
+      }
       if (c === 'decide' && method === 'POST') {
         const body = await readJson(req);
         return send(res, 200, { ok: chats.decide(b, String(body.toolId || ''), String(body.decision || ''), { fromThisPc: here }) });
@@ -1488,6 +1527,25 @@ async function api(req, res, url) {
       } catch (err) {
         return send(res, 400, { error: /^own\./.test(err.message) ? err.message : 'own.import.failed', detail: err.detail || err.message || '' });
       }
+    }
+  }
+
+  // Claude Code in the Chat (claudecode.js): how it is, getting it, its manifesto.
+  if (a === 'claude-code') {
+    if (!b && method === 'GET') return send(res, 200, claudeCode.status());
+    if (b === 'install' && method === 'POST') {
+      if (!fromThisPc(req)) return send(res, 403, { error: 'term.onlyHere' });
+      let told = 0;
+      claudeCode.install({ onProgress: (p) => {
+        if (p.phase === 'downloading' && Date.now() - told < 700) return;
+        told = Date.now();
+        broadcast('claudecode', claudeCode.status());
+      } }).then(() => broadcast('claudecode', claudeCode.status())).catch(() => broadcast('claudecode', claudeCode.status()));
+      return send(res, 202, claudeCode.status());
+    }
+    if (b === 'manifesto' && method === 'GET') {
+      const chat = chats.get(url.searchParams.get('chat') || '') || { cc: { mode: url.searchParams.get('mode') || 'full' } };
+      return send(res, 200, { text: manifesto(manifestoFacts(chat)) });
     }
   }
 

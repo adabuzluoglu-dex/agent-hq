@@ -9,7 +9,7 @@
     "ipad": "node server/index.js --lan",
     "doctor": "node scripts/doctor.js",
     "improve": "node scripts/improve.js",
-    "check": "node scripts/check.js && node scripts/check-own.js && node scripts/check-brain3.js && node scripts/check-bunker.js && node scripts/check-advice.js && node scripts/check-looks.js && node scripts/check-docs.js && node scripts/check-images.js && node scripts/check-voice.js && node scripts/check-chat.js && node scripts/check-web.js && node scripts/check-setup.js",
+    "check": "node scripts/check.js && node scripts/check-own.js && node scripts/check-brain3.js && node scripts/check-bunker.js && node scripts/check-advice.js && node scripts/check-looks.js && node scripts/check-docs.js && node scripts/check-images.js && node scripts/check-voice.js && node scripts/check-chat.js && node scripts/check-claude-code.js && node scripts/check-web.js && node scripts/check-setup.js",
     "build": "node scripts/build-package.js",
     "build:windows": "node scripts/build-package.js --os windows --arch x64",
     "build:mac": "node scripts/build-package.js --os mac --arch arm64 && node scripts/build-package.js --os mac --arch x64",

@@ -23,6 +23,7 @@ import { EventEmitter } from 'node:events';
 import { capabilities, kindOf, keepAliveValue, localBase, runOptions } from './local.js';
 import { conversationTokens, fitContext, textToolCalls } from './providers.js';
 import { Terminal, homeDir, risky, screenText, shell, stopRun } from './terminal.js';
+import { CC_DEFAULT_MODE, CC_MODES, CLAUDE_CODE } from './claudecode.js';
 
 const MAX_CHATS = 300;
 const MAX_MESSAGES = 400;
@@ -276,8 +277,9 @@ const thinkUnsupported = (err) => /think/i.test(err.detail || '') && err.status 
 // ---------- the chats ----------
 
 export class Chats extends EventEmitter {
-  constructor({ dataDir, config, teamModel = () => '', terminal = null, localWeb = null }) {
+  constructor({ dataDir, config, teamModel = () => '', terminal = null, localWeb = null, claudeCode = null }) {
     super();
+    this.claudeCode = claudeCode; // (Claude Code, the chat's other kind of AI: claudecode.js)
     this.localWeb = localWeb; // (Local Web, for the AI's search and reading)
     this.terminal = terminal || new Terminal(); // (the PC's terminal, shared with the Terminal page)
     this.dir = path.join(dataDir, 'chats');
@@ -327,15 +329,18 @@ export class Chats extends EventEmitter {
 
   // ---------- changing ----------
 
-  create({ url, model, think, terminal, web } = {}) {
+  create({ url, model, think, terminal, web, ccMode, ccManifesto } = {}) {
     const now = Date.now();
+    const cc = url === CLAUDE_CODE;
     const chat = {
       id: id(),
       title: '',
       createdAt: now,
       updatedAt: now,
-      url: localBase(url || this.config.data.localUrl),
-      model: clip(model, 200) || this.teamModel() || this.config.data.defaultModel || '',
+      url: cc ? CLAUDE_CODE : localBase(url || this.config.data.localUrl),
+      model: clip(model, 200) || (cc ? this.claudeCode?.model() : '') || this.teamModel() || this.config.data.defaultModel || '',
+      // Claude Code's own: how much it may do, the manifesto first, its session to go on with
+      cc: { mode: CC_MODES.includes(ccMode) ? ccMode : CC_DEFAULT_MODE, manifesto: ccManifesto !== false, session: '', allowed: [] },
       think: think !== false,
       terminal: ['off', 'ask', 'auto'].includes(terminal) ? terminal : 'ask',
       web: web !== false,
@@ -354,14 +359,17 @@ export class Chats extends EventEmitter {
     const chat = this.chats.get(chatId);
     if (!chat) throw new ChatError('chat.err.notFound');
     if (typeof patch.title === 'string') chat.title = patch.title.trim().slice(0, 120);
-    if (typeof patch.url === 'string' && patch.url.trim()) chat.url = localBase(patch.url);
+    if (typeof patch.url === 'string' && patch.url.trim()) chat.url = patch.url === CLAUDE_CODE ? CLAUDE_CODE : localBase(patch.url);
+    chat.cc ||= { mode: CC_DEFAULT_MODE, manifesto: true, session: '', allowed: [] };
+    if (CC_MODES.includes(patch.ccMode)) chat.cc.mode = patch.ccMode;
+    if (typeof patch.ccManifesto === 'boolean') chat.cc.manifesto = patch.ccManifesto;
     if (typeof patch.model === 'string' && patch.model.trim()) chat.model = patch.model.trim().slice(0, 200);
     if (typeof patch.think === 'boolean') chat.think = patch.think;
     if (['off', 'ask', 'auto'].includes(patch.terminal)) chat.terminal = patch.terminal;
     if (typeof patch.web === 'boolean') chat.web = patch.web;
     this.save(chat);
     this.emit('list');
-    this.emit('chat', { chatId, settings: { title: chat.title, url: chat.url, model: chat.model, think: chat.think, terminal: chat.terminal, web: chat.web !== false } });
+    this.emit('chat', { chatId, settings: { title: chat.title, url: chat.url, model: chat.model, think: chat.think, terminal: chat.terminal, web: chat.web !== false, cc: chat.cc } });
     return this.get(chatId);
   }
 
@@ -412,14 +420,17 @@ export class Chats extends EventEmitter {
     this.emit('chat', { chatId, message: reply });
     const turn = { controller: new AbortController(), waiting: new Map(), run: '' };
     this.turns.set(chatId, turn);
-    this.answer(chat, reply, turn, { terminal: fromThisPc && chat.terminal !== 'off', web: chat.web !== false && this.hasWeb() })
+    const answered = chat.url === CLAUDE_CODE
+      ? this.claudeCode.answer(chat, reply, turn, { emit: () => this.emitNow(chatId, reply), emitSoon: () => this.emitSoon(chatId, reply), fromThisPc })
+      : this.answer(chat, reply, turn, { terminal: fromThisPc && chat.terminal !== 'off', web: chat.web !== false && this.hasWeb() });
+    answered
       .catch((err) => {
         if (turn.controller.signal.aborted) {
           reply.status = 'stopped';
           return;
         }
         reply.status = 'error';
-        reply.error = err instanceof ChatError ? err.message : 'chat.err.ai';
+        reply.error = err instanceof ChatError ? err.message : err?.key || 'chat.err.ai';
         reply.detail = err.detail || err.message || '';
       })
       .finally(() => {
@@ -460,6 +471,10 @@ export class Chats extends EventEmitter {
   // The user's answer to "may I run this?": 'allow', 'always' or 'deny'.
   decide(chatId, toolId, decision, { fromThisPc = false } = {}) {
     if (!fromThisPc) throw new ChatError('term.onlyHere');
+    if (this.chats.get(chatId)?.url === CLAUDE_CODE) {
+      if (!this.claudeCode?.decide(chatId, toolId, decision)) throw new ChatError('chat.err.noQuestion');
+      return true;
+    }
     const turn = this.turns.get(chatId);
     const resolve = turn?.waiting.get(toolId);
     if (!resolve) throw new ChatError('chat.err.noQuestion');
