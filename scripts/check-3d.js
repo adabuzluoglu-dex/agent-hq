@@ -83,7 +83,7 @@ ok(/const DETAIL3D = \['auto', '2', '1', '0'\]/.test(ui) && /export const DETAIL
 ok(/async build\(/.test(world3d) && /compileAsync/.test(world3d), 'the 3D view builds a step at a time and compiles its shaders before it shows');
 ok(/webglcontextlost/.test(world3d) && /lost3d\(\)/.test(game), 'a lost graphics card brings the 2.5D hall, then the 3D view again');
 ok(/this\.building3d\.cancelled = true/.test(game) && /cloneNode\(false\)/.test(game), 'a 3D view being built stops when another setting is chosen; its canvas is replaced');
-ok(/game\.loading3d/.test(ui.slice(ui.indexOf('setInterval(() => {\n  if (graphics.choice !== \'auto\''), ui.indexOf('}, 2500);'))), "Auto doesn't judge the 3D view while it loads");
+ok(/game\.loading3d/.test(ui.match(/setInterval\(\(\) => \{\s*if \(graphics\.choice !== 'auto'[\s\S]*?\}, 2500\);/)?.[0] || ''), "Auto doesn't judge the 3D view while it loads");
 ok(/composer\.setPixelRatio/.test(world3d), "the effects follow the 3D view's sharpness");
 const css = fs.readFileSync(path.join(PUBLIC, 'style.css'), 'utf8');
 ok(css.includes(':root[data-view3d] #world') && css.includes('.w3-tag') && css.includes('.w3-room'), 'the 3D view has its styles');
