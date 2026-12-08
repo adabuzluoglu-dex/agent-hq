@@ -1,0 +1,9 @@
+#!/bin/sh
+# Agent HQ's command, the way "ollama" works:
+#   ./agent run qwen3:8b             talk to a model (downloaded first when it isn't here)
+#   ./agent pull hf.co/user/repo     get any model: Ollama's, Hugging Face's, a .gguf link or file
+#   ./agent list, ps, show, rm ...   and: ./agent help
+#   ./agent install                  put "agent" on the PATH, to use it from any folder
+here="$(cd "$(dirname "$0")" && pwd)"
+[ -x "$here/app/node/bin/node" ] || { echo "Agent HQ isn't completely extracted: extract the .zip again." >&2; exit 1; }
+exec "$here/app/node/bin/node" "$here/app/scripts/agent.js" "$@"

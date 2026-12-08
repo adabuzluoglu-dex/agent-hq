@@ -46,7 +46,8 @@ ok(/Write in Turkish/.test(req.system) && req.schema.required.includes('best'), 
 // ---------- the model the setup picks: by memory and graphics card ----------
 {
   ok(suggestedModel(16, null) === 'qwen3:8b' && suggestedModel(8, null) === 'qwen3:4b' && suggestedModel(32, null) === 'qwen3.8:27b', 'cards not known yet: by memory, as before');
-  ok(suggestedModel(16, noteGpus([])) === 'qwen3:4b' && suggestedModel(64, noteGpus([])) === 'qwen3:4b', 'no graphics card (a server): the small model, however much memory');
+  ok(suggestedModel(16, noteGpus([])) === 'qwen3:4b' && suggestedModel(32, noteGpus([])) === 'qwen3:4b', 'no graphics card: the small model');
+  ok(suggestedModel(64, noteGpus([])) === 'qwen3:30b' && suggestedModel(256, noteGpus([])) === 'gpt-oss:120b', 'no graphics card but lots of memory (a server): a mixture of experts, fast on a processor');
   ok(suggestedModel(32, noteGpus([{ name: 'Intel UHD', vramGB: 0.5 }])) === 'qwen3:4b', 'a card with hardly any memory of its own counts as none');
   ok(suggestedModel(16, noteGpus([{ name: 'RTX 4060', vramGB: 8 }])) === 'qwen3:8b' && suggestedModel(64, noteGpus([{ name: 'RTX 4060', vramGB: 8 }])) === 'qwen3:8b', 'a card: the strongest model only where it fits in the card');
   ok(suggestedModel(32, noteGpus([{ name: 'RTX 4090', vramGB: 24 }])) === 'qwen3.8:27b' && suggestedModel(8, noteGpus([{ name: 'RTX 4090', vramGB: 24 }])) === 'qwen3:4b', 'a big card: the strongest, with the memory for it');

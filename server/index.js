@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { unzipSync, zipSync, strToU8 } from 'fflate';
@@ -17,6 +18,7 @@ import { Library } from './library.js';
 import { testConnection } from './errors.js';
 import { normalizeApps, runApp, stopAllApps } from './apps.js';
 import { ImportError, createInOllama, goodModelName, receiveFile } from './importer.js';
+import { downloadGguf, hashGguf, hfModelFiles, resolveModelRef, searchHf } from './anymodel.js';
 import { normalizeSchedule } from './schedule.js';
 import { sendNotification } from './notify.js';
 import { createBackup, readBackup, restoreBackup } from './backup.js';
@@ -585,6 +587,38 @@ function stats() {
 // ---------- API ----------
 
 const localJobs = new Set(); // model downloads and the Ollama install in progress
+
+// A .gguf from the web (downloaded into data/imports first) or from this PC
+// (read where it is), brought into Ollama; shown as the host's "importing".
+let importCtrl = null;
+async function importFrom(r, name) {
+  const ctrl = new AbortController();
+  importCtrl = ctrl;
+  const job = { name, file: r.file || path.basename(r.path), from: r.kind, phase: r.kind === 'url' ? 'downloading' : 'reading', bytes: 0, total: 0, status: '', error: '', at: Date.now() };
+  let shown = 0;
+  const show = (patch, now = false) => {
+    Object.assign(job, patch);
+    if (!now && Date.now() - shown < 500) return;
+    shown = Date.now();
+    host.set({ importing: { ...job } });
+  };
+  show({}, true);
+  let got = null;
+  try {
+    const progress = { onTotal: (total) => show({ total }, true), onBytes: (bytes) => show({ bytes }), signal: ctrl.signal };
+    got = r.kind === 'url' ? await downloadGguf(r.url, path.join(DATA_DIR, 'imports'), progress) : await hashGguf(r.path, progress);
+    show({ bytes: got.bytes, total: got.bytes }, true);
+    await createInOllama({ base: host.url, file: got.file, sha256: got.sha256, name, filename: r.file || r.path, onStatus: (st) => show(st, true), signal: ctrl.signal });
+    show({ phase: 'done', status: '' }, true);
+    host.watch().catch(() => {}); // (its list of models, with the new one)
+  } catch (err) {
+    const key = ctrl.signal.aborted ? 'any.cancelled' : err instanceof ImportError ? err.key : 'models.import.failed';
+    show({ phase: 'failed', error: key, detail: err instanceof ImportError ? err.detail : String(err?.message || '').slice(0, 300) }, true);
+  } finally {
+    if (got && r.kind === 'url') fs.rmSync(got.file, { force: true }); // (a file on this PC stays, of course)
+    if (importCtrl === ctrl) importCtrl = null;
+  }
+}
 let lastFind = { at: 0, running: [] }; // the last deep search for local AI (finder.js), for the chat's choices
 
 async function api(req, res, url) {
@@ -1116,6 +1150,42 @@ async function api(req, res, url) {
       }
     }
     if (b === 'doctor' && method === 'GET') return send(res, 200, await host.doctor({ test: url.searchParams.get('test') !== '0' }));
+    // Any model, from a name, a link or a .gguf file (anymodel.js): Ollama's
+    // and Hugging Face's are downloaded by Ollama (the host's downloads); a
+    // .gguf on the web is downloaded here, then imported; one on this PC is
+    // imported from where it is. Its progress shows as the host's "importing".
+    if (b === 'add' && method === 'POST') {
+      const body = await readJson(req);
+      const r = resolveModelRef(String(body.ref || '').slice(0, 2000));
+      if (r.kind === 'bad') return send(res, 400, { error: r.error });
+      if (r.kind === 'ollama') {
+        if (host.state.kind !== 'ollama') return send(res, 409, { error: 'any.noOllama' });
+        return send(res, 202, { kind: 'ollama', model: r.model, started: host.pull(r.model) });
+      }
+      if (r.kind === 'file' && !fromThisPc(req)) return send(res, 403, { error: 'term.onlyHere' });
+      if (r.kind === 'url' && config.data.offline) return send(res, 409, { error: 'any.offline' });
+      if (host.state.importing && !['done', 'failed'].includes(host.state.importing.phase)) return send(res, 409, { error: 'models.import.busy' });
+      if (host.state.kind !== 'ollama') return send(res, 409, { error: 'models.import.noOllama' });
+      const name = String(body.name || r.name).trim().toLowerCase();
+      if (!goodModelName(name)) return send(res, 400, { error: 'models.import.badName' });
+      importFrom(r, name);
+      return send(res, 202, { kind: r.kind, model: name, started: true });
+    }
+    if (b === 'import-cancel' && method === 'POST') {
+      const had = Boolean(importCtrl);
+      importCtrl?.abort();
+      return send(res, 200, { cancelled: had });
+    }
+    // Hugging Face: the models for local AI that match the words, and the sizes one comes in
+    if ((b === 'search' || b === 'files') && method === 'GET') {
+      if (config.data.offline) return send(res, 409, { error: 'any.offline' });
+      try {
+        if (b === 'search') return send(res, 200, { results: await searchHf(url.searchParams.get('q') || '', { limit: Number(url.searchParams.get('limit')) || 20 }) });
+        return send(res, 200, { ...(await hfModelFiles(url.searchParams.get('id') || '')), ramGB: Math.round(os.totalmem() / 1024 ** 3) });
+      } catch (err) {
+        return send(res, /notFound|badName/.test(err.message) ? 404 : 502, { error: /^any\./.test(err.message) ? err.message : 'any.hfFailed', detail: err.detail || '' });
+      }
+    }
     if (method === 'POST') {
       const body = await readJson(req);
       const model = String(body.model || '').trim();

@@ -110,6 +110,7 @@ AgentHQ/
   Start Agent HQ          starts it, opens it in your browser, and stays open as its console
   Check the local AI      checks the local AI from end to end and fixes what it can
   READ ME.txt             the same, in a few lines
+  agent                   the command line: agent run, agent pull… (see below)
   app/                    the program, Node.js, and your data (app/data)
 ```
 
@@ -207,6 +208,43 @@ The iPad link includes a private access code, created automatically and saved in
 
 **Away from home?** Install [Tailscale](https://tailscale.com) (free) on the computer and the iPad, then open `http://<computer-name>:3000/?token=<code>` from anywhere.
 
+## ⌨️ The `agent` command: Ollama's commands, for Agent HQ
+
+Every package comes with an `agent` command that works like `ollama`: `agent run`, `agent pull`, `agent list`, `agent ps`… It talks to Agent HQ (and starts it in the background when it isn't running), so whatever it does shows in the app too, and it can do more than Ollama's: any model from Hugging Face, our own AI, the team.
+
+```bash
+agent run qwen3:8b                         # talk to a model (downloaded first when it isn't here)
+agent run qwen3:8b "write a haiku" --verbose
+echo "summarise this" | agent run qwen3:4b # piped text works too
+agent pull gpt-oss:120b                    # Ollama's library
+agent pull hf.co/unsloth/Qwen3-4B-GGUF:Q4_K_M
+agent pull https://huggingface.co/unsloth/Qwen3-4B-GGUF/blob/main/Qwen3-4B-Q4_K_M.gguf
+agent pull ./my-model.gguf --name mine     # a .gguf file on this PC
+agent search qwen3 coder                   # find models on Hugging Face
+agent sizes unsloth/Qwen3-235B-A22B-GGUF   # its sizes, and which fit this PC's memory
+agent list | ps | show | stop | rm | cp | create NAME -f Modelfile | use MODEL
+agent own                                  # our own AI: how far it is, learn, read, ask, export…
+agent run our-own-ai                       # talk to it once it's Brain 3
+agent task nova "find the best planners" --wait
+agent status | start | stop | serve | logs | doctor | setup
+```
+
+`agent run` without a prompt opens a chat like Ollama's: `>>>`, the model's thinking dimmed between *Thinking...* and *...done thinking.*, `"""` for several lines, `/set system …`, `/set think` and `/set nothink`, `/set verbose`, `/show info`, `/load MODEL`, `/clear`, `/bye`; Ctrl+C stops an answer. `--verbose` prints the same speed figures as `ollama run --verbose`. A download shows its progress bar, and Ctrl+C cancels it. `agent help` lists everything.
+
+**Any model.** `agent pull` (and **⬇️ Get** on the Local AI page) takes a model's name in Ollama's library, a Hugging Face model (`hf.co/USER/REPO`, with `:Q4_K_M` or another size, or just its link: a link to one `.gguf` file picks that size), a link to a `.gguf` file anywhere on the web, or a `.gguf` file on this PC. Ollama downloads Hugging Face models itself; a `.gguf` from elsewhere is downloaded by Agent HQ and made an Ollama model, as an import is. `agent create` makes a model from a Modelfile (`FROM`, `SYSTEM`, `PARAMETER`, `TEMPLATE`, `MESSAGE`, `LICENSE`), and its `FROM` may be a `.gguf` file too.
+
+**From any folder:** `agent install` puts it on the PATH (on Windows in your user's PATH; elsewhere a small script in `/usr/local/bin` or `~/.local/bin`), and `agent install --remove` takes it away. Without that, run it from the Agent HQ folder: `agent` (Windows), `./agent` (macOS, Linux). From source it's `npm run agent -- …`, or `npm link` once.
+
+**A big server (lots of memory, no graphics card):** the processor runs the model, and the memory sets how big it can be. Models built from many small experts (*mixture of experts*, ⚡ on the Local AI page) use only a few of them for each word, so they're fast on a processor for their size: `qwen3:30b` from 48 GB of memory, `gpt-oss:120b` from about 120 GB, and from Hugging Face, with 256 GB, `Qwen3-235B-A22B` in a size that fits (`agent sizes unsloth/Qwen3-235B-A22B-GGUF` shows which). The setup picks such a model by itself on a PC without a graphics card that has the memory. Our own AI learns on more cores there (up to 32, and never more than a quarter of the memory allows), and `agent own budget 1440` lets it learn all day. On Linux:
+
+```bash
+tar xzf AgentHQ-Linux-x64.tar.gz && cd AgentHQ
+./agent install                 # "agent" from any folder
+agent setup gpt-oss:120b        # Ollama (install it first: curl -fsSL https://ollama.com/install.sh | sh) and the model
+agent run gpt-oss:120b
+./agent-hq start --lan --no-open   # the app, open to the other devices on your network
+```
+
 ## 🖥️ The local AI
 
 ### It starts with Agent HQ and keeps running
@@ -230,7 +268,7 @@ If Ollama won't start, its own words are shown (its log is kept in `data/ollama.
 - **The engine**: whether it runs, its version, whether Agent HQ started it, the team's model and where it sits (on the graphics card, split, or on the processor), how long it took to load; **Start**, **Restart**, **Load now** / **Free the memory**.
 - **This PC**: memory (and how much is free), the graphics card and its memory, processor cores, and free disk space for models.
 - **Models on this PC**: each with its size, parameters, quantization, how much text it reads at once, and what it can do (🛠️ tools, 👁️ images, 💭 thinking), whether it's in memory, which agents use it and its speed test. Per model: **Use for the team**, **Load** / **Unload**, **⚡ Test speed**, **💬 Try it** (ask it anything, straight to the model, with its speed), **⬆️ Update** (download its newest version) and **🗑 Remove**.
-- **Get more models**: the recommended ones, each marked *fits this PC*, *tight* or *too big*, with ★ on the best one; or any model from [ollama.com](https://ollama.com/search) by its name. Downloads show their progress here and in a banner on every screen, and can be cancelled.
+- **Get more models**: the recommended ones, each marked *fits this PC*, *tight* or *too big*, with ★ on the best one and ⚡ on those fast on a processor; or **any model**: its name on [ollama.com](https://ollama.com/search), a [Hugging Face](https://huggingface.co/models?library=gguf) model or its link, or a link to a `.gguf` file, in one box (**⬇️ Get**). Words instead of a name search Hugging Face: each result shows its downloads, and **Sizes** lists the sizes it comes in, each marked as fitting this PC's memory or not, with the best pick marked. Downloads show their progress here and in a banner on every screen, and can be cancelled.
 - **📥 Import a model file**: a `.gguf` file you already have (from Hugging Face, LM Studio or elsewhere) becomes an Ollama model the team can use, without downloading it again. **Choose a .gguf file…**, check its name in Ollama (made from the file's name: `Qwen2.5-7B-Instruct-Q4_K_M.gguf` becomes `qwen2.5-7b-instruct:q4_k_m`), **Import**. The file is read with its SHA-256 (anything that doesn't start like a GGUF file is refused at once), handed to Ollama as a blob, and Ollama makes the model from it; the progress shows here, and the model is in the list when it's done. Ollama keeps its own copy, so it needs free space for the file twice while it imports; the copy Agent HQ kept meanwhile is deleted. On this PC only, with Ollama as the local AI (one that can make models from files: Local AI › Update if it says it's too old).
 - **How the local AI runs**: start it with Agent HQ, load the team's model at once, how long a model stays in memory after its last answer (5 minutes, 30 minutes, 2 hours or always), how much text it reads at once, and how many agents use it at the same time.
 
@@ -293,7 +331,7 @@ Besides the local model that does the work, Agent HQ has an AI of its own: a sma
 
 What it honestly is: tiny. It starts as a *seed* of about 170,000 numbers; `gemma4:12b` has 12 billion. A model that can do your tasks can't be trained on a home PC (that takes a data center and months), so **it does not do tasks**, and at first it writes word salad. What it does:
 
-- **It learns whenever the team is idle**, in one-minute sessions at low priority on half the processor's cores (up to an hour a day by default; *Learning time a day* changes that), and stops the moment a task starts. The Training page shows how much it has read, its loss on text it never learned from (about 6.9 = knows nothing; lower is better), and what it writes by itself right now.
+- **It learns whenever the team is idle**, in one-minute sessions at low priority on half the processor's cores (at most 4, or 32 on a big server) (up to an hour a day by default; *Learning time a day* changes that), and stops the moment a task starts. The Training page shows how much it has read, its loss on text it never learned from (about 6.9 = knows nothing; lower is better), and what it writes by itself right now.
 - **It grows.** When it has stopped getting better at its size (or has read 20 tokens for each of its numbers) and the team has given it enough to read, a bigger one (*sprout*, *sapling*, *tree*: up to about 5 million numbers) grows next to it and takes its place once it knows more. With the [bunker's library](#️-bunker-mode-ready-for-the-internet-going-away) to read it can grow on to *grove* and *forest* (about 32 million).
 - **It takes small decisions off the big model's hands, so the team gets faster.** Each is a job it has to *earn*: it watches first and guesses; every guess is made before the outcome is known and scored after, so the share it gets right is an honest number. Agent HQ acts on its guesses only once it has been right often enough, and takes the job back when it gets worse.
   - ⚡ **Plan or go.** A model that can think plans at the start of every task. Our own AI learns from your team's history which tasks turn out to be quick ones (one step, no tools, a short answer); once 90% of 30 sure guesses were right, such a task is answered straight away, without the plan. If the work scores lower where the plan was skipped, the job goes back.
@@ -818,7 +856,7 @@ Use **⏸ Pause all** in the top bar to stop all work immediately. Work that's i
 | `TRAIN_IDLE_MINUTES` | `20` | How long an agent has nothing to do before it trains itself |
 | `HQ_CLAUDE_URL`, `HQ_GEMINI_URL` | the services' own | Other addresses for Brain 1's Claude and Gemini (a proxy, or a test server) |
 | `HQ_OWN` | on | `off` switches our own AI off entirely |
-| `HQ_OWN_THREADS` | half the cores, at most 4 | Processor cores our own AI learns on |
+| `HQ_OWN_THREADS` | half the cores: at most 4, or 32 on a PC with 16 cores or more (and a quarter of the memory ÷ 512 MB) | Processor cores our own AI learns on (at most 64) |
 
 ## Languages
 
@@ -839,6 +877,8 @@ server/
   providers.js  Talking to the local AI: Ollama's API and OpenAI-compatible local servers
   local.js      Local AI on this PC: finds Ollama/LM Studio, downloads models, starts and installs Ollama
   importer.js   A model file (.gguf) brought into Ollama: read with its SHA-256, a blob, the model made from it
+  anymodel.js   Any model: a name, a Hugging Face or ollama.com link, a .gguf link or file, made something
+                Ollama can get; Hugging Face search and a model's sizes; .gguf downloads
   claudecode.js Claude Code in the Chat: its program (found or downloaded and checked), each message a run, its lines as the chat's parts
   cc-approve.js The MCP server Claude Code asks "may I?" through, in the chats where it asks first
   manifesto.js  What Claude Code is told first: Agent HQ, this PC, what runs now, its API, what it can and can't do
@@ -933,8 +973,11 @@ scripts/
   improve.js        Runs the exam and tunes the model now (`npm run improve`)
   launch.js         Starts Agent HQ in the background, opens it, stops it, uninstalls it (the packages' launchers)
   console.js        The Agent HQ window: talk to the local AI, give tasks, /help (what Start Agent HQ opens)
+  agent.js          The `agent` command, like `ollama`: run, pull, list, ps, show, rm, cp, create, search,
+                    sizes, own, task, serve, install… (`agent help`)
   build-package.js  Builds the packages (`npm run build:all`, or build:windows, build:mac, build:linux)
   check.js          Checks that every room and spot is reachable (`npm run check`)
+  check-cli.js      Checks the `agent` command against a pretend Ollama: every command, any model, Modelfiles
   check-3d.js       Checks the 3D headquarters: three.js complete, a 3D model for every piece of furniture, the
                     settings and languages (`--browser`: opens it in a headless browser too)
 .github/workflows/packages.yml  Builds and tests the packages on Windows, macOS and Linux for every push; makes the releases

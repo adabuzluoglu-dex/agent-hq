@@ -261,7 +261,7 @@ async function main() {
 
   // the app
   for (const rel of ['server', 'public', 'package.json', 'package-lock.json', 'README.md', 'LICENSE']) copy(rel);
-  for (const rel of ['scripts/launch.js', 'scripts/console.js', 'scripts/hq.js', 'scripts/doctor.js', 'scripts/improve.js']) copy(rel);
+  for (const rel of ['scripts/launch.js', 'scripts/console.js', 'scripts/hq.js', 'scripts/doctor.js', 'scripts/improve.js', 'scripts/agent.js']) copy(rel);
   console.log('Installing dependencies');
   execSync('npm ci --omit=dev --ignore-scripts --no-audit --no-fund', { cwd: APP, stdio: 'inherit' });
   await bundleDependencies(APP);
@@ -277,7 +277,7 @@ async function main() {
     const src = path.join(ROOT, 'packaging', OS, name);
     let text = fs.readFileSync(src, 'utf8');
     if (OS === 'windows') text = text.replace(/\r?\n/g, '\r\n');
-    const exec = OS !== 'windows' && (/\.command$/.test(name) || name === 'agent-hq');
+    const exec = OS !== 'windows' && (/\.command$/.test(name) || name === 'agent-hq' || name === 'agent');
     fs.writeFileSync(path.join(STAGE, name), text, { mode: exec ? 0o755 : 0o644 });
   }
 

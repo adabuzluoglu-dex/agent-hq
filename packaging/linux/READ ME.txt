@@ -18,6 +18,14 @@ AGENT HQ for Linux
 
   Remove     ./agent-hq uninstall, then delete this folder.
 
+  Command    ./agent works the way "ollama" does:
+  line         ./agent run qwen3:8b            talk to a model
+               ./agent pull hf.co/user/repo    get any model (Hugging Face too)
+               ./agent search qwen coder       find models
+               ./agent own                     our own AI, learning here
+               ./agent help                    everything else
+             ./agent install puts it on the PATH: then just "agent".
+
 
 On a server
 -----------
@@ -27,6 +35,9 @@ On a server
   No graphics card? The setup picks a small model, and in the browser
   Settings > Graphics on this device > Low (or Off) keeps it smooth.
   ./agent-hq status   tells whether it runs; the log is app/data/agent-hq.log.
+  Lots of memory (64 GB and more)? Big models run on the processor too:
+  ./agent sizes unsloth/Qwen3-235B-A22B-GGUF shows which sizes fit, and
+  ./agent own budget 1440 lets our own AI learn all day.
 
 
 Good to know

@@ -109,6 +109,9 @@ server/
                   its API, what it can and can't do, the permission mode)
   terminal.js     shared terminal; stopAllRuns() on shutdown
   importer.js     a .gguf file brought into Ollama (blob + /api/create)
+  anymodel.js     any model: resolveModelRef() (a name, hf.co / huggingface.co / ollama.com /
+                  modelscope links, a .gguf link or path), searchHf(), hfModelFiles() (sizes),
+                  downloadGguf(), hashGguf() (a file on this PC, read in place)
   apps.js         the user's own programs agents may run; stopAllApps() on shutdown
   documents.js, pdf.js, images.js, localweb.js, finder.js, shortcut.js (Start with Windows .lnk)
 public/
@@ -122,9 +125,14 @@ public/
 scripts/
   launch.js       start/stop/status/check/restart/uninstall; missingFiles() check of app/files.txt
   console.js      the "Agent HQ window" REPL (talk to the local AI, /task, /stop, /background…)
+  agent.js        the `agent` command, like `ollama` (run, pull, list, ps, show, rm, cp, create,
+                  search, sizes, own, agents, task, serve, start, stop, install…); talks to the
+                  running Agent HQ, starting it when needed; Ollama-style REPL and progress bars
   build-package.js  builds the 5 packages; bundles deps with esbuild; writes app/files.txt
-  doctor.js, improve.js, hq.js, check*.js (tests)
-packaging/        launchers + READ ME per OS (windows/*.cmd, mac/*.command, linux/agent-hq)
+  doctor.js, improve.js, hq.js, check*.js (tests; check-cli.js runs every agent command
+                  against a pretend Ollama and a real Agent HQ)
+packaging/        launchers + READ ME per OS (windows/*.cmd, mac/*.command, linux/agent-hq),
+                  and the `agent` command's launcher (windows/agent.cmd, mac/agent, linux/agent)
 site/             the website (index.html, site.css, site.js with the Turkish texts)
 .github/workflows/packages.yml   CI for 3 OS + the release job
 .github/release-notes.md         notes of the next release (body of the GitHub release)
@@ -282,12 +290,23 @@ The user wrote (Turkish): *"I see a problem in switching graphics: fix the bugs,
 - **Picker** (`graphicsPicker()` in ui.js): radio cards for the 5 choices with icon, name, description and badges (*Recommended here* = `suggestedGraphics()`, *In use* = what's drawn, *Loading n%*, *Not available here* with the reason), this device's GPU (`probeGpu()`, `gpuName()`) and frames a second, and the **3D detail** segmented control (Auto / Full / Balanced / Fast → `hq-detail3d`, `game.setDetail3d`, `World3D.setDetail`). It redraws itself when the state changes (`graphicsState()`, a 1 s timer while open), keeping the focus.
 - **Test:** `check-3d.js --browser` now drives the picker: switching during loading and back, Off and on, a fixed detail, and a forced context loss.
 
+### The agent-command commit (on main, **not released**)
+
+The user wrote (Turkish): *"just as Ollama starts in cmd with `ollama run`, make the same `agent run`, `agent pull`, etc.; give the system an interface where every AI model can be loaded, and one that develops and writes its own AI. A server with 256 GB RAM is ready."* Built:
+
+- **`agent` command** (`scripts/agent.js`, launchers `agent.cmd` / `agent` in every package, `bin` in package.json): Ollama's commands with Ollama's look (progress bar, `>>>` REPL with `/set`, `/show`, `/load`, `"""`, thinking dimmed, `--verbose` stats), plus `search`, `sizes`, `own …`, `agents`, `task`, `serve`, `start`, `stop`, `status`, `setup`, `doctor`, `install` (PATH on Windows, a shim in /usr/local/bin or ~/.local/bin elsewhere). It works through Agent HQ's API (`X-Access-Token`), and starts Agent HQ in the background when it isn't running. `run` talks to Ollama directly (`/api/chat`), to our own AI (`our-own-ai` → `/own/v1`) or to an OpenAI-style local AI. `create` reads a Modelfile (`parseModelfile`); a `FROM` that is a .gguf file is imported under a temporary name first.
+- **Any model** (`server/anymodel.js`, `POST /api/host/add {ref, name?}`, `POST /api/host/import-cancel`, `GET /api/host/search`, `GET /api/host/files`): one box on the Local AI page (and `agent pull`) takes an Ollama name, a Hugging Face repo or link (Ollama pulls `hf.co/USER/REPO:QUANT` itself), a link to a .gguf anywhere (Agent HQ downloads it, then `createInOllama`), or a .gguf on this PC (only from this PC; read in place, no copy). Words search Hugging Face (GGUF, by downloads); **Sizes** lists the quants with "fits / tight / too big" against this PC's memory and a suggested pick. Gated models → `any.gated`.
+- **Big servers:** RECOMMENDED gained `qwen3:30b` (MoE, 32 GB) and `gpt-oss:120b` (MoE, 96 GB, `big`: hidden where it doesn't fit). Without a useful GPU the setup picks `gpt-oss:120b` from 120 GB, `qwen3:30b` from 48 GB, else `qwen3:4b`. Our own AI learns on up to 32 cores on a PC with 16 or more (`mind.js` THREADS; never more than a quarter of the memory ÷ 512 MB; `HQ_OWN_THREADS` up to 64).
+- **The 256 GB server** was not reachable from the cloud session (no computer folders were shared). The user was told to run the Linux package there (`./agent install`, `agent setup`, `agent pull …`, `./agent-hq start --lan --no-open`), or to share a folder through Remote Control in the Claude desktop app on that computer.
+- **Honest limit:** our own AI still trains in plain JavaScript on the processor; more memory and cores make it learn faster, not make it a large model. A big server's real gain is running big MoE models through Ollama.
+- **Test:** `scripts/check-cli.js` (in `npm run check`): the resolver and Hugging Face parsing with a fake fetch, Modelfile parsing, then every command against a pretend Ollama (models, blobs, `/api/create`) and a file server.
+
 ---
 
 ## 5. Current state (where things stand)
 
-- `main` has the Claude Code, the 3D and the graphics-switching commits, pushed. The working tree is clean.
-- `package.json` version is still **0.13.0**. The tutor, Brain 3, export/import, the .gguf import, Claude Code in the Chat, the 3D headquarters and the new graphics picker are all **unreleased**.
+- `main` has the Claude Code, the 3D, the graphics-switching and the agent-command commits, pushed. The working tree is clean.
+- `package.json` version is still **0.13.0**. The tutor, Brain 3, export/import, the .gguf import, Claude Code in the Chat, the 3D headquarters, the new graphics picker, the `agent` command and any-model downloads are all **unreleased**.
 - **Out of date** (to update at the next release):
   - The website (`site/`) shows **v0.13** and its "What's new" list, with 2.5D screenshots. It mentions none of the unreleased features; new screenshots of the 3D headquarters would be good.
   - `.github/release-notes.md` describes 0.13 and needs a new top section.
@@ -306,7 +325,7 @@ The last request ended with **"…also add"**. Ask the user what they wanted add
 ### When the user says "release" (they said they'll say so every 5–6 requests)
 
 1. Bump the version in `package.json` and `package-lock.json` with `npm version 0.14.0 --no-git-tag-version`. Use whatever number the user wants; the scheme so far is 0.12 → 0.13 → 0.14.
-2. Add a "New in 0.14" section on top of `.github/release-notes.md` covering the 3D headquarters, Claude Code in the Chat, the tutor, Brain 3, export/import and the .gguf import.
+2. Add a "New in 0.14" section on top of `.github/release-notes.md` covering the 3D headquarters, Claude Code in the Chat, the `agent` command, any model (Hugging Face), the tutor, Brain 3, export/import and the .gguf import.
 3. Update `site/index.html` (English) and `site/site.js` (Turkish) in the same places as before:
    - the version (`<span class="ver">`)
    - the release pill
@@ -319,8 +338,7 @@ The last request ended with **"…also add"**. Ask the user what they wanted add
 ### Ideas discussed but not built (only if the user wants them)
 
 - **Agents running on Brain 3.** It is technically reachable as an OpenAI-style local AI, but it has no tools and is weak.
-- Importing a model from a **path on this PC** instead of uploading it through the browser (saves one copy of a multi-GB file).
-- **Split GGUF files** (several shards): the importer takes one file.
+- **Split GGUF files** (several shards, `-00001-of-00003`) from a plain link or a file: the importer takes one file. `hfModelFiles` already groups the parts of a size; whether Ollama's own `hf.co/…` pull takes split sizes depends on its version.
 
 ### Honest limits to keep in mind
 

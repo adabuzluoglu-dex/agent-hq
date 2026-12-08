@@ -19,6 +19,13 @@ AGENT HQ for Windows
   Remove     Type /uninstall in the Agent HQ window (it stops everything
              and turns off Start with Windows), then delete the folder.
 
+  Command    "agent" works the way "ollama" does. Open a Command Prompt in
+  line       this folder and type:
+               agent run qwen3:8b          talk to a model
+               agent pull hf.co/user/repo  get any model (Hugging Face too)
+               agent help                  everything else
+             "agent install" puts it on the PATH, for any folder.
+
 
 Good to know
 ------------

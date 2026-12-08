@@ -638,7 +638,7 @@ export class LocalHost extends EventEmitter {
       diskFreeGB: freeDiskGB(modelsDir) ?? freeDiskGB(os.homedir()),
       modelsDir,
       suggested: suggestedModel(mem.ramGB),
-      recommended: RECOMMENDED.map((m) => ({ ...m, fits: fits(m, mem.ramGB, vramGB) })),
+      recommended: RECOMMENDED.map((m) => ({ ...m, fits: fits(m, mem.ramGB, vramGB) })).filter((m) => !m.big || m.fits !== 'no'),
     };
   }
 

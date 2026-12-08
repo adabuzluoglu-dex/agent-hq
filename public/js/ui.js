@@ -4725,12 +4725,15 @@ function renderLocalAi() {
     <div id="lai-models" class="lp-models"><p class="empty">${esc(t('local.checking'))}</p></div>
     <h3>⬇️ ${esc(t('localai.get'))}</h3>
     <div id="lai-pulls"></div>
+    <div id="lai-import-state"></div>
     <div id="lai-get" class="lp-get"></div>
     <form id="lai-pull-form" class="row lp-pull-form" autocomplete="off">
-      <input name="model" placeholder="${esc(t('localai.anyPh'))}" aria-label="${esc(t('localai.any'))}" spellcheck="false" maxlength="120" />
-      <button type="submit">⬇️ ${esc(t('localai.download'))}</button>
+      <input name="model" placeholder="${esc(t('localai.anyPh'))}" aria-label="${esc(t('localai.any'))}" spellcheck="false" maxlength="2000" />
+      <button type="submit" class="primary">⬇️ ${esc(t('localai.anyGet'))}</button>
+      <button type="button" id="lai-hf-search">🔎 ${esc(t('localai.anySearch'))}</button>
     </form>
-    <p class="note" style="margin-top:4px">${esc(t('localai.anyHint'))} <a href="https://ollama.com/search" target="_blank" rel="noopener noreferrer">ollama.com/search</a></p>
+    <p class="note" style="margin-top:4px">${esc(t('localai.anyHint'))} <a href="https://ollama.com/search" target="_blank" rel="noopener noreferrer">ollama.com/search</a> · <a href="https://huggingface.co/models?library=gguf&sort=trending" target="_blank" rel="noopener noreferrer">huggingface.co</a></p>
+    <div id="lai-hf" class="lp-hf"></div>
     ${state.here === false ? '' : `<div class="box lp-import">
       <b>📥 ${esc(t('localai.import.title'))}</b>
       <p class="note">${esc(t('localai.import.hint'))}</p>
@@ -4740,7 +4743,6 @@ function renderLocalAi() {
         <button type="button" class="primary" id="lai-import-go" hidden>📥 ${esc(t('localai.import.go'))}</button>
       </div>
       <small class="note" id="lai-import-picked" hidden></small>
-      <div id="lai-import-state"></div>
     </div>`}
     <h3>⚙️ ${esc(t('localai.perf'))}</h3>
     <form id="lai-perf" class="box">${perfFields(state.settings)}
@@ -4752,13 +4754,20 @@ function renderLocalAi() {
       ${features.upgrade ? `<button type="button" data-lai="upgrade">⚡ ${esc(t('upgrade.open'))}</button>` : ''}
       ${features.usage ? `<button type="button" data-lai="usage">📈 ${esc(t('usage.title'))}</button>` : ''}
       <button type="button" data-lai="settings">⚙️ ${esc(t('settings.title'))}</button>
-    </div>`;
+    </div>
+    <p class="note">⌨️ <b>${esc(t('localai.cliTitle'))}</b> · ${esc(t('localai.cli'))}</p>`;
+  // a name or a link is got; words are searched for on Hugging Face
   $('#lai-pull-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const model = e.target.model.value.trim();
-    if (!model) return;
-    await laiPull(model);
-    e.target.model.value = '';
+    const ref = e.target.model.value.trim();
+    if (!ref) return;
+    if (looksLikeWords(ref)) return laiSearch(ref);
+    if (await laiAdd(ref)) e.target.model.value = '';
+  });
+  $('#lai-hf-search').addEventListener('click', () => {
+    const q = $('#lai-pull-form').model.value.trim();
+    if (q) laiSearch(q.replace(/^https?:\/\/(www\.)?(huggingface\.co|hf\.co)\//i, ''));
+    else $('#lai-pull-form').model.focus();
   });
   $('#lai-import-file')?.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
@@ -4788,6 +4797,7 @@ function renderLocalAi() {
     }
   });
   hostChanged = laiHostChanged;
+  renderLaiHf();
   renderLaiEngine();
   if (state.localai) renderLaiLists();
   loadLocalAi();
@@ -4928,7 +4938,7 @@ function renderLaiGet() {
   const pulling = new Set((state.host?.pulls || []).map((p) => p.model));
   const list = o.hardware.recommended.filter((r) => !here.has(r.id));
   setHtml($('#lai-get'), list.length ? list.map((r) => `<div class="lp-rec fit-${r.fits}">
-      <div style="min-width:0"><b>${esc(r.id)}</b>${r.id === o.hardware.suggested ? `<span class="badge gold">★ ${esc(t('local.suggested'))}</span>` : ''}${r.vision ? `<span class="cap">👁️ ${esc(t('localai.cap.vision'))}</span>` : ''}
+      <div style="min-width:0"><b>${esc(r.id)}</b>${r.id === o.hardware.suggested ? `<span class="badge gold">★ ${esc(t('local.suggested'))}</span>` : ''}${r.vision ? `<span class="cap">👁️ ${esc(t('localai.cap.vision'))}</span>` : ''}${r.moe ? `<span class="cap" title="${esc(t('localai.cap.moeHint'))}">⚡ ${esc(t('localai.cap.moe'))}</span>` : ''}
         <small>${esc(t('localai.recFacts', { size: r.size, ram: r.ram }))} · ${esc(t(`localai.fits.${r.fits}`))}</small></div>
       <button type="button" ${r.fits === 'no' ? '' : 'class="primary"'} data-lai="pull" data-model="${esc(r.id)}" ${pulling.has(r.id) ? 'disabled' : ''}>⬇️ ${esc(t('localai.download'))}</button>
     </div>`).join('') : `<p class="note" style="margin:0">${esc(t('localai.allHere'))}</p>`);
@@ -4946,6 +4956,7 @@ function renderLaiPulls() {
   setHtml(box, rows.join(''));
   renderLaiGet();
   renderLaiImport();
+  renderLaiHf();
 }
 
 // ---------- a model file (.gguf) brought into Ollama ----------
@@ -4988,11 +4999,15 @@ function renderLaiImport() {
   if (!j || Date.now() - j.at > 6 * 3600_000) return setHtml(box, '');
   const pct = j.total ? Math.min(100, Math.round((j.bytes / j.total) * 100)) : 0;
   const line = j.phase === 'receiving' ? t('localai.import.receiving', { name: j.name, pct, done: gbOf(j.bytes), total: gbOf(j.total) })
+    : j.phase === 'downloading' ? (j.total ? t('localai.import.downloading', { name: j.name, pct, done: gbOf(j.bytes), total: gbOf(j.total) }) : t('localai.import.downloadingSoFar', { name: j.name, done: gbOf(j.bytes) }))
+      : j.phase === 'reading' ? t('localai.import.reading', { name: j.name, pct, done: gbOf(j.bytes), total: gbOf(j.total) })
     : j.phase === 'sending' ? t('localai.import.sending', { name: j.name })
       : j.phase === 'creating' ? t('localai.import.creating', { name: j.name, status: j.status || '…' })
         : j.phase === 'done' ? t('localai.import.done', { name: j.name })
           : t('localai.import.failed', { name: j.name, error: `${t(j.error)}${j.detail ? ` (${j.detail})` : ''}` });
-  setHtml(box, `<div class="lp-pull"><span class="${j.phase === 'failed' ? 'bad' : ''}">${j.phase === 'done' ? '✅' : j.phase === 'failed' ? '⚠️' : '⏳'} ${esc(line)}</span>${['receiving', 'sending', 'creating'].includes(j.phase) ? `<div class="meter wide"><span style="width:${j.phase === 'receiving' ? pct : 100}%"></span></div>` : ''}</div>`);
+  const reading = ['receiving', 'downloading', 'reading'].includes(j.phase);
+  const stoppable = j.phase === 'downloading' || j.phase === 'reading';
+  setHtml(box, `<div class="lp-pull"><div class="row"><span class="${j.phase === 'failed' ? 'bad' : ''}">${j.phase === 'done' ? '✅' : j.phase === 'failed' ? '⚠️' : '⏳'} ${esc(line)}</span>${stoppable ? `<button type="button" data-lai="import-cancel">${esc(t('host.action.cancel'))}</button>` : ''}</div>${reading || ['sending', 'creating'].includes(j.phase) ? `<div class="meter wide"><span style="width:${reading ? pct : 100}%"></span></div>` : ''}</div>`);
 }
 
 async function laiPull(model) {
@@ -5002,6 +5017,107 @@ async function laiPull(model) {
   } catch (err) {
     toast(t(err.message));
   }
+}
+
+// ---------- any model: a name, a link or a .gguf (server/anymodel.js), and Hugging Face ----------
+
+// search words, not a model's name or link
+const looksLikeWords = (s) => /\s/.test(s.trim()) && !/^(https?:\/\/|(ollama|agent)\s+(run|pull)\s|[a-z]:[\\/]|[/~])/i.test(s.trim());
+
+async function laiAdd(ref) {
+  try {
+    const r = await api('/api/host/add', { method: 'POST', body: { ref } });
+    toast(r.kind === 'ollama' ? t('localai.pullStarted', { model: r.model }) : t('localai.import.started', { name: r.model }));
+    return true;
+  } catch (err) {
+    toast(t(err.message));
+    return false;
+  }
+}
+
+// what Hugging Face has: { q, busy, error, results, sizes: { id: { open, busy, data, error } } }
+state.hf = null;
+async function laiSearch(q) {
+  state.hf = { q, busy: true, results: [], sizes: {} };
+  renderLaiHf();
+  try {
+    const r = await api(`/api/host/search?${new URLSearchParams({ q })}`);
+    if (state.hf?.q === q) state.hf = { ...state.hf, busy: false, results: r.results };
+  } catch (err) {
+    if (state.hf?.q === q) state.hf = { ...state.hf, busy: false, error: err.message };
+  }
+  renderLaiHf();
+}
+
+async function laiSizes(id) {
+  const all = state.hf?.sizes;
+  if (!all) return;
+  if (all[id] && !all[id].error) {
+    all[id].open = !all[id].open;
+    return renderLaiHf();
+  }
+  all[id] = { open: true, busy: true };
+  renderLaiHf();
+  try {
+    all[id] = { open: true, data: await api(`/api/host/files?${new URLSearchParams({ id })}`) };
+  } catch (err) {
+    all[id] = { open: true, error: err.message };
+  }
+  renderLaiHf();
+}
+
+// how a size fits this PC's memory: the file, and about a fifth more as it works
+function hfFit(bytes, ramGB) {
+  const need = (bytes * 1.2) / 1024 ** 3 + 1;
+  return !ramGB ? '' : need <= ramGB * 0.75 ? 'yes' : need <= ramGB ? 'tight' : 'no';
+}
+
+const compactNumber = (n) => {
+  try {
+    return new Intl.NumberFormat(document.documentElement.lang || undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+  } catch {
+    return String(n);
+  }
+};
+
+function renderLaiHf() {
+  const box = $('#lai-hf');
+  if (!box) return;
+  const h = state.hf;
+  if (!h) return setHtml(box, '');
+  const head = `<div class="row lp-hf-head"><b>🤗 ${esc(t('localai.hf.title', { q: h.q }))}</b><button type="button" class="ghost icon" data-lai="hf-close" aria-label="${esc(t('settings.close'))}">✕</button></div>`;
+  if (h.busy) return setHtml(box, `${head}<p class="note">🔎 ${esc(t('localai.hf.searching'))}</p>`);
+  if (h.error) return setHtml(box, `${head}<p class="note bad">⚠️ ${esc(t(h.error))}</p>`);
+  if (!h.results.length) return setHtml(box, `${head}<p class="note">${esc(t('localai.hf.none', { q: h.q }))}</p>`);
+  const pulling = new Set((state.host?.pulls || []).map((p) => p.model));
+  const rows = h.results.map((m) => {
+    const sz = h.sizes[m.id];
+    const updated = Date.parse(m.updated);
+    let sizes = '';
+    if (sz?.open) {
+      if (sz.busy) sizes = `<p class="note">${esc(t('localai.hf.readingSizes'))}</p>`;
+      else if (sz.error) sizes = `<p class="note bad">⚠️ ${esc(t(sz.error))}</p>`;
+      else if (!sz.data.quants.length) sizes = `<p class="note">${esc(t('localai.hf.noFiles'))}</p>`;
+      else {
+        const d = sz.data;
+        const about = [d.arch, d.params ? t('localai.hf.params', { n: compactNumber(d.params) }) : '', d.context ? t('localai.hf.context', { n: d.context.toLocaleString() }) : '', d.vision ? `👁️ ${t('localai.cap.vision')}` : ''].filter(Boolean).join(' · ');
+        // the one to take: the usual Q4_K_M where it fits, or the biggest that fits well
+        const fitting = d.quants.filter((q) => hfFit(q.bytes, d.ramGB) === 'yes');
+        const usual = d.quants.find((q) => q.quant === 'Q4_K_M' && hfFit(q.bytes, d.ramGB) !== 'no');
+        const pick = usual || fitting.at(-1) || null;
+        sizes = `${about ? `<small class="note">${esc(about)}</small>` : ''}<div class="lp-hf-sizes">${d.quants.map((q) => {
+          const fit = hfFit(q.bytes, d.ramGB);
+          return `<div class="lp-hf-size fit-${fit}${q === pick ? ' pick' : ''}"><span><b>${esc(q.quant)}</b> ${esc(gbOf(q.bytes))} GB${q.files > 1 ? ` · ${esc(t('localai.hf.files', { n: q.files }))}` : ''}</span><small>${q === pick ? `★ ${esc(t('local.suggested'))} · ` : ''}${fit ? esc(t(`localai.fits.${fit}`)) : ''}</small><button type="button" ${q === pick ? 'class="primary"' : ''} data-lai="hf-get" data-model="${esc(q.model)}" ${pulling.has(q.model) ? 'disabled' : ''} aria-label="${esc(t('localai.anyGet'))} ${esc(q.quant)}">⬇️</button></div>`;
+        }).join('')}</div>`;
+      }
+    }
+    return `<div class="lp-hf-model"><div class="lp-rec">
+        <div style="min-width:0"><b class="lp-hf-name">${esc(m.id)}</b>${m.gated ? `<span class="badge">🔒 ${esc(t('localai.hf.gated'))}</span>` : ''}
+          <small>${esc(t('localai.hf.facts', { downloads: compactNumber(m.downloads), likes: compactNumber(m.likes) }))}${updated ? ` · ${esc(relTime(updated))}` : ''}</small></div>
+        <div class="row lp-hf-actions"><button type="button" data-lai="hf-sizes" data-id="${esc(m.id)}" aria-expanded="${sz?.open ? 'true' : 'false'}">📏 ${esc(t('localai.hf.sizes'))}</button><button type="button" class="primary" data-lai="hf-get" data-model="${esc(m.model)}" ${pulling.has(m.model) ? 'disabled' : ''}>⬇️ ${esc(t('localai.anyGet'))}</button></div>
+      </div>${sizes}</div>`;
+  });
+  setHtml(box, `${head}${rows.join('')}<small class="note">${esc(t('localai.hf.hint'))}</small>`);
 }
 
 // The doctor: every check, and the fix for each problem one click away.
@@ -5045,6 +5161,17 @@ async function laiClick(target) {
   const model = target.dataset.model || '';
   const post = (path, body = {}) => api(path, { method: 'POST', body });
   try {
+    if (what === 'hf-get') {
+      target.disabled = true;
+      await laiAdd(model);
+      return;
+    }
+    if (what === 'hf-sizes') return laiSizes(target.dataset.id);
+    if (what === 'hf-close') {
+      state.hf = null;
+      return renderLaiHf();
+    }
+    if (what === 'import-cancel') return void (await post('/api/host/import-cancel'));
     if (what === 'apps') return openLocalAis();
     if (what === 'upgrade') return openUpgrade();
     if (what === 'usage') return openUsage();

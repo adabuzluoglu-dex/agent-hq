@@ -16,15 +16,20 @@ export const DEFAULT_LOCAL_URL = 'http://127.0.0.1:11434';
 // address: "llama.cpp / LocalAI / llamafile" share port 8080.
 const KNOWN = [...new Set(LOCAL_TYPES.map(localTypeUrl).filter(Boolean))].map((url) => ({ url, app: typesAt(url).map((x) => x.name).join(' / ') }));
 
-// Models that work well as agents (they need tool use), smallest first.
+// Models that work well as agents (they need tool use), the weakest first.
 // size: download in GB; ram: memory the PC should have for it.
+// moe: a "mixture of experts": only a small part of it works on each word,
+// so it runs fast on a processor alone, given the memory to hold all of it
+// (a server without a graphics card). big: shown only where it fits.
 export const RECOMMENDED = [
   { id: 'qwen3:4b', size: 2.5, ram: 8 },
   { id: 'bonsai-2:9b', size: 3.2, ram: 8, vision: true },
   { id: 'qwen3:8b', size: 5.2, ram: 16 },
   { id: 'ornith-1.5:9b', size: 6.6, ram: 16, vision: true },
   { id: 'gemma4:12b', size: 8.0, ram: 16, vision: true },
+  { id: 'qwen3:30b', size: 19, ram: 32, moe: true },
   { id: 'qwen3.8:27b', size: 18, ram: 32, vision: true },
+  { id: 'gpt-oss:120b', size: 65, ram: 96, moe: true, big: true },
 ];
 
 // How strong a model is in the recommended list (higher is stronger), or -1.
@@ -45,7 +50,9 @@ export function bestModelFor(ramGB = os.totalmem() / 1024 ** 3, { vision = false
 //   gpu: { any, vramGB, shared } (noteGpus), or null while the cards aren't known
 // Without a graphics card that helps (none, or one with only a little memory
 // of its own) the processor runs the model, and bigger ones write a word or
-// two a second there: the small one keeps the team moving. With a card, the
+// two a second there: the small one keeps the team moving, unless there's
+// memory for a mixture of experts, which runs about as fast as a small one
+// (a server: 48 GB and more, and over 120 GB the biggest). With a card, the
 // strongest one only where it fits in the card's own memory (Apple chips
 // share the computer's).
 let knownGpu = null;
@@ -58,7 +65,7 @@ export function noteGpus(list = []) {
 }
 export function suggestedModel(ramGB = os.totalmem() / 1024 ** 3, gpu = knownGpu) {
   if (ramGB < 12) return 'qwen3:4b';
-  if (gpu && !gpu.any) return 'qwen3:4b';
+  if (gpu && !gpu.any) return ramGB >= 120 ? 'gpt-oss:120b' : ramGB >= 48 ? 'qwen3:30b' : 'qwen3:4b';
   if (ramGB < 28) return 'qwen3:8b';
   if (gpu && !gpu.shared && gpu.vramGB < 20) return 'qwen3:8b';
   return 'qwen3.8:27b';

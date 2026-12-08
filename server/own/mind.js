@@ -50,7 +50,17 @@ const send = (msg) => {
 };
 // (tests make it small and quick: "seed" only, fewer tokens)
 const MAX_STAGE = Math.min(STAGES.length - 1, Number(process.env.HQ_OWN_MAX_STAGE ?? STAGES.length - 1));
-const THREADS = Math.max(1, Math.min(4, Number(process.env.HQ_OWN_THREADS) || Math.floor(os.availableParallelism() / 2)));
+// How many cores it learns on: half of them, up to 4 on a PC (it stays
+// usable), and up to 32 on a server with 16 cores and more. Each one holds a
+// copy of the gradients: together they take at most a quarter of the memory.
+// HQ_OWN_THREADS sets it.
+const THREADS = (() => {
+  const cores = os.availableParallelism();
+  const half = Math.floor(cores / 2);
+  const byMemory = Math.max(1, Math.floor((os.totalmem() * 0.25) / (512 * 1024 ** 2)));
+  const want = Number(process.env.HQ_OWN_THREADS) || Math.min(cores >= 16 ? 32 : 4, half, byMemory);
+  return Math.max(1, Math.min(64, cores, want));
+})();
 const LEARNING_RATE = [3e-3, 2e-3, 1e-3, 6e-4, 4e-4, 3e-4];
 // How often it looks at how much it knows, and on how much text: a bigger model
 // takes longer to read, so it looks less often and at less (per stage).
