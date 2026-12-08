@@ -62,15 +62,17 @@ The light does the realism: reflections of an environment, soft sun shadows, amb
 
 **Moving around:** drag to move, right-drag (or two fingers) to turn, scroll or pinch to zoom, double-click to look somewhere; the 🎯 ＋ − buttons, the keyboard and the minimap work as before. A click on an agent (or on its office) opens its panel; *Follow* keeps the camera on it.
 
-If the 3D view draws slowly it first turns off its most costly effects (ambient occlusion, then the rest); if that's not enough, Auto switches to the 2.5D hall. A browser without WebGL 2 gets the 2.5D hall.
+**Switching to 3D** is smooth: the 2.5D hall stays on screen while the 3D building is put together a step at a time (a note on the map says how far it is), its shaders are compiled in the background, and it fades in once it's whole. Choosing another setting meanwhile stops it; choosing 3D again starts it again. If the browser takes the graphics card away (a driver update, the PC waking from sleep, too many 3D pages open), the 2.5D hall shows for a moment and the 3D view comes back by itself; the third time in a minute, the 2.5D hall stays.
+
+**3D detail** (under High in Settings › Graphics): **Full** (every effect at the screen's sharpness), **Balanced** (no ambient occlusion, a little less sharp, smaller shadow maps), **Fast** (no effects, one pixel per pixel) or **Auto**, which starts at Full and steps down while the frames are slow; if even Fast is slow, Auto graphics switches to the 2.5D hall. A browser without WebGL 2 gets the 2.5D hall, and the picker says why.
 
 ### 🖼️ Graphics: smooth without a graphics card
 
-**Settings** › *Graphics on this device* sets how the headquarters is drawn in this browser:
+**Settings** › *Graphics on this device* sets how the headquarters is drawn in this browser. It changes at once (no Save) and shows a card for each choice: what it draws, which one is **recommended** for this device, which one is **in use** (and how far the 3D view is while it loads, or why it can't run here), this device's graphics card and the frames a second right now.
 
 | | What you get | Where it helps |
 |---|---|---|
-| **Auto** (the default) | High (3D), or the 2.5D hall when this browser draws without a graphics card, can't draw 3D, or the map can't keep 25 frames a second | everywhere |
+| **Auto** (the default) | High (3D), or the 2.5D hall when this browser draws without a graphics card, can't draw 3D, or the map can't keep 25 frames a second (judged a few seconds after each change, and the 3D view only once it's built and has turned its effects down) | everywhere |
 | **High** | the realistic 3D headquarters | a PC with a graphics card |
 | **Medium** | the 2.5D hall, with everything, as smooth as the screen | a PC with a weak graphics card |
 | **Low** | the 2.5D hall at 12 frames a second, one pixel per pixel, without the coloured glow, sparks, rain and the blur behind the panels | a server, a virtual machine or remote desktop, an old laptop |
@@ -78,7 +80,7 @@ If the 3D view draws slowly it first turns off its most costly effects (ambient 
 
 The looks (🎨) change the 2.5D hall and the colours of the panels; the 3D headquarters keeps its own look.
 
-Without a graphics card the browser draws everything with the processor. On such a machine, with six agents at work, the 2.5D hall at Medium kept almost two processor cores busy and still managed only about 19 frames a second. Low used about a quarter of that, and Off about a sixteenth. When even Low is slow, Auto offers to turn the map off. The choice is kept per device, so a phone can show the map while the server's own screen doesn't; `?graphics=off` (or `3d`, `high`, `low`, `auto`) in the address sets it too (`high` is Medium).
+Without a graphics card the browser draws everything with the processor. On such a machine, with six agents at work, the 2.5D hall at Medium kept almost two processor cores busy and still managed only about 19 frames a second. Low used about a quarter of that, and Off about a sixteenth. When even Low is slow, Auto offers to turn the map off. The choice (and the 3D detail) is kept per device, so a phone can show the map while the server's own screen doesn't; `?graphics=off` (or `3d`, `high`, `low`, `auto`) in the address sets it too (`high` is Medium). Choosing Auto again looks at the device afresh.
 
 ## 📡 See what they're doing, and what they did
 

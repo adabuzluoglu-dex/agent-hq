@@ -105,96 +105,159 @@ const panelWrap = $('#panel-wrap');
 const SHEET_QUERY = matchMedia('(max-width: 760px), (orientation: portrait) and (max-width: 1100px)');
 
 // ---------- graphics: how the headquarters is drawn on this device ----------
-// 'auto' (3D; the 2.5D hall when this device draws without a graphics card,
-// can't draw 3D, or the map draws slowly), '3d' (High: the realistic 3D
-// headquarters), 'high' (Medium: the 2.5D hall), 'low' (the 2.5D hall with
-// fewer frames and effects) or 'off' (no map: the panels take its place).
-// Kept on this device (it's about this device's drawing); ?graphics=off in the
-// address sets it too.
+// 'auto' (what suits this device's graphics card: 3D, or the 2.5D hall when
+// it draws without one or can't draw 3D; a step down when the map draws
+// slowly), '3d' (High: the realistic 3D headquarters), 'high' (Medium: the
+// 2.5D hall), 'low' (the 2.5D hall with fewer frames and effects) or 'off'
+// (no map: the panels take its place). The 3D view has its own detail
+// (Auto, Full, Balanced, Fast). Both are kept on this device (they're about
+// its drawing); ?graphics=off in the address sets it too.
 const GRAPHICS = ['auto', '3d', 'high', 'low', 'off'];
-const graphics = { choice: 'auto', auto: '3d', why: '', offered: false, since: performance.now() };
-try {
-  const saved = localStorage.getItem('hq-graphics');
-  if (GRAPHICS.includes(saved)) graphics.choice = saved;
-} catch {
-  // (no storage here)
-}
+const DETAIL3D = ['auto', '2', '1', '0'];
+const GRAPHICS_ICON = { auto: '🪄', '3d': '🏙️', high: '🏛️', low: '🪶', off: '⏻' };
+const graphics = { choice: 'auto', auto: '3d', why: '', offered: false, since: performance.now(), detail: 'auto', no3d: '' };
+const stored = (key, list) => {
+  try {
+    const v = localStorage.getItem(key);
+    return list.includes(v) ? v : null;
+  } catch {
+    return null; // (no storage here)
+  }
+};
+const store = (key, value) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // (for this visit)
+  }
+};
+graphics.choice = stored('hq-graphics', GRAPHICS) || 'auto';
+graphics.detail = stored('hq-detail3d', DETAIL3D) || 'auto';
 {
   const fromUrl = new URLSearchParams(location.search).get('graphics');
   if (GRAPHICS.includes(fromUrl)) {
     graphics.choice = fromUrl;
-    try {
-      localStorage.setItem('hq-graphics', fromUrl);
-    } catch {
-      // (for this visit)
-    }
+    store('hq-graphics', fromUrl);
   }
 }
-if (graphics.choice === 'auto' && drawsWithoutGpu()) {
-  graphics.auto = 'low';
-  graphics.why = 'noGpu';
-}
-const graphicsNow = () => (graphics.choice === 'auto' ? graphics.auto : graphics.choice);
-document.documentElement.dataset.graphics = graphicsNow();
 
-// Does this browser draw without a graphics card (software rendering)? Then
-// the full map costs most of a processor core. (A browser that would draw
-// WebGL in software refuses it when asked to fail on a major performance
-// caveat; otherwise its renderer's name says so.)
-function drawsWithoutGpu() {
+// This device's graphics card, once: its name, whether the browser draws
+// WebGL in software (then the full map costs most of a processor core: a
+// browser that would refuses WebGL when asked to fail on a major
+// performance caveat, or its renderer's name says so) and whether it has
+// WebGL 2 (the 3D headquarters needs it).
+const gpu = probeGpu();
+function probeGpu() {
+  const out = { name: '', software: false, webgl2: false };
+  const lose = (gl) => gl?.getExtension('WEBGL_lose_context')?.loseContext();
   try {
     const c = document.createElement('canvas');
-    const gl = c.getContext('webgl', { failIfMajorPerformanceCaveat: true }) || c.getContext('experimental-webgl', { failIfMajorPerformanceCaveat: true });
-    if (!gl) return true;
+    const gl = c.getContext('webgl2') || c.getContext('webgl') || c.getContext('experimental-webgl');
+    if (!gl) {
+      out.software = true;
+      return out;
+    }
+    out.webgl2 = typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
     const info = gl.getExtension('WEBGL_debug_renderer_info');
-    const name = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /swiftshader|llvmpipe|softpipe|software|basic render/i.test(name);
+    out.name = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
+    lose(gl);
+    const strict = document.createElement('canvas').getContext('webgl', { failIfMajorPerformanceCaveat: true });
+    if (!strict) out.software = true;
+    lose(strict);
+    if (/swiftshader|llvmpipe|softpipe|software|basic render/i.test(out.name)) out.software = true;
   } catch {
-    return false;
+    // (no answer: as if it had one)
   }
+  return out;
 }
+
+// "ANGLE (Intel, Intel(R) UHD Graphics 620 (0x00005917) Direct3D11 vs_5_0 ps_5_0, D3D11)" -> "Intel(R) UHD Graphics 620"
+function gpuName(raw = gpu.name) {
+  let n = String(raw || '');
+  const angle = n.match(/^ANGLE \((.*)\)$/);
+  if (angle) {
+    const parts = angle[1].split(', ');
+    n = parts.length >= 2 ? parts[1] : parts[0];
+  }
+  return n.replace(/ANGLE Metal Renderer: /i, '').replace(/\s*\(0x[0-9a-f]+\)/gi, '').replace(/\s*Direct3D.*$/i, '').replace(/\/PCIe\/SSE2$/i, '').trim().slice(0, 64);
+}
+
+// What suits this device: Auto's start, and the picker's "recommended".
+const suggestedGraphics = () => (gpu.software ? 'low' : !gpu.webgl2 || graphics.no3d ? 'high' : '3d');
+function resetAuto() {
+  graphics.auto = suggestedGraphics();
+  graphics.why = gpu.software ? 'noGpu' : !gpu.webgl2 ? 'no3d' : graphics.no3d === 'lost' ? 'lost3d' : graphics.no3d ? 'no3d' : '';
+  graphics.offered = false;
+}
+resetAuto();
+const graphicsNow = () => (graphics.choice === 'auto' ? graphics.auto : graphics.choice);
+const detailFor = (d) => (d === 'auto' ? 'auto' : Number(d));
+document.documentElement.dataset.graphics = graphicsNow();
 
 const game = new Game($('#world'), {
   onSelect: (id) => openAgent(id),
   quality: graphicsNow(),
   canvas3d: $('#world3d'),
   labels3d: $('#world3d-labels'),
-  // no WebGL 2 here (or it failed): the 2.5D hall stays
-  on3dFail: () => {
-    if (graphics.choice === 'auto') {
-      graphics.auto = 'high';
-      graphics.why = 'no3d';
-    } else toast(t('graphics.no3d'));
+  detail3d: detailFor(graphics.detail),
+  // the 3D view can't start here (no WebGL 2, it failed, or the graphics card
+  // kept dropping it): the 2.5D hall stays, and the picker says why
+  on3dFail: (reason) => {
+    graphics.no3d = reason;
+    if (graphics.choice === 'auto') resetAuto();
+    else toast(t(reason === 'lost' ? 'graphics.lost3d' : 'graphics.no3d'));
     document.documentElement.dataset.graphics = game.quality;
+    graphicsChanged();
   },
+  on3dState: () => graphicsChanged(),
 });
 
 function setGraphics(choice) {
   graphics.choice = GRAPHICS.includes(choice) ? choice : 'auto';
-  try {
-    localStorage.setItem('hq-graphics', graphics.choice);
-  } catch {
-    // (for this visit)
-  }
+  store('hq-graphics', graphics.choice);
+  if (graphics.choice === '3d') graphics.no3d = ''; // (chosen: tried again)
+  if (graphics.choice === 'auto') resetAuto(); // a fresh look at this device
   applyGraphics();
 }
 
-function applyGraphics() {
-  const q = graphicsNow();
-  document.documentElement.dataset.graphics = q;
-  game.setQuality(q);
-  layout();
+function setDetail3d(detail) {
+  graphics.detail = DETAIL3D.includes(detail) ? detail : 'auto';
+  store('hq-detail3d', graphics.detail);
+  graphics.since = performance.now();
+  game.setDetail3d(detailFor(graphics.detail));
 }
 
-// Auto: 3D until the map can't keep up (fewer than 25 frames a second, even
-// once the 3D view turned its effects off), then the 2.5D hall, then Low; if
-// even Low can't keep up, offer to turn the map off.
+function applyGraphics() {
+  graphics.since = performance.now(); // (a moment to settle before Auto judges it)
+  game.setQuality(graphicsNow());
+  document.documentElement.dataset.graphics = game.quality;
+  layout();
+  graphicsChanged();
+}
+
+// The graphics changed (or the 3D view got further loading): the loading
+// note on the map, and the picker in Settings when it's open.
+function graphicsChanged() {
+  const el = $('#world3d-loading');
+  const loading = (game.loading3d || game.lostWaiting) && game.quality === '3d';
+  el.hidden = !loading;
+  if (loading) {
+    const pct = Math.round(game.load3d * 100);
+    el.querySelector('[data-load-text]').textContent = t('graphics.loading3d', { pct });
+    el.querySelector('.w3-bar b').style.width = `${pct}%`;
+  }
+  refreshGraphicsPicker();
+}
+
+// Auto: until the map can't keep up (fewer than 25 frames a second; the 3D
+// view only once it's built and has turned its effects off), 3D, then the
+// 2.5D hall, then Low; if even Low can't keep up, offer to turn the map off.
 setInterval(() => {
-  if (graphics.choice !== 'auto' || document.hidden || performance.now() - graphics.since < 5000) return;
+  if (graphics.choice !== 'auto' || document.hidden || game.loading3d || performance.now() - graphics.since < 5000) return;
   const gap = game.frameGap();
   if (!gap) return;
-  if (graphics.auto === '3d' && gap > 40 && game.effects3d() <= 0) {
+  if (graphics.auto === '3d') {
+    if (!game.view3d || gap <= 40 || game.effects3d() !== 0) return;
     graphics.auto = 'high';
     graphics.why = 'slow3d';
     applyGraphics();
@@ -6237,18 +6300,87 @@ function openSettings() {
   fillDeviceCheck();
 }
 
-// Graphics on this device: changed at once (not with Save; it's this device's, not the team's).
+// Graphics on this device: changed at once (not with Save; it's this device's,
+// not the team's). Cards for the five choices (what each draws, which suits
+// this device, which is drawing now, 3D loading or unavailable here), this
+// device's graphics card and frame rate, and the 3D view's detail.
 function graphicsSettings() {
-  const now = graphicsNow();
-  const why = graphics.choice === 'auto' && graphics.why ? ` (${t(`graphics.why.${graphics.why}`)})` : '';
-  const label = (g) => (g === 'auto' ? t('graphics.autoNow', { mode: t(`graphics.short.${graphics.auto}`) }) + why : t(`graphics.${g}`));
   return `
-        <div class="box" style="margin-top:8px">
-          <label for="set-graphics">🖼️ ${esc(t('graphics.title'))}</label>
-          <select id="set-graphics" data-settings-graphics>${GRAPHICS.map((g) => `<option value="${g}" ${g === graphics.choice ? 'selected' : ''}>${esc(label(g))}</option>`).join('')}</select>
-          <p class="note" style="margin:6px 0 0">${esc(t('graphics.hint'))}${now === 'off' ? ` ${esc(t('graphics.offNote'))}` : ''}${now === '3d' ? ` ${esc(t('graphics.controls3d'))}` : ''}</p>
-        </div>`;
+        <div class="box gfx" style="margin-top:8px" data-gfx-box>${graphicsPicker()}</div>`;
 }
+
+// What the picker shows (redrawn when this changes).
+function graphicsState() {
+  return [graphics.choice, graphics.auto, graphics.why, graphics.no3d, graphics.detail, game.quality, game.loading3d, game.lostWaiting, Boolean(game.view3d), game.effects3d()].join('|');
+}
+
+function graphicsPicker() {
+  const shown = game.quality; // what's drawn now (3D: once it's loaded)
+  const loading = (game.loading3d || game.lostWaiting) && shown === '3d';
+  const in3d = shown === '3d' && game.view3d;
+  const rec = suggestedGraphics();
+  const why = graphics.why ? ` (${t(`graphics.why.${graphics.why}`)})` : '';
+  const drawing = shown === '3d' && !in3d ? 'high' : shown; // (the 2.5D hall while 3D loads)
+  const badge = (cls, text) => `<span class="gfx-badge ${cls}">${esc(text)}</span>`;
+  const card = (g) => {
+    const on = g === graphics.choice;
+    const badges = [];
+    if (g === rec) badges.push(badge('rec', t('graphics.recommended')));
+    if (g === '3d' && loading) badges.push(badge('load', t('graphics.loadingBadge', { pct: Math.round(game.load3d * 100) })));
+    else if (g === '3d' && graphics.no3d) badges.push(badge('bad', t('graphics.unavailable')));
+    else if (g !== 'auto' && g === drawing) badges.push(badge('now', t('graphics.inUse')));
+    let desc = t(`graphics.desc.${g}`);
+    if (g === 'auto') desc += ` ${t('graphics.autoIs', { mode: t(`graphics.short.${graphics.auto}`) })}${why}`;
+    if (g === '3d' && graphics.no3d) desc += ` ${t(`graphics.no3dWhy.${graphics.no3d}`)}`;
+    else if (g === '3d' && gpu.software) desc += ` ${t('graphics.slowHere')}`;
+    return `<label class="gfx-card${on ? ' on' : ''}"><input type="radio" name="gfx" value="${g}" data-settings-graphics ${on ? 'checked' : ''} />
+            <span class="gfx-icon" aria-hidden="true">${GRAPHICS_ICON[g]}</span>
+            <span class="gfx-text"><b>${esc(t(`graphics.name.${g}`))}</b><small>${esc(desc)}</small></span>
+            <span class="gfx-badges">${badges.join('')}</span></label>`;
+  };
+  const card3d = graphics.choice === '3d' || (graphics.choice === 'auto' && graphics.auto === '3d');
+  const level = game.effects3d();
+  const detail = card3d
+    ? `<div class="gfx-detail">
+            <span class="gfx-detail-title">${esc(t('graphics.detail.title'))}</span>
+            <div class="gfx-seg" role="radiogroup" aria-label="${esc(t('graphics.detail.title'))}">${DETAIL3D.map((d) => `<label class="${d === graphics.detail ? 'on' : ''}"><input type="radio" name="gfx-detail" value="${d}" data-settings-detail3d ${d === graphics.detail ? 'checked' : ''} /><span>${esc(t(`graphics.detail.${d}`))}</span></label>`).join('')}</div>
+            <small>${esc(t('graphics.detail.hint'))}${graphics.detail === 'auto' && level >= 0 ? ` ${esc(t('graphics.detail.autoNow', { level: t(`graphics.detail.${level}`) }))}` : ''}</small>
+          </div>`
+    : '';
+  const device = gpu.software ? t('graphics.device.software') : gpuName() || t('graphics.device.unknown');
+  return `
+          <div class="gfx-head"><label>🖼️ ${esc(t('graphics.title'))}</label><span class="gfx-now">${esc(t('graphics.drawing', { mode: t(`graphics.short.${drawing}`) }))}</span></div>
+          <div class="gfx-device"><span title="${esc(gpu.name)}">🎮 ${esc(device)}</span><span data-gfx-fps>${esc(graphicsFps())}</span></div>
+          <div class="gfx-cards" role="radiogroup" aria-label="${esc(t('graphics.title'))}">${GRAPHICS.map(card).join('')}</div>
+          ${detail}
+          <p class="note" style="margin:8px 0 0">${esc(t('graphics.hint'))}${shown === 'off' ? ` ${esc(t('graphics.offNote'))}` : ''}${in3d ? ` ${esc(t('graphics.controls3d'))}` : ''}</p>`;
+}
+
+// the frame rate now ("58 frames a second"), or a dash
+function graphicsFps() {
+  const gap = game.quality === 'off' ? 0 : game.frameGap(6);
+  return gap ? t('graphics.fps', { n: Math.max(1, Math.round(1000 / gap)) }) : '—';
+}
+
+// The picker again (Settings open), keeping the focus where it was.
+let graphicsDrawn = '';
+function refreshGraphicsPicker() {
+  const box = document.querySelector('#settings[open] [data-gfx-box]');
+  if (!box) return;
+  const state = graphicsState();
+  if (state === graphicsDrawn && !game.loading3d) return;
+  graphicsDrawn = state;
+  const focused = box.contains(document.activeElement) ? document.activeElement : null;
+  box.innerHTML = graphicsPicker();
+  if (focused?.name) box.querySelector(`input[name="${focused.name}"][value="${focused.value}"]`)?.focus();
+}
+// the frame rate, and what Auto changed meanwhile, while the picker is open
+setInterval(() => {
+  const fps = document.querySelector('#settings[open] [data-gfx-fps]');
+  if (!fps) return;
+  fps.textContent = graphicsFps();
+  if (graphicsState() !== graphicsDrawn) refreshGraphicsPicker();
+}, 1000);
 
 // The hours the team works in (urgent tasks start at any time).
 function workHoursSettings(s) {
@@ -7053,9 +7185,12 @@ function perfFields(s) {
 function bindSettingsForm(dlg) {
   const form = $('#settings-form');
   const cleared = new Set();
-  form.querySelector('[data-settings-graphics]')?.addEventListener('change', (e) => {
-    setGraphics(e.target.value);
-    toast(t('graphics.changed', { mode: t(`graphics.short.${graphicsNow()}`) }));
+  graphicsDrawn = graphicsState();
+  form.addEventListener('change', (e) => {
+    if (e.target.matches('[data-settings-graphics]')) {
+      setGraphics(e.target.value);
+      if (graphicsNow() !== '3d') toast(t('graphics.changed', { mode: t(`graphics.short.${graphicsNow()}`) })); // (3D: its loading note says)
+    } else if (e.target.matches('[data-settings-detail3d]')) setDetail3d(e.target.value);
   });
   form.addEventListener('click', async (e) => {
     const name = e.target.dataset?.clear;

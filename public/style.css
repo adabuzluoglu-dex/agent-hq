@@ -270,7 +270,17 @@ a { color: var(--info); }
 #world3d { position: fixed; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; display: block; }
 #world3d[hidden], #world3d-labels[hidden] { display: none !important; }
 #world3d-labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
-:root[data-view3d] #world { visibility: hidden; }
+:root[data-view3d] #world { visibility: hidden; transition: visibility 0s 0.45s; }
+/* while it builds: laid out (the right size) but not seen; then it fades in over the 2.5D hall */
+:root[data-loading3d] #world3d { visibility: hidden; }
+:root[data-view3d] #world3d { animation: w3-in 0.45s ease-out; }
+@keyframes w3-in { from { opacity: 0; } to { opacity: 1; } }
+#world3d-loading { position: fixed; z-index: 3; left: calc(var(--rail-w) + 20px + var(--sal)); right: calc(var(--panel-w) + 20px + var(--sar)); bottom: calc(84px + var(--sab)); display: flex; justify-content: center; pointer-events: none; }
+#world3d-loading[hidden] { display: none; }
+#world3d-loading .frame { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px 10px; padding: 10px 16px; border-radius: 99px; font: 600 13px var(--font-body); color: var(--ink); max-width: 100%; }
+#world3d-loading .w3-bar { grid-column: 1 / -1; display: block; height: 3px; border-radius: 99px; background: var(--surface-2); overflow: hidden; }
+#world3d-loading .w3-bar b { display: block; height: 100%; width: 0; background: var(--accent); border-radius: inherit; transition: width 0.3s ease; }
+.w3-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: spin 0.9s linear infinite; }
 .w3-tag { display: grid; justify-items: center; gap: 3px; transform: translateY(-4px); font: 600 12px var(--font-ui, system-ui), sans-serif; color: #fff; white-space: nowrap; }
 .w3-name { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 99px; background: rgba(12, 16, 26, 0.72); border: 1px solid rgba(255, 255, 255, 0.16); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); backdrop-filter: blur(6px); }
 .w3-name i { width: 7px; height: 7px; border-radius: 50%; background: var(--w3-color, #8cf); box-shadow: 0 0 6px var(--w3-color, #8cf); }
@@ -285,7 +295,7 @@ a { color: var(--info); }
 .w3-tag.asking .w3-name { outline: 2px solid #ffd84a; }
 .w3-room { padding: 3px 10px; border-radius: 6px; background: rgba(12, 16, 26, 0.55); color: rgba(255, 255, 255, 0.92); font: 700 10.5px var(--font-ui, system-ui), sans-serif; letter-spacing: 0.08em; text-transform: uppercase; white-space: nowrap; backdrop-filter: blur(4px); }
 @keyframes w3-bob { 50% { transform: translateY(-4px); } }
-@media (prefers-reduced-motion: reduce) { .w3-scroll, .w3-ask { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .w3-scroll, .w3-ask, :root[data-view3d] #world3d { animation: none; } .w3-spin { animation-duration: 3s; } }
 
 #minimap {
   position: fixed;
@@ -555,6 +565,38 @@ button.feed-item:hover { background: var(--surface-2); }
 .topnav { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: center; }
 .topnav > .ghost:first-child { padding-left: 8px; color: var(--ink-soft); }
 .box { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 11px 13px; }
+/* Settings › Graphics: a card for each choice, this device's graphics card and frame rate, the 3D detail */
+.gfx { display: grid; gap: 8px; }
+.gfx-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; justify-content: space-between; }
+.gfx-head label { margin: 0; }
+.gfx-now { font-size: 12px; color: var(--ink-soft); }
+.gfx-device { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--ink-soft); }
+.gfx-device span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.gfx-device [data-gfx-fps] { font-variant-numeric: tabular-nums; }
+.gfx-cards { display: grid; gap: 6px; }
+.gfx-card { position: relative; display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 10px; align-items: center; margin: 0; padding: 9px 11px; border: 1.5px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); cursor: pointer; font-weight: 400; transition: border-color 0.15s, background 0.15s; }
+.gfx-card:hover { border-color: var(--line-strong); background: var(--surface-2); }
+.gfx-card.on { border-color: var(--accent); box-shadow: var(--glow); }
+.gfx-card:has(input:focus-visible), .gfx-seg label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.gfx-card input, .gfx-seg input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.gfx-icon { font-size: 21px; line-height: 1; text-align: center; }
+.gfx-text { display: grid; gap: 2px; min-width: 0; }
+.gfx-text b { font: 700 13.5px var(--font-display); }
+.gfx-text small { font-size: 11.5px; line-height: 1.4; color: var(--ink-soft); }
+.gfx-badges { display: grid; gap: 4px; justify-items: end; }
+.gfx-badge { padding: 2px 8px; border-radius: 99px; font-size: 10.5px; font-weight: 700; white-space: nowrap; border: 1px solid var(--line-strong); color: var(--ink-soft); }
+.gfx-badge.rec { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.gfx-badge.now { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.gfx-badge.load { color: var(--info); border-color: color-mix(in srgb, var(--info) 45%, transparent); font-variant-numeric: tabular-nums; }
+.gfx-badge.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+.gfx-detail { display: grid; gap: 6px; padding: 9px 11px; border-radius: var(--radius-sm); background: var(--inset); }
+.gfx-detail-title { font-size: 12.5px; font-weight: 600; }
+.gfx-detail small { font-size: 11.5px; line-height: 1.4; color: var(--ink-soft); }
+.gfx-seg { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding: 3px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); }
+.gfx-seg label { position: relative; margin: 0; padding: 6px 4px; border-radius: 8px; text-align: center; font-size: 12px; font-weight: 600; color: var(--ink-soft); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gfx-seg label:hover { color: var(--ink); background: var(--surface-2); }
+.gfx-seg label.on { background: var(--accent); color: var(--on-accent); }
+@media (max-width: 420px) { .gfx-card { grid-template-columns: 26px minmax(0, 1fr); } .gfx-badges { grid-column: 2; justify-items: start; display: flex; flex-wrap: wrap; } }
 .stack { display: grid; gap: 8px; }
 .kicker { font: 700 11px var(--font-display); letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent); }
 .view-head { display: grid; gap: 4px; margin: 8px 0 14px; }

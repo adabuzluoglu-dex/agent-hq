@@ -7,7 +7,9 @@
 // With --browser (and Playwright installed): Agent HQ is started and the 3D
 // headquarters opened in a headless browser (drawn in software): it starts,
 // every agent has its name tag, a click on an agent opens its panel, and the
-// graphics switch to the 2.5D hall and back.
+// graphics picker switches it to the 2.5D hall and back, also while it's
+// still loading (away and back again), off and on, to a fixed 3D detail, and
+// after the browser takes its graphics card away.
 // Run by `npm run check` (without --browser).
 import fs from 'node:fs';
 import os from 'node:os';
@@ -76,13 +78,29 @@ const ui = fs.readFileSync(path.join(PUBLIC, 'js', 'ui.js'), 'utf8');
 ok(/const QUALITIES = \['3d', 'high', 'low', 'off'\]/.test(game), 'the game draws 3D, High, Low and Off');
 ok(/import\('\.\/world3d\.js'\)/.test(game), 'the game loads the 3D view only when it is chosen');
 ok(/const GRAPHICS = \['auto', '3d', 'high', 'low', 'off'\]/.test(ui), 'the graphics setting offers 3D');
+ok(/const DETAIL3D = \['auto', '2', '1', '0'\]/.test(ui) && /export const DETAILS = \['auto', 2, 1, 0\]/.test(world3d), 'the 3D detail: Auto, Full, Balanced, Fast');
+// switching: built a step at a time out of sight, let go when another is chosen, a fresh canvas each time, back after a lost graphics card
+ok(/async build\(/.test(world3d) && /compileAsync/.test(world3d), 'the 3D view builds a step at a time and compiles its shaders before it shows');
+ok(/webglcontextlost/.test(world3d) && /lost3d\(\)/.test(game), 'a lost graphics card brings the 2.5D hall, then the 3D view again');
+ok(/this\.building3d\.cancelled = true/.test(game) && /cloneNode\(false\)/.test(game), 'a 3D view being built stops when another setting is chosen; its canvas is replaced');
+ok(/game\.loading3d/.test(ui.slice(ui.indexOf('setInterval(() => {\n  if (graphics.choice !== \'auto\''), ui.indexOf('}, 2500);'))), "Auto doesn't judge the 3D view while it loads");
+ok(/composer\.setPixelRatio/.test(world3d), "the effects follow the 3D view's sharpness");
 const css = fs.readFileSync(path.join(PUBLIC, 'style.css'), 'utf8');
 ok(css.includes(':root[data-view3d] #world') && css.includes('.w3-tag') && css.includes('.w3-room'), 'the 3D view has its styles');
-const KEYS = ['graphics.3d', 'graphics.short.3d', 'graphics.why.no3d', 'graphics.why.slow3d', 'graphics.auto2d', 'graphics.no3d', 'graphics.controls3d', ...['hall', 'tavern', 'warroom', 'vault', 'treasury', 'library', 'forge', 'office'].map((r) => `rooms3d.${r}`)];
+ok(css.includes(':root[data-loading3d] #world3d') && css.includes('#world3d-loading') && /id="world3d-loading"[^>]*hidden/.test(html), 'a note on the map while the 3D view loads; the 3D view unseen until it is whole');
+ok(css.includes('.gfx-card') && css.includes('.gfx-seg'), 'the graphics picker has its styles');
+const KEYS = [
+  'graphics.short.3d', 'graphics.why.no3d', 'graphics.why.slow3d', 'graphics.why.lost3d', 'graphics.auto2d', 'graphics.no3d', 'graphics.lost3d', 'graphics.controls3d', 'graphics.loading3d', 'graphics.recommended', 'graphics.inUse', 'graphics.loadingBadge', 'graphics.unavailable', 'graphics.autoIs', 'graphics.drawing', 'graphics.fps', 'graphics.slowHere', 'graphics.device.software', 'graphics.device.unknown',
+  ...['auto', '3d', 'high', 'low', 'off'].flatMap((g) => [`graphics.name.${g}`, `graphics.desc.${g}`]),
+  ...['webgl2', 'lost', 'error'].map((w) => `graphics.no3dWhy.${w}`),
+  ...['title', 'hint', 'autoNow', 'auto', '2', '1', '0'].map((d) => `graphics.detail.${d}`),
+  ...['hall', 'tavern', 'warroom', 'vault', 'treasury', 'library', 'forge', 'office'].map((r) => `rooms3d.${r}`),
+];
 for (const code of ['en', 'tr']) {
   const words = JSON.parse(fs.readFileSync(path.join(PUBLIC, 'locales', `${code}.json`), 'utf8'));
   for (const k of KEYS) ok(typeof words[k] === 'string' && words[k].trim(), `${code}: "${k}"`);
   ok(words['rooms3d.office']?.includes('{name}'), `${code}: an office's name has the agent's name`);
+  ok(words['graphics.loading3d']?.includes('{pct}') && words['graphics.loadingBadge']?.includes('{pct}'), `${code}: the 3D view's loading says how far it is`);
 }
 
 // ---- in a browser (optional) ----
@@ -107,7 +125,7 @@ async function browserCheck() {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    page.on('console', (m) => /3D headquarters could not start/.test(m.text()) && errors.push(m.text()));
+    page.on('console', (m) => /3D headquarters (could not start|lost the graphics card)/.test(m.text()) && errors.push(m.text()));
     await page.goto(`http://127.0.0.1:${port}/?graphics=3d`, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(1500);
     await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
@@ -133,19 +151,68 @@ async function browserCheck() {
       await page.waitForTimeout(2000);
     }
     ok(at && (await page.evaluate((n) => document.querySelector('#panel')?.textContent.includes(`Give ${n} a task`), name)), 'a click on an agent in 3D opens its panel');
-    // to the 2.5D hall and back
+    // the picker: a card for each choice, which suits this device, which draws now
     await page.evaluate(() => document.querySelector('#btn-settings')?.click());
     await page.waitForTimeout(1000);
+    const picker = await page.evaluate(() => ({
+      cards: [...document.querySelectorAll('.gfx-card input[data-settings-graphics]')].map((i) => i.value).join(','),
+      checked: document.querySelector('[data-settings-graphics]:checked')?.value,
+      inUse: [...document.querySelectorAll('.gfx-card')].find((c) => c.querySelector('.gfx-badge.now'))?.querySelector('input').value,
+      rec: [...document.querySelectorAll('.gfx-card')].find((c) => c.querySelector('.gfx-badge.rec'))?.querySelector('input').value,
+      detail: document.querySelectorAll('[data-settings-detail3d]').length,
+      device: document.querySelector('.gfx-device')?.textContent.trim(),
+    }));
+    ok(picker.cards === 'auto,3d,high,low,off' && picker.checked === '3d' && picker.inUse === '3d', `the picker shows the five choices, High chosen and in use (${JSON.stringify(picker)})`);
+    ok(picker.rec === 'low' && /graphics card/i.test(picker.device), 'the picker recommends Low on a device without a graphics card, and says so');
+    ok(picker.detail === 4, 'High has the 3D detail: Auto, Full, Balanced, Fast');
     const choose = (v) => page.evaluate((v) => {
-      const s = document.querySelector('[data-settings-graphics]');
-      s.value = v;
+      const s = document.querySelector(`[data-settings-graphics][value="${v}"]`);
+      s.checked = true;
       s.dispatchEvent(new Event('change', { bubbles: true }));
     }, v);
+    const view3d = () => page.evaluate(() => document.documentElement.hasAttribute('data-view3d'));
+    const wait3d = () => page.waitForFunction(() => document.documentElement.hasAttribute('data-view3d'), null, { timeout: 120000 }).then(() => true, () => false);
     await choose('high');
     await page.waitForTimeout(1500);
-    ok(await page.evaluate(() => !document.documentElement.hasAttribute('data-view3d') && document.querySelector('#world3d').hidden), 'Medium shows the 2.5D hall (the 3D view let go)');
+    ok(await page.evaluate(() => !document.documentElement.hasAttribute('data-view3d') && document.querySelector('#world3d').hidden && document.documentElement.dataset.graphics === 'high'), 'Medium shows the 2.5D hall (the 3D view let go)');
+    // High again: a note on the map while it loads, the 2.5D hall meanwhile; away and back while it loads
     await choose('3d');
-    ok(await page.waitForFunction(() => document.documentElement.hasAttribute('data-view3d'), null, { timeout: 90000 }).then(() => true, () => false), 'High starts the 3D headquarters again');
+    await page.waitForTimeout(300);
+    const during = await page.evaluate(() => ({ note: !document.querySelector('#world3d-loading').hidden, badge: document.querySelector('.gfx-badge.load')?.textContent || '', shown: document.documentElement.hasAttribute('data-view3d') }));
+    ok(during.note && /\d+%/.test(during.badge) && !during.shown, `while the 3D view loads: a note on the map, the per cent on its card, the 2.5D hall meanwhile (${JSON.stringify(during)})`);
+    await choose('high');
+    await page.waitForTimeout(150);
+    await choose('3d');
+    ok(await wait3d(), 'High, Medium and High again while it loads: the 3D headquarters shows');
+    ok(await page.evaluate(() => document.querySelectorAll('#world3d').length === 1 && document.querySelector('#world3d-loading').hidden && !document.documentElement.hasAttribute('data-loading3d')), 'one 3D canvas, the loading note gone');
+    // a fixed detail, kept on this device
+    await page.evaluate(() => {
+      const d = document.querySelector('[data-settings-detail3d][value="1"]');
+      d.checked = true;
+      d.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.waitForTimeout(800);
+    ok(await page.evaluate(() => localStorage.getItem('hq-detail3d') === '1' && document.querySelector('[data-settings-detail3d]:checked')?.value === '1'), 'the 3D detail is kept on this device');
+    // off and on
+    await choose('off');
+    await page.waitForTimeout(800);
+    ok(await page.evaluate(() => document.documentElement.dataset.graphics === 'off' && !document.documentElement.hasAttribute('data-view3d')), 'Off: no map at all');
+    await choose('3d');
+    ok(await wait3d(), 'Off, then High: the 3D headquarters again');
+    // the browser takes the graphics card away: the 2.5D hall for a moment, then the 3D view again
+    await page.waitForTimeout(1000);
+    await page.evaluate(() => document.querySelector('#world3d').getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext());
+    await page.waitForTimeout(300);
+    ok(!(await view3d()), 'a lost graphics card: the 2.5D hall meanwhile');
+    ok(await wait3d(), 'then the 3D headquarters again');
+    await page.evaluate(() => {
+      const d = document.querySelector('[data-settings-detail3d][value="auto"]');
+      if (d) {
+        d.checked = true;
+        d.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+    errors.splice(0, errors.length, ...errors.filter((e) => !/lost the graphics card/.test(e)));
     ok(!errors.length, `no errors in the page (${errors.join(' | ').slice(0, 300)})`);
   } finally {
     await browser.close();

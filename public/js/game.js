@@ -71,12 +71,20 @@ class Resident {
 }
 
 export class Game {
-  constructor(canvas, { onSelect, quality = 'high', canvas3d = null, labels3d = null, on3dFail = null }) {
+  // on3dFail(reason): the 3D view can't start here ('webgl2', 'lost' or 'error'),
+  // the 2.5D hall stays. on3dState(): the 3D view started loading, got further,
+  // showed or went (the interface shows how far it is: this.load3d, 0..1).
+  constructor(canvas, { onSelect, quality = 'high', canvas3d = null, labels3d = null, on3dFail = null, on3dState = null, detail3d = 'auto' }) {
     this.canvas = canvas;
     this.canvas3d = canvas3d;
     this.labelLayer3d = labels3d; // (the element for the 3D name tags; game.labels3d: the rooms' names there)
     this.on3dFail = on3dFail;
-    this.view3d = null; // the 3D headquarters, while Graphics is 3D
+    this.on3dState = on3dState;
+    this.detail3d = detail3d; // the 3D view's detail: 'auto', 2, 1 or 0
+    this.view3d = null; // the 3D headquarters, while Graphics is 3D (and it's ready)
+    this.building3d = null; // the 3D headquarters while it's being built
+    this.load3d = 0; // how far that is (0..1)
+    this.losses3d = []; // when the 3D view lost the graphics card lately
     this.ctx = themed(canvas.getContext('2d'));
     this.onSelect = onSelect;
     this.renderer = new Renderer();
@@ -116,7 +124,10 @@ export class Game {
   // '3d' | 'high' | 'low' | 'off'. Off stops drawing (and the loop) until another is set.
   setQuality(q) {
     const quality = QUALITIES.includes(q) ? q : 'high';
-    if (quality === this.quality) return;
+    if (quality === this.quality) {
+      if (quality === '3d' && !this.view3d) this.start3d(); // (again, after it failed)
+      return;
+    }
     this.quality = quality;
     this.renderer.quality = quality === '3d' ? 'high' : quality;
     this.frameTimes = [];
@@ -128,51 +139,126 @@ export class Game {
     this.loop();
   }
 
-  // The 3D headquarters: loaded the first time it's chosen (three.js is big),
-  // the 2.5D hall in its place meanwhile. Without WebGL 2 it says so
-  // (on3dFail) and the 2.5D hall stays, at High.
+  // The 3D headquarters: loaded the first time it's chosen (three.js is big)
+  // and built a step at a time, the 2.5D hall in its place meanwhile; shown
+  // only once it's whole. Choosing another setting while it builds lets it
+  // go; choosing 3D again builds it again. Without WebGL 2 (or when it fails)
+  // the 2.5D hall stays, at Medium, and on3dFail says why.
   async start3d() {
     if (this.view3d || this.loading3d || !this.canvas3d) return;
     this.loading3d = true;
+    this.load3d = 0;
+    // (the interface hears of it from the first step on: this may run while it's still making the game)
+    queueMicrotask(() => this.on3dState?.());
+    let view = null;
+    let failed = null;
     try {
       const { World3D } = await import('./world3d.js');
       if (this.quality !== '3d') return;
+      this.load3d = 0.1;
+      this.on3dState?.();
+      // laid out but not seen while it builds (CSS: data-loading3d)
+      document.documentElement.dataset.loading3d = '';
       this.canvas3d.hidden = false;
+      this.canvas3dUsed = true;
+      view = new World3D(this.canvas3d, this, { labels: this.labelLayer3d, detail: this.detail3d, onLost: () => this.lost3d() });
+      this.building3d = view;
+      view.setInsets(this.rightInset, this.bottomInset, this.topInset, this.leftInset);
+      const built = await view.build((f) => {
+        this.load3d = 0.1 + f * 0.9;
+        this.on3dState?.();
+      });
+      if (!built || this.quality !== '3d' || view.lost) return;
+      this.view3d = view;
+      view = null;
       this.labelLayer3d.hidden = false;
-      this.view3d = new World3D(this.canvas3d, this, { labels: this.labelLayer3d });
-      this.view3d.setInsets(this.rightInset, this.bottomInset, this.topInset, this.leftInset);
       if (this.followId) this.view3d.follow(this.followId);
       document.documentElement.dataset.view3d = '';
       this.frameTimes = [];
     } catch (err) {
       console.warn('The 3D headquarters could not start here:', err);
-      this.stop3d();
-      if (this.quality === '3d') {
-        this.quality = 'high';
-        this.renderer.quality = 'high';
-        this.on3dFail?.(err);
-      }
+      failed = err?.message === 'webgl2' ? 'webgl2' : 'error';
     } finally {
+      this.building3d = null;
       this.loading3d = false;
+      delete document.documentElement.dataset.loading3d;
+      // a view that didn't make it (let go, failed or lost on the way)
+      if (view || (failed && this.canvas3dUsed && !this.view3d)) this.release3d(view);
+      if (failed) this.fail3d(failed);
+      else if (!this.view3d && this.quality === '3d' && !this.lostWaiting) queueMicrotask(() => this.start3d()); // chosen again meanwhile
+      this.on3dState?.();
     }
   }
 
-  stop3d() {
-    if (this.view3d) {
-      try {
-        this.view3d.dispose();
-      } catch {
-        // (it's going anyway)
-      }
-      this.view3d = null;
-      // a canvas whose WebGL was let go can't get another: a fresh one
+  // Lets go of a 3D view: its WebGL goes, and a canvas whose WebGL was let go
+  // can't get another, so a fresh one takes its place.
+  release3d(view) {
+    try {
+      view?.dispose();
+    } catch {
+      // (it's going anyway)
+    }
+    if (this.canvas3d && this.canvas3dUsed) {
       const fresh = this.canvas3d.cloneNode(false);
       this.canvas3d.replaceWith(fresh);
       this.canvas3d = fresh;
+      this.canvas3dUsed = false;
     }
     if (this.canvas3d) this.canvas3d.hidden = true;
     if (this.labelLayer3d) this.labelLayer3d.hidden = true;
+  }
+
+  stop3d() {
+    // one being built stops at its next step (start3d lets it go)
+    if (this.building3d) this.building3d.cancelled = true;
+    if (this.view3d) {
+      const view = this.view3d;
+      this.view3d = null;
+      this.release3d(view);
+    } else if (!this.loading3d) this.release3d(null);
+    else if (this.labelLayer3d) this.labelLayer3d.hidden = true;
     delete document.documentElement.dataset.view3d;
+    this.on3dState?.();
+  }
+
+  // The 3D view can't be had here: the 2.5D hall, at Medium.
+  fail3d(reason) {
+    if (this.quality !== '3d') return;
+    this.quality = 'high';
+    this.renderer.quality = 'high';
+    this.resize();
+    this.loop();
+    this.on3dFail?.(reason);
+  }
+
+  // The browser took the graphics card away from the 3D view (a driver
+  // reset, the PC waking up, too many 3D views open): the 2.5D hall for a
+  // moment, then a fresh 3D view; the third time in a minute, the 2.5D hall stays.
+  lost3d() {
+    const now = performance.now();
+    this.losses3d = this.losses3d.filter((at) => now - at < 60000);
+    this.losses3d.push(now);
+    console.warn('The 3D headquarters lost the graphics card; starting it again.');
+    const again = this.quality === '3d' && this.losses3d.length < 3;
+    this.lostWaiting = again; // (the interface shows it loading meanwhile)
+    this.stop3d();
+    if (this.quality !== '3d') return;
+    if (!again) {
+      this.fail3d('lost');
+      return;
+    }
+    setTimeout(() => {
+      this.lostWaiting = false;
+      if (this.quality === '3d') this.start3d();
+    }, 1500);
+  }
+
+  // The 3D view's detail ('auto', 2, 1 or 0), now and for the next one.
+  setDetail3d(detail) {
+    this.detail3d = detail;
+    (this.view3d || this.building3d)?.setDetail(detail);
+    this.frameTimes = [];
+    this.on3dState?.();
   }
 
   // The 3D view's effects still on (2: all, 1: fewer, 0: none), or -1 without it.
@@ -194,9 +280,9 @@ export class Game {
   }
 
   // The median time between the frames drawn lately (ms), or 0 before there
-  // are enough to tell. (High aims at the screen's rate, Low at LOW_FPS.)
-  frameGap() {
-    if (this.frameTimes.length < 40) return 0;
+  // are enough to tell (40; fewer for a glance). (High aims at the screen's rate, Low at LOW_FPS.)
+  frameGap(enough = 40) {
+    if (this.frameTimes.length < enough) return 0;
     const sorted = [...this.frameTimes].sort((a, b) => a - b);
     return sorted[sorted.length >> 1];
   }
@@ -325,7 +411,7 @@ export class Game {
     this.bottomInset = bottom;
     this.topInset = top;
     this.leftInset = left;
-    this.view3d?.setInsets(right, bottom, top, left);
+    (this.view3d || this.building3d)?.setInsets(right, bottom, top, left);
     if (!this.userMovedCamera) this.fit();
   }
 

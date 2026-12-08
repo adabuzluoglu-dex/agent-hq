@@ -263,17 +263,31 @@ The same request ended: *"we'll change the system's design, a full remake: desig
 - **World3D** maps the grid 1:1 to metres (x → X, y → Z). Every item kind of `world.js` has a `make_<kind>` model (checked by `check-3d.js`); static meshes are merged per material. The office screens are canvas textures showing the agent's work; the AI core's colour follows `game.world.aiState`; the gold bars follow `hoard`; sun, sky, lamps and the city's windows follow `game.clock`.
 - **People:** a capsule rig per agent (shirt in its colour, skin from the same 10 tones as the 2.5D sprites, hair colour); poses stand / walk / sit (typing at the desk while working) / sleep (on the daybed).
 - **Labels** are HTML (CSS2DRenderer in `#world3d-labels`): name, level, status icon, activity with a progress line, speech, ❗ when asking, 📜 unread. Room names come from `game.labels3d` (locale keys `rooms3d.*`), hidden when far away on small screens.
-- **Effects:** PMREM RoomEnvironment, PCF soft shadows (4096), GTAO, bloom (threshold 1.2: only lights glow), ACES. `adapt()` drops GTAO, then all effects and the pixel ratio, when frames are slow.
+- **Effects:** PMREM RoomEnvironment, PCF soft shadows (4096), GTAO, bloom (threshold 1.6: only lights glow), ACES. `adapt()` drops GTAO, then all effects and the pixel ratio, when frames are slow (see the graphics-switching commit below).
 - **Camera:** OrbitControls (left drag pans, right drag turns, wheel zooms to the cursor; one finger pans, two turn and zoom). `fit()` searches the distance at which the floor's corners fit the uncovered part of the screen (portrait screens look along the floor from the east).
 - **Test:** `scripts/check-3d.js` (static: imports resolve through the import map, a model for each item kind, locales). `node scripts/check-3d.js --browser` also opens it in headless Chromium (SwiftShader): it starts, 10 name tags, a click opens the agent, switching to 2.5D and back.
 - **Gotcha:** in headless Chromium the page draws with SwiftShader (seconds per frame), so Playwright's `click()` times out on the 3D page; dispatch events with `page.evaluate` instead. Auto never picks 3D there (no GPU), so use `?graphics=3d`.
+
+### The graphics-switching commit (on main, **not released**)
+
+The user wrote (Turkish): *"I see a problem in switching graphics: fix the bugs, go over it, and update the graphics picker."* Found and fixed:
+
+- **No sign of loading:** switching to 3D left the 2.5D hall up for seconds with nothing said, then the page froze while the shaders compiled. Now `World3D.build()` builds in 8 steps with a frame between them (cancellable), compiles shaders with `compileAsync` (`KHR_parallel_shader_compile`; plain `compile` without it), draws one frame unseen (`data-loading3d` keeps the canvas laid out but hidden), then fades in over the 2.5D hall. `#world3d-loading` shows the per cent on the map.
+- **Races:** switching away while it builds sets `building3d.cancelled`; the build stops at its next step and `release3d()` disposes it and swaps in a fresh canvas. Choosing 3D again meanwhile restarts it once the old build lets go.
+- **Lost WebGL context** (driver reset, sleep, too many contexts) had no handler: the 3D view froze. Now `webglcontextlost` → `game.lost3d()`: the 2.5D hall, a new 3D view after 1.5 s; the third loss in a minute → `fail3d('lost')`.
+- **Leaked context** when the `World3D` constructor threw after making its renderer: now released (`canvas3dUsed`).
+- **Auto** judged the 3D view while it was still loading (its frames were the 2.5D hall's) and could step down twice in a row right after a change; it now waits for the build and 5 s after every change (`graphics.since`), and only steps 3D down once its effects are at 0. Choosing Auto again re-reads the device (`resetAuto`); `?graphics=3d` followed by Auto no longer kept '3d' on a GPU-less browser.
+- **Effects:** the composer's pixel ratio never followed the renderer's (`composer.setPixelRatio` in `resize`); `adapt()` steps 2 → 1 → 0 through `applyQuality()` (AO, pixel ratio 2 / 1.5 / 1, shadow map 4096 / 2048 / 1024).
+- **White glare** over half the floor around 13:00–15:00: the sun stood opposite the camera and mirrored in the glossy dark-marble treasury floor, and sunlit white marble crossed the bloom threshold. The sun now comes from the camera's side (`z = +0.3`), polished floors are a little rougher, the bloom threshold is 1.6 and its strength 0.22 by day, 0.45 at night.
+- **Picker** (`graphicsPicker()` in ui.js): radio cards for the 5 choices with icon, name, description and badges (*Recommended here* = `suggestedGraphics()`, *In use* = what's drawn, *Loading n%*, *Not available here* with the reason), this device's GPU (`probeGpu()`, `gpuName()`) and frames a second, and the **3D detail** segmented control (Auto / Full / Balanced / Fast → `hq-detail3d`, `game.setDetail3d`, `World3D.setDetail`). It redraws itself when the state changes (`graphicsState()`, a 1 s timer while open), keeping the focus.
+- **Test:** `check-3d.js --browser` now drives the picker: switching during loading and back, Off and on, a fixed detail, and a forced context loss.
 
 ---
 
 ## 5. Current state (where things stand)
 
-- `main` has the Claude Code and the 3D commits, pushed. The working tree is clean.
-- `package.json` version is still **0.13.0**. The tutor, Brain 3, export/import, the .gguf import, Claude Code in the Chat and the 3D headquarters are all **unreleased**.
+- `main` has the Claude Code, the 3D and the graphics-switching commits, pushed. The working tree is clean.
+- `package.json` version is still **0.13.0**. The tutor, Brain 3, export/import, the .gguf import, Claude Code in the Chat, the 3D headquarters and the new graphics picker are all **unreleased**.
 - **Out of date** (to update at the next release):
   - The website (`site/`) shows **v0.13** and its "What's new" list, with 2.5D screenshots. It mentions none of the unreleased features; new screenshots of the 3D headquarters would be good.
   - `.github/release-notes.md` describes 0.13 and needs a new top section.

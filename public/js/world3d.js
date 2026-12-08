@@ -48,6 +48,15 @@ const STATUS_ICON = { thinking: '💭', painting: '🎨', searching: '🔎', bro
 const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running', 'studying', 'asking', 'checking', 'painting']);
 const ACTIVE = new Set([...WORKING].filter((s) => s !== 'asking'));
 const FACE = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+// The 3D detail levels (Settings › Graphics): Auto, or 2 full, 1 balanced, 0 fast.
+export const DETAILS = ['auto', 2, 1, 0];
+// the screen pixels per CSS pixel each level draws at
+const pixelRatioFor = (q) => {
+  const dpr = window.devicePixelRatio || 1;
+  return q >= 2 ? Math.min(dpr, 2) : q === 1 ? Math.min(dpr, 1.5) : 1;
+};
+// the next frame (a hidden page gets no frames: a timer then)
+const nextFrame = () => new Promise((done) => (document.hidden ? setTimeout(done, 16) : requestAnimationFrame(() => done())));
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 // a little random that's the same every time (the world looks the same on every visit)
@@ -184,7 +193,10 @@ function fabricTexture(base, seed) {
 // ---------- the scene ----------
 
 export class World3D {
-  constructor(canvas, game, { labels }) {
+  // detail: 'auto' (all the effects, fewer when the frames get slow) or a
+  // fixed level (2: full, 1: balanced, 0: fast). onLost: the browser took the
+  // graphics card away (a driver reset, the PC waking up, too many 3D views).
+  constructor(canvas, game, { labels, detail = 'auto', onLost = null }) {
     this.canvas = canvas;
     this.game = game;
     this.labelsEl = labels;
@@ -192,12 +204,25 @@ export class World3D {
     this.residents = new Map(); // agent id -> its person (meshes, label, state)
     this.screens = []; // the office screens: { office, mat, canvas, ctx, tex, at }
     this.camGoal = null; // { target, distance } while the camera glides
-    this.quality = 2; // 2: everything; 1: no ambient occlusion; 0: no effects at all
+    this.detail = DETAILS.includes(detail) ? detail : 'auto';
+    this.quality = this.detail === 'auto' ? 2 : this.detail; // 2: everything; 1: no ambient occlusion, less sharp; 0: no effects at all
     this.slowFrames = 0;
+    this.disposed = false;
 
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
-    if (!renderer.capabilities.isWebGL2) throw new Error('webgl2');
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    if (!renderer.capabilities.isWebGL2) {
+      renderer.dispose();
+      renderer.forceContextLoss();
+      throw new Error('webgl2');
+    }
+    renderer.setPixelRatio(pixelRatioFor(this.quality));
+    this.onLost = onLost;
+    canvas.addEventListener('webglcontextlost', (this.onContextLost = (e) => {
+      e.preventDefault();
+      if (this.disposed || this.lost) return;
+      this.lost = true;
+      this.onLost?.();
+    }));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -232,20 +257,79 @@ export class World3D {
     });
 
     this.labelRenderer = new CSS2DRenderer({ element: labels });
-    this.mats = this.materials();
-    this.buildSky();
-    this.buildLights();
-    this.buildCity();
-    this.buildFloor();
-    this.buildWalls();
-    this.buildFurniture();
-    this.buildPeople();
-    this.mergeStatic();
-    this.buildEffects();
-    this.bindInput();
+  }
+
+  // Builds the headquarters a step at a time (the 2.5D hall keeps moving in
+  // between), compiles its shaders (in parallel where the browser can) and
+  // draws it once, still out of sight, so it shows at once and whole.
+  // progress(0..1) on the way; false if it was cancelled (this.cancelled),
+  // let go or lost meanwhile.
+  async build(progress = () => {}) {
+    const gone = () => this.disposed || this.cancelled || this.lost;
+    const steps = [
+      () => {
+        this.mats = this.materials();
+        this.buildSky();
+        this.buildLights();
+      },
+      () => this.buildCity(),
+      () => this.buildFloor(),
+      () => this.buildWalls(),
+      () => this.buildFurniture(),
+      () => this.buildPeople(),
+      () => this.mergeStatic(),
+      () => {
+        this.buildEffects();
+        this.bindInput();
+        this.applyQuality();
+        this.fit();
+        window.addEventListener('resize', (this.onResize = () => this.resize()));
+      },
+    ];
+    for (let i = 0; i < steps.length; i++) {
+      if (gone()) return false;
+      steps[i]();
+      progress((i + 1) / (steps.length + 2));
+      await nextFrame();
+    }
+    if (gone()) return false;
+    try {
+      // in parallel where the browser can (it keeps drawing meanwhile); in one go where it can't
+      if (this.renderer.extensions.has('KHR_parallel_shader_compile')) await this.renderer.compileAsync(this.scene, this.camera);
+      else this.renderer.compile(this.scene, this.camera);
+    } catch {
+      // (the first frame compiles what's left)
+    }
+    if (gone()) return false;
+    progress((steps.length + 1) / (steps.length + 2));
+    await nextFrame();
+    if (gone()) return false;
+    this.render(0); // the effects' shaders, and the first frame
+    this.slowFrames = 0;
+    progress(1);
+    return !gone();
+  }
+
+  // The level of detail: 'auto' or 0, 1, 2 (see the constructor).
+  setDetail(detail) {
+    this.detail = DETAILS.includes(detail) ? detail : 'auto';
+    this.quality = this.detail === 'auto' ? 2 : this.detail;
+    this.slowFrames = 0;
+    if (this.composer) this.applyQuality();
+  }
+
+  // The effects, sharpness and shadows of this.quality.
+  applyQuality() {
+    const q = this.quality;
+    if (this.ao) this.ao.enabled = q >= 2;
+    this.renderer.setPixelRatio(pixelRatioFor(q));
+    const size = q >= 2 ? 4096 : q === 1 ? 2048 : 1024;
+    if (this.sun && this.sun.shadow.mapSize.x !== size) {
+      this.sun.shadow.mapSize.set(size, size);
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null;
+    }
     this.resize();
-    this.fit();
-    window.addEventListener('resize', (this.onResize = () => this.resize()));
   }
 
   // Who the camera follows: the game's (the interface reads and sets it there).
@@ -269,13 +353,13 @@ export class World3D {
       oak: m({ map: woodTexture('#b08356', 3), roughness: 0.55, metalness: 0 }),
       walnut: m({ map: woodTexture('#6b4528', 5), roughness: 0.5 }),
       deskTop: m({ map: woodTexture('#c9a074', 9, { planks: 3 }), roughness: 0.42 }),
-      marble: m({ map: noiseTexture('#e2ded8', 11, { veins: 26, contrast: 0.05 }), roughness: 0.3, metalness: 0 }),
-      darkMarble: m({ map: noiseTexture('#2b2d33', 12, { veins: 30, contrast: 0.08 }), roughness: 0.2 }),
+      marble: m({ map: noiseTexture('#e2ded8', 11, { veins: 26, contrast: 0.05 }), roughness: 0.4, metalness: 0 }),
+      darkMarble: m({ map: noiseTexture('#2b2d33', 12, { veins: 30, contrast: 0.08 }), roughness: 0.36 }),
       concrete: m({ map: noiseTexture('#9c9a96', 13, { spots: 4000, contrast: 0.07 }), roughness: 0.38 }),
-      terrazzo: m({ map: noiseTexture('#d8d2c8', 14, { spots: 3200, size: 5, contrast: 0.18 }), roughness: 0.3 }),
+      terrazzo: m({ map: noiseTexture('#d8d2c8', 14, { spots: 3200, size: 5, contrast: 0.18 }), roughness: 0.42 }),
       carpet: m({ map: noiseTexture('#4a4f59', 15, { spots: 9000, size: 1.4, contrast: 0.12 }), roughness: 0.95 }),
       raised: m({ map: tileTexture('#8f949b', '#6e737a', 16), roughness: 0.5, metalness: 0.2 }),
-      epoxy: m({ map: noiseTexture('#7d8086', 17, { spots: 2000, contrast: 0.05 }), roughness: 0.25 }),
+      epoxy: m({ map: noiseTexture('#7d8086', 17, { spots: 2000, contrast: 0.05 }), roughness: 0.38 }),
       plaster: m({ color: '#efece6', roughness: 0.9 }),
       slats: m({ map: woodTexture('#7a5233', 21, { planks: 32 }), roughness: 0.6 }),
       slab: m({ color: '#b9b6b0', roughness: 0.85 }),
@@ -294,7 +378,7 @@ export class World3D {
       glass: new THREE.MeshPhysicalMaterial({ color: '#dcebf2', roughness: 0.05, metalness: 0, transparent: true, opacity: 0.1, envMapIntensity: 0.7, specularIntensity: 0.6, depthWrite: false, side: THREE.DoubleSide }),
       frosted: new THREE.MeshPhysicalMaterial({ color: '#eef2f5', roughness: 0.85, transparent: true, opacity: 0.26, envMapIntensity: 0.5, depthWrite: false, side: THREE.DoubleSide }),
       screenOff: m({ color: '#0b0d12', roughness: 0.15, metalness: 0.2 }),
-      gold: m({ color: '#d4a537', roughness: 0.22, metalness: 1 }),
+      gold: m({ color: '#d4a537', roughness: 0.3, metalness: 1 }),
       paper: m({ color: '#f7f3ea', roughness: 0.9 }),
       books: m({ map: this.booksTexture(), roughness: 0.8 }),
       lamp: new THREE.MeshStandardMaterial({ color: '#2a2418', emissive: '#ffd9a8', emissiveIntensity: 0.4, roughness: 0.8 }),
@@ -1593,7 +1677,8 @@ export class World3D {
     const day = Math.max(0, Math.sin(((h - 6) / 12) * Math.PI)); // 0 at night, 1 at noon
     const az = ((h - 6) / 12) * Math.PI; // east to west
     const elev = Math.max(0.08, day) * 1.1;
-    const dir = new THREE.Vector3(Math.cos(az) * Math.cos(elev), Math.sin(elev), -0.55).normalize();
+    // (from the south, the camera's side: a sun facing the camera mirrors in the polished floors and glares)
+    const dir = new THREE.Vector3(Math.cos(az) * Math.cos(elev), Math.sin(elev), 0.3).normalize();
     this.sun.position.set(W / 2 + dir.x * 60, dir.y * 60, H / 2 + dir.z * 60);
     const warm = 1 - Math.min(1, day * 1.6);
     this.sun.color.setHSL(0.09, 0.4 + warm * 0.5, 0.72 + day * 0.18);
@@ -1612,6 +1697,7 @@ export class World3D {
     this.mats.lamp.emissiveIntensity = 0.35 + night * 2.4;
     for (const l of this.nightLights) l.intensity = night * 9;
     this.renderer.toneMappingExposure = 0.95 + night * 0.25;
+    if (this.bloom) this.bloom.strength = 0.22 + night * 0.23; // (softer by day: the sun is bright enough)
   }
 
   // ---------- effects, and lowering them when the frames come slowly ----------
@@ -1627,7 +1713,8 @@ export class World3D {
     this.ao.blendIntensity = 0.85;
     this.ao.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1.4, thickness: 1.2, scale: 1.0 });
     composer.addPass(this.ao);
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.4, 0.5, 1.2);
+    // (only what really shines: the AI core, lamps at night, not a sunlit floor)
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.4, 0.5, 1.6);
     composer.addPass(this.bloom);
     composer.addPass(new OutputPass());
     this.composer = composer;
@@ -1635,22 +1722,15 @@ export class World3D {
 
   // Slow frames for a few seconds: ambient occlusion goes first, then the
   // other effects and the sharpness; the game's Auto may then choose the 2.5D hall.
+  // (Only with the detail on Auto: a level chosen in Settings stays.)
   adapt(dt) {
+    if (this.detail !== 'auto' || this.quality === 0) return;
     if (dt > 0.034) this.slowFrames += 1;
     else this.slowFrames = Math.max(0, this.slowFrames - 0.5);
     if (this.slowFrames < 90) return;
     this.slowFrames = 0;
-    if (this.quality === 2) {
-      this.quality = 1;
-      this.ao.enabled = false;
-    } else if (this.quality === 1) {
-      this.quality = 0;
-      this.renderer.setPixelRatio(1);
-      this.sun.shadow.mapSize.set(2048, 2048);
-      this.sun.shadow.map?.dispose();
-      this.sun.shadow.map = null;
-      this.resize();
-    }
+    this.quality -= 1;
+    this.applyQuality();
   }
 
   // ---------- static furniture, merged by material ----------
@@ -1861,9 +1941,9 @@ export class World3D {
     this.applyViewOffset();
     this.labelRenderer.setSize(w, h);
     if (this.composer) {
-      const pr = this.renderer.getPixelRatio();
+      // (the composer keeps its own sharpness: it follows the renderer's; its passes, the composer's)
+      this.composer.setPixelRatio(this.renderer.getPixelRatio());
       this.composer.setSize(w, h);
-      this.ao?.setSize(w * pr, h * pr);
     }
     if (!this.userMoved) this.fit();
   }
@@ -1916,7 +1996,10 @@ export class World3D {
   }
 
   dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
     window.removeEventListener('resize', this.onResize);
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
     this.controls.dispose();
     this.composer?.dispose?.();
     this.scene.traverse((o) => {
@@ -1929,7 +2012,7 @@ export class World3D {
     });
     this.envMap?.dispose();
     this.renderer.dispose();
-    this.renderer.forceContextLoss();
+    if (!this.lost) this.renderer.forceContextLoss();
     this.labelsEl.replaceChildren();
   }
 }
