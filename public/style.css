@@ -2338,6 +2338,16 @@ button.small, .ghost.small { padding: 5px 10px; font-size: 12.5px; min-height: 0
 .srv-ts b, .srv-service b { font-family: var(--font-display); }
 .srv-user.off, .srv-key.off { opacity: 0.6; }
 .srv-inline { margin-top: 8px; }
+/* ⚡ Power: this PC and the PCs that lend it their power */
+.srv-pc .row > b { min-width: 0; overflow-wrap: anywhere; }
+.srv-pc .shrink { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+.srv-pc.here { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+.srv-pc.off { opacity: 0.65; }
+.srv-pc form { margin-top: 8px; }
+.srv-places { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-soft); }
+.srv-places input { width: 64px; }
+.srv-steps { margin: 0; padding-left: 20px; display: grid; gap: 2px; }
+.srv-secret { word-break: break-all; }
 .srv-device { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .srv-device > span { font-size: 20px; }
 .srv-device > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }

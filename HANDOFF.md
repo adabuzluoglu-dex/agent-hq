@@ -60,7 +60,7 @@ It was written on 2026-12-01 and last updated on 2026-12-07, after Claude Code i
   - Don't put your model name in code, docs or commits.
 - **Privacy:** never put the user's personal details (email, name) in commits, files or requests to outside services.
 - **Before you push:**
-  - Run `npm run check`. It has 14 suites and all must print `OK`.
+  - Run `npm run check`. It has 17 suites and all must print `OK`.
   - For UI changes, take a Playwright screenshot and look at it. Chromium is preinstalled; `require('playwright')` works.
   - Check at 400 px width: no horizontal scroll.
 - **After a push:**
@@ -94,6 +94,12 @@ server/
   monitor.js      samples every 5 s (CPU per core, memory, nvidia-smi GPUs, disks, network,
                   temperatures, event-loop lag), 1 h + 24 h history, prometheus()
   service.js      systemd (system or user + linger) / launchd service; addresses(); tailscale()
+  pool.js         ⚡ Power, the mother: join keys (HQJ1.), codes (30 min), helpers (hqw_ tokens,
+                  only hashes; data/pool.json 0600), long-poll jobs, Ollamas by address,
+                  targets() and speeds (EWMA tok/s) for providers.js
+  lend.js         ⚡ Power, a helper: data/lend.json (0600), hello every 10 s, one long-poll
+                  loop per place, runs /api/chat on its own Ollama and streams it back
+  httpc.js        node http/https requests with a custom CA (fetch can't), inspectTls()
   runtime.js      the agents' work loop (tasks, steps, tools), training, reviews, think()
   providers.js    talks to local AIs (Ollama / OpenAI-style), runTask()
   host.js         keeps the local AI (Ollama) running; phases: notInstalled/down/ready…
@@ -144,11 +150,12 @@ scripts/
                   search, sizes, own, agents, task, serve, start, stop, install…); talks to the
                   running Agent HQ, starting it when needed; Ollama-style REPL and progress bars
   remote.js       the `agent` command's other computers: ~/.agent-hq/remotes.json (0600,
-                  AGENT_HQ_CONFIG), pickTarget(), request() with a CA, inspectTls() (TOFU)
+                  AGENT_HQ_CONFIG), pickTarget(); request()/inspectTls() come from server/httpc.js
   build-package.js  builds the 5 packages; bundles deps with esbuild; writes app/files.txt
   doctor.js, improve.js, hq.js, check*.js (tests; check-cli.js runs every agent command
                   against a pretend Ollama and a real Agent HQ; check-server.js the accounts,
-                  TOTP, lock-outs, TLS, the gateway and the CLI signing in "from elsewhere")
+                  TOTP, lock-outs, TLS, the gateway and the CLI signing in "from elsewhere";
+                  check-pool.js ⚡ Power with two real Agent HQs)
 packaging/        launchers + READ ME per OS (windows/*.cmd, mac/*.command, linux/agent-hq),
                   and the `agent` command's launcher (windows/agent.cmd, mac/agent, linux/agent)
 site/             the website (index.html, site.css, site.js with the Turkish texts)
@@ -331,12 +338,26 @@ The user wrote (Turkish): *"make the app a very comprehensive server interface t
 - **The `agent` command on other computers** (`scripts/remote.js` + agent.js): `login` (http→https redirect followed, own CA trusted by fingerprint or `--yes`, re-exec with `NODE_EXTRA_CA_CERTS` in `withServerCa()` because fetch reads extra CAs only at start), `logout` (revokes its key), `remote list|use|add|remove`, `--remote NAME|URL|local`, `AGENT_HQ_URL`/`AGENT_HQ_KEY`/`AGENT_HQ_CA`; `server …`, `user …`, `key …`, `sessions`, `devices`, `audit`, `lockouts`, `top`, `service`. `run` on a remote talks to its AI through the gateway; `pull ./file.gguf` uploads the blob to the remote.
 - **Test:** `scripts/check-server.js` (in `npm run check`). The CLI part needs another address of this computer (127.0.0.2, or a network address) and is skipped with a note when none answers.
 
+### The ⚡ Power commit (on main, **not released**)
+
+The user wrote: *"add a feature on server part where one mother pc can run and remotely connect to the other connected pc's and it will use their power to run for ai that is run on the main/mother pc … make its agents run faster"*. Built (Server › ⚡ Power, `agent pool|join|lend|leave`):
+
+- **Protocol** (all under `/pool/`, before the sign-in gate, its own `hqw_` token): `POST /pool/join {code,name,hw,id}` → `{id,token,mother,name}`; `POST /pool/hello` every 10 s (models, loaded, ready, slots, pulls, error, lent) → `{slots,paused,want}`; `GET /pool/work` long-polls 25 s → a job `{id,op:'chat',body}` or 204; `POST /pool/work/:id` streams the Ollama ndjson back (chunked); `POST /pool/work/:id/fail`; `POST /pool/leave`. The helper always connects to the mother (works behind NAT). A wrong code counts as a failed sign-in for lock-outs.
+- **Join key** `HQJ1.` + base64url `{u: urls, c: code, f: CA fingerprint}`; HTTPS addresses first. With a self-made certificate the helper requires `signedByCa` and the key's fingerprint (`pool.fingerprint` otherwise), then pins that CA for every request (`server/httpc.js`, since fetch can't take a CA).
+- **Scheduling** (`providers.js`): `slots` hold `{busy, owner, freedAt, target, gone}`; `syncSlots()` = this PC's `localLimit` + each `pool.targets()` helper's places. A task returns to the place it used last (the helper has its KV cache); otherwise the fastest open place by `pool.speedOf(target, model)` (EWMA tok/s); unmeasured helpers score `own × pool.guess(hw)` (3 with a ≥4 GB GPU where the mother has none, 0.3 the other way round, else 0.9 so this PC goes first). Only helpers that have the model are used; `pool.ask(model)` puts it in their `want` (they pull it when `allowPull`). `release.pc` names the PC (not `release.name`: a function's `name` is read-only).
+- **Failover:** a remote error, a non-ok answer or a stream cut before `done` throws `elsewhere` → `release.forget()`, the step runs again (`step--`); after 3 the task is `localOnly`. `pool.offline()` (35 s without hello, or the leave) rejects jobs not started and destroys started ones. `PICKUP_MS` (20 s) only fails a job nobody took.
+- **What crosses:** `portableBody()` drops num_thread, num_gpu, main_gpu, num_batch, low_vram, use_mmap, use_mlock, numa; the helper adds its own `num_thread` from its `config.speedOf(model)`.
+- **Ollamas by address** (`pool.addOllama`, tested with /api/tags, polled every 20 s) are called directly with `portableBody`.
+- **Instance id** `data/instance-id`: a PC can't join itself (`pool.self`). A helper removed by the mother forgets the join (`lend.removed()`), and a 401 from a mother it already left is ignored.
+- **Test:** `scripts/check-pool.js` (in `npm run check`): unit tests of the key and the book, then a mother (HTTPS on) and a helper (separate DATA_DIRs) with pretend Ollamas: bad key/code/fingerprint, the pull, 4 tasks over both PCs, options per PC, pause, `SIGKILL` of the helper mid-step (steps redone on the mother), the restart rejoining by itself, `agent pool` commands, remove, an Ollama by address, the pool off. It needs a network address of this computer (skipped with a note when there's none).
+- **Honest limits:** one request runs on one PC (no splitting a model over PCs; over a network that's slower). The gain is more agents at once, and steps going to faster (GPU) PCs. Helpers see the prompts they run.
+
 ---
 
 ## 5. Current state (where things stand)
 
-- `main` has the Claude Code, the 3D, the graphics-switching, the agent-command and the server commits, pushed. The working tree is clean.
-- `package.json` version is still **0.13.0**. The tutor, Brain 3, export/import, the .gguf import, Claude Code in the Chat, the 3D headquarters, the new graphics picker, the `agent` command, any-model downloads and the server (accounts, HTTPS, model API, Server page, remote `agent`) are all **unreleased**.
+- `main` has the Claude Code, the 3D, the graphics-switching, the agent-command, the server and the ⚡ Power commits, pushed. The working tree is clean.
+- `package.json` version is still **0.13.0**. The tutor, Brain 3, export/import, the .gguf import, Claude Code in the Chat, the 3D headquarters, the new graphics picker, the `agent` command, any-model downloads and the server (accounts, HTTPS, model API, Server page, remote `agent`) and ⚡ Power (other PCs run the agents too) are all **unreleased**.
 - **Out of date** (to update at the next release):
   - The website (`site/`) shows **v0.13** and its "What's new" list, with 2.5D screenshots. It mentions none of the unreleased features; new screenshots of the 3D headquarters would be good.
   - `.github/release-notes.md` describes 0.13 and needs a new top section.
@@ -383,7 +404,7 @@ The last request ended with **"…also add"**. Ask the user what they wanted add
 ```bash
 npm ci                                   # install (dev deps include esbuild)
 npm start                                # run from source (http://localhost:3000)
-npm run check                            # all 16 test suites
+npm run check                            # all 17 test suites
 node scripts/check-server.js             # just the server: accounts, TLS, gateway, remote CLI (about 20 s)
 node scripts/check-3d.js --browser       # the 3D headquarters in headless Chromium (about 40 s)
 node scripts/check-brain3.js             # just our own AI / Brain 3 (about 25 s)

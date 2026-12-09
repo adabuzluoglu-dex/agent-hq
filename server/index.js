@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import fs from 'node:fs';
@@ -62,6 +63,10 @@ import { Tls, TlsError } from './tls.js';
 import { Gateway } from './gateway.js';
 import { Monitor, tailFile } from './monitor.js';
 import { addresses, installService, removeService, serviceStatus, tailscale } from './service.js';
+import { Pool, PoolError, instanceId } from './pool.js';
+import { Lender } from './lend.js';
+import { bareFingerprint } from './httpc.js';
+import { poolChanged, setPool } from './providers.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -185,6 +190,94 @@ const monitor = new Monitor({
     gateway: { active: gateway.active, waiting: gateway.line.length, lastMinute: gateway.recent.filter((r) => Date.now() - r.at < 60_000).length },
   }),
 });
+
+// ---------- the power of other PCs (Server › ⚡ Power) ----------
+
+// This PC as the mother (pool.js: other PCs run its agents' requests too),
+// and this PC lending its power to another one (lend.js).
+const INSTANCE_ID = instanceId(DATA_DIR);
+let hwCache = null;
+async function poolHardware() {
+  if (hwCache && Date.now() - hwCache.at < 120_000) return hwCache.hw;
+  const h = await host.hardware().catch(() => ({}));
+  const cpus = os.cpus();
+  const hw = {
+    cpu: String(cpus[0]?.model || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+    cores: cpus.length,
+    ramGB: h.ramGB || Math.round(os.totalmem() / 1024 ** 3),
+    gpus: (h.gpus || []).filter((g) => !g.shared).map((g) => ({ name: String(g.name || '').slice(0, 60), vramGB: g.vramGB || 0 })).slice(0, 8),
+    vramGB: h.vramGB || 0,
+    os: `${os.type()} ${os.arch()}`,
+    host: os.hostname(),
+  };
+  hwCache = { at: Date.now(), hw };
+  return hw;
+}
+// the team's models: the PCs that help download them (when their owners allow it)
+function poolModels() {
+  const set = new Set();
+  const main = host.teamModel();
+  if (main) set.add(main);
+  for (const a of AGENTS) {
+    const b = config.resolveBrain(a.id);
+    if (b.provider === 'local' && b.model && localBase(b.baseUrl) === host.url) set.add(b.model);
+  }
+  return [...set].slice(0, 5);
+}
+const pool = new Pool({ dataDir: DATA_DIR, id: INSTANCE_ID, wanted: poolModels, onTargets: () => poolChanged(), audit: (e) => access.audit(e) });
+setPool(pool);
+poolHardware().then((hw) => (pool.localHw = hw), () => {});
+const lender = new Lender({ dataDir: DATA_DIR, host, config, id: INSTANCE_ID, version: APP_VERSION, hardware: poolHardware });
+
+// The addresses a PC that joins may use (HTTPS first; only HTTPS when other
+// devices may only use that), and this PC's certificate authority.
+async function joinUrls() {
+  const reach = await reachableAt();
+  const only = access.settings.https.only && httpsState.running;
+  const order = (u) => (u.kind === 'tailscale' ? 0 : 2) + (u.scheme === 'https' ? 0 : 1);
+  return [...reach.urls].filter((u) => !only || u.scheme === 'https').sort((a, b) => order(a) - order(b)).map((u) => u.url.replace(/\/+$/, '')).slice(0, 8);
+}
+function caFingerprint() {
+  if (!httpsState.running || access.settings.https.cert !== 'self') return '';
+  try {
+    return bareFingerprint(new crypto.X509Certificate(tls.caCert()).fingerprint256);
+  } catch {
+    return '';
+  }
+}
+
+// /pool/…: the PCs that lend their power (their own token, not a person's sign-in).
+async function poolRoute(req, res, url, ip) {
+  const parts = url.pathname.split('/').filter(Boolean).slice(1).map((p) => decodeURIComponent(p));
+  const method = req.method;
+  try {
+    if (parts[0] === 'join' && method === 'POST') {
+      const body = await readJson(req, 64 * 1024);
+      try {
+        const got = pool.join({ code: String(body.code || ''), name: body.name, hw: body.hw, id: String(body.id || ''), ip });
+        return send(res, 200, { ...got, name: os.hostname() });
+      } catch (err) {
+        if (err.message === 'pool.badCode') access.failed(ip);
+        throw err;
+      }
+    }
+    const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1] || '';
+    const w = pool.byToken(token);
+    if (!w) {
+      if (token) access.failed(ip);
+      return send(res, 401, { error: 'pool.unknown' });
+    }
+    if (parts[0] === 'hello' && method === 'POST') return send(res, 200, pool.hello(w, await readJson(req, 256 * 1024), ip));
+    if (parts[0] === 'work' && !parts[1] && method === 'GET') return pool.work(w, req, res);
+    if (parts[0] === 'work' && parts[1] && !parts[2] && method === 'POST') return pool.result(w, parts[1], req, res);
+    if (parts[0] === 'work' && parts[1] && parts[2] === 'fail' && method === 'POST') return send(res, 200, { ok: pool.fail(w, parts[1], await readJson(req, 64 * 1024)) });
+    if (parts[0] === 'leave' && method === 'POST') return send(res, 200, { ok: pool.leave(w) });
+    return send(res, 404, { error: 'Not found' });
+  } catch (err) {
+    if (err instanceof PoolError) return send(res, err.status, { error: err.message, vars: err.vars });
+    throw err;
+  }
+}
 
 // ---------- live updates (Server-Sent Events) ----------
 
@@ -2079,7 +2172,7 @@ function setCookie(res, req, name, value, maxAge) {
 }
 
 const accessFail = (res, err) => {
-  if (err instanceof AccessError) return send(res, err.status, { error: err.message, vars: err.vars });
+  if (err instanceof AccessError || err instanceof PoolError) return send(res, err.status, { error: err.message, vars: err.vars, ...(err.vars?.detail ? { detail: err.vars.detail } : {}) });
   throw err;
 };
 
@@ -2277,7 +2370,7 @@ const LOGS = { app: () => path.join(DATA_DIR, 'agent-hq.log'), ollama: () => pat
 
 // /api/server: the Server page (admins only: guard()).
 async function serverApi(req, res, url, parts) {
-  const [, b, c] = parts;
+  const [, b, c, d] = parts;
   const method = req.method;
   const who = req.who;
   const by = who.name;
@@ -2371,6 +2464,49 @@ async function serverApi(req, res, url, parts) {
       return send(res, 200, { file: which, ...tailFile(LOGS[which](), lines) });
     }
     if (b === 'gateway' && method === 'GET') return send(res, 200, gateway.view());
+    // ⚡ Power: this PC as the mother, and this PC lending its power
+    if (b === 'pool') {
+      if (!c && method === 'GET') {
+        const v = pool.view();
+        const urls = await joinUrls();
+        return send(res, 200, { ...v, local: { ...v.local, name: os.hostname(), slots: runtime.localSettings().parallel, hw: await poolHardware(), model: host.teamModel(), models: host.state.models || [], ready: host.state.phase === 'ready', kind: host.state.kind || '' }, lend: lender.view(), open: urls.length > 0, secure: urls.some((u) => u.startsWith('https:')) });
+      }
+      if (!c && method === 'PUT') {
+        const body = await readJson(req);
+        if (typeof body.on === 'boolean') pool.setOn(body.on);
+        access.audit({ event: 'pool', who: by, ip: clientIp(req), detail: `on: ${pool.data.on}` });
+        return send(res, 200, pool.view());
+      }
+      if (c === 'key' && method === 'POST') {
+        const got = pool.makeKey({ urls: await joinUrls(), fingerprint: caFingerprint() });
+        access.audit({ event: 'pool-key', who: by, ip: clientIp(req) });
+        return send(res, 200, got);
+      }
+      if (c === 'workers' && d && method === 'PATCH') return send(res, 200, { ok: pool.updateWorker(d, await readJson(req)) });
+      if (c === 'workers' && d && method === 'DELETE') return send(res, 200, { ok: pool.removeWorker(d, by) });
+      if (c === 'ollamas' && !d && method === 'POST') {
+        const body = await readJson(req);
+        const o = await pool.addOllama({ url: String(body.url || ''), name: String(body.name || ''), slots: body.slots });
+        access.audit({ event: 'pool-ollama', who: by, ip: clientIp(req), detail: o.url });
+        return send(res, 201, o);
+      }
+    }
+    if (b === 'lend') {
+      if (!c && method === 'GET') return send(res, 200, lender.view());
+      if (!c && method === 'POST') {
+        const body = await readJson(req);
+        const input = typeof body.key === 'string' && body.key.trim() ? body.key : { url: String(body.url || ''), code: String(body.code || ''), fingerprint: String(body.fingerprint || '') };
+        const out = await lender.join(input, { name: typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 40) : os.hostname(), slots: body.slots, allowPull: body.allowPull !== false });
+        access.audit({ event: 'lend-join', who: by, ip: clientIp(req), detail: out.url });
+        return send(res, 200, out);
+      }
+      if (!c && method === 'PATCH') return send(res, 200, lender.update(await readJson(req)));
+      if (!c && method === 'DELETE') {
+        await lender.leave();
+        access.audit({ event: 'lend-leave', who: by, ip: clientIp(req) });
+        return send(res, 200, { ok: true });
+      }
+    }
     if (b === 'qr' && method === 'GET') return send(res, 200, { svg: qrSvg(String(url.searchParams.get('text') || '').slice(0, 600)) });
     if (b === 'tls') {
       if (!c && method === 'GET') return send(res, 200, httpsState);
@@ -2432,6 +2568,8 @@ async function handle(req, res) {
       return res.end();
     }
     if (url.pathname.startsWith('/auth/')) return await auth(req, res, url);
+    // the PCs that lend this one their power
+    if (url.pathname.startsWith('/pool/')) return await poolRoute(req, res, url, ip);
     // the model gateway (OpenAI's and Ollama's ways)
     if (url.pathname.startsWith('/v1/') || url.pathname.startsWith('/ollama/')) {
       const sameSite = !req.headers.origin || !guardOrigin(req);
@@ -2565,6 +2703,8 @@ async function shutdown(code = 0) {
   stopAllRuns(); // the commands still running in the terminal
   stopAllApps(); // and the agents' apps (a "Test" run too)
   runtime.stop();
+  pool.stop();
+  lender.stop();
   own.shutdown();
   bunker.stop();
   documents.stop().catch(() => {});

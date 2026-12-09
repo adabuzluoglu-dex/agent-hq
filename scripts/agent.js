@@ -103,7 +103,7 @@ function table(rows, head) {
 // ---------- the command line ----------
 
 // --flag, --flag=value, --flag value (for these), and the words
-const TAKES_VALUE = new Set(['system', 'name', 'file', 'f', 'keepalive', 'limit', 'dir', 'version', 'from', 'as', 'key', 'password', 'code', 'user', 'role', 'models', 'rpm', 'daily', 'days', 'port', 'fingerprint', 'every', 'names', 'cert', 'keyfile', 'parallel', 'queue', 'lines']);
+const TAKES_VALUE = new Set(['system', 'name', 'file', 'f', 'keepalive', 'limit', 'dir', 'version', 'from', 'as', 'key', 'password', 'code', 'user', 'role', 'models', 'rpm', 'daily', 'days', 'port', 'fingerprint', 'every', 'names', 'cert', 'keyfile', 'parallel', 'queue', 'lines', 'slots']);
 export function parseArgs(list) {
   const positional = [];
   const opts = {};
@@ -1745,6 +1745,125 @@ async function keyCmd(sub, args, opts) {
   }
 }
 
+// ⚡ Power: the PCs that lend their power to this one (this PC is the mother)…
+const hwLine = (hw) => (hw ? [hw.gpus?.length ? hw.gpus.map((g) => `${g.name}${g.vramGB ? ` ${g.vramGB} GB` : ''}`).join(', ') : '', hw.cores ? `${hw.cores} cores` : '', hw.ramGB ? `${hw.ramGB} GB` : ''].filter(Boolean).join(' · ') : '');
+const tps = (v) => (v ? `${v >= 10 ? Math.round(v) : v.toFixed(1)} tok/s` : '');
+function helperState(w) {
+  if (w.paused) return 'paused';
+  if (!w.online) return w.lastSeen ? `offline (${ago(w.lastSeen)})` : 'offline';
+  if (!w.ready) return w.error ? `not ready: ${words(w.error)}` : 'not ready';
+  return w.busy ? `online, ${w.busy} busy` : 'online';
+}
+async function findHelper(nameOrId) {
+  const p = await api('/api/server/pool');
+  const want = String(nameOrId || '').toLowerCase();
+  const w = p.workers.find((x) => x.id === nameOrId) || p.workers.find((x) => x.name.toLowerCase() === want) || p.workers.filter((x) => x.name.toLowerCase().startsWith(want)).at(want ? 0 : 99);
+  if (!w) throw new CliError(`No helper PC ${nameOrId || ''}.`, 'agent pool lists them');
+  return w;
+}
+async function poolCmd(sub, args, opts) {
+  await ensureRunning();
+  switch (sub || 'list') {
+    case 'list':
+    case 'ls':
+    case 'status': {
+      const p = await api('/api/server/pool');
+      const team = p.local.model || '';
+      out(`${bold('⚡ Power')}: ${p.on ? 'on' : 'off'}${team ? ` · the team's model: ${team}` : ''}`);
+      const rows = [[p.local.name || 'this PC', 'this PC', p.local.ready ? 'online' : 'not ready', p.local.slots, team && p.local.models?.includes(team) ? 'yes' : '', tps(p.local.speed?.[team]), p.local.done || 0, hwLine(p.local.hw)]];
+      for (const w of p.workers) rows.push([w.name, w.kind === 'ollama' ? 'Ollama' : 'Agent HQ', helperState(w), w.slots, team ? (w.models.includes(team) || w.models.includes(`${team}:latest`) ? 'yes' : w.pulls?.some((x) => x.model === team) ? 'downloading' : 'no') : '', tps(w.speed?.[team]), w.done, w.kind === 'ollama' ? w.url : hwLine(w.hw)]);
+      table(rows, ['PC', 'KIND', 'STATE', 'PLACES', 'HAS MODEL', 'SPEED', 'DONE', 'HARDWARE']);
+      if (!p.workers.length) out(edim(p.open ? '\nNo helpers yet. agent pool key makes a join key for another PC (agent join KEY there).' : '\nNo other PC can reach this one yet: agent server open (or HTTPS, or Tailscale) first.'));
+      if (p.lend?.joined) out(`\nThis PC also lends its power to ${bold(p.lend.mother || p.lend.url)} (${p.lend.connected ? 'connected' : 'not connected'}).`);
+      return 0;
+    }
+    case 'key':
+    case 'join-key':
+    case 'invite': {
+      const k = await api('/api/server/pool/key', { method: 'POST', body: {} });
+      if (!process.stdout.isTTY) {
+        out(k.key);
+        return 0;
+      }
+      out(`🔗 Join key (works for 30 minutes, until ${new Date(k.expiresAt).toLocaleTimeString()}):\n\n${bold(k.key)}\n`);
+      out(edim('On the other PC (with Agent HQ and Ollama): agent join KEY, or Server › ⚡ Power › Lend this PC\'s power.'));
+      out(edim('It sees the requests it runs (the agents\' text), so add only PCs you trust.'));
+      return 0;
+    }
+    case 'on':
+    case 'off':
+      await api('/api/server/pool', { method: 'PUT', body: { on: sub === 'on' } });
+      out(sub === 'on' ? 'Helper PCs may join and work for this one.' : 'Helper PCs get no more work, and nobody joins.');
+      return 0;
+    case 'pause':
+    case 'resume': {
+      const w = await findHelper(args.join(' '));
+      await api(`/api/server/pool/workers/${encodeURIComponent(w.id)}`, { method: 'PATCH', body: { paused: sub === 'pause' } });
+      out(sub === 'pause' ? `${w.name} gets no more work for now.` : `${w.name} works for this PC again.`);
+      return 0;
+    }
+    case 'places':
+    case 'slots': {
+      const n = Number(args.at(-1));
+      if (!Number.isInteger(n) || n < 0) throw new CliError('agent pool places NAME N   (0: as many as it offers)');
+      const w = await findHelper(args.slice(0, -1).join(' '));
+      await api(`/api/server/pool/workers/${encodeURIComponent(w.id)}`, { method: 'PATCH', body: { slots: n } });
+      out(`${w.name}: ${n ? `at most ${n} at a time` : 'as many as it offers'}.`);
+      return 0;
+    }
+    case 'remove':
+    case 'rm':
+    case 'kick': {
+      const w = await findHelper(args.join(' '));
+      await api(`/api/server/pool/workers/${encodeURIComponent(w.id)}`, { method: 'DELETE' });
+      out(`${w.name} was removed${w.kind === 'agent-hq' ? ' (it needs a new join key to come back)' : ''}.`);
+      return 0;
+    }
+    case 'add': {
+      if (!args[0]) throw new CliError('agent pool add URL [--name NAME] [--slots N]   (an Ollama on another PC, started with OLLAMA_HOST=0.0.0.0)');
+      const o = await api('/api/server/pool/ollamas', { method: 'POST', body: { url: args[0], name: typeof opts.name === 'string' ? opts.name : '', slots: Number(opts.slots) || 1 } });
+      out(`${o.name} (${o.url}) was added: ${o.models?.length || 0} model(s) there.`);
+      return 0;
+    }
+    default:
+      throw new CliError('agent pool [list] | key | on | off | pause NAME | resume NAME | places NAME N | remove NAME | add URL');
+  }
+}
+
+// …and this PC lending its power to another one.
+async function joinCmd(args, opts) {
+  await ensureRunning();
+  if (!args[0]) throw new CliError('agent join KEY   (or: agent join URL CODE)', 'the key comes from the other PC: agent pool key, or Server › ⚡ Power there');
+  const body = /^HQJ1\./i.test(args[0]) ? { key: args.join('') } : { url: args[0], code: args[1] || (typeof opts.code === 'string' ? opts.code : ''), fingerprint: typeof opts.fingerprint === 'string' ? opts.fingerprint : '' };
+  const r = await api('/api/server/lend', { method: 'POST', body: { ...body, name: typeof opts.name === 'string' ? opts.name : '', slots: Number(opts.slots) || 0, allowPull: !opts['no-pull'] } });
+  out(`⚡ This PC now lends its power to ${bold(r.mother || r.url)}.`);
+  out(edim(`It runs that PC's agents' requests on its own AI${opts['no-pull'] ? '' : ', and downloads the team\'s model when it is missing'}. agent leave stops it.`));
+  return 0;
+}
+async function lendCmd(sub) {
+  await ensureRunning();
+  if (sub === 'pause' || sub === 'resume') {
+    await api('/api/server/lend', { method: 'PATCH', body: { paused: sub === 'pause' } });
+    out(sub === 'pause' ? 'This PC lends no power for now.' : 'This PC lends its power again.');
+    return 0;
+  }
+  if (sub === 'leave' || sub === 'stop') return leaveCmd();
+  const v = await api('/api/server/lend');
+  if (!v.joined) {
+    out(v.removed ? 'The other PC removed this one. A new join key joins again.' : 'This PC lends its power to no other PC. agent join KEY');
+    return 0;
+  }
+  out(`⚡ Lending to ${bold(v.mother || v.url)}: ${v.paused ? 'paused' : v.connected ? 'connected' : `not connected${v.error ? ` (${words(v.error)})` : ''}`}`);
+  out(`   ${v.slots} place(s) · ${v.done || 0} done · ${count(v.tokens || 0)} tokens written · downloads ${v.allowPull ? 'allowed' : 'not allowed'}${v.now ? ` · ${v.now} running now` : ''}`);
+  return 0;
+}
+async function leaveCmd() {
+  await ensureRunning();
+  await api('/api/server/lend', { method: 'DELETE' });
+  out('This PC no longer lends its power.');
+  return 0;
+}
+
 async function sessionsCmd(sub, args) {
   await ensureRunning();
   if (sub === 'end' || sub === 'signout') {
@@ -1889,6 +2008,15 @@ The server (admins; here or on another computer):
   sessions [end ID|others]   devices signed in       devices [end ID]   open now
   audit [WORDS] [--limit N]  who signed in, what changed
   logs [ollama|audit] [N]
+
+⚡ Power: other PCs run this one's agents too (more at once, and on the fastest PC):
+  pool                    this PC and its helper PCs: state, places, speed, work done
+  pool key                a join key for another PC (works 30 minutes)
+  pool on | off           helpers may join and work, or not
+  pool pause | resume NAME    pool places NAME N    pool remove NAME
+  pool add URL            an Ollama on another PC by its address (--name N --slots N)
+  join KEY                lend this PC's power to another one (--slots N --no-pull --name N)
+  lend [pause|resume]     how lending goes          leave   stop lending
 
 Another computer's Agent HQ:
   login URL               sign in there (name and password, or --key KEY); its own
@@ -2037,6 +2165,15 @@ export async function main(argv = process.argv.slice(2)) {
     case 'key':
     case 'keys':
       return keyCmd(args[0], args.slice(1), opts);
+    case 'pool':
+    case 'power':
+      return poolCmd(args[0], args.slice(1), opts);
+    case 'join':
+      return joinCmd(args, opts);
+    case 'leave':
+      return leaveCmd();
+    case 'lend':
+      return lendCmd(args[0]);
     case 'sessions':
       return sessionsCmd(args[0], args.slice(1));
     case 'devices':

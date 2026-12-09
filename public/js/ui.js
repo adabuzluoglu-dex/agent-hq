@@ -9274,7 +9274,7 @@ const viewDrafts = new Map();
 // the devices open now), the API keys and the model gateway, security
 // (allowed addresses, lockouts, the audit log) and the logs.
 
-const SRV_TABS = ['overview', 'access', 'people', 'keys', 'gateway', 'security', 'logs'];
+const SRV_TABS = ['overview', 'access', 'power', 'people', 'keys', 'gateway', 'security', 'logs'];
 state.srv = { denied: false, error: '', tab: 'overview', range: '1h', overview: null, metrics: null, users: null, keys: null, sessions: null, devices: null, lockouts: null, audit: null, auditQ: '', gateway: null, logs: null, logFile: 'app', logAuto: true, logFilter: '', newKey: null, twoStep: null, me: null, busy: new Set(), confirm: '' };
 let srvTimer = null;
 
@@ -9359,6 +9359,7 @@ function renderServer() {
     const tab = state.srv.tab;
     if (tab === 'overview') srvFetch('metrics');
     if (tab === 'gateway') srvFetch('gateway');
+    if (tab === 'power' && !state.srv.confirm && !panel.querySelector('#srv-body form :focus')) srvFetch('pool');
     if (tab === 'logs' && state.srv.logAuto) srvFetch('logs');
     if (tab === 'people' && !state.srv.denied) srvFetch('devices');
   }, 5000);
@@ -9371,6 +9372,7 @@ const SRV_NEEDS = {
   people: ['overview', 'users', 'sessions', 'devices', 'me'],
   keys: ['overview', 'keys', 'gateway'],
   gateway: ['overview', 'gateway'],
+  power: ['overview', 'pool'],
   security: ['overview', 'lockouts', 'audit'],
   logs: ['logs'],
 };
@@ -9390,6 +9392,7 @@ async function srvFetch(what, { quiet = false } = {}) {
     lockouts: '/api/server/lockouts',
     audit: `/api/server/audit?limit=200&q=${encodeURIComponent(s.auditQ)}`,
     gateway: '/api/server/gateway',
+    pool: '/api/server/pool',
     logs: `/api/server/logs?file=${s.logFile}&lines=400`,
     me: '/api/me',
   }[what];
@@ -9447,7 +9450,7 @@ function renderSrvBody() {
   renderSrvStatus();
   const s = state.srv;
   if (s.denied && s.tab !== 'people') s.tab = 'people';
-  const render = { overview: renderSrvOverview, access: renderSrvAccess, people: renderSrvPeople, keys: renderSrvKeys, gateway: renderSrvGateway, security: renderSrvSecurity, logs: renderSrvLogs }[s.tab];
+  const render = { overview: renderSrvOverview, access: renderSrvAccess, power: renderSrvPower, people: renderSrvPeople, keys: renderSrvKeys, gateway: renderSrvGateway, security: renderSrvSecurity, logs: renderSrvLogs }[s.tab];
   render();
   applyStatic(box);
 }
@@ -9755,6 +9758,126 @@ function renderSrvGateway() {
   bindChartTips(box);
 }
 
+// ---------- ⚡ power: other PCs run this one's agents too ----------
+
+const srvTps = (v) => (v ? `${v >= 10 ? Math.round(v) : v.toFixed(1)} tok/s` : '–');
+function srvHw(hw) {
+  if (!hw) return '';
+  const gpu = (hw.gpus || []).map((g) => `${g.name}${g.vramGB ? ` · ${g.vramGB} GB` : ''}`).join(', ');
+  return [gpu ? `🎮 ${gpu}` : '', hw.cores ? `🧮 ${t('srv.pw.cores', { n: hw.cores })}` : '', hw.ramGB ? `🧠 ${hw.ramGB} GB` : '', hw.os || ''].filter(Boolean).join(' · ');
+}
+// a PC's card: this one, another Agent HQ, or an Ollama by its address
+function srvPcCard(w, team, { local = false } = {}) {
+  const s = state.srv;
+  const has = team && (w.models || []).some((m) => m === team || m === `${team}:latest`);
+  const pull = (w.pulls || []).find((x) => x.model === team);
+  const st = local ? (w.ready ? ['ok', t('srv.pw.st.online')] : ['bad', t('srv.pw.st.notReady')])
+    : w.paused ? ['', `⏸️ ${t('srv.pw.st.paused')}`]
+    : !w.online ? ['bad', t('srv.pw.st.offline')]
+    : !w.ready ? ['bad', w.error ? t(w.error) : t('srv.pw.st.notReady')]
+    : w.busy ? ['live', t('srv.pw.st.busy', { n: w.busy })] : ['ok', t('srv.pw.st.online')];
+  const model = !team ? '' : has ? `<span class="badge ok">✅ ${esc(modelName(team))}</span>` : pull ? `<span class="badge live">⬇️ ${esc(modelName(team))} ${esc(String(pull.pct || 0))}%</span>` : `<span class="badge bad" title="${esc(t('srv.pw.noModelHint'))}">⛔ ${esc(modelName(team))}</span>`;
+  const speed = w.speed?.[team];
+  const facts = [
+    `${t('srv.pw.places')}: <b>${esc(String(w.slots ?? 0))}</b>`,
+    `${t('srv.pw.speed')}: <b>${esc(srvTps(speed))}</b>`,
+    `${t('srv.pw.done')}: <b>${esc(String(w.done || 0))}</b>`,
+    w.tokens ? `${t('usage.tokens')}: <b>${esc(fmtTokens(w.tokens))}</b>` : '',
+    !local && w.lastSeen && !w.online ? esc(t('srv.pw.seen', { when: relTime(w.lastSeen) })) : '',
+    !local && (w.ip || w.url) ? `<code>${esc(w.url || w.ip)}</code>` : '',
+  ].filter(Boolean);
+  const confirm = s.confirm === `pool-rm:${w.id}`;
+  const actions = local ? '' : confirm
+    ? `<div class="row srv-btns"><span class="note" style="margin:0">${esc(t(w.kind === 'ollama' ? 'srv.pw.removeOllamaSure' : 'srv.pw.removeSure', { name: w.name }))}</span><button type="button" data-srv="cancel">${esc(t('srv.cancel'))}</button><button type="button" class="danger" data-srv="pool-rm-yes" data-id="${esc(w.id)}">${esc(t('srv.pw.remove'))}</button></div>`
+    : `<form class="row srv-btns" data-srv-form="pool-places" data-id="${esc(w.id)}">
+        <button type="button" data-srv="pool-pause" data-id="${esc(w.id)}" data-on="${w.paused ? '0' : '1'}">${w.paused ? `▶️ ${esc(t('srv.pw.resume'))}` : `⏸️ ${esc(t('srv.pw.pause'))}`}</button>
+        ${w.kind === 'ollama' ? '' : `<label class="srv-places">${esc(t('srv.pw.placesMax'))}<input name="slots" type="number" min="0" max="16" value="${esc(String(w.slotsSet || 0))}" title="${esc(t('srv.pw.placesHint'))}" /></label><button type="submit">${esc(t('settings.save'))}</button>`}
+        <button type="button" class="ghost" data-srv="pool-rm" data-id="${esc(w.id)}">🗑️ ${esc(t('srv.pw.remove'))}</button>
+      </form>`;
+  return `<div class="box srv-pc${local ? ' here' : ''}${w.paused || (!local && !w.online) ? ' off' : ''}">
+    <div class="row"><b>${local ? '🏠' : w.kind === 'ollama' ? '🦙' : '🖥️'} ${esc(w.name || t('srv.pw.thisPc'))}</b><span class="shrink">${local ? `<span class="badge violet">${esc(t('srv.pw.thisPc'))}</span>` : `<span class="badge">${w.kind === 'ollama' ? 'Ollama' : 'Agent HQ'}</span>`} <span class="badge ${st[0]}">${esc(st[1])}</span> ${model}</span></div>
+    ${srvHw(w.hw) ? `<p class="note srv-keymeta">${esc(srvHw(w.hw))}</p>` : ''}
+    <p class="note srv-keymeta">${facts.join(' · ')}</p>
+    ${actions}
+  </div>`;
+}
+function renderSrvPower() {
+  const box = $('#srv-body');
+  const s = state.srv;
+  const p = s.pool;
+  if (!p) return;
+  const team = p.local.model || '';
+  const helpers = p.workers || [];
+  const up = helpers.filter((w) => w.online && w.ready && !w.paused);
+  const places = (p.local.slots || 0) + up.reduce((a, w) => a + (w.slots || 0), 0);
+  const lentDone = helpers.reduce((a, w) => a + (w.done || 0), 0);
+  const lentTokens = helpers.reduce((a, w) => a + (w.tokens || 0), 0);
+  const fastest = [p.local.speed?.[team] || 0, ...helpers.map((w) => w.speed?.[team] || 0)].reduce((a, b) => Math.max(a, b), 0);
+  const tiles = `<div class="srv-tiles">
+    <div class="stat-tile"><b>${esc(`${up.length + 1} / ${helpers.length + 1}`)}</b><span>${esc(t('srv.pw.pcsOnline'))}</span></div>
+    <div class="stat-tile"><b>${esc(String(places))}</b><span>${esc(t('srv.pw.placesAll', { here: p.local.slots || 0 }))}</span></div>
+    <div class="stat-tile"><b>${esc(String(lentDone))}</b><span>${esc(t('srv.pw.stepsElsewhere', { tokens: fmtTokens(lentTokens) }))}</span></div>
+    <div class="stat-tile"><b>${esc(srvTps(fastest))}</b><span>${esc(t('srv.pw.fastest', { model: team ? modelName(team) : '–' }))}</span></div>
+  </div>`;
+  const onForm = `<form id="srv-pool-form" class="box srv-form">
+    <label class="ability" style="margin:0"><input type="checkbox" name="on" ${p.on ? 'checked' : ''} /><span>⚡ ${esc(t('srv.pw.on'))}<small>${esc(t('srv.pw.onHint'))}</small></span></label>
+    <div class="row" style="margin-top:8px"><span></span><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
+  </form>`;
+  const list = `<div class="srv-list">${srvPcCard({ ...p.local, id: 'local' }, team, { local: true })}${helpers.map((w) => srvPcCard(w, team)).join('')}</div>`;
+  // a join key for another PC (shown once)
+  const key = s.poolKey && s.poolKey.expiresAt > Date.now() ? `<div class="box srv-newkey">
+      <b>🔗 ${esc(t('srv.pw.keyMade', { time: clockTime(s.poolKey.expiresAt) }))}</b>
+      <div class="row"><code class="srv-fp srv-secret">${esc(s.poolKey.key)}</code><button type="button" class="primary" data-srv="copy" data-text="${esc(s.poolKey.key)}">📋 ${esc(t('srv.copy'))}</button></div>
+      <ol class="note srv-steps"><li>${esc(t('srv.pw.step1'))}</li><li>${esc(t('srv.pw.step2'))}</li><li>${esc(t('srv.pw.step3'))}</li></ol>
+      <div class="srv-url"><span class="badge">CLI</span><code>agent join ${esc(s.poolKey.key)}</code><button type="button" class="ghost icon" data-srv="copy" data-text="${esc(`agent join ${s.poolKey.key}`)}">📋</button></div>
+      <div class="row"><span></span><button type="button" data-srv="pool-key-done">${esc(t('srv.key.done'))}</button></div>
+    </div>` : '';
+  const add = `<div class="box srv-form">
+    <b>➕ ${esc(t('srv.pw.add'))}</b>
+    <p class="note">${esc(t('srv.pw.addHint'))}</p>
+    ${p.open ? '' : `<p class="note bad">⚠️ ${esc(t('srv.pw.notOpen'))}</p>`}
+    <p class="note">🔒 ${esc(t(p.secure ? 'srv.pw.secure' : 'srv.pw.notSecure'))}</p>
+    <div class="row srv-btns"><button type="button" class="primary" data-srv="pool-key" ${p.open && p.on ? '' : 'disabled'}>🔗 ${esc(t('srv.pw.makeKey'))}</button></div>
+    ${key}
+  </div>`;
+  const ollama = `<form id="srv-pool-ollama-form" class="box srv-form">
+    <b>🦙 ${esc(t('srv.pw.ollama'))}</b>
+    <p class="note">${esc(t('srv.pw.ollamaHint'))}</p>
+    <div class="srv-grid2">
+      <label>${esc(t('srv.pw.ollamaUrl'))}<input name="url" required placeholder="http://192.168.1.20:11434" spellcheck="false" autocomplete="off" /></label>
+      <label>${esc(t('srv.pw.ollamaName'))}<input name="name" maxlength="40" placeholder="${esc(t('srv.pw.ollamaNamePh'))}" /></label>
+      <label>${esc(t('srv.pw.places'))}<input name="slots" type="number" min="1" max="16" value="1" /></label>
+    </div>
+    <div class="row" style="margin-top:8px"><span></span><button class="primary" type="submit">${esc(t('srv.pw.ollamaAdd'))}</button></div>
+  </form>`;
+  // this PC lending its power to another one
+  const l = p.lend || {};
+  const lend = l.joined ? `<div class="box srv-form">
+      <div class="row"><b>🤝 ${esc(t('srv.pw.lendingTo', { name: l.mother || l.url }))}</b><span class="shrink">${l.secure ? '<span class="badge ok">🔒 HTTPS</span>' : ''} <span class="badge ${l.paused ? '' : l.connected ? 'ok' : 'bad'}">${esc(l.paused ? t('srv.pw.st.paused') : l.connected ? t('srv.pw.connected') : l.error ? `${t('srv.pw.notConnected')}: ${t(l.error)}` : t('srv.pw.notConnected'))}</span></span></div>
+      <p class="note srv-keymeta"><code>${esc(l.url)}</code> · ${esc(t('srv.pw.lent', { done: l.done || 0, tokens: fmtTokens(l.tokens || 0), now: (l.running || []).length }))}${l.ready ? '' : ` · ⚠️ ${esc(t('pool.aiDown'))}`}${l.motherPaused ? ` · ${esc(t('srv.pw.motherPaused'))}` : ''}</p>
+      <form id="srv-lend-edit" class="srv-form">
+        <label class="ability" style="margin:0"><input type="checkbox" name="paused" ${l.paused ? 'checked' : ''} /><span>⏸️ ${esc(t('srv.pw.lendPause'))}<small>${esc(t('srv.pw.lendPauseHint'))}</small></span></label>
+        <label class="ability"><input type="checkbox" name="allowPull" ${l.allowPull ? 'checked' : ''} /><span>⬇️ ${esc(t('srv.pw.allowPull'))}<small>${esc(t('srv.pw.allowPullHint'))}</small></span></label>
+        <div class="srv-grid2"><label>${esc(t('srv.pw.lendPlaces'))}<input name="slots" type="number" min="0" max="16" value="${esc(String(l.slotsSet || 0))}" title="${esc(t('srv.pw.lendPlacesHint'))}" /></label></div>
+        <div class="row srv-btns" style="margin-top:8px">${s.confirm === 'lend-leave' ? `<span class="note" style="margin:0">${esc(t('srv.pw.leaveSure'))}</span><button type="button" data-srv="cancel">${esc(t('srv.cancel'))}</button><button type="button" class="danger" data-srv="lend-leave-yes">${esc(t('srv.pw.leave'))}</button>` : `<button type="button" class="ghost" data-srv="lend-leave">🚪 ${esc(t('srv.pw.leave'))}</button><span></span><button class="primary" type="submit">${esc(t('settings.save'))}</button>`}</div>
+      </form>
+    </div>` : `<form id="srv-lend-form" class="box srv-form">
+      ${l.removed ? `<p class="note bad">${esc(t('srv.pw.wasRemoved'))}</p>` : ''}
+      <p class="note">${esc(t('srv.pw.lendHint'))}</p>
+      <label>${esc(t('srv.pw.joinKey'))}<textarea name="key" rows="3" required spellcheck="false" placeholder="HQJ1.…"></textarea></label>
+      <div class="srv-grid2"><label>${esc(t('srv.pw.lendPlaces'))}<input name="slots" type="number" min="0" max="16" value="0" title="${esc(t('srv.pw.lendPlacesHint'))}" /></label></div>
+      <label class="ability"><input type="checkbox" name="allowPull" checked /><span>⬇️ ${esc(t('srv.pw.allowPull'))}<small>${esc(t('srv.pw.allowPullHint'))}</small></span></label>
+      <div class="row" style="margin-top:8px"><span></span><button class="primary" type="submit">🤝 ${esc(t('srv.pw.join'))}</button></div>
+    </form>`;
+  setHtml(box, `<p class="note" style="margin-top:0">${esc(t('srv.pw.hint'))}</p>
+    <p class="note">👁️ ${esc(t('srv.pw.privacy'))}</p>
+    ${onForm}${tiles}
+    <h3>🖥️ ${esc(t('srv.pw.pcs'))}</h3>${list}
+    ${add}${ollama}
+    <h3>🤝 ${esc(t('srv.pw.lend'))}</h3>${lend}
+    <p class="note">⌨️ <code>agent pool</code> · <code>agent pool key</code> · <code>agent join KEY</code> · <code>agent leave</code></p>`);
+}
+
 // ---------- security ----------
 
 function renderSrvSecurity() {
@@ -9948,6 +10071,31 @@ panel.addEventListener('click', async (e) => {
       box.value = [...new Set([...(b.dataset.preset ? box.value.split(/[\s,]+/).filter(Boolean) : []), ...list])].join('\n');
       return;
     }
+    case 'pool-key': {
+      const got = await srvDo(() => post('/api/server/pool/key'));
+      if (got) {
+        s.poolKey = got;
+        renderSrvBody();
+      }
+      return;
+    }
+    case 'pool-key-done':
+      s.poolKey = null;
+      return renderSrvBody();
+    case 'pool-pause':
+      return srvDo(() => api(`/api/server/pool/workers/${encodeURIComponent(id)}`, { method: 'PATCH', body: { paused: b.dataset.on === '1' } }), { reload: ['pool'] });
+    case 'pool-rm':
+      s.confirm = `pool-rm:${id}`;
+      return renderSrvBody();
+    case 'pool-rm-yes':
+      s.confirm = '';
+      return srvDo(() => api(`/api/server/pool/workers/${encodeURIComponent(id)}`, { method: 'DELETE' }), { reload: ['pool'], ok: t('srv.pw.removed') });
+    case 'lend-leave':
+      s.confirm = 'lend-leave';
+      return renderSrvBody();
+    case 'lend-leave-yes':
+      s.confirm = '';
+      return srvDo(() => api('/api/server/lend', { method: 'DELETE' }), { reload: ['pool'], ok: t('srv.pw.left') });
     case 'sign-out':
       return signOut();
     case 'log-copy':
@@ -9988,7 +10136,7 @@ panel.addEventListener('submit', async (e) => {
   if (state.view.name !== 'server') return;
   const f = e.target;
   const s = state.srv;
-  const known = ['srv-https-form', 'srv-user-form', 'srv-key-form', 'srv-gw-form', 'srv-allow-form', 'srv-sec-form', 'srv-audit-form', 'srv-pw-form', 'srv-2fa-form', 'srv-2fa-off'];
+  const known = ['srv-https-form', 'srv-user-form', 'srv-key-form', 'srv-gw-form', 'srv-allow-form', 'srv-sec-form', 'srv-audit-form', 'srv-pw-form', 'srv-2fa-form', 'srv-2fa-off', 'srv-pool-form', 'srv-pool-ollama-form', 'srv-lend-form', 'srv-lend-edit'];
   if (!known.includes(f.id) && !f.dataset.srvForm) return;
   e.preventDefault();
   e.stopImmediatePropagation();
@@ -10020,6 +10168,26 @@ panel.addEventListener('submit', async (e) => {
   }
   if (f.id === 'srv-gw-form') {
     await srvDo(() => put({ gateway: { on: f.on.checked, parallel: num(f.parallel.value), queue: num(f.queue.value), cors: f.cors.checked } }), { reload: ['gateway', 'overview'], ok: t('srv.saved') });
+  }
+  if (f.id === 'srv-pool-form') {
+    await srvDo(() => api('/api/server/pool', { method: 'PUT', body: { on: f.on.checked } }), { reload: ['pool'], ok: t('srv.saved') });
+  }
+  if (f.dataset.srvForm === 'pool-places') {
+    await srvDo(() => api(`/api/server/pool/workers/${encodeURIComponent(f.dataset.id)}`, { method: 'PATCH', body: { slots: num(f.slots.value) } }), { reload: ['pool'], ok: t('srv.saved') });
+  }
+  if (f.id === 'srv-pool-ollama-form') {
+    const out = await srvDo(() => api('/api/server/pool/ollamas', { method: 'POST', body: { url: f.url.value.trim(), name: f.name.value.trim(), slots: num(f.slots.value) || 1 } }), { reload: ['pool'] });
+    if (out) toast(t('srv.pw.ollamaAdded', { name: out.name, n: (out.models || []).length }), { gold: true });
+  }
+  if (f.id === 'srv-lend-form') {
+    const btn = f.querySelector('button[type=submit]');
+    btn.disabled = true;
+    const out = await srvDo(() => api('/api/server/lend', { method: 'POST', body: { key: f.key.value.trim(), slots: num(f.slots.value), allowPull: f.allowPull.checked } }), { reload: ['pool'] });
+    btn.disabled = false;
+    if (out) toast(t('srv.pw.joined', { name: out.mother || out.url }), { gold: true });
+  }
+  if (f.id === 'srv-lend-edit') {
+    await srvDo(() => api('/api/server/lend', { method: 'PATCH', body: { paused: f.paused.checked, allowPull: f.allowPull.checked, slots: num(f.slots.value) } }), { reload: ['pool'], ok: t('srv.saved') });
   }
   if (f.id === 'srv-allow-form') {
     await srvDo(() => put({ allow: f.allow.value.split(/[\s,]+/).filter(Boolean) }), { reload: ['overview'], ok: t('srv.saved') });

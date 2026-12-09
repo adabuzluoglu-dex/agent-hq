@@ -7,10 +7,8 @@
 //
 // AGENT_HQ_CONFIG moves the folder. AGENT_HQ_URL and AGENT_HQ_KEY name a
 // server without saving it (for scripts).
-import crypto from 'node:crypto';
 import fs from 'node:fs';
-import http from 'node:http';
-import https from 'node:https';
+import { request } from '../server/httpc.js';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -77,57 +75,9 @@ export function pickTarget(flag) {
 
 // ---------- talking to a server before its certificate is trusted ----------
 
-// One request with node's http/https (fetch can't take a certificate
-// authority of its own): { status, headers, text, json, peer }.
-export function request(url, { method = 'GET', headers = {}, body, ca, insecure = false, timeout = 20_000 } = {}) {
-  const u = new URL(url);
-  const mod = u.protocol === 'https:' ? https : http;
-  return new Promise((resolve, reject) => {
-    const req = mod.request(u, {
-      method,
-      headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), 'User-Agent': `agent-hq-cli (${os.platform()})`, ...headers },
-      ...(u.protocol === 'https:' ? { ca: ca || undefined, rejectUnauthorized: !insecure, servername: net(u.hostname) ? undefined : u.hostname } : {}),
-      timeout,
-    }, (res) => {
-      // (the certificate while the connection is still open)
-      const peer = res.socket?.getPeerCertificate ? res.socket.getPeerCertificate(true) : null;
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        let json = null;
-        try {
-          json = JSON.parse(text);
-        } catch {
-          // (not JSON)
-        }
-        resolve({ status: res.statusCode, headers: res.headers, text, json, peer: peer && peer.raw ? peer : null });
-      });
-    });
-    req.on('timeout', () => req.destroy(Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' })));
-    req.on('error', reject);
-    if (body) req.write(typeof body === 'string' ? body : JSON.stringify(body));
-    req.end();
-  });
-}
-const net = (h) => /^[\d.]+$/.test(h) || h.includes(':');
-
-// The server's certificate, and its authority when it made it itself:
-// { selfMade, caPem, caFingerprint, fingerprint, subject, validTo, signedByCa }.
-export async function inspectTls(url) {
-  const got = await request(`${url}/auth/ca`, { insecure: true });
-  const peer = got.peer;
-  const server = peer?.raw ? new crypto.X509Certificate(peer.raw) : null;
-  const out = { selfMade: false, caPem: '', caFingerprint: '', fingerprint: server?.fingerprint256 || '', subject: server?.subject?.replace(/\n/g, ', ') || '', validTo: server?.validTo || '', signedByCa: false };
-  if (got.status === 200 && /BEGIN CERTIFICATE/.test(got.text)) {
-    const ca = new crypto.X509Certificate(got.text);
-    out.selfMade = true;
-    out.caPem = got.text;
-    out.caFingerprint = ca.fingerprint256;
-    out.signedByCa = Boolean(server && server.checkIssued(ca) && server.verify(ca.publicKey));
-  }
-  return out;
-}
+// (request: one request with node's http/https, a certificate authority of
+// its own; inspectTls: the server's certificate and its authority)
+export { inspectTls, request } from '../server/httpc.js';
 
 // Does the operating system already trust this server's certificate (a
 // public one: Let's Encrypt, Cloudflare)?

@@ -284,6 +284,29 @@ curl http://SERVER:3000/ollama/api/chat -H "Authorization: Bearer ahq_…" -d '{
 
 For monitors: `/healthz` answers anyone (`{"ok":true}`, nothing private), and `/metrics` is Prometheus's format (processor, memory, graphics cards, disks, the local AI, tasks, the gateway's requests and tokens per key).
 
+### ⚡ Power: other PCs run this one's agents too
+
+One Agent HQ (the "mother") can use the power of other PCs: its agents' model requests run on them too, so more agents work at the same time, and each step goes to the fastest PC that is free. A gaming PC with a graphics card next to a small server, a few old laptops, a lab full of computers: they all work for one team. It's on **🛰️ Server › ⚡ Power**.
+
+- **Add a PC.** Press **Make a join key** on the mother and paste the key on the other PC (it has Agent HQ and its local AI) under **Lend this PC's power**, or run `agent join KEY` there. The key holds the mother's addresses, a code that works for 30 minutes (for as many PCs as you like), and the fingerprint of the mother's certificate, so with HTTPS the helper checks it talks to the right PC. The helper connects to the mother, never the other way round: it works from behind any router, as long as it can reach the mother (the same network, or Tailscale). It gets a token of its own (only its hash is kept), comes back by itself after a restart, and leaves with **Leave** or `agent leave`.
+- **What runs where.** Each step of a task (one request to the model) runs on one PC: a model isn't split over PCs, which would be slower over a network than on one. With 2 places here and 3 on a helper, 5 agents work at once. A task keeps to the PC that answered its last step (that PC still has the task's text in memory); new work goes to the fastest free PC, measured in tokens a second for each model (before that, a graphics card where the mother has none counts as faster). This PC's own settings (threads, graphics card layers) stay here; the helper uses its own.
+- **The team's model.** A helper without the team's model gets no work for it; when its owner allows downloads (on by default), it downloads it by itself.
+- **When a helper goes away.** Turned off, crashed or unplugged in the middle of a step: the step runs again elsewhere (after 3 failures, the task stays on the mother). It shows as offline, and as online again when it's back.
+- **Control.** Pause a helper, give it fewer places, remove it (its token stops working); switch the whole thing off. On the helper: pause (for a game, say), its places, downloads allowed or not. The list shows each PC's hardware, whether it has the model (or how far the download is), its speed, its steps and tokens.
+- **Just an Ollama.** A PC with only Ollama can be added by its address (`OLLAMA_HOST=0.0.0.0` there): the mother calls it directly. Anyone on that network can use that Ollama, so only on a network you trust.
+
+A helper sees the requests it runs (the agents' text and what they read), so add only PCs you trust; and use HTTPS (or Tailscale) for PCs outside your home network.
+
+```bash
+agent pool                     # this PC and its helpers: state, places, model, speed, steps
+agent pool key                 # a join key (agent pool key | clip on Windows)
+agent join HQJ1.…              # on the helper (--slots 2 --no-pull --name "Gaming PC")
+agent lend                     # on the helper: how it goes (lend pause | resume)
+agent pool pause "Gaming PC"   # pool resume | places NAME N | remove NAME | on | off
+agent pool add http://192.168.1.20:11434 --name "Office PC" --slots 2
+agent leave                    # on the helper: stop lending
+```
+
 ### The `agent` command on another computer
 
 ```bash
@@ -995,6 +1018,9 @@ server/
   gateway.js    The model API: /v1 (OpenAI's way) and /ollama (Ollama's), keys, models, limits, a queue, usage
   monitor.js    The server's processor, memory, graphics cards, disks and network over time, /metrics
   service.js    Start with the machine (systemd, launchd), the addresses, Tailscale
+  pool.js       ⚡ Power (the mother): join keys, the helper PCs and their tokens, the requests they run
+  lend.js       ⚡ Power (a helper): this PC lending its power to another Agent HQ
+  httpc.js      Requests to another Agent HQ with its own certificate authority (for lend.js and the CLI)
   uploads.js    Files given to agents: storage, and what each task gets
   pdf.js        Reads PDFs without a library: text page by page, fonts' Unicode tables, copy-protected PDFs
   documents.js  Your documents: folders of PDFs, Word, Excel… read into a word index the agents search (and its worker)
@@ -1047,6 +1073,8 @@ scripts/
   remote.js         The `agent` command and other computers: the servers signed in to, their certificates
   check-server.js   Checks the server: accounts, the second step, lock-outs, addresses, HTTPS, the model API,
                     /metrics, the `agent` command signing in from elsewhere
+  check-pool.js     Checks ⚡ Power: two real Agent HQs and pretend Ollamas, joining over HTTPS, tasks spread
+                    over both, a helper dying in the middle of a step, an Ollama by its address, `agent pool`
   check-3d.js       Checks the 3D headquarters: three.js complete, a 3D model for every piece of furniture, the
                     settings and languages (`--browser`: opens it in a headless browser too)
 .github/workflows/packages.yml  Builds and tests the packages on Windows, macOS and Linux for every push; makes the releases

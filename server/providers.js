@@ -182,27 +182,79 @@ async function runOpenAI(ctx) {
 const SLOT_GRACE_MS = 6000; // how long a place waits for its task to come back
 const SLOT_FAIR_MS = 120_000; // a waiting task isn't kept out longer than this by one that keeps coming back
 let localLimit = 2;
-const slots = []; // { busy, owner, freedAt }
-const localQueue = []; // { owner, go, since }
+// The places: this PC's (target 'local') and, with the power of other PCs
+// (pool.js, Server › ⚡ Power), each helper's. A task keeps to the place it
+// used last, also on another PC: that PC still has its text in memory.
+const slots = []; // { busy, owner, freedAt, target, gone }
+const localQueue = []; // { owner, go, since, model, remote }
 let slotTimer = null;
+let pool = null; // the mother's pool of helpers (server/pool.js), when there is one
+let helpers = new Map(); // helper id → { name, models: Set, guess }
+export function setPool(p) {
+  pool = p;
+}
+// A helper came or went, or changed its places: look at the line again.
+export function poolChanged() {
+  nextLocal();
+}
+function syncSlots() {
+  const want = new Map([['local', localLimit]]);
+  helpers = new Map();
+  for (const t of pool?.targets() || []) {
+    want.set(t.id, t.slots);
+    helpers.set(t.id, { name: t.name, models: new Set(t.models), guess: t.guess || 0.9 });
+  }
+  const have = new Map();
+  for (let i = slots.length - 1; i >= 0; i--) {
+    const x = slots[i];
+    const n = (have.get(x.target) || 0) + 1;
+    if (x.gone || n > (want.get(x.target) || 0)) {
+      // (a place on a PC that left, or one place too many: gone once it's free)
+      x.gone = true;
+      if (!x.busy) slots.splice(i, 1);
+      continue;
+    }
+    have.set(x.target, n);
+  }
+  for (const [target, n] of want) {
+    for (let i = have.get(target) || 0; i < n; i++) slots.push({ busy: false, owner: null, freedAt: 0, target, gone: false });
+  }
+}
+const hasModel = (target, model) => {
+  const m = helpers.get(target)?.models;
+  return Boolean(m && model && (m.has(model) || m.has(`${model}:latest`)));
+};
+// How fast a place answers this model (tokens a second): measured, or a guess
+// next to this PC's (pool.guess: a little below, so this PC goes first, or
+// well above for a graphics card where this PC has none).
+function scoreOf(target, model) {
+  const own = pool?.speedOf('local', model) || 0;
+  if (target === 'local') return (own || 1) + 0.01;
+  return pool?.speedOf(target, model) || (own || 1) * (helpers.get(target)?.guess || 0.9);
+}
 function freeSlotFor(req, now) {
-  const free = slots.slice(0, localLimit).filter((x) => !x.busy);
+  const free = slots.filter((x) => !x.busy && !x.gone && (x.target === 'local' || (req.remote && hasModel(x.target, req.model))));
   // the place this task used last: its text is still known there
-  return free.find((x) => x.owner === req.owner)
-    // or one nobody is coming back to
-    || free.find((x) => !x.owner || now - x.freedAt >= SLOT_GRACE_MS)
-    // or any, once this task has waited its fair time
-    || (now - req.since >= SLOT_FAIR_MS ? free[0] : null);
+  const mine = free.find((x) => x.owner === req.owner);
+  if (mine) return mine;
+  const best = (list) => list.reduce((a, b) => (scoreOf(b.target, req.model) > scoreOf(a.target, req.model) ? b : a), list[0]) || null;
+  // or the fastest one nobody is coming back to
+  const open = free.filter((x) => !x.owner || now - x.freedAt >= SLOT_GRACE_MS);
+  if (open.length) return best(open);
+  // or any, once this task has waited its fair time
+  return now - req.since >= SLOT_FAIR_MS ? best(free) : null;
 }
 function nextLocal() {
   clearTimeout(slotTimer);
   slotTimer = null;
-  while (slots.length < localLimit) slots.push({ busy: false, owner: null, freedAt: 0 });
+  syncSlots();
   const now = Date.now();
   for (let i = 0; i < localQueue.length;) {
     const req = localQueue[i];
     const slot = freeSlotFor(req, now);
     if (!slot) {
+      // a helper without this model: it downloads it (when its owner allows that)
+      if (req.remote && req.model && helpers.size && ![...helpers.keys()].every((id) => hasModel(id, req.model))) pool?.ask(req.model);
       i++;
       continue;
     }
@@ -213,7 +265,7 @@ function nextLocal() {
   }
   // someone still waits for a place that is kept for its task: look again when the keeping ends
   if (localQueue.length) {
-    const kept = slots.slice(0, localLimit).filter((x) => !x.busy && x.owner);
+    const kept = slots.filter((x) => !x.busy && x.owner && !x.gone);
     if (kept.length) {
       const wait = Math.max(50, Math.min(...kept.map((x) => x.freedAt + SLOT_GRACE_MS - now), ...localQueue.map((r) => r.since + SLOT_FAIR_MS - now)));
       slotTimer = setTimeout(nextLocal, wait);
@@ -221,21 +273,30 @@ function nextLocal() {
     }
   }
 }
-// A turn on the local AI for one request of a task (owner: anything that is
-// the same for all steps of the task). Resolves to release().
-function localSlot(signal, owner = null) {
+// A turn for one request of a task (owner: anything that is the same for all
+// steps of the task). Resolves to release(), with release.target ('local' or
+// a helper's id) and release.pc. opts.remote: it may run on a helper (an
+// Ollama request), opts.model: the model it needs there.
+function localSlot(signal, owner = null, { model = '', remote = false } = {}) {
   return new Promise((resolve, reject) => {
     let released = false;
-    const req = { owner: owner || {}, since: Date.now() };
+    const req = { owner: owner || {}, since: Date.now(), model, remote: remote && Boolean(pool) };
     req.go = (slot) => {
       signal?.removeEventListener('abort', onAbort);
-      resolve(() => {
+      const release = () => {
         if (released) return;
         released = true;
         slot.busy = false;
         slot.freedAt = Date.now();
         nextLocal();
-      });
+      };
+      release.target = slot.target;
+      release.pc = slot.target === 'local' ? '' : helpers.get(slot.target)?.name || 'another PC';
+      // (that place didn't work out: the task doesn't come back to it)
+      release.forget = () => {
+        if (slot.owner === req.owner) slot.owner = null;
+      };
+      resolve(release);
     };
     const onAbort = () => {
       const i = localQueue.indexOf(req);
@@ -446,19 +507,28 @@ export function loopGuard() {
 
 // One streamed reply from Ollama's own API (it takes the context size, which
 // its OpenAI-style API ignores).
-async function ollamaChat(base, body, ctx) {
+// A request that ran on a helper PC and didn't work out: the step runs again elsewhere.
+const elsewhere = (why) => Object.assign(new Error(String(why || 'the other PC stopped answering')), { elsewhere: true });
+
+async function ollamaChat(base, body, ctx, target = 'local') {
   let res;
   const stop = new AbortController(); // ends a reply that repeats itself
+  const remote = target !== 'local' && Boolean(pool);
+  const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(STEP_MS), stop.signal]);
+  const ask = { ...body, stream: true, keep_alive: ctx.local?.keepAlive ?? '30m' };
   try {
-    res = await fetch(`${base}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...body, stream: true, keep_alive: ctx.local?.keepAlive ?? '30m' }),
-      signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(STEP_MS), stop.signal]),
-    });
+    res = remote
+      ? await pool.chat(target, ask, signal)
+      : await fetch(`${base}/api/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ask), signal });
   } catch (err) {
     if (ctx.signal.aborted) throw err;
+    if (remote) throw elsewhere(err.message);
     throw localError(err);
+  }
+  if (!res.ok && remote) {
+    const text = await res.text().catch(() => '');
+    // (a model the helper doesn't have, its AI down, too little memory there…)
+    if (!/does not support tools/i.test(text)) throw elsewhere(`${res.status} ${text.slice(0, 200)}`);
   }
   if (!res.ok) {
     const text = await res.text().catch(() => '');
@@ -474,6 +544,7 @@ async function ollamaChat(base, body, ctx) {
   let thinkFrom = 0; // when it started thinking, and when the answer (or a tool call) began
   let thinkTo = 0;
   let doneReason = '';
+  let finished = false;
   const started = Date.now();
   let lastDraft = 0;
   let lastThought = 0;
@@ -500,6 +571,7 @@ async function ollamaChat(base, body, ctx) {
         if (m.tool_calls?.length) calls.push(...m.tool_calls);
         if (thinkFrom && !thinkTo && (m.content || m.tool_calls?.length)) thinkTo = Date.now();
         if (data.done) {
+          finished = true;
           doneReason = data.done_reason || '';
           usage.input_tokens = data.prompt_eval_count || 0;
           usage.output_tokens = data.eval_count || 0;
@@ -534,8 +606,10 @@ async function ollamaChat(base, body, ctx) {
     }
   } catch (err) {
     if (ctx.signal.aborted) throw err;
-    if (!looped) throw localError(err);
+    if (!looped) throw remote ? elsewhere(err.message) : localError(err);
   }
+  // (the other PC's answer was cut off before its end)
+  if (remote && !finished && !looped) throw elsewhere('the answer was cut off');
   timing.totalMs = Date.now() - started;
   timing.thinkMs = thinkFrom ? (thinkTo || Date.now()) - thinkFrom : 0;
   return { content, thinking, calls: looped ? [] : calls, usage, timing, doneReason, looped };
@@ -590,9 +664,9 @@ export async function readAhead(ctx) {
 const QUERY_PROMPT = 'Write one web search query (at most 10 words) that would find the most useful current information for the task below. Answer with the query only, nothing else.';
 async function researchFirst(base, model, options, thinks, ctx) {
   let query = '';
-  const release = await localSlot(ctx.signal, ctx.owner || ctx);
+  const release = await localSlot(ctx.signal, ctx.owner || ctx, { model, remote: !ctx.localOnly });
   try {
-    const reply = await ollamaChat(base, { model, messages: [{ role: 'user', content: `${QUERY_PROMPT}\n\nTask:\n${String(ctx.taskText || '').slice(0, 2000)}` }], options, ...(thinks ? { think: false } : {}) }, { ...ctx, onDraft: null });
+    const reply = await ollamaChat(base, { model, messages: [{ role: 'user', content: `${QUERY_PROMPT}\n\nTask:\n${String(ctx.taskText || '').slice(0, 2000)}` }], options, ...(thinks ? { think: false } : {}) }, { ...ctx, onDraft: null }, release.target);
     ctx.addUsage(model, reply.usage);
     query = visible(reply.content).split('\n').map((l) => l.replace(/^[\s"'`*#\-\d.)]+|["'`*]+$/g, '').trim()).find((l) => l.length > 2) || '';
   } catch (err) {
@@ -696,12 +770,26 @@ async function runOllama(ctx, base) {
     }
     const shortened = fitContext(messages, numCtx);
     if (shortened) ctx.log('info', `Made room in the AI's memory: shortened ${shortened} older part${shortened === 1 ? '' : 's'} of the work so the instructions and the task stay in view`);
-    const release = await localSlot(ctx.signal, ctx);
+    const release = await localSlot(ctx.signal, ctx, { model, remote: !ctx.localOnly });
+    const ranOn = release.target;
     let reply;
     try {
       const think = thinkAt(step);
-      reply = await ollamaChat(base, { model, messages, options, ...(useTools && !final ? { tools } : {}), ...(think === undefined ? {} : { think }) }, ctx);
+      reply = await ollamaChat(base, { model, messages, options, ...(useTools && !final ? { tools } : {}), ...(think === undefined ? {} : { think }) }, ctx, ranOn);
+      if (ranOn !== 'local' && !ctx.helpedBy?.has(ranOn)) {
+        ctx.helpedBy = new Set([...(ctx.helpedBy || []), ranOn]);
+        ctx.log('info', `This step ran on ${release.pc}, a PC that lends its power to this one`);
+      }
     } catch (err) {
+      if (err.elsewhere) {
+        // the other PC didn't answer: the step runs again (here, after a few tries)
+        release.forget();
+        ctx.remoteFails = (ctx.remoteFails || 0) + 1;
+        if (ctx.remoteFails >= 3) ctx.localOnly = true;
+        ctx.log('info', `${release.pc} didn't answer (${String(err.message).slice(0, 120)}), so this step runs again ${ctx.localOnly ? 'on this PC' : 'elsewhere'}`);
+        step--;
+        continue;
+      }
       if (!err.noTools) throw err;
       // the model can't use tools after all: carry on without them
       NO_TOOLS.add(model);
@@ -731,6 +819,7 @@ async function runOllama(ctx, base) {
       continue;
     }
     ctx.addUsage(model, { ...reply.usage, ms: reply.timing.totalMs, evalMs: reply.timing.evalMs });
+    pool?.noteSpeed(ranOn, model, speedOf(reply.usage.output_tokens, reply.timing.evalMs || reply.timing.totalMs), reply.usage.output_tokens);
     // the task's first step: did it think, how much did it read and how long did that take
     if (!firstTold) {
       firstTold = true;
