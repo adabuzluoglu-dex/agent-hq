@@ -294,6 +294,13 @@ One Agent HQ (the "mother") can use the power of other PCs: its agents' model re
 - **When a helper goes away.** Turned off, crashed or unplugged in the middle of a step: the step runs again elsewhere (after 3 failures, the task stays on the mother). It shows as offline, and as online again when it's back.
 - **Control.** Pause a helper, give it fewer places, remove it (its token stops working); switch the whole thing off. On the helper: pause (for a game, say), its places, downloads allowed or not. The list shows each PC's hardware, whether it has the model (or how far the download is), its speed, its steps and tokens.
 - **Just an Ollama.** A PC with only Ollama can be added by its address (`OLLAMA_HOST=0.0.0.0` there): the mother calls it directly. Anyone on that network can use that Ollama, so only on a network you trust.
+- **Not only the agents.** The **💬 Chat** page and the **model API** (`/v1/…` and `/ollama/…` for your programs, with keys) use the helpers too: a chat's answer, or a program's request, goes to a free helper that has the model when it is faster than this PC or this PC is full. The commands and Local Web still run on the mother; the helper only writes. A chat's answer says which PC wrote it, and so does the model API's list of requests.
+- **Where the work goes first.** *The fastest PC* (the default: measured speeds, and a PC with the model already in memory counts a little faster), *Helpers first* (keeps the mother free for you), or *This PC first* (helpers take only what doesn't fit).
+- **The speed test.** **Measure** (or `agent pool measure`) has every PC write the same short answer with the same model at once, timed by the AI's own counts; the places then start from real speeds instead of guesses.
+- **Watching it.** Each PC's card shows what it writes right now (which agent, the Chat or a key, which model, for how long), how long it has been online, and its last 24 hours; a chart shows the last 24 hours hour by hour, here and on the helpers. The agents' cards show **⚡ on Gaming PC** while their step runs there. `/metrics` has each helper's state, places, work, tokens and speed.
+- **Helpers going and coming.** In the audit log, and as a phone notification (when notifications are set up) when a helper goes offline or comes back.
+- **Waking a helper.** A helper sends its network cards' addresses; **Wake** (or `agent pool wake NAME`) sends it a Wake-on-LAN packet when it's asleep (on the same network, with waking allowed in its BIOS/UEFI).
+- **The helper's owner decides.** *My own work first* (on by default): while the helper's own agents work, it lends one place fewer for each place they use. *Lend only at set hours*: e.g. 22:00 to 07:00, or weekends; outside them it lends nothing. Both show on the mother's card.
 
 A helper sees the requests it runs (the agents' text and what they read), so add only PCs you trust; and use HTTPS (or Tailscale) for PCs outside your home network.
 
@@ -304,6 +311,11 @@ agent join HQJ1.…              # on the helper (--slots 2 --no-pull --name "Ga
 agent lend                     # on the helper: how it goes (lend pause | resume)
 agent pool pause "Gaming PC"   # pool resume | places NAME N | remove NAME | on | off
 agent pool add http://192.168.1.20:11434 --name "Office PC" --slots 2
+agent pool measure             # the speed test, on every PC at once
+agent pool mode helpers        # fastest | helpers | here
+agent pool wake "Gaming PC"    # Wake-on-LAN
+agent lend hours 22:00-07:00   # on the helper: lend only then (--days sat,sun ; hours off)
+agent lend own-first off       # on the helper: lend all places, whatever its own agents do
 agent leave                    # on the helper: stop lending
 ```
 

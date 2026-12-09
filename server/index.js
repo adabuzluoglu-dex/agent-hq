@@ -66,7 +66,7 @@ import { addresses, installService, removeService, serviceStatus, tailscale } fr
 import { Pool, PoolError, instanceId } from './pool.js';
 import { Lender } from './lend.js';
 import { bareFingerprint } from './httpc.js';
-import { poolChanged, setPool } from './providers.js';
+import { activity as placeActivity, poolChanged, setPool } from './providers.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -224,10 +224,26 @@ function poolModels() {
   }
   return [...set].slice(0, 5);
 }
-const pool = new Pool({ dataDir: DATA_DIR, id: INSTANCE_ID, wanted: poolModels, onTargets: () => poolChanged(), audit: (e) => access.audit(e) });
+// A helper that went away (or came back after a while): in the audit log,
+// and on the phone when notifications are set up and Power's switch is on.
+function poolEvent(e) {
+  access.audit({ event: `pool-${e.type}`, detail: e.why ? `${e.name}: ${e.why}` : e.name });
+  if (!pool.data.notify || !config.data.notifyUrl) return;
+  const tr = config.data.language === 'tr';
+  const title = e.type === 'offline' ? (tr ? `⚡ ${e.name} çevrimdışı` : `⚡ ${e.name} went offline`) : tr ? `⚡ ${e.name} geri geldi` : `⚡ ${e.name} is back`;
+  const text = e.type === 'offline'
+    ? tr ? 'Bu yardımcı PC artık cevap vermiyor; işleri diğer PC\'lere gidiyor.' : 'This helper PC stopped answering; its work goes to the other PCs.'
+    : tr ? 'Bu yardımcı PC yeniden güç veriyor.' : 'This helper PC lends its power again.';
+  sendNotification(config.data.notifyUrl, { event: 'pool', title, text, task: null }).catch(() => {});
+}
+const pool = new Pool({ dataDir: DATA_DIR, id: INSTANCE_ID, wanted: poolModels, onTargets: () => poolChanged(), audit: (e) => access.audit(e), onEvent: (e) => poolEvent(e) });
 setPool(pool);
+// (the model API and the Chat can send their requests to helpers too)
+gateway.pool = pool;
+chats.pool = pool;
 poolHardware().then((hw) => (pool.localHw = hw), () => {});
-const lender = new Lender({ dataDir: DATA_DIR, host, config, id: INSTANCE_ID, version: APP_VERSION, hardware: poolHardware });
+// (its own agents first: it lends as many fewer places as they use)
+const lender = new Lender({ dataDir: DATA_DIR, host, config, id: INSTANCE_ID, version: APP_VERSION, hardware: poolHardware, ownBusy: () => (placeActivity().local || []).length });
 
 // The addresses a PC that joins may use (HTTPS first; only HTTPS when other
 // devices may only use that), and this PC's certificate authority.
@@ -2370,7 +2386,7 @@ const LOGS = { app: () => path.join(DATA_DIR, 'agent-hq.log'), ollama: () => pat
 
 // /api/server: the Server page (admins only: guard()).
 async function serverApi(req, res, url, parts) {
-  const [, b, c, d] = parts;
+  const [, b, c, d, e] = parts;
   const method = req.method;
   const who = req.who;
   const by = who.name;
@@ -2469,13 +2485,29 @@ async function serverApi(req, res, url, parts) {
       if (!c && method === 'GET') {
         const v = pool.view();
         const urls = await joinUrls();
-        return send(res, 200, { ...v, local: { ...v.local, name: os.hostname(), slots: runtime.localSettings().parallel, hw: await poolHardware(), model: host.teamModel(), models: host.state.models || [], ready: host.state.phase === 'ready', kind: host.state.kind || '' }, lend: lender.view(), open: urls.length > 0, secure: urls.some((u) => u.startsWith('https:')) });
+        // (what each PC is doing right now: the agents' steps on this PC come from providers.js)
+        const busyHere = placeActivity().local || [];
+        return send(res, 200, { ...v, local: { ...v.local, name: os.hostname(), slots: runtime.localSettings().parallel, hw: await poolHardware(), model: host.teamModel(), models: host.state.models || [], ready: host.state.phase === 'ready', kind: host.state.kind || '', running: busyHere }, lend: lender.view(), open: urls.length > 0, secure: urls.some((u) => u.startsWith('https:')), notifyReady: Boolean(config.data.notifyUrl) });
       }
       if (!c && method === 'PUT') {
         const body = await readJson(req);
-        if (typeof body.on === 'boolean') pool.setOn(body.on);
-        access.audit({ event: 'pool', who: by, ip: clientIp(req), detail: `on: ${pool.data.on}` });
-        return send(res, 200, pool.view());
+        const v = pool.settings({ on: body.on, mode: body.mode, notify: body.notify });
+        access.audit({ event: 'pool', who: by, ip: clientIp(req), detail: `on: ${v.on}, mode: ${v.mode}, notify: ${v.notify}` });
+        return send(res, 200, v);
+      }
+      // the speed test: one short answer on every PC, timed (the team's model unless one is named)
+      if (c === 'measure' && method === 'POST') {
+        const body = await readJson(req);
+        const model = String(body.model || host.teamModel() || '').trim();
+        const local = host.state.kind === 'ollama' && host.state.phase === 'ready'
+          ? (b2, signal) => fetch(`${host.url.replace(/\/+$/, '')}/api/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b2), signal })
+          : null;
+        return send(res, 200, await pool.measure(model, { local, by }));
+      }
+      if (c === 'workers' && d && e === 'wake' && method === 'POST') {
+        const out = await pool.wake(d);
+        access.audit({ event: 'pool-wake', who: by, ip: clientIp(req), detail: d });
+        return send(res, 200, out);
       }
       if (c === 'key' && method === 'POST') {
         const got = pool.makeKey({ urls: await joinUrls(), fingerprint: caFingerprint() });
@@ -2631,6 +2663,24 @@ function prometheusExtra() {
     gateway_requests_total: { help: 'Gateway requests since Agent HQ started.', type: 'counter', values: [['', gv.served]] },
     gateway_tokens_today: { help: 'Tokens through the gateway today, per key.', values: gv.keys.map((k) => [`key="${String(k.name).replace(/["\\\n]/g, '_')}"`, k.today]) },
     own_tokens_read: { help: 'Tokens our own AI has read.', type: 'counter', values: [['', own.mindView?.tokens || 0]] },
+    ...poolMetrics(),
+  };
+}
+// ⚡ Power in /metrics: each helper PC's state, places, work and speed.
+function poolMetrics() {
+  const v = pool.view();
+  if (!v.workers.length && !v.on) return {};
+  const pc = (w) => `pc="${String(w.name).replace(/["\\\n]/g, '_')}",kind="${w.kind}"`;
+  return {
+    pool_on: { help: 'Power (helper PCs) is switched on.', values: [['', v.on ? 1 : 0]] },
+    pool_helpers_online: { help: 'Helper PCs online and ready.', values: [['', v.workers.filter((w) => w.online && !w.paused).length]] },
+    pool_helper_up: { help: 'This helper PC is online.', values: v.workers.map((w) => [pc(w), w.online ? 1 : 0]) },
+    pool_helper_slots: { help: 'Places this helper PC lends.', values: v.workers.map((w) => [pc(w), w.paused ? 0 : w.slots]) },
+    pool_helper_busy: { help: 'Answers this helper PC writes now.', values: v.workers.map((w) => [pc(w), w.busy]) },
+    pool_helper_steps_total: { help: 'Steps this helper PC has done.', type: 'counter', values: v.workers.map((w) => [pc(w), w.done]) },
+    pool_helper_failed_total: { help: 'Steps this helper PC could not do.', type: 'counter', values: v.workers.map((w) => [pc(w), w.failed]) },
+    pool_helper_tokens_total: { help: 'Tokens this helper PC has written.', type: 'counter', values: v.workers.map((w) => [pc(w), w.tokens]) },
+    pool_helper_tokens_per_second: { help: 'This helper PC\'s speed, per model.', values: v.workers.flatMap((w) => Object.entries(w.speed).map(([m, t]) => [`${pc(w)},model="${m.replace(/["\\\n]/g, '_')}"`, Math.round(t * 10) / 10])) },
   };
 }
 

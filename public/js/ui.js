@@ -928,7 +928,7 @@ function heroCard(a) {
   const sub = live.activity && live.status !== 'idle' ? t(live.activity) : classTitle(a);
   // while it works: how far into its steps it is, and how fast it writes
   const work = busy && live.maxSteps
-    ? `<div class="work"><div class="stepbar"><span style="width:${stepPct(live)}%"></span></div><small>${esc(stepText(live))}</small></div>`
+    ? `<div class="work"><div class="stepbar"><span style="width:${stepPct(live)}%"></span></div><small>${esc(stepText(live))}${live.place ? ` · ${esc(t('agent.onPc', { pc: live.place }))}` : ''}</small></div>`
     : `<div class="xp" title="${esc(t('level.progress', { pct }))}"><span style="width:${pct}%"></span></div>`;
   return `<button class="hero${asking ? ' asking' : ''}${resting ? ' resting' : ''}${busy ? ' busy' : ''}" data-agent="${a.id}" style="--hue:${esc(a.color)}">
         ${avatar(a)}
@@ -2464,7 +2464,7 @@ function renderLiveNow() {
           <div class="row" style="justify-content:space-between"><b>${esc(a.name)}</b>${statusBadge(live.status)}</div>
           <div class="nc-what">${esc(t(live.activity || ''))}</div>
           ${live.maxSteps ? `<div class="stepbar"><span style="width:${stepPct(live)}%"></span></div>` : ''}
-          <div class="nc-nums">${stepText(live) ? `<span>${esc(stepText(live))}</span>` : ''}${live.model ? `<span>${live.local ? '🖥️' : '☁️'} ${esc(modelName(live.model))}</span>` : ''}${task?.startedAt ? `<span>⏱️ ${esc(relTime(task.startedAt))}</span>` : ''}</div>
+          <div class="nc-nums">${stepText(live) ? `<span>${esc(stepText(live))}</span>` : ''}${live.model ? `<span>${live.local ? '🖥️' : '☁️'} ${esc(modelName(live.model))}</span>` : ''}${live.place ? `<span>${esc(t('agent.onPc', { pc: live.place }))}</span>` : ''}${task?.startedAt ? `<span>⏱️ ${esc(relTime(task.startedAt))}</span>` : ''}</div>
           ${task && t(live.activity || '') !== (task.digest?.title || task.prompt) ? `<div class="note" style="margin:4px 0 0">📜 ${esc((task.digest?.title || task.prompt).slice(0, 120))}</div>` : ''}
         </div>
       </button>`;
@@ -2493,7 +2493,7 @@ function renderAgentLive() {
   setHtml(el, `<div class="live-card${busy ? ' busy' : ''}">
     <div class="lc-top">${statusBadge(live.status || 'idle')}<span class="lc-nums">${a.brain?.effective?.model ? `<span>🖥️ ${esc(modelName(a.brain.effective.model))}</span>` : ''}</span></div>
     <div class="lc-what">${esc(busy && live.activity ? t(live.activity) : stats)}</div>
-    ${busy && live.maxSteps ? `<div class="stepbar"><span style="width:${stepPct(live)}%"></span></div><div class="lc-nums"><span>${esc(stepText(live))}</span>${task?.startedAt ? `<span>⏱️ ${esc(relTime(task.startedAt))}</span>` : ''}</div>` : ''}
+    ${busy && live.maxSteps ? `<div class="stepbar"><span style="width:${stepPct(live)}%"></span></div><div class="lc-nums"><span>${esc(stepText(live))}</span>${live.place ? `<span>${esc(t('agent.onPc', { pc: live.place }))}</span>` : ''}${task?.startedAt ? `<span>⏱️ ${esc(relTime(task.startedAt))}</span>` : ''}</div>` : ''}
     ${task && busy ? `<button class="link" data-task="${esc(task.id)}" style="justify-self:start">📜 ${esc((task.digest?.title || task.prompt).slice(0, 100))}</button>` : ''}
   </div>`);
 }
@@ -5454,7 +5454,7 @@ async function openDoc(name, edit = false) {
 // ---------- records (stats) & trophies ----------
 
 // fitWidth: the room it's shown in (a chart in the side panel is narrower than one in a window)
-function barChart(days, { value, label, format, stacked = null, fitWidth = 0 }) {
+function barChart(days, { value, label, format, stacked = null, fitWidth = 0, xlabel = (d) => d.date.slice(5) }) {
   // drawn at about the size it's shown, so the text stays readable on phones
   const width = Math.round(Math.max(260, Math.min(800, fitWidth || window.innerWidth - 90)));
   const height = fitWidth ? 140 : 170;
@@ -5497,9 +5497,9 @@ function barChart(days, { value, label, format, stacked = null, fitWidth = 0 }) 
   const every = band * 5 < 40 ? 10 : 5;
   const last = days.length - 1;
   const xlabels = days.map((d, i) => {
-    if (i === last) return `<text x="${width - pad.r}" y="${height - 6}" text-anchor="end">${esc(d.date.slice(5))}</text>`;
+    if (i === last) return `<text x="${width - pad.r}" y="${height - 6}" text-anchor="end">${esc(xlabel(d))}</text>`;
     if (i % every || last - i < every) return ''; // no label crowding the last one
-    return `<text x="${pad.l + i * band + band / 2}" y="${height - 6}" text-anchor="middle">${esc(d.date.slice(5))}</text>`;
+    return `<text x="${pad.l + i * band + band / 2}" y="${height - 6}" text-anchor="middle">${esc(xlabel(d))}</text>`;
   }).join('');
   return `<div class="chart-wrap"><svg class="chart" viewBox="0 0 ${width} ${height}" role="img">${grid}${marks}${xlabels}</svg><div class="chart-tip" hidden></div></div>`;
 }
@@ -8058,7 +8058,7 @@ function chatMessageHtml(m) {
   const speaking = speakingId() === `chat-${m.id}`;
   const lastReply = chat.chats.get(chat.current)?.messages.at(-1)?.id === m.id;
   const stats = m.stats?.cost !== undefined ? [m.stats.cost ? `$${m.stats.cost.toFixed(m.stats.cost < 0.1 ? 4 : 2)}` : '', m.stats.turns ? t('cc.steps', { n: m.stats.turns }) : '', m.stats.ms ? secondsOf(m.stats.ms) : ''].filter(Boolean).join(' · ')
-    : m.stats?.tps ? `${t('chat.tps', { n: m.stats.tps })} · ${secondsOf(m.stats.ms)}` : m.stats?.ms ? secondsOf(m.stats.ms) : '';
+    : [m.stats?.tps ? `${t('chat.tps', { n: m.stats.tps })} · ${secondsOf(m.stats.ms)}` : m.stats?.ms ? secondsOf(m.stats.ms) : '', m.pc ? t('chat.onPc', { pc: m.pc }) : ''].filter(Boolean).join(' · ');
   return `<div class="cm ai${live ? ' live' : ''}" id="cm-${esc(m.id)}">
     <div class="cm-who"><span aria-hidden="true">✨</span> ${esc(modelName(m.model))}</div>
     ${parts}
@@ -9747,7 +9747,7 @@ function renderSrvGateway() {
   const keys = g.keys.length ? `<div class="table-wrap"><table class="records-table"><thead><tr><th>${esc(t('srv.gw.who'))}</th><th>${esc(t('srv.gw.requests'))}</th><th>${esc(t('usage.tokens'))}</th><th>${esc(t('srv.gw.today'))}</th><th>⚠️</th></tr></thead><tbody>${g.keys.map((k) => `<tr><td>${esc(k.name)}</td><td>${k.requests}</td><td>${esc(fmtTokens(k.input + k.output))}</td><td>${esc(fmtTokens(k.today))}</td><td>${k.errors}</td></tr>`).join('')}</tbody></table></div>` : '';
   const recent = g.recent.length ? `<div class="table-wrap"><table class="records-table srv-table"><thead><tr><th>${esc(t('srv.gw.when'))}</th><th>${esc(t('srv.gw.who'))}</th><th>${esc(t('srv.gw.what'))}</th><th>${esc(t('usage.tokens'))}</th><th>ms</th></tr></thead><tbody>${g.recent.map((r) => `<tr class="${r.status >= 400 ? 'bad' : ''}">
       <td>${esc(clockTime(r.at))}</td><td>${esc(r.who)}<br /><small class="note">${esc(r.ip)}</small></td>
-      <td style="text-align:left"><code>${esc(r.route)}</code><br /><small class="note">${esc(r.model || '')} · ${esc(String(r.status))}${r.aborted ? ` · ${esc(t('srv.gw.aborted'))}` : ''}</small></td>
+      <td style="text-align:left"><code>${esc(r.route)}</code><br /><small class="note">${esc(r.model || '')} · ${esc(String(r.status))}${r.aborted ? ` · ${esc(t('srv.gw.aborted'))}` : ''}${r.pc ? ` · ⚡ ${esc(r.pc)}` : ''}</small></td>
       <td>${esc(fmtTokens(r.input))} / ${esc(fmtTokens(r.output))}</td><td>${esc(String(r.ms))}</td></tr>`).join('')}</tbody></table></div>` : '';
   setHtml(box, `<p class="note" style="margin-top:0">${esc(t('srv.gw.hint'))}</p>${form}${tiles}
     <h3>🔌 ${esc(t('srv.gw.endpoints'))}</h3>${ends}${srvCode(srvExamples(''))}
@@ -9778,11 +9778,14 @@ function srvPcCard(w, team, { local = false } = {}) {
     : w.busy ? ['live', t('srv.pw.st.busy', { n: w.busy })] : ['ok', t('srv.pw.st.online')];
   const model = !team ? '' : has ? `<span class="badge ok">✅ ${esc(modelName(team))}</span>` : pull ? `<span class="badge live">⬇️ ${esc(modelName(team))} ${esc(String(pull.pct || 0))}%</span>` : `<span class="badge bad" title="${esc(t('srv.pw.noModelHint'))}">⛔ ${esc(modelName(team))}</span>`;
   const speed = w.speed?.[team];
+  const day = (w.history || []).reduce((a, h) => ({ steps: a.steps + h.steps, tokens: a.tokens + h.tokens }), { steps: 0, tokens: 0 });
   const facts = [
     `${t('srv.pw.places')}: <b>${esc(String(w.slots ?? 0))}</b>`,
     `${t('srv.pw.speed')}: <b>${esc(srvTps(speed))}</b>`,
     `${t('srv.pw.done')}: <b>${esc(String(w.done || 0))}</b>`,
     w.tokens ? `${t('usage.tokens')}: <b>${esc(fmtTokens(w.tokens))}</b>` : '',
+    day.steps ? esc(t('srv.pw.day', { steps: day.steps, tokens: fmtTokens(day.tokens) })) : '',
+    !local && w.online && w.onlineSince ? esc(t('srv.pw.upFor', { time: duration(Date.now() - w.onlineSince) })) : '',
     !local && w.lastSeen && !w.online ? esc(t('srv.pw.seen', { when: relTime(w.lastSeen) })) : '',
     !local && (w.ip || w.url) ? `<code>${esc(w.url || w.ip)}</code>` : '',
   ].filter(Boolean);
@@ -9792,14 +9795,49 @@ function srvPcCard(w, team, { local = false } = {}) {
     : `<form class="row srv-btns" data-srv-form="pool-places" data-id="${esc(w.id)}">
         <button type="button" data-srv="pool-pause" data-id="${esc(w.id)}" data-on="${w.paused ? '0' : '1'}">${w.paused ? `▶️ ${esc(t('srv.pw.resume'))}` : `⏸️ ${esc(t('srv.pw.pause'))}`}</button>
         ${w.kind === 'ollama' ? '' : `<label class="srv-places">${esc(t('srv.pw.placesMax'))}<input name="slots" type="number" min="0" max="16" value="${esc(String(w.slotsSet || 0))}" title="${esc(t('srv.pw.placesHint'))}" /></label><button type="submit">${esc(t('settings.save'))}</button>`}
+        ${!w.online && w.canWake ? `<button type="button" data-srv="pool-wake" data-id="${esc(w.id)}" title="${esc(t('srv.pw.wakeHint'))}">⏰ ${esc(t('srv.pw.wake'))}</button>` : ''}
         <button type="button" class="ghost" data-srv="pool-rm" data-id="${esc(w.id)}">🗑️ ${esc(t('srv.pw.remove'))}</button>
       </form>`;
+  // what it writes right now: whose step, which model, for how long
+  const running = (w.running || []).length ? `<ul class="srv-running">${w.running.map((r) => `<li><span class="dot live"></span>${esc(r.label || t('srv.pw.someone'))} · <code>${esc(modelName(r.model || ''))}</code>${r.path && r.path !== '/api/chat' ? ` · <code>${esc(r.path)}</code>` : ''} · ${esc(duration(Date.now() - (r.since || Date.now())))}</li>`).join('')}</ul>` : '';
+  const note = !local && w.online && w.note ? `<p class="note srv-keymeta">ℹ️ ${esc(t(w.note, { n: w.ownBusy || 0 }))}</p>` : '';
   return `<div class="box srv-pc${local ? ' here' : ''}${w.paused || (!local && !w.online) ? ' off' : ''}">
     <div class="row"><b>${local ? '🏠' : w.kind === 'ollama' ? '🦙' : '🖥️'} ${esc(w.name || t('srv.pw.thisPc'))}</b><span class="shrink">${local ? `<span class="badge violet">${esc(t('srv.pw.thisPc'))}</span>` : `<span class="badge">${w.kind === 'ollama' ? 'Ollama' : 'Agent HQ'}</span>`} <span class="badge ${st[0]}">${esc(st[1])}</span> ${model}</span></div>
     ${srvHw(w.hw) ? `<p class="note srv-keymeta">${esc(srvHw(w.hw))}</p>` : ''}
     <p class="note srv-keymeta">${facts.join(' · ')}</p>
+    ${note}${running}
     ${actions}
   </div>`;
+}
+// The last 24 hours, hour by hour: steps on this PC and on the helpers.
+function srvPowerChart(p, width) {
+  const local = p.local.history || [];
+  if (!local.length) return '';
+  const hours = local.map((h, i) => {
+    const away = (p.workers || []).reduce((a, w) => a + (w.history?.[i]?.steps || 0), 0);
+    const awayTokens = (p.workers || []).reduce((a, w) => a + (w.history?.[i]?.tokens || 0), 0);
+    return { at: h.at, local: h.steps, cloud: away, tokens: h.tokens + awayTokens };
+  });
+  if (!hours.some((h) => h.local || h.cloud)) return `<p class="note">${esc(t('srv.pw.chartNone'))}</p>`;
+  return `${barChart(hours, { stacked: ['local', 'cloud'], label: (h) => `${clockTime(h.at)}: ${t('srv.pw.chartTip', { here: h.local, away: h.cloud, tokens: fmtTokens(h.tokens) })}`, format: (v) => String(Math.round(v)), fitWidth: width, xlabel: (h) => clockTime(h.at) })}
+    <p class="note srv-legend"><span class="dot live"></span>${esc(t('srv.pw.thisPc'))} <span class="dot violet"></span>${esc(t('srv.pw.helpers'))}</p>`;
+}
+// The speed test: one short answer on every PC, timed.
+function srvMeasureBox(p, team) {
+  const m = p.measuring;
+  const last = p.measured;
+  const best = last ? Math.max(...last.results.map((r) => r.tps || 0), 0) : 0;
+  const rows = last ? [...last.results].sort((a, b) => (b.tps || 0) - (a.tps || 0)).map((r) => `<tr class="${r.error ? 'bad' : ''}">
+      <td style="text-align:left">${r.id === 'local' ? '🏠' : '🖥️'} ${esc(r.name || t('srv.pw.thisPc'))}</td>
+      <td>${r.tps ? `<b>${esc(srvTps(r.tps))}</b><div class="srv-meter speed"><span style="width:${Math.max(3, Math.round((best ? r.tps / best : 0) * 100))}%"></span></div>` : esc(r.error ? (r.error.startsWith('pool.') ? t(r.error) : r.error) : '–')}</td>
+      <td>${r.ms ? esc(duration(r.ms)) : '–'}${r.loadMs > 1500 ? `<br /><small class="note">${esc(t('srv.pw.loaded', { time: duration(r.loadMs) }))}</small>` : ''}</td></tr>`).join('') : '';
+  return `<form id="srv-pool-measure" class="box srv-form">
+    <b>⏱️ ${esc(t('srv.pw.measure'))}</b>
+    <p class="note">${esc(t('srv.pw.measureHint'))}</p>
+    <div class="row srv-btns"><input name="model" value="${esc(team)}" placeholder="${esc(t('srv.pw.measureModel'))}" spellcheck="false" autocomplete="off" style="flex:1;min-width:0" /><button class="primary" type="submit" ${m ? 'disabled' : ''}>⏱️ ${esc(t(m ? 'srv.pw.measuring' : 'srv.pw.measureGo', m ? { done: m.done, total: m.total } : {}))}</button></div>
+    ${last ? `<p class="note">${esc(t('srv.pw.measured', { model: modelName(last.model), when: relTime(last.at) }))}</p>
+      <div class="table-wrap"><table class="records-table"><thead><tr><th style="text-align:left">${esc(t('srv.pw.pc'))}</th><th>${esc(t('srv.pw.speed'))}</th><th>${esc(t('srv.pw.took'))}</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
+  </form>`;
 }
 function renderSrvPower() {
   const box = $('#srv-body');
@@ -9819,9 +9857,14 @@ function renderSrvPower() {
     <div class="stat-tile"><b>${esc(String(lentDone))}</b><span>${esc(t('srv.pw.stepsElsewhere', { tokens: fmtTokens(lentTokens) }))}</span></div>
     <div class="stat-tile"><b>${esc(srvTps(fastest))}</b><span>${esc(t('srv.pw.fastest', { model: team ? modelName(team) : '–' }))}</span></div>
   </div>`;
+  const mode = p.mode || 'fastest';
   const onForm = `<form id="srv-pool-form" class="box srv-form">
     <label class="ability" style="margin:0"><input type="checkbox" name="on" ${p.on ? 'checked' : ''} /><span>⚡ ${esc(t('srv.pw.on'))}<small>${esc(t('srv.pw.onHint'))}</small></span></label>
-    <div class="row" style="margin-top:8px"><span></span><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
+    <fieldset class="srv-modes"><legend>${esc(t('srv.pw.mode'))}</legend>
+      ${['fastest', 'helpers', 'here'].map((m) => `<label class="ability"><input type="radio" name="mode" value="${m}" ${mode === m ? 'checked' : ''} /><span>${esc(t(`srv.pw.mode.${m}`))}<small>${esc(t(`srv.pw.mode.${m}Hint`))}</small></span></label>`).join('')}
+    </fieldset>
+    <label class="ability"><input type="checkbox" name="notify" ${p.notify ? 'checked' : ''} /><span>🔔 ${esc(t('srv.pw.notify'))}<small>${esc(t(p.notifyReady ? 'srv.pw.notifyHint' : 'srv.pw.notifyNoUrl'))}</small></span></label>
+    <div class="row" style="margin-top:8px"><span class="note" style="margin:0">${esc(t('srv.pw.reachHint'))}</span><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
   </form>`;
   const list = `<div class="srv-list">${srvPcCard({ ...p.local, id: 'local' }, team, { local: true })}${helpers.map((w) => srvPcCard(w, team)).join('')}</div>`;
   // a join key for another PC (shown once)
@@ -9859,6 +9902,14 @@ function renderSrvPower() {
         <label class="ability" style="margin:0"><input type="checkbox" name="paused" ${l.paused ? 'checked' : ''} /><span>⏸️ ${esc(t('srv.pw.lendPause'))}<small>${esc(t('srv.pw.lendPauseHint'))}</small></span></label>
         <label class="ability"><input type="checkbox" name="allowPull" ${l.allowPull ? 'checked' : ''} /><span>⬇️ ${esc(t('srv.pw.allowPull'))}<small>${esc(t('srv.pw.allowPullHint'))}</small></span></label>
         <div class="srv-grid2"><label>${esc(t('srv.pw.lendPlaces'))}<input name="slots" type="number" min="0" max="16" value="${esc(String(l.slotsSet || 0))}" title="${esc(t('srv.pw.lendPlacesHint'))}" /></label></div>
+        <label class="ability"><input type="checkbox" name="ownFirst" ${l.ownFirst !== false ? 'checked' : ''} /><span>🏠 ${esc(t('srv.pw.ownFirst'))}<small>${esc(t('srv.pw.ownFirstHint'))}</small></span></label>
+        <label class="ability"><input type="checkbox" name="hoursOn" ${l.hours?.on ? 'checked' : ''} /><span>🕘 ${esc(t('srv.pw.hours'))}<small>${esc(t('srv.pw.hoursHint'))}</small></span></label>
+        <div class="srv-hours">
+          <label>${esc(t('srv.pw.from'))}<input name="from" type="time" value="${esc(l.hours?.from || '18:00')}" /></label>
+          <label>${esc(t('srv.pw.to'))}<input name="to" type="time" value="${esc(l.hours?.to || '08:00')}" /></label>
+          <div class="srv-days">${[1, 2, 3, 4, 5, 6, 0].map((d) => `<label><input type="checkbox" name="day" value="${d}" ${(l.hours?.days || [0, 1, 2, 3, 4, 5, 6]).includes(d) ? 'checked' : ''} /><span>${esc(srvDayName(d))}</span></label>`).join('')}</div>
+        </div>
+        ${l.note ? `<p class="note">ℹ️ ${esc(t(l.note, { n: l.ownBusy || 0 }))} · ${esc(t('srv.pw.lendingNow', { n: l.slots, of: l.offered }))}</p>` : ''}
         <div class="row srv-btns" style="margin-top:8px">${s.confirm === 'lend-leave' ? `<span class="note" style="margin:0">${esc(t('srv.pw.leaveSure'))}</span><button type="button" data-srv="cancel">${esc(t('srv.cancel'))}</button><button type="button" class="danger" data-srv="lend-leave-yes">${esc(t('srv.pw.leave'))}</button>` : `<button type="button" class="ghost" data-srv="lend-leave">🚪 ${esc(t('srv.pw.leave'))}</button><span></span><button class="primary" type="submit">${esc(t('settings.save'))}</button>`}</div>
       </form>
     </div>` : `<form id="srv-lend-form" class="box srv-form">
@@ -9873,9 +9924,16 @@ function renderSrvPower() {
     <p class="note">👁️ ${esc(t('srv.pw.privacy'))}</p>
     ${onForm}${tiles}
     <h3>🖥️ ${esc(t('srv.pw.pcs'))}</h3>${list}
+    <h3>📊 ${esc(t('srv.pw.chart'))}</h3>${srvPowerChart(p, box.clientWidth || panel.clientWidth - 40)}
+    ${srvMeasureBox(p, team)}
     ${add}${ollama}
     <h3>🤝 ${esc(t('srv.pw.lend'))}</h3>${lend}
-    <p class="note">⌨️ <code>agent pool</code> · <code>agent pool key</code> · <code>agent join KEY</code> · <code>agent leave</code></p>`);
+    <p class="note">⌨️ <code>agent pool</code> · <code>agent pool key</code> · <code>agent pool measure</code> · <code>agent pool mode fastest|helpers|here</code> · <code>agent pool wake PC</code> · <code>agent join KEY</code> · <code>agent leave</code></p>`);
+  bindChartTips(box);
+}
+// a weekday's short name in the page's language (0 = Sunday)
+function srvDayName(d) {
+  return new Date(2024, 0, 7 + d).toLocaleDateString(document.documentElement.lang || undefined, { weekday: 'short' });
 }
 
 // ---------- security ----------
@@ -10084,6 +10142,11 @@ panel.addEventListener('click', async (e) => {
       return renderSrvBody();
     case 'pool-pause':
       return srvDo(() => api(`/api/server/pool/workers/${encodeURIComponent(id)}`, { method: 'PATCH', body: { paused: b.dataset.on === '1' } }), { reload: ['pool'] });
+    case 'pool-wake': {
+      const got = await srvDo(() => post(`/api/server/pool/workers/${encodeURIComponent(id)}/wake`));
+      if (got) toast(t('srv.pw.wakeSent', { n: got.sent }), { gold: true });
+      return;
+    }
     case 'pool-rm':
       s.confirm = `pool-rm:${id}`;
       return renderSrvBody();
@@ -10136,7 +10199,7 @@ panel.addEventListener('submit', async (e) => {
   if (state.view.name !== 'server') return;
   const f = e.target;
   const s = state.srv;
-  const known = ['srv-https-form', 'srv-user-form', 'srv-key-form', 'srv-gw-form', 'srv-allow-form', 'srv-sec-form', 'srv-audit-form', 'srv-pw-form', 'srv-2fa-form', 'srv-2fa-off', 'srv-pool-form', 'srv-pool-ollama-form', 'srv-lend-form', 'srv-lend-edit'];
+  const known = ['srv-https-form', 'srv-user-form', 'srv-key-form', 'srv-gw-form', 'srv-allow-form', 'srv-sec-form', 'srv-audit-form', 'srv-pw-form', 'srv-2fa-form', 'srv-2fa-off', 'srv-pool-form', 'srv-pool-ollama-form', 'srv-lend-form', 'srv-lend-edit', 'srv-pool-measure'];
   if (!known.includes(f.id) && !f.dataset.srvForm) return;
   e.preventDefault();
   e.stopImmediatePropagation();
@@ -10170,7 +10233,19 @@ panel.addEventListener('submit', async (e) => {
     await srvDo(() => put({ gateway: { on: f.on.checked, parallel: num(f.parallel.value), queue: num(f.queue.value), cors: f.cors.checked } }), { reload: ['gateway', 'overview'], ok: t('srv.saved') });
   }
   if (f.id === 'srv-pool-form') {
-    await srvDo(() => api('/api/server/pool', { method: 'PUT', body: { on: f.on.checked } }), { reload: ['pool'], ok: t('srv.saved') });
+    await srvDo(() => api('/api/server/pool', { method: 'PUT', body: { on: f.on.checked, mode: f.mode.value, notify: f.notify.checked } }), { reload: ['pool'], ok: t('srv.saved') });
+  }
+  if (f.id === 'srv-pool-measure') {
+    const model = f.model.value.trim();
+    if (!model) return toast(t('pool.noModel'));
+    // (it takes a while: the page shows how far it got meanwhile)
+    s.pool = { ...s.pool, measuring: { model, since: Date.now(), total: 1 + (s.pool.workers || []).length, done: 0 } };
+    renderSrvBody();
+    const out = await srvDo(() => api('/api/server/pool/measure', { method: 'POST', body: { model } }), { reload: ['pool'] });
+    if (out) {
+      const best = [...out.results].sort((a, b) => (b.tps || 0) - (a.tps || 0))[0];
+      toast(best?.tps ? t('srv.pw.measureDone', { name: best.name || t('srv.pw.thisPc'), speed: srvTps(best.tps) }) : t('srv.pw.measureNone'), { gold: Boolean(best?.tps) });
+    } else await srvFetch('pool', { quiet: true }).then(renderSrvBody);
   }
   if (f.dataset.srvForm === 'pool-places') {
     await srvDo(() => api(`/api/server/pool/workers/${encodeURIComponent(f.dataset.id)}`, { method: 'PATCH', body: { slots: num(f.slots.value) } }), { reload: ['pool'], ok: t('srv.saved') });
@@ -10187,7 +10262,8 @@ panel.addEventListener('submit', async (e) => {
     if (out) toast(t('srv.pw.joined', { name: out.mother || out.url }), { gold: true });
   }
   if (f.id === 'srv-lend-edit') {
-    await srvDo(() => api('/api/server/lend', { method: 'PATCH', body: { paused: f.paused.checked, allowPull: f.allowPull.checked, slots: num(f.slots.value) } }), { reload: ['pool'], ok: t('srv.saved') });
+    const hours = { on: f.hoursOn.checked, from: f.from.value, to: f.to.value, days: [...f.querySelectorAll('input[name=day]:checked')].map((x) => Number(x.value)) };
+    await srvDo(() => api('/api/server/lend', { method: 'PATCH', body: { paused: f.paused.checked, allowPull: f.allowPull.checked, slots: num(f.slots.value), ownFirst: f.ownFirst.checked, hours } }), { reload: ['pool'], ok: t('srv.saved') });
   }
   if (f.id === 'srv-allow-form') {
     await srvDo(() => put({ allow: f.allow.value.split(/[\s,]+/).filter(Boolean) }), { reload: ['overview'], ok: t('srv.saved') });

@@ -86,7 +86,7 @@ async function runOpenAI(ctx) {
     if (shortened) ctx.log('info', `Made room in the AI's memory: shortened ${shortened} older part${shortened === 1 ? '' : 's'} of the work so the instructions and the task stay in view`);
     let data;
     let toolsRefused = false;
-    const release = await localSlot(ctx.signal, ctx);
+    const release = await localSlot(ctx.signal, ctx, { label: ctx.agentName || '' });
     const started = Date.now();
     try {
       const res = await fetch(`${baseUrl}/chat/completions`, {
@@ -185,11 +185,11 @@ let localLimit = 2;
 // The places: this PC's (target 'local') and, with the power of other PCs
 // (pool.js, Server › ⚡ Power), each helper's. A task keeps to the place it
 // used last, also on another PC: that PC still has its text in memory.
-const slots = []; // { busy, owner, freedAt, target, gone }
-const localQueue = []; // { owner, go, since, model, remote }
+const slots = []; // { busy, owner, freedAt, target, gone, label, model, since }
+const localQueue = []; // { owner, go, since, model, remote, ask, label }
 let slotTimer = null;
 let pool = null; // the mother's pool of helpers (server/pool.js), when there is one
-let helpers = new Map(); // helper id → { name, models: Set, guess }
+let helpers = new Map(); // helper id → { name, models: Set, loaded: Set, guess, caps }
 export function setPool(p) {
   pool = p;
 }
@@ -202,7 +202,7 @@ function syncSlots() {
   helpers = new Map();
   for (const t of pool?.targets() || []) {
     want.set(t.id, t.slots);
-    helpers.set(t.id, { name: t.name, models: new Set(t.models), guess: t.guess || 0.9 });
+    helpers.set(t.id, { name: t.name, models: new Set(t.models), loaded: new Set(t.loaded || []), guess: t.guess || 0.9, caps: t.caps || [] });
   }
   const have = new Map();
   for (let i = slots.length - 1; i >= 0; i--) {
@@ -226,11 +226,52 @@ const hasModel = (target, model) => {
 };
 // How fast a place answers this model (tokens a second): measured, or a guess
 // next to this PC's (pool.guess: a little below, so this PC goes first, or
-// well above for a graphics card where this PC has none).
+// well above for a graphics card where this PC has none). A helper with the
+// model in memory already counts a little faster (no loading first). The
+// pool's mode can put this PC last ('helpers') or first ('here').
 function scoreOf(target, model) {
   const own = pool?.speedOf('local', model) || 0;
-  if (target === 'local') return (own || 1) + 0.01;
-  return pool?.speedOf(target, model) || (own || 1) * (helpers.get(target)?.guess || 0.9);
+  const mode = pool?.data?.mode || 'fastest';
+  if (target === 'local') return mode === 'helpers' ? 1e-6 : mode === 'here' ? 1e9 : (own || 1) + 0.01;
+  const h = helpers.get(target);
+  const base = pool?.speedOf(target, model) || (own || 1) * (h?.guess || 0.9);
+  return base * (h?.loaded.has(model) || h?.loaded.has(`${model}:latest`) ? 1.15 : 1);
+}
+// What runs on each PC right now: { local: [{ label, model, since }], helperId: […] }
+export function activity() {
+  const out = {};
+  for (const x of slots) if (x.busy) (out[x.target] ||= []).push({ label: x.label || '', model: x.model || '', since: x.since || 0 });
+  return out;
+}
+// A free helper place for one request from outside the agents' line (the
+// Chat page, the model API): only when a helper has the model, and it's
+// faster than this PC or this PC's places are all taken (opts.http: the
+// helper must run more than /api/chat). Resolves at once: a release (with
+// .target and .pc), or null to run here as before.
+export function takeHelper(model, { label = '', http = false } = {}) {
+  if (!pool || !model) return null;
+  syncSlots();
+  const now = Date.now();
+  const free = slots.filter((x) => !x.busy && !x.gone && x.target !== 'local' && hasModel(x.target, model) && (!http || helpers.get(x.target)?.caps.includes('http')) && (!x.owner || now - x.freedAt >= SLOT_GRACE_MS));
+  if (!free.length) return null;
+  const best = free.reduce((a, b) => (scoreOf(b.target, model) > scoreOf(a.target, model) ? b : a));
+  const localFull = !slots.some((x) => x.target === 'local' && !x.busy && !x.gone);
+  if (!localFull && scoreOf(best.target, model) <= scoreOf('local', model)) return null;
+  best.busy = true;
+  best.owner = null;
+  Object.assign(best, { label, model, since: now });
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    best.busy = false;
+    best.freedAt = Date.now();
+    nextLocal();
+  };
+  release.target = best.target;
+  release.pc = helpers.get(best.target)?.name || 'another PC';
+  release.forget = () => {};
+  return release;
 }
 function freeSlotFor(req, now) {
   const free = slots.filter((x) => !x.busy && !x.gone && (x.target === 'local' || (req.remote && hasModel(x.target, req.model))));
@@ -254,13 +295,14 @@ function nextLocal() {
     const slot = freeSlotFor(req, now);
     if (!slot) {
       // a helper without this model: it downloads it (when its owner allows that)
-      if (req.remote && req.model && helpers.size && ![...helpers.keys()].every((id) => hasModel(id, req.model))) pool?.ask(req.model);
+      if (req.remote && req.ask && req.model && helpers.size && ![...helpers.keys()].every((id) => hasModel(id, req.model))) pool?.ask(req.model);
       i++;
       continue;
     }
     localQueue.splice(i, 1);
     slot.busy = true;
     slot.owner = req.owner;
+    Object.assign(slot, { label: req.label, model: req.model, since: now });
     req.go(slot);
   }
   // someone still waits for a place that is kept for its task: look again when the keeping ends
@@ -277,10 +319,10 @@ function nextLocal() {
 // steps of the task). Resolves to release(), with release.target ('local' or
 // a helper's id) and release.pc. opts.remote: it may run on a helper (an
 // Ollama request), opts.model: the model it needs there.
-function localSlot(signal, owner = null, { model = '', remote = false } = {}) {
+function localSlot(signal, owner = null, { model = '', remote = false, label = '', ask = true } = {}) {
   return new Promise((resolve, reject) => {
     let released = false;
-    const req = { owner: owner || {}, since: Date.now(), model, remote: remote && Boolean(pool) };
+    const req = { owner: owner || {}, since: Date.now(), model, remote: remote && Boolean(pool), label, ask };
     req.go = (slot) => {
       signal?.removeEventListener('abort', onAbort);
       const release = () => {
@@ -518,7 +560,7 @@ async function ollamaChat(base, body, ctx, target = 'local') {
   const ask = { ...body, stream: true, keep_alive: ctx.local?.keepAlive ?? '30m' };
   try {
     res = remote
-      ? await pool.chat(target, ask, signal)
+      ? await pool.chat(target, ask, signal, { label: ctx.agentName || 'Agent HQ' })
       : await fetch(`${base}/api/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ask), signal });
   } catch (err) {
     if (ctx.signal.aborted) throw err;
@@ -632,7 +674,7 @@ export async function readAhead(ctx) {
     const think = !can?.includes('thinking') ? undefined : ctx.effort === 'low' || ctx.thinkHelps === 'worse' ? false : true;
     const load = await runOptions(base, model, { context: Number(ctx.local?.context) || 16384, speed: ctx.local?.speed?.(model) || null });
     const tools = ctx.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } }));
-    const release = await localSlot(ctx.signal, ctx);
+    const release = await localSlot(ctx.signal, ctx, { label: ctx.agentName || '' });
     try {
       const res = await fetch(`${base}/api/chat`, {
         method: 'POST',
@@ -664,7 +706,7 @@ export async function readAhead(ctx) {
 const QUERY_PROMPT = 'Write one web search query (at most 10 words) that would find the most useful current information for the task below. Answer with the query only, nothing else.';
 async function researchFirst(base, model, options, thinks, ctx) {
   let query = '';
-  const release = await localSlot(ctx.signal, ctx.owner || ctx, { model, remote: !ctx.localOnly });
+  const release = await localSlot(ctx.signal, ctx.owner || ctx, { model, remote: !ctx.localOnly, label: ctx.agentName || '' });
   try {
     const reply = await ollamaChat(base, { model, messages: [{ role: 'user', content: `${QUERY_PROMPT}\n\nTask:\n${String(ctx.taskText || '').slice(0, 2000)}` }], options, ...(thinks ? { think: false } : {}) }, { ...ctx, onDraft: null }, release.target);
     ctx.addUsage(model, reply.usage);
@@ -770,8 +812,9 @@ async function runOllama(ctx, base) {
     }
     const shortened = fitContext(messages, numCtx);
     if (shortened) ctx.log('info', `Made room in the AI's memory: shortened ${shortened} older part${shortened === 1 ? '' : 's'} of the work so the instructions and the task stay in view`);
-    const release = await localSlot(ctx.signal, ctx, { model, remote: !ctx.localOnly });
+    const release = await localSlot(ctx.signal, ctx, { model, remote: !ctx.localOnly, label: ctx.agentName || '' });
     const ranOn = release.target;
+    ctx.onPlace?.(release.pc || '');
     let reply;
     try {
       const think = thinkAt(step);

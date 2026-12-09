@@ -2,6 +2,8 @@ import path from 'node:path';
 import { readJsonFile, writeJsonFile } from './safefile.js';
 import { OWN_MODEL, serveOwn } from './own/serve.js';
 import { rank } from './access.js';
+import { takeHelper } from './providers.js';
+import { POOL_PATHS } from './pool.js';
 
 // The model gateway: every model on this server, for programs on other
 // devices, the way they already talk to a local AI.
@@ -55,6 +57,9 @@ export class Gateway {
     this.own = own;
     this.file = path.join(dataDir, 'gateway.json');
     this.onAudit = onAudit;
+    // ⚡ Power (server/pool.js): set by index.js once the pool is made. A
+    // request that uses a model can then be answered by a helper PC.
+    this.pool = null;
     const saved = readJsonFile(this.file)?.data || {};
     this.days = saved.days && typeof saved.days === 'object' ? saved.days : {};
     this.active = 0;
@@ -236,7 +241,36 @@ export class Gateway {
     const started = Date.now();
     let status = 0;
     let usage = { input: 0, output: 0 };
+    let helper = null; // ⚡ the helper PC's place, when one answers this
     try {
+      // ⚡ Power: a helper PC with this model answers, when one is free and
+      // faster than this PC (or this PC's places are all taken). The answer
+      // comes back the same way, as it is made. If the helper can't, this PC
+      // answers after all: the key's owner never sees the difference.
+      const poolPath = openai ? `/v1/${route}` : `/api/${route}`;
+      let up = null;
+      if (spec.work && this.pool && !url.search && POOL_PATHS.has(poolPath)) {
+        const label = `🔑 ${who.name}`;
+        helper = takeHelper(model, { label, http: poolPath !== '/api/chat' });
+        if (helper) {
+          try {
+            up = await this.pool.request(helper.target, poolPath, body, ctrl.signal, { label });
+            // (it lacks the model after all, or broke: this PC answers)
+            if (up.status === 404 || up.status >= 500) {
+              if (up.body?.cancel) await up.body.cancel().catch(() => {});
+              else up.body?.destroy?.();
+              up = null;
+            }
+          } catch {
+            if (ctrl.signal.aborted) return;
+            up = null;
+          }
+          if (!up) {
+            helper();
+            helper = null;
+          }
+        }
+      }
       const base = this.host.url.replace(/\/+$/, '');
       const target = openai ? `${base}/v1/${route}` : `${base}/api/${route}${url.search}`;
       const init = { method: req.method, headers: {}, signal: ctrl.signal };
@@ -251,9 +285,8 @@ export class Gateway {
         init.body = JSON.stringify(body);
         init.headers['Content-Type'] = 'application/json';
       }
-      let up;
       try {
-        up = await fetch(target, init);
+        up ||= await fetch(target, init);
       } catch (err) {
         if (ctrl.signal.aborted) return;
         status = 502;
@@ -271,12 +304,15 @@ export class Gateway {
       }
       res.end();
       usage = meter.result();
+      // (the page's chart of steps per PC, Server › ⚡ Power)
+      if (spec.work && up.ok) this.pool?.count(helper ? helper.target : 'local', usage.output);
     } catch (err) {
       if (!ctrl.signal.aborted && !res.headersSent) oops(500, err.message, 'server_error');
       else res.end();
     } finally {
       done?.();
-      this.note(who, req, { route: openai ? `/v1/${route}` : `/ollama/api/${route}`, model, status: status || res.statusCode, ms: Date.now() - started, ...usage, aborted: ctrl.signal.aborted });
+      helper?.();
+      this.note(who, req, { route: openai ? `/v1/${route}` : `/ollama/api/${route}`, model, status: status || res.statusCode, ms: Date.now() - started, ...usage, aborted: ctrl.signal.aborted, pc: helper?.pc || '' });
     }
   }
 
@@ -304,7 +340,7 @@ export class Gateway {
   note(who, req, r) {
     const error = !r.status || r.status >= 400;
     if (r.route !== 'models' && !/\/(tags|ps|version|show)$/.test(r.route)) this.count(who, { input: r.input || 0, output: r.output || 0, ms: r.ms, error });
-    this.recent.unshift({ at: Date.now(), who: who.name, kind: who.kind, model: r.model, route: r.route, status: r.status, ms: r.ms, input: r.input || 0, output: r.output || 0, ip: String(req.socket.remoteAddress || '').replace(/^::ffff:/, ''), aborted: Boolean(r.aborted) });
+    this.recent.unshift({ at: Date.now(), who: who.name, kind: who.kind, model: r.model, route: r.route, status: r.status, ms: r.ms, input: r.input || 0, output: r.output || 0, ip: String(req.socket.remoteAddress || '').replace(/^::ffff:/, ''), aborted: Boolean(r.aborted), pc: r.pc || '' });
     if (this.recent.length > RECENT) this.recent.length = RECENT;
   }
 }

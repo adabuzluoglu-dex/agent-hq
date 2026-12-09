@@ -6,14 +6,19 @@
 // downloaded by the helper, agents' tasks spread over both PCs, this PC's
 // settings kept to itself, pausing, a helper that dies in the middle of a
 // step, coming back, being removed, an Ollama added by its address, and the
-// `agent pool` / `agent join` commands. Run by `npm run check`.
+// `agent pool` / `agent join` commands. And the rest of Power: the model API
+// and the Chat sent to a helper, the three routing modes, the speed test,
+// the hour-by-hour history, what each PC writes right now, the helper's
+// lending hours and its own work first, Wake-on-LAN, and /metrics.
+// Run by `npm run check`.
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Pool, PoolError, instanceId, makeJoinKey, portableBody, readJoinKey } from '../server/pool.js';
+import { Pool, PoolError, instanceId, magicPacket, makeJoinKey, portableBody, readJoinKey } from '../server/pool.js';
+import { inHours } from '../server/lend.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-pool-'));
@@ -108,9 +113,23 @@ async function until(fn, ms = 15_000, step = 200) {
   reread.stop?.();
 }
 
+// ---------- Wake-on-LAN, lending hours ----------
+{
+  const pkt = magicPacket('AA:bb:cc:dd:ee:01');
+  ok(pkt.length === 102 && pkt.subarray(0, 6).every((b) => b === 0xff) && pkt.subarray(6, 12).equals(Buffer.from('aabbccddee01', 'hex')) && pkt.subarray(96).equals(Buffer.from('aabbccddee01', 'hex')), 'the magic packet: 6 × FF, then the address 16 times');
+  throws(() => magicPacket('aa:bb'), 'pool.noMac', 'a broken address');
+  const at = (day, hh, mm = 0) => new Date(2026, 0, 4 + day, hh, mm); // (4 January 2026 was a Sunday)
+  ok(inHours(undefined) && inHours({ on: false, from: '09:00', to: '10:00' }), 'no hours: always');
+  const office = { on: true, from: '09:00', to: '17:00', days: [1, 2, 3, 4, 5] };
+  ok(inHours(office, at(1, 9)) && inHours(office, at(5, 16, 59)) && !inHours(office, at(1, 17)) && !inHours(office, at(1, 8, 59)) && !inHours(office, at(6, 12)), 'office hours, weekdays');
+  const nights = { on: true, from: '22:00', to: '07:00', days: [5] }; // Friday night into Saturday
+  ok(inHours(nights, at(5, 23)) && inHours(nights, at(6, 6, 59)) && !inHours(nights, at(6, 7)) && !inHours(nights, at(4, 23)) && !inHours(nights, at(5, 6)), 'over midnight: the night belongs to the day it began');
+  ok(inHours({ on: true, from: '00:00', to: '00:00', days: [0, 6] }, at(6, 15)) && !inHours({ on: true, from: '00:00', to: '00:00', days: [0, 6] }, at(3, 15)), 'the whole day, weekends only');
+}
+
 // ---------- end to end: pretend Ollamas ----------
 function pretendOllama(name, models, delay) {
-  const o = { name, models: [...models], delay, chats: [], pulls: [], open: 0 };
+  const o = { name, models: [...models], delay, chats: [], pulls: [], open: 0, v1: [] };
   o.server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (d) => chunks.push(d));
@@ -128,6 +147,10 @@ function pretendOllama(name, models, delay) {
       if (u === '/api/tags') return send({ models: o.models.map((m) => ({ name: m, model: m, size: 2e9, details: { parameter_size: '4B', quantization_level: 'Q4_K_M' } })) });
       if (u === '/api/ps') return send({ models: [] });
       if (u === '/v1/models') return send({ object: 'list', data: o.models.map((id) => ({ id, object: 'model' })) });
+      if (u === '/v1/chat/completions') {
+        o.v1.push(q);
+        return send({ id: 'x', object: 'chat.completion', model: q.model, choices: [{ index: 0, message: { role: 'assistant', content: `Hi from ${name}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 9, completion_tokens: 4, total_tokens: 13 } });
+      }
       if (u === '/api/show') {
         if (!o.models.includes(q.model || q.name)) return send({ error: 'model not found' }, 404);
         return send({ capabilities: ['completion', 'tools'], details: { family: 'qwen3', parameter_size: '4B', quantization_level: 'Q4_K_M' }, model_info: { 'general.architecture': 'qwen3', 'qwen3.context_length': 40960 } });
@@ -180,8 +203,9 @@ const start = (p, data, extra = {}) => spawn(process.execPath, [path.join(ROOT, 
 const mother = start(port, momData, { HOST: '0.0.0.0', ACCESS_TOKEN: OWNER });
 let helper = start(kidPort, kidData, { HOST: '127.0.0.1' });
 
-async function call(base, p, { method = 'GET', body } = {}) {
-  const r = await fetch(`${base}${p}`, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+async function call(base, p, { method = 'GET', body, key = '' } = {}) {
+  const headers = { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(key ? { Authorization: `Bearer ${key}` } : {}) };
+  const r = await fetch(`${base}${p}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await r.text();
   let json = null;
   try {
@@ -271,6 +295,107 @@ try {
     ok(row.done >= 1 && row.tokens > 0 && row.speed?.['qwen3:4b'] > 0, `the mother counts the helper's work and speed (${JSON.stringify({ done: row.done, tokens: row.tokens, speed: row.speed })})`);
     r = await H('/api/server/lend');
     ok(r.json?.done >= 1, 'the helper counts what it lent');
+
+    // ---- the hours' history, for the page's chart ----
+    let pv = (await M('/api/server/pool')).json;
+    const sum = (h) => (h || []).reduce((a, x) => a + x.steps, 0);
+    const hrow = pv.workers.find((w) => w.kind === 'agent-hq');
+    ok(hrow.history?.length === 24 && sum(hrow.history) >= 1 && sum(pv.local.history) >= 1 && hrow.history.at(-1).tokens > 0, `the last 24 hours, hour by hour, on each PC (${sum(pv.local.history)} here, ${sum(hrow.history)} there)`);
+    ok(hrow.canWake === hrow.canWake && Array.isArray(hrow.running) && Array.isArray(pv.local.running), 'what each PC writes right now');
+
+    // ---- the speed test ----
+    r = await M('/api/server/pool/measure', { method: 'POST', body: {} });
+    const mres = r.json?.results || [];
+    const here = mres.find((x) => x.id === 'local');
+    const there = mres.find((x) => x.name === 'Gaming PC');
+    ok(r.status === 200 && r.json.model === 'qwen3:4b' && here?.tps > 0 && there?.tps > here.tps, `the speed test: the team's model on both PCs, the helper faster (${r.text.slice(0, 300)})`);
+    pv = (await M('/api/server/pool')).json;
+    ok(pv.measured?.model === 'qwen3:4b' && !pv.measuring && pv.workers.find((w) => w.kind === 'agent-hq')?.speed?.['qwen3:4b'] === there?.tps, 'kept, and the measured speed is the helper\'s speed now');
+    r = await M('/api/server/pool/measure', { method: 'POST', body: { model: '' } });
+    ok(r.status === 200 || r.json?.error === 'pool.noModel', 'no model named: the team\'s');
+
+    // ---- the model API and the Chat, on a helper ----
+    r = await M('/api/server/keys', { method: 'POST', body: { name: 'robot', role: 'api' } });
+    const robot = r.json?.key;
+    ok(r.status === 201 && robot, `an API key (${r.text.slice(0, 200)})`);
+    r = await M('/api/server/pool', { method: 'PUT', body: { mode: 'helpers' } });
+    ok(r.status === 200 && r.json.mode === 'helpers', 'routing: helpers first');
+    r = await M('/api/server/pool', { method: 'PUT', body: { mode: 'nonsense' } });
+    ok(r.json?.mode === 'helpers', 'an unknown mode changes nothing');
+    const askApi = () => M('/v1/chat/completions', { method: 'POST', key: robot, body: { model: 'qwen3:4b', messages: [{ role: 'user', content: 'hi' }] } });
+    r = await askApi();
+    ok(r.status === 200 && /Hi from helper/.test(r.json?.choices?.[0]?.message?.content || '') && kid.v1.length === 1 && !mom.v1.length, `the model API answered by the helper (${r.text.slice(0, 200)})`);
+    ok(!('num_thread' in (kid.v1[0]?.options || {})), 'with the request as the program sent it');
+    let gv = (await M('/api/server/gateway')).json;
+    ok(gv.recent?.[0]?.pc === 'Gaming PC' && gv.recent[0].output === 4, `the gateway's list says which PC answered (${JSON.stringify(gv.recent?.[0])})`);
+    // Ollama's own way, streamed, and seen while it runs
+    kid.delay = 1500;
+    const streaming = M('/ollama/api/chat', { method: 'POST', key: robot, body: { model: 'qwen3:4b', messages: [{ role: 'user', content: 'hi' }] } });
+    // (from this PC itself, a key's request counts as this PC's)
+    const seen = await until(async () => (await helperRow())?.running?.find((x) => x.label.startsWith('🔑') && x.path === '/api/chat'), 10_000, 100);
+    ok(seen && seen.model === 'qwen3:4b', `what the helper writes right now: whose, which model (${JSON.stringify(seen)})`);
+    r = await streaming;
+    ok(r.status === 200 && /by helper/.test(r.text) && /"done":true/.test(r.text), `Ollama's own API, streamed from the helper (${r.text.slice(0, 200)})`);
+    kid.delay = 150;
+    // the Chat page
+    r = await M('/api/chat', { method: 'POST', body: { url: urlOf(mom), model: 'qwen3:4b', terminal: false } });
+    const chatId = r.json?.id;
+    ok(r.status === 201 && chatId, `a chat (${r.text.slice(0, 200)})`);
+    const kidChats = kid.chats.length;
+    r = await M(`/api/chat/${chatId}/send`, { method: 'POST', body: { text: 'Hello?' } });
+    const reply = await until(async () => {
+      const c = (await M(`/api/chat/${chatId}`)).json;
+      const last = c?.messages?.at(-1);
+      return last?.role === 'assistant' && last.status !== 'streaming' ? last : null;
+    }, 20_000);
+    ok(reply?.status !== 'error' && reply?.pc === 'Gaming PC' && kid.chats.length > kidChats && JSON.stringify(reply.parts).includes('by helper'), `the Chat's answer written on the helper (${JSON.stringify(reply).slice(0, 300)})`);
+    // this PC first: the helper only takes what doesn't fit here
+    r = await M('/api/server/pool', { method: 'PUT', body: { mode: 'here' } });
+    r = await askApi();
+    ok(r.status === 200 && /Hi from mother/.test(r.json?.choices?.[0]?.message?.content || '') && mom.v1.length === 1, `routing: this PC first (${r.text.slice(0, 200)})`);
+    let c0 = await agentCli(['pool', 'mode', 'fastest']);
+    ok(c0.code === 0 && (await M('/api/server/pool')).json.mode === 'fastest', `agent pool mode (${show(c0)})`);
+    c0 = await agentCli(['pool', 'mode', 'sideways']);
+    ok(c0.code !== 0, 'agent pool mode: only the three');
+
+    // ---- the helper lends only at its hours, and its own work first ----
+    const nowH = new Date().getHours();
+    const hh = (h) => `${String((h + 24) % 24).padStart(2, '0')}:00`;
+    r = await H('/api/server/lend', { method: 'PATCH', body: { hours: { on: true, from: hh(nowH + 2), to: hh(nowH + 3), days: [0, 1, 2, 3, 4, 5, 6] } } });
+    ok(r.status === 200 && r.json.slots === 0 && !r.json.inHours && r.json.note === 'pool.hours' && r.json.hours.from === hh(nowH + 2), `outside its hours it lends nothing (${r.text.slice(0, 300)})`);
+    row = await until(async () => {
+      const w = await helperRow();
+      return w?.note === 'pool.hours' ? w : null;
+    }, 15_000);
+    ok(row?.slots === 0, `…and the mother hears it (${JSON.stringify(row).slice(0, 200)})`);
+    await M('/api/server/pool', { method: 'PUT', body: { mode: 'helpers' } });
+    const kidV1 = kid.v1.length;
+    r = await askApi();
+    ok(r.status === 200 && kid.v1.length === kidV1, 'so even helpers-first runs here then');
+    r = await H('/api/server/lend', { method: 'PATCH', body: { hours: { on: true, from: '09:00', to: '10:00', days: [] } } });
+    ok(r.status === 400 && r.json?.error === 'pool.noDays', 'hours need a day');
+    c0 = await agentCli(['lend', 'hours', 'off'], { PORT: String(kidPort) });
+    ok(c0.code === 0 && (await H('/api/server/lend')).json.hours.on === false, `agent lend hours off (${show(c0)})`);
+    c0 = await agentCli(['lend', 'own-first', 'off'], { PORT: String(kidPort) });
+    ok(c0.code === 0 && (await H('/api/server/lend')).json.ownFirst === false, `agent lend own-first off (${show(c0)})`);
+    await H('/api/server/lend', { method: 'PATCH', body: { ownFirst: true } });
+    row = await until(async () => {
+      const w = await helperRow();
+      return w?.slots === 2 && !w.note ? w : null;
+    }, 15_000);
+    ok(row, 'back to lending at any hour');
+    await M('/api/server/pool', { method: 'PUT', body: { mode: 'fastest' } });
+
+    // ---- Wake-on-LAN, notifications, /metrics ----
+    r = await M(`/api/server/pool/workers/${row.id}/wake`, { method: 'POST', body: {} });
+    ok(row.canWake ? r.status === 200 && r.json.macs >= 1 : r.status === 409 && r.json?.error === 'pool.noMac', `waking a helper (its network cards ${row.canWake ? 'known' : 'unknown here'}: ${r.text.slice(0, 200)})`);
+    r = await M('/api/server/pool', { method: 'PUT', body: { notify: false } });
+    ok(r.json?.notify === false, 'notifications about helpers can be switched off');
+    await M('/api/server/pool', { method: 'PUT', body: { notify: true } });
+    const metrics = await fetch(`http://127.0.0.1:${port}/metrics`).then((x) => x.text());
+    ok(/agenthq_pool_helper_up\{pc="Gaming PC",kind="agent-hq"\} 1/.test(metrics) && /agenthq_pool_helper_tokens_per_second\{pc="Gaming PC"/.test(metrics), 'the helpers in /metrics');
+    c0 = await agentCli(['pool', 'measure']);
+    ok(c0.code === 0 && /Gaming PC/.test(c0.stdout) && /tok\/s/.test(c0.stdout), `agent pool measure (${show(c0)})`);
 
     // ---- paused: the mother does it alone ----
     await M(`/api/server/pool/workers/${row.id}`, { method: 'PATCH', body: { paused: true } });

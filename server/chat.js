@@ -21,7 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { capabilities, kindOf, keepAliveValue, localBase, runOptions } from './local.js';
-import { conversationTokens, fitContext, textToolCalls } from './providers.js';
+import { conversationTokens, fitContext, takeHelper, textToolCalls } from './providers.js';
 import { Terminal, homeDir, risky, screenText, shell, stopRun } from './terminal.js';
 import { CC_DEFAULT_MODE, CC_MODES, CLAUDE_CODE } from './claudecode.js';
 
@@ -211,9 +211,11 @@ const httpProblem = async (res) => {
 };
 
 // One reply from Ollama: on({ thinking, content, calls }) as it comes.
-async function ollamaStep({ base, model, messages, tools, think, options, keepAlive, signal, on }) {
+// via(body, signal): ⚡ Power, a helper PC's Ollama answers instead of this
+// PC's (pool.chat: the same answer, line by line, over the network).
+async function ollamaStep({ base, model, messages, tools, think, options, keepAlive, signal, on, via = null }) {
   const body = { model, messages, stream: true, keep_alive: keepAlive, ...(options ? { options } : {}), ...(tools ? { tools } : {}), ...(think === null ? {} : { think }) };
-  const res = await fetch(`${base}/api/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
+  const res = via ? await via(body, signal) : await fetch(`${base}/api/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
   if (!res.ok) throw Object.assign(new ChatError('chat.err.ai', await httpProblem(res)), { status: res.status });
   const usage = { input: 0, output: 0, evalMs: 0 };
   for await (const line of lines(res.body)) {
@@ -280,6 +282,7 @@ export class Chats extends EventEmitter {
   constructor({ dataDir, config, teamModel = () => '', terminal = null, localWeb = null, claudeCode = null }) {
     super();
     this.claudeCode = claudeCode; // (Claude Code, the chat's other kind of AI: claudecode.js)
+    this.pool = null; // (⚡ Power: helper PCs that can write answers too; set by index.js)
     this.localWeb = localWeb; // (Local Web, for the AI's search and reading)
     this.terminal = terminal || new Terminal(); // (the PC's terminal, shared with the Terminal page)
     this.dir = path.join(dataDir, 'chats');
@@ -578,13 +581,31 @@ export class Chats extends EventEmitter {
         this.emitSoon(chat.id, reply);
       };
       const ask = { base, model: chat.model, messages, tools: useTools ? toolList({ terminal: termWanted, web: webWanted }) : null, think, options, apiKey, keepAlive: keepAliveValue(this.config.data.localKeepAlive), signal: AbortSignal.any([signal, AbortSignal.timeout(STEP_MS)]), on };
+      // ⚡ Power: a helper PC answers this step, when one with this model is
+      // free and faster than this PC (Server › ⚡ Power). The commands and
+      // Local Web still run here: the helper only writes the answer.
+      let helper = kind === 'ollama' && this.pool && !this.noHelper ? takeHelper(chat.model, { label: '💬 Chat' }) : null;
+      if (helper) {
+        const target = helper.target;
+        ask.via = (body, sig) => this.pool.chat(target, body, sig, { label: '💬 Chat' });
+      }
       let got;
       try {
         got = await (kind === 'ollama' ? ollamaStep(ask) : openaiStep(ask));
+        if (helper) reply.pc = helper.pc;
       } catch (err) {
         if (signal.aborted) throw err;
-        // a model without tools, or without the thinking switch: once more without them
         const nothingYet = !reply.parts.some((p) => p.step === step);
+        // the helper couldn't: this PC answers this step after all
+        if (helper && nothingYet) {
+          helper();
+          helper = null;
+          this.noHelper = true;
+          setTimeout(() => (this.noHelper = false), 60_000).unref?.();
+          step--;
+          continue;
+        }
+        // a model without tools, or without the thinking switch: once more without them
         if (nothingYet && useTools && err instanceof ChatError && toolsUnsupported(err)) {
           this.noTools.add(key);
           useTools = false;
@@ -602,7 +623,10 @@ export class Chats extends EventEmitter {
         }
         if (err instanceof ChatError) throw err;
         throw new ChatError(/fetch failed|ECONNREFUSED|ECONNRESET|socket/i.test(`${err.message} ${err.cause?.code || ''}`) ? 'chat.err.down' : 'chat.err.ai', err.cause?.code || err.message);
+      } finally {
+        helper?.();
       }
+      if (helper) this.pool.count(helper.target, got.output);
       split.end();
       if (textPart) textPart.text = split.answer.trim() ? split.answer : textPart.text;
       if (thinkPart && !thinkPart.done) {

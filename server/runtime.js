@@ -1182,6 +1182,7 @@ export class Runtime extends EventEmitter {
   setLive(agentId, status, activity = '') {
     const live = this.live[agentId];
     live.status = status;
+    if (status === 'idle' || status === 'resting') live.place = '';
     if (activity !== undefined) live.activity = String(activity).replace(/\s+/g, ' ').slice(0, 140);
     this.emit('agent', { id: agentId, ...live, stats: this.store.stats[agentId] });
   }
@@ -1805,6 +1806,12 @@ export class Runtime extends EventEmitter {
       delegated: this.openChildren(task).map((c) => c.id),
       log: (kind, text) => this.log(task, kind, text),
       setStatus: (status, activity) => this.setLive(agent.id, status, activity ?? this.live[agent.id].activity),
+      // (⚡ Power: the PC this step runs on, '' for this one; shown on the agent's card)
+      onPlace: (pc) => {
+        if (this.live[agent.id].place === pc) return;
+        this.live[agent.id].place = pc;
+        this.setLive(agent.id, this.live[agent.id].status, this.live[agent.id].activity);
+      },
       onDraft: (text) => {
         this.drafts.set(task.id, text);
         const now = Date.now();
@@ -1837,7 +1844,7 @@ export class Runtime extends EventEmitter {
         // the model's real speed, alone on the PC (the speed tuning looks at it)
         if (tps && this.running.size === 1) this.recentSpeed[brain.model] = [...(this.recentSpeed[brain.model] || []), { tps, at: Date.now() }].slice(-12);
         Object.assign(this.live[agent.id], { step, maxSteps: max, ...(tps ? { tps } : {}) });
-        this.setLive(agent.id, this.live[agent.id].status);
+        this.setLive(agent.id, this.live[agent.id].status, this.live[agent.id].activity);
       },
       delegate: (targetId, prompt) => this.addTask({ agentId: targetId, prompt, from: agent.id, parentId: task.id, priority: 'high' }),
       teammateProblem: (id) => this.agentProblem(id),

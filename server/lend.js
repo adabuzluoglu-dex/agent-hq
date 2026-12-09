@@ -3,25 +3,60 @@ import os from 'node:os';
 import path from 'node:path';
 import { readJsonFile, writeJsonFile } from './safefile.js';
 import { bareFingerprint, inspectTls, request, upload } from './httpc.js';
-import { PoolError, portableBody, readJoinKey } from './pool.js';
+import { POOL_PATHS, PoolError, portableBody, readJoinKey } from './pool.js';
 
 // This PC lends its power to a mother PC (Server › ⚡ Power › Lend this PC):
 // it joins with the mother's join key, then keeps asking the mother for work
 // (one question at a time for each place it lends), runs each request on
-// its own local AI (Ollama) and streams the answer back. Only Ollama's
-// /api/chat is run this way, and downloads of the team's models when its
-// owner allows them: the mother can't do anything else on this PC.
+// its own local AI (Ollama) and streams the answer back. Only the AI's own
+// answering endpoints are run this way (pool.js POOL_PATHS: Ollama's chat,
+// generate and embed, and the same three the OpenAI way), and downloads of
+// the team's models when its owner allows them: the mother can't do
+// anything else on this PC.
+//
+// This PC's own work comes first: while its own agents use some of its
+// places, it lends that many fewer (ownFirst). And it can lend only at set
+// hours (hours: { on, from: 'HH:MM', to: 'HH:MM', days: [0-6, Sunday 0] },
+// e.g. nights and weekends); outside them it lends nothing.
 //
 // data/lend.json: { url, urls, token, id, mother, ca, fingerprint, name,
-// slots, allowPull, paused, joinedAt }
+// slots, allowPull, paused, joinedAt, ownFirst, hours }
 
 const HELLO_MS = 10_000;
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const minutesOf = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3));
+
+// Lending hours: is this moment inside them? (from > to: over midnight,
+// e.g. 22:00–07:00; the day is the one the stretch began on.)
+export function inHours(hours, at = new Date()) {
+  if (!hours?.on) return true;
+  const from = minutesOf(hours.from);
+  const to = minutesOf(hours.to);
+  const now = at.getHours() * 60 + at.getMinutes();
+  const days = Array.isArray(hours.days) && hours.days.length ? hours.days : [0, 1, 2, 3, 4, 5, 6];
+  const today = at.getDay();
+  if (from === to) return days.includes(today);
+  if (from < to) return days.includes(today) && now >= from && now < to;
+  if (now >= from) return days.includes(today);
+  return now < to && days.includes((today + 6) % 7);
+}
+
+// This PC's network cards (for Wake-on-LAN from the mother).
+function macAddresses() {
+  const out = new Set();
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const a of list || []) if (!a.internal && a.mac && a.mac !== '00:00:00:00:00:00') out.add(a.mac.toLowerCase());
+  }
+  return [...out].slice(0, 6);
+}
 const MODEL_NAME = /^(?!.*\.\.)[\w./:@-]{1,200}$/;
 const ollamaUp = (state) => state.kind === 'ollama' && !['checking', 'down', 'notInstalled', 'needsKey'].includes(state.phase);
 
 export class Lender {
-  constructor({ dataDir, host, config, id, version, hardware }) {
+  // ownBusy(): how many of this PC's own places its own agents use now (providers.js)
+  constructor({ dataDir, host, config, id, version, hardware, ownBusy = () => 0 }) {
     this.file = path.join(dataDir, 'lend.json');
+    this.ownBusy = ownBusy;
     this.host = host;
     this.config = config;
     this.id = id;
@@ -45,9 +80,29 @@ export class Lender {
     return `agent-hq-lend/${this.version} (${os.platform()})`;
   }
   // The places this PC lends: its own setting, else as many as it runs at once itself.
-  slots() {
+  offered() {
     const own = Math.max(1, Math.min(16, Number(this.data?.slots) || Number(this.config.data.localParallel) || 1));
     return this.state.motherSlots ? Math.min(own, this.state.motherSlots) : own;
+  }
+  // …less what this PC's own work uses now, and none outside the lending hours.
+  slots() {
+    if (!inHours(this.data?.hours)) return 0;
+    if (this.data?.ownFirst === false) return this.offered();
+    return Math.max(0, this.offered() - this.ownNow());
+  }
+  ownNow() {
+    try {
+      return Math.max(0, Number(this.ownBusy()) || 0);
+    } catch {
+      return 0;
+    }
+  }
+  // Why it lends fewer places than it offers, for the mother's page.
+  note() {
+    if (!this.data) return '';
+    if (!inHours(this.data.hours)) return 'pool.hours';
+    if (this.data.ownFirst !== false && this.ownNow() > 0 && this.slots() < this.offered()) return 'pool.ownWork';
+    return '';
   }
 
   // ---------- joining ----------
@@ -109,6 +164,15 @@ export class Lender {
     if (typeof patch.paused === 'boolean') this.data.paused = patch.paused;
     if (typeof patch.allowPull === 'boolean') this.data.allowPull = patch.allowPull;
     if (patch.slots !== undefined) this.data.slots = Math.max(0, Math.min(16, Math.round(Number(patch.slots) || 0)));
+    if (typeof patch.ownFirst === 'boolean') this.data.ownFirst = patch.ownFirst;
+    if (patch.hours && typeof patch.hours === 'object') {
+      const h = patch.hours;
+      const days = Array.isArray(h.days) ? [...new Set(h.days.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort() : this.data.hours?.days || [0, 1, 2, 3, 4, 5, 6];
+      const from = HHMM.test(h.from) ? h.from : this.data.hours?.from || '18:00';
+      const to = HHMM.test(h.to) ? h.to : this.data.hours?.to || '08:00';
+      if (h.on && !days.length) throw new PoolError('pool.noDays');
+      this.data.hours = { on: Boolean(h.on), from, to, days };
+    }
     this.save();
     this.hello().catch(() => {});
     this.fit();
@@ -217,6 +281,11 @@ export class Lender {
       kind: h.kind || '',
       version: this.version,
       slots: d.paused ? 0 : this.slots(),
+      // (what it can run: Ollama's chat, and the other answering endpoints)
+      caps: ['chat', 'http'],
+      macs: macAddresses(),
+      note: this.note(),
+      ownBusy: this.ownNow(),
       pulls: (h.pulls || []).map((p) => ({ model: p.model, pct: p.total ? Math.floor((p.completed / p.total) * 100) : 0 })),
       error: !ollamaUp(h) ? (h.kind && h.kind !== 'ollama' ? 'pool.notOllama' : 'pool.aiDown') : '',
       lent: { done: this.stats.done, failed: this.stats.failed, tokens: this.stats.tokens, now: this.active.size },
@@ -260,26 +329,34 @@ export class Lender {
     const d = this.data;
     const fail = (status, error) => request(`${d.url}/pool/work/${encodeURIComponent(job.id)}/fail`, { method: 'POST', body: { status, error }, ...this.auth(d), timeout: 10_000 }).catch(() => null);
     try {
-      if (job.op !== 'chat' || !model || !MODEL_NAME.test(model)) {
+      // 'chat': an agent's step (Ollama's /api/chat, streamed). 'http': one
+      // of the other answering endpoints, as asked (the model API, the Chat).
+      const http = job.op === 'http';
+      const where = http ? String(job.path || '') : '/api/chat';
+      if (!['chat', 'http'].includes(job.op) || !POOL_PATHS.has(where) || !model || !MODEL_NAME.test(model)) {
         this.stats.failed++;
         return void (await fail(400, 'pool.badJob'));
       }
       const body = portableBody(job.body);
-      // (this PC's own speed settings for the model, when it measured them)
+      // (this PC's own speed settings for the model, when it measured them; Ollama's own endpoints only)
       const threads = this.config.speedOf?.(model)?.threads;
-      if (threads) body.options = { ...(body.options || {}), num_thread: threads };
+      if (threads && where.startsWith('/api/')) body.options = { ...(body.options || {}), num_thread: threads };
+      if (!http) body.stream = true;
       let res;
       try {
-        res = await fetch(`${base}/api/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, stream: true }), signal: ctrl.signal });
+        res = await fetch(`${base}${where}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctrl.signal });
       } catch (err) {
         this.stats.failed++;
         return void (await fail(503, `This PC's local AI doesn't answer (${err.cause?.code || err.message})`));
       }
-      if (!res.ok) {
+      // (an agent's step that failed: the mother tries elsewhere; the model
+      // API's error answers go back as they are, the way the AI said them)
+      if (!res.ok && !http) {
         this.stats.failed++;
         return void (await fail(res.status, await res.text().catch(() => '')));
       }
-      const up = upload(`${d.url}/pool/work/${encodeURIComponent(job.id)}`, { ...this.auth(d), headers: { ...this.auth(d).headers, 'Content-Type': 'application/x-ndjson' } });
+      const type = res.headers.get('content-type') || (http && where.startsWith('/v1/') ? 'application/json' : 'application/x-ndjson');
+      const up = upload(`${d.url}/pool/work/${encodeURIComponent(job.id)}`, { ...this.auth(d), headers: { ...this.auth(d).headers, 'Content-Type': 'application/octet-stream', 'X-Pool-Status': String(res.status), 'X-Pool-Type': type } });
       // the mother stopped listening (the agent was stopped): this PC stops too
       up.req.on('close', () => ctrl.abort());
       up.done.catch(() => ctrl.abort());
@@ -291,13 +368,15 @@ export class Lender {
         }
         up.req.end();
         await up.done;
-        const last = tail.trim().split('\n').pop();
+        const last = tail.trim().split('\n').pop().replace(/^data:\s*/, '');
         try {
-          this.stats.tokens += JSON.parse(last).eval_count || 0;
+          const j = JSON.parse(last);
+          this.stats.tokens += j.eval_count || j.usage?.completion_tokens || 0;
         } catch {
           // (not the last line)
         }
-        this.stats.done++;
+        if (res.ok) this.stats.done++;
+        else this.stats.failed++;
       } catch {
         this.stats.failed++;
         up.req.destroy();
@@ -321,6 +400,12 @@ export class Lender {
       allowPull: this.data.allowPull !== false,
       slots: this.slots(),
       slotsSet: this.data.slots || 0,
+      offered: this.offered(),
+      ownFirst: this.data.ownFirst !== false,
+      ownBusy: this.ownNow(),
+      hours: this.data.hours || { on: false, from: '18:00', to: '08:00', days: [0, 1, 2, 3, 4, 5, 6] },
+      inHours: inHours(this.data.hours),
+      note: this.note(),
       connected: this.state.connected,
       removed: this.state.removed,
       error: this.state.error,

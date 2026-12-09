@@ -2347,6 +2347,24 @@ button.small, .ghost.small { padding: 5px 10px; font-size: 12.5px; min-height: 0
 .srv-places { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-soft); }
 .srv-places input { width: 64px; }
 .srv-steps { margin: 0; padding-left: 20px; display: grid; gap: 2px; }
+/* ⚡ what a PC writes right now, the routing choice, lending hours */
+.srv-meter.speed span { background: var(--ok); }
+.srv-running { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 3px; font-size: 12px; color: var(--ink-soft); }
+.srv-running li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
+.srv-running .dot, .srv-legend .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; background: var(--ink-soft); }
+.srv-running .dot.live, .srv-legend .dot.live { background: var(--live); }
+.srv-legend .dot.violet { background: var(--violet); }
+.srv-legend { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.srv-legend .dot + * { margin-right: 8px; }
+.srv-modes { border: 1px solid var(--line); border-radius: 10px; margin: 10px 0 0; padding: 4px 10px 8px; min-width: 0; }
+.srv-modes legend { font-size: 12px; color: var(--ink-soft); padding: 0 4px; }
+.srv-hours { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; margin: 4px 0 0 28px; }
+.srv-hours > label { display: grid; gap: 2px; font-size: 12px; color: var(--ink-soft); }
+.srv-days { display: flex; flex-wrap: wrap; gap: 4px; }
+.srv-days label { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 99px; cursor: pointer; }
+.srv-days label:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.srv-days input { margin: 0; }
+@media (max-width: 520px) { .srv-hours { margin-left: 0; } }
 .srv-secret { word-break: break-all; }
 .srv-device { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .srv-device > span { font-size: 20px; }

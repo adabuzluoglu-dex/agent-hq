@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
+import dgram from 'node:dgram';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { readJsonFile, writeJsonFile } from './safefile.js';
 
@@ -20,9 +22,14 @@ import { readJsonFile, writeJsonFile } from './safefile.js';
 //     POST /pool/join        { code, name, hw, id }   → { id, token, mother }
 //     POST /pool/hello       what it has and does, every 10 s → { slots, paused, want }
 //     GET  /pool/work        waits up to 25 s for a request → a job, or 204
-//     POST /pool/work/ID     the answer, streamed as Ollama writes it (ndjson)
+//     POST /pool/work/ID     the answer, streamed as Ollama writes it (ndjson;
+//                            X-Pool-Status and X-Pool-Type: Ollama's status and type)
 //     POST /pool/work/ID/fail { status, error }
 //     POST /pool/leave
+//
+//   A job is { id, op, body } with op 'chat' (Ollama's /api/chat), or op
+//   'http' and a path: one of POOL_PATHS, Ollama's other ways to use a model
+//   (generate, embed) and its OpenAI-style ones (for the model API, gateway.js).
 //
 // - An Ollama on another PC, by its address (OLLAMA_HOST=0.0.0.0 there):
 //   the mother calls it directly.
@@ -36,6 +43,20 @@ const OFFLINE_MS = 35_000;
 const PICKUP_MS = 20_000;
 const POLL_MS = 25_000;
 const MAX_WORKERS = 64;
+const MEASURE_MS = 5 * 60_000; // a speed test's time limit on each PC (loading a big model included)
+const HOUR = 3_600_000;
+const HISTORY_HOURS = 48;
+
+// What a helper runs for the mother: Ollama's ways to use a model, nothing else
+// (no pulls, deletes or copies: those stay with the helper's owner).
+export const POOL_PATHS = new Set(['/api/chat', '/api/generate', '/api/embed', '/api/embeddings', '/v1/chat/completions', '/v1/completions', '/v1/embeddings']);
+// How work is shared out (Server › ⚡ Power):
+//   fastest  each step on the fastest PC that is free (this PC on a tie)
+//   helpers  the helpers first: this PC only when they're all busy (it stays free for you)
+//   here     this PC first: the helpers only when its places are all taken
+export const MODES = ['fastest', 'helpers', 'here'];
+// A MAC address as a helper reports it (for Wake-on-LAN).
+const MAC = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
 
 const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const randomId = (bytes = 6) => crypto.randomBytes(bytes).toString('base64url');
@@ -44,6 +65,17 @@ const sameText = (a, b) => {
   const y = Buffer.from(String(b));
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
+// (an answer's text, at most a few KB: an error message)
+async function readText(stream) {
+  const parts = [];
+  let size = 0;
+  for await (const c of stream) {
+    parts.push(Buffer.from(c));
+    size += c.length;
+    if (size > 64 * 1024) break;
+  }
+  return Buffer.concat(parts).toString('utf8').slice(0, 4000);
+}
 const clipName = (s, fallback = 'PC') => String(s || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40) || fallback;
 
 export class PoolError extends Error {
@@ -105,19 +137,29 @@ export function portableBody(body) {
   return out;
 }
 
+// Wake-on-LAN's magic packet: 6 × FF, then the MAC address 16 times.
+export function magicPacket(mac) {
+  const bytes = Buffer.from(mac.replace(/[^0-9a-f]/gi, ''), 'hex');
+  if (bytes.length !== 6) throw new PoolError('pool.noMac', 409);
+  return Buffer.concat([Buffer.alloc(6, 0xff), ...Array.from({ length: 16 }, () => bytes)]);
+}
+
 // ---------- the mother ----------
 
 export class Pool {
   // wanted(): the models the team uses (helpers download them when they may)
-  constructor({ dataDir, id, wanted = () => [], onTargets = () => {}, audit = () => {} }) {
+  // onEvent({ type: 'online' | 'offline', id, name, why }): a helper came or went
+  constructor({ dataDir, id, wanted = () => [], onTargets = () => {}, audit = () => {}, onEvent = () => {} }) {
     this.file = path.join(dataDir, 'pool.json');
     this.id = id;
     this.wanted = wanted;
     this.onTargets = onTargets;
     this.audit = audit;
+    this.onEvent = onEvent;
     this.live = new Map(); // worker or Ollama id → what it has and does now
     this.jobs = new Map(); // job id → { id, workerId, op, body, resolve, reject, started, timer, signal }
     this.local = { speed: new Map(), done: 0, tokens: 0 };
+    this.measuring = null; // the speed test running now (measure())
     this.asked = new Set(); // models a request wanted that a helper didn't have
     const got = readJsonFile(this.file)?.data || {};
     this.data = {
@@ -125,7 +167,12 @@ export class Pool {
       workers: Array.isArray(got.workers) ? got.workers.filter((w) => w?.id && w.hash) : [],
       ollamas: Array.isArray(got.ollamas) ? got.ollamas.filter((o) => o?.id && o.url) : [],
       codes: Array.isArray(got.codes) ? got.codes.filter((c) => c?.hash && c.expiresAt > Date.now()) : [],
+      mode: MODES.includes(got.mode) ? got.mode : 'fastest',
+      notify: got.notify !== false, // a phone notification when a helper goes away or comes back
+      // steps and tokens per PC an hour, the last 48 hours: { id: [[hourStart, steps, tokens], …] }
+      history: got.history && typeof got.history === 'object' ? got.history : {},
     };
+    this.historyChanged = false;
     this.timer = setInterval(() => this.tick(), 5000);
     this.timer.unref?.();
     this.pollOllamas();
@@ -133,6 +180,7 @@ export class Pool {
 
   save() {
     this.data.codes = this.data.codes.filter((c) => c.expiresAt > Date.now());
+    this.historyChanged = false;
     writeJsonFile(this.file, JSON.stringify(this.data, null, 2), { mode: 0o600 });
   }
 
@@ -144,7 +192,9 @@ export class Pool {
   liveOf(id) {
     let l = this.live.get(id);
     if (!l) {
-      l = { online: false, lastSeen: 0, hw: null, models: [], loaded: [], offered: 0, ready: false, kind: '', version: '', ip: '', pulls: [], busy: 0, waiters: [], queue: [], done: 0, failed: 0, tokens: 0, speed: new Map(), error: '' };
+      // running: job id → { label, model, path, since } (what it does right now)
+      // note: why it lends fewer places now ('pool.hours', 'pool.ownWork'); ownBusy: its own steps running
+      l = { online: false, onlineSince: 0, lastSeen: 0, hw: null, models: [], loaded: [], offered: 0, ready: false, kind: '', version: '', ip: '', pulls: [], busy: 0, waiters: [], queue: [], done: 0, failed: 0, tokens: 0, speed: new Map(), error: '', caps: [], running: new Map(), note: '', ownBusy: 0 };
       this.live.set(id, l);
     }
     return l;
@@ -194,6 +244,7 @@ export class Pool {
   hello(w, body = {}, ip = '') {
     const l = this.liveOf(w.id);
     const was = l.online && l.ready;
+    if (!l.online) this.cameBack(w, l);
     const models = Array.isArray(body.models) ? body.models.filter((m) => typeof m === 'string').slice(0, 300) : [];
     Object.assign(l, {
       online: true,
@@ -209,13 +260,30 @@ export class Pool {
       pulls: Array.isArray(body.pulls) ? body.pulls.slice(0, 10) : [],
       lent: body.lent && typeof body.lent === 'object' ? body.lent : null,
       error: String(body.error || '').slice(0, 200),
+      caps: Array.isArray(body.caps) ? body.caps.filter((c) => typeof c === 'string').slice(0, 10) : [],
+      note: /^pool\.\w+$/.test(String(body.note || '')) ? String(body.note) : '',
+      ownBusy: Math.max(0, Math.min(64, Number(body.ownBusy) || 0)),
     });
+    // its network cards' MAC addresses, kept: to wake it when it's asleep
+    const macs = (Array.isArray(body.macs) ? body.macs : []).map((m) => String(m).toLowerCase()).filter((m) => MAC.test(m) && m !== '00:00:00:00:00:00').slice(0, 6);
+    if (macs.length && macs.join() !== (w.macs || []).join()) {
+      w.macs = macs;
+      this.save();
+    }
     if (clipName(body.name, w.name) !== w.name && !w.renamed) {
       w.name = clipName(body.name, w.name);
       this.save();
     }
     if (!was && l.ready) this.onTargets();
     return { slots: this.slotsOf(w), paused: w.paused || !this.data.on, want: this.wantedBy(l) };
+  }
+
+  // A helper that was away says hello again.
+  cameBack(w, l) {
+    l.online = true;
+    const away = l.lastSeen ? Date.now() - l.lastSeen : 0;
+    l.onlineSince = Date.now();
+    if (away > 120_000) this.onEvent({ type: 'online', id: w.id, name: w.name, away });
   }
 
   // The places a helper lends: what it offers, or fewer when the mother says so.
@@ -236,8 +304,8 @@ export class Pool {
   // GET /pool/work: a job for this helper, as soon as there is one (or 204).
   work(w, req, res) {
     const l = this.liveOf(w.id);
+    if (!l.online) this.cameBack(w, l);
     l.lastSeen = Date.now();
-    l.online = true;
     const job = l.queue.shift();
     if (job) return this.hand(job, res);
     const waiter = {
@@ -259,7 +327,7 @@ export class Pool {
   hand(job, res) {
     job.handed = true;
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ id: job.id, op: job.op, body: job.body }));
+    res.end(JSON.stringify({ id: job.id, op: job.op, ...(job.op === 'http' ? { path: job.path } : {}), body: job.body }));
   }
 
   // POST /pool/work/ID: the answer, passed on to the agent as it comes.
@@ -274,11 +342,15 @@ export class Pool {
     clearTimeout(job.timer);
     const l = this.liveOf(w.id);
     l.lastSeen = Date.now();
+    // (Ollama's own status and type there: an error answer streams through too)
+    const status = Math.max(200, Math.min(599, Number(req.headers['x-pool-status']) || 200));
+    const type = String(req.headers['x-pool-type'] || (job.path?.startsWith('/v1/') ? 'application/json' : 'application/x-ndjson')).slice(0, 100);
     let finished = false;
     const finish = (status) => {
       if (finished) return;
       finished = true;
       this.jobs.delete(id);
+      l.running.delete(id);
       l.busy = Math.max(0, l.busy - 1);
       if (!res.headersSent) res.writeHead(status, { 'Content-Type': 'application/json' }).end(status === 200 ? '{"ok":true}' : '{"error":"pool.cancelled"}');
     };
@@ -295,7 +367,7 @@ export class Pool {
     };
     if (job.signal?.aborted) return gone();
     job.signal?.addEventListener('abort', gone, { once: true });
-    job.resolve({ ok: true, status: 200, body: req, text: async () => '' });
+    job.resolve({ ok: status < 400, status, headers: new Headers({ 'content-type': type }), body: req, text: () => readText(req) });
   }
 
   fail(w, id, { status = 500, error = '' } = {}) {
@@ -304,10 +376,11 @@ export class Pool {
     clearTimeout(job.timer);
     this.jobs.delete(id);
     const l = this.liveOf(w.id);
+    l.running.delete(id);
     l.busy = Math.max(0, l.busy - 1);
     l.failed++;
     const s = Math.max(400, Math.min(599, Number(status) || 500));
-    job.resolve({ ok: false, status: s, body: null, text: async () => String(error || '').slice(0, 2000) });
+    job.resolve({ ok: false, status: s, headers: new Headers({ 'content-type': 'text/plain' }), body: null, text: async () => String(error || '').slice(0, 2000) });
     return true;
   }
 
@@ -326,12 +399,12 @@ export class Pool {
       const l = this.live.get(w.id);
       if (!l?.online || !l.ready || w.paused) continue;
       const slots = this.slotsOf(w);
-      if (slots > 0) out.push({ id: w.id, name: w.name, slots, models: l.models, remote: true, guess: this.guess(l.hw) });
+      if (slots > 0) out.push({ id: w.id, name: w.name, slots, models: l.models, loaded: (l.loaded || []).map((m) => m.id), remote: true, guess: this.guess(l.hw), caps: l.caps });
     }
     for (const o of this.data.ollamas) {
       const l = this.live.get(o.id);
       if (!l?.online || o.paused) continue;
-      out.push({ id: o.id, name: o.name, slots: o.slots || 1, models: l.models, remote: true, guess: 0.9 });
+      out.push({ id: o.id, name: o.name, slots: o.slots || 1, models: l.models, loaded: [], remote: true, guess: 0.9, caps: ['chat', 'http'] });
     }
     return out;
   }
@@ -356,36 +429,86 @@ export class Pool {
     }
   }
 
-  // Ollama's /api/chat on a helper: a Response-like { ok, status, body, text() }.
-  chat(id, body, signal) {
+  // Ollama's /api/chat on a helper: a Response-like { ok, status, headers, body, text() }.
+  chat(id, body, signal, info = {}) {
+    return this.request(id, '/api/chat', body, signal, info);
+  }
+
+  // One of POOL_PATHS on a helper (or an Ollama by its address). info: { label }
+  // says who asked (an agent, the Chat, a key of the model API), for the page.
+  request(id, pathname, body, signal, info = {}) {
+    if (!POOL_PATHS.has(pathname)) return Promise.reject(new PoolError('pool.badJob', 400));
+    const send = portableBody(body);
+    const running = { label: String(info.label || '').slice(0, 60), model: String(body?.model || ''), path: pathname, since: Date.now() };
     const o = this.data.ollamas.find((x) => x.id === id);
     if (o) {
       const l = this.liveOf(id);
+      const key = randomId(6);
+      let ended = false;
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        l.running.delete(key);
+        l.busy = Math.max(0, l.busy - 1);
+      };
       l.busy++;
-      return fetch(`${o.url}/api/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(portableBody(body)), signal })
-        .then((res) => res, (err) => {
+      l.running.set(key, running);
+      return fetch(`${o.url}${pathname}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(send), signal }).then(
+        (res) => {
+          l.done++;
+          if (!res.body) {
+            end();
+            return res;
+          }
+          // (counted as running until its answer has been read, or given up on)
+          const reader = res.body.getReader();
+          const body = new ReadableStream({
+            async pull(c) {
+              try {
+                const { done, value } = await reader.read();
+                if (done) {
+                  end();
+                  c.close();
+                } else c.enqueue(value);
+              } catch (err) {
+                end();
+                c.error(err);
+              }
+            },
+            cancel(why) {
+              end();
+              return reader.cancel(why);
+            },
+          });
+          return { ok: res.ok, status: res.status, headers: res.headers, body, text: () => new Response(body).text() };
+        },
+        (err) => {
+          end();
           if (!signal?.aborted) this.offline(id, err.cause?.code || err.message);
           throw err;
-        })
-        .finally(() => {
-          l.busy = Math.max(0, l.busy - 1);
-          l.done++;
-        });
+        },
+      );
     }
     const w = this.data.workers.find((x) => x.id === id);
     if (!w) return Promise.reject(new PoolError('pool.gone', 410));
     const l = this.liveOf(id);
+    // (a helper from before this kind of job: only Ollama's /api/chat)
+    if (pathname !== '/api/chat' && !l.caps.includes('http')) return Promise.reject(new PoolError('pool.badJob', 400));
     return new Promise((resolve, reject) => {
-      const job = { id: randomId(9), workerId: id, op: 'chat', body: portableBody(body), signal, started: false, handed: false };
+      const job = { id: randomId(9), workerId: id, op: pathname === '/api/chat' ? 'chat' : 'http', path: pathname, body: send, signal, started: false, handed: false };
       job.resolve = resolve;
       job.reject = reject;
+      const drop = () => {
+        this.jobs.delete(job.id);
+        l.running.delete(job.id);
+        l.queue = l.queue.filter((x) => x !== job);
+        l.busy = Math.max(0, l.busy - 1);
+      };
       // nobody picked it up: that helper is gone (its requests go elsewhere)
       job.timer = setTimeout(() => {
         // (picked up: loading the model can take minutes, the request's own time limit applies)
         if (job.handed || job.started) return;
-        this.jobs.delete(job.id);
-        l.queue = l.queue.filter((x) => x !== job);
-        l.busy = Math.max(0, l.busy - 1);
+        drop();
         // (still saying hello: only busier than it said; else it's gone)
         if (Date.now() - l.lastSeen > 15_000) this.offline(id, 'no answer');
         reject(new PoolError('pool.noPickup', 503));
@@ -393,13 +516,12 @@ export class Pool {
       signal?.addEventListener('abort', () => {
         if (job.started) return;
         clearTimeout(job.timer);
-        this.jobs.delete(job.id);
-        l.queue = l.queue.filter((x) => x !== job);
-        l.busy = Math.max(0, l.busy - 1);
+        drop();
         reject(signal.reason || new Error('aborted'));
       }, { once: true });
       this.jobs.set(job.id, job);
       l.busy++;
+      l.running.set(job.id, running);
       const waiter = l.waiters.shift();
       if (waiter) {
         clearTimeout(waiter.timer);
@@ -410,13 +532,39 @@ export class Pool {
 
   // How fast a PC answered (tokens a second while writing), for choosing.
   noteSpeed(id, model, tps, tokens = 0) {
-    if (!(tps > 0)) return;
     const l = id === 'local' ? this.local : this.live.get(id);
     if (!l) return;
-    const before = l.speed.get(model);
-    l.speed.set(model, before ? before * 0.7 + tps * 0.3 : tps);
+    if (tps > 0) {
+      const before = l.speed.get(model);
+      l.speed.set(model, before ? before * 0.7 + tps * 0.3 : tps);
+    }
     l.tokens += tokens;
     if (id === 'local') l.done++;
+    this.count(id, tokens);
+  }
+
+  // One more step (and its tokens) in this hour, for the page's chart.
+  count(id, tokens = 0) {
+    const hour = Math.floor(Date.now() / HOUR) * HOUR;
+    const list = (this.data.history[id] ||= []);
+    let last = list.at(-1);
+    if (!last || last[0] !== hour) {
+      last = [hour, 0, 0];
+      list.push(last);
+      while (list.length && list[0][0] <= hour - HISTORY_HOURS * HOUR) list.shift();
+    }
+    last[1]++;
+    last[2] += Math.max(0, Math.round(tokens) || 0);
+    this.historyChanged = true;
+  }
+  // The last `hours` hours of a PC, oldest first: [{ at, steps, tokens }]
+  historyOf(id, hours = 24) {
+    const now = Math.floor(Date.now() / HOUR) * HOUR;
+    const have = new Map((this.data.history[id] || []).map(([at, steps, tokens]) => [at, { steps, tokens }]));
+    return Array.from({ length: hours }, (_, i) => {
+      const at = now - (hours - 1 - i) * HOUR;
+      return { at, ...(have.get(at) || { steps: 0, tokens: 0 }) };
+    });
   }
   speedOf(id, model) {
     const l = id === 'local' ? this.local : this.live.get(id);
@@ -429,7 +577,11 @@ export class Pool {
     const was = l.online;
     l.online = false;
     l.error = why;
+    l.running.clear();
     for (const w of l.waiters) w.end();
+    const w = this.data.workers.find((x) => x.id === id) || this.data.ollamas.find((x) => x.id === id);
+    // (gone after it was there a while: worth telling; 'removed' is the admin's own doing)
+    if (was && w && why !== 'removed' && Date.now() - (l.onlineSince || 0) > 120_000) this.onEvent({ type: 'offline', id, name: w.name, why });
     // its requests: those not started go elsewhere, those writing stop (and go elsewhere)
     for (const job of [...this.jobs.values()]) {
       if (job.workerId !== id) continue;
@@ -449,6 +601,11 @@ export class Pool {
       if (l?.online && Date.now() - l.lastSeen > OFFLINE_MS) this.offline(w.id, 'gone quiet');
     }
     if (Date.now() - (this.polled || 0) > 20_000) this.pollOllamas();
+    // (the chart's numbers: written now and then, not at every step)
+    if (this.historyChanged && Date.now() - (this.historySaved || 0) > 5 * 60_000) {
+      this.historySaved = Date.now();
+      this.save();
+    }
   }
 
   // An Ollama by its address: does it answer, and with which models?
@@ -461,6 +618,7 @@ export class Pool {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const j = await r.json();
         const was = l.online;
+        if (!was) this.cameBack(o, l);
         Object.assign(l, { online: true, ready: true, lastSeen: Date.now(), models: (j.models || []).map((m) => m.name || m.model).filter(Boolean), kind: 'ollama', error: '' });
         if (!was) this.onTargets();
       } catch (err) {
@@ -476,6 +634,16 @@ export class Pool {
     this.save();
     if (!this.data.on) for (const l of this.live.values()) for (const w of l.waiters) w.end();
     this.onTargets();
+  }
+
+  // { on, mode, notify }: what the admin changed on the page
+  settings(patch = {}) {
+    if (typeof patch.on === 'boolean' && patch.on !== this.data.on) this.setOn(patch.on);
+    if (MODES.includes(patch.mode)) this.data.mode = patch.mode;
+    if (typeof patch.notify === 'boolean') this.data.notify = patch.notify;
+    this.save();
+    this.onTargets();
+    return this.view();
   }
 
   updateWorker(id, patch = {}) {
@@ -500,6 +668,7 @@ export class Pool {
     this.live.delete(id);
     this.data.workers = this.data.workers.filter((x) => x.id !== id);
     this.data.ollamas = this.data.ollamas.filter((x) => x.id !== id);
+    delete this.data.history[id];
     this.save();
     this.audit({ event: 'pool-removed', who: by, detail: (w || o).name });
     this.onTargets();
@@ -523,6 +692,102 @@ export class Pool {
     this.save();
     await this.pollOllamas();
     return o;
+  }
+
+  // Wake a helper that sleeps (Wake-on-LAN): its magic packet, to every
+  // network this PC is on. Works when the helper's network card allows it
+  // (in its BIOS/UEFI and its driver) and it's on the same network.
+  async wake(id) {
+    const w = this.data.workers.find((x) => x.id === id);
+    if (!w) throw new PoolError('pool.noWorker', 404);
+    if (!w.macs?.length) throw new PoolError('pool.noMac', 409);
+    const targets = new Set(['255.255.255.255']);
+    for (const list of Object.values(os.networkInterfaces())) {
+      for (const a of list || []) {
+        if (a.family !== 'IPv4' || a.internal || !a.netmask) continue;
+        const ip = a.address.split('.').map(Number);
+        const mask = a.netmask.split('.').map(Number);
+        targets.add(ip.map((b, i) => (b & mask[i]) | (~mask[i] & 255)).join('.'));
+      }
+    }
+    let sent = 0;
+    const sock = dgram.createSocket('udp4');
+    try {
+      await new Promise((resolve, reject) => sock.bind(0, () => resolve()).once('error', reject));
+      sock.setBroadcast(true);
+      for (const mac of w.macs) {
+        const packet = magicPacket(mac);
+        for (const to of targets) {
+          for (const port of [9, 7]) {
+            await new Promise((resolve) => sock.send(packet, port, to, (err) => resolve(err ? null : sent++)));
+          }
+        }
+      }
+    } finally {
+      sock.close();
+    }
+    this.audit({ event: 'pool-wake', detail: w.name });
+    return { sent, macs: w.macs.length };
+  }
+
+  // The speed test (Server › ⚡ Power › Measure): the same short answer from
+  // the same model on this PC and on every helper that has it, all at once,
+  // timed by the AIs' own counts (eval_count ÷ eval_duration: the writing
+  // only, not the loading). The places then start from real speeds instead
+  // of guesses. local(body, signal): this PC's own Ollama (index.js).
+  async measure(model, { local = null, by = '' } = {}) {
+    model = String(model || '').trim();
+    if (!model) throw new PoolError('pool.noModel', 400);
+    if (this.measuring) throw new PoolError('pool.measuring', 409);
+    const body = {
+      model,
+      stream: false,
+      keep_alive: '10m',
+      messages: [{ role: 'user', content: 'Write the numbers from 1 to 60 in words, separated by commas. Nothing else.' }],
+      options: { num_predict: 160, temperature: 0 },
+    };
+    const places = [];
+    if (local) places.push({ id: 'local', name: '', run: (signal) => local(body, signal) });
+    for (const t of this.targets()) {
+      if (!t.models.includes(model) && !t.models.includes(`${model}:latest`)) {
+        places.push({ id: t.id, name: t.name, skip: 'pool.lacksModel' });
+        continue;
+      }
+      places.push({ id: t.id, name: t.name, run: (signal) => this.request(t.id, '/api/chat', body, signal, { label: '⏱️' }) });
+    }
+    this.measuring = { model, since: Date.now(), total: places.length, done: 0 };
+    const results = await Promise.all(places.map(async (p) => {
+      const out = { id: p.id, name: p.name, tps: 0, ms: 0, loadMs: 0, error: p.skip || '' };
+      if (p.skip) return out;
+      const started = Date.now();
+      try {
+        const res = await p.run(AbortSignal.timeout(MEASURE_MS));
+        const text = await res.text();
+        if (!res.ok) throw new Error(text.slice(0, 120) || `HTTP ${res.status}`);
+        // (one answer, or a stream of lines whose last one has the counts)
+        const j = JSON.parse(text.trim().split('\n').pop());
+        if (j.error) throw new Error(String(j.error).slice(0, 120));
+        out.ms = Date.now() - started;
+        out.loadMs = Math.round((j.load_duration || 0) / 1e6);
+        out.tps = j.eval_count && j.eval_duration ? Math.round((j.eval_count / (j.eval_duration / 1e9)) * 10) / 10 : 0;
+        if (out.tps > 0) {
+          // (a measurement, not an estimate: it replaces what was there)
+          const l = p.id === 'local' ? this.local : this.live.get(p.id);
+          l?.speed.set(model, out.tps);
+        }
+      } catch (err) {
+        out.error = err.name === 'TimeoutError' ? 'pool.slow' : String(err.cause?.code || err.message || err).slice(0, 120);
+      } finally {
+        if (this.measuring) this.measuring.done++;
+      }
+      return out;
+    }));
+    this.measuring = null;
+    this.data.measured = { at: Date.now(), model, results };
+    this.save();
+    this.audit({ event: 'pool-measure', who: by, detail: `${model}: ${results.map((r) => `${r.name || 'this PC'} ${r.tps || r.error}`).join(', ')}` });
+    this.onTargets();
+    return this.data.measured;
   }
 
   view() {
@@ -552,14 +817,24 @@ export class Pool {
         speed: Object.fromEntries(l.speed),
         version: l.version,
         error: l.error,
+        note: l.note,
+        ownBusy: l.ownBusy,
+        onlineSince: l.onlineSince,
         want: kind === 'agent-hq' ? this.wantedBy(l) : [],
         createdAt: x.createdAt || 0,
+        canWake: Boolean(x.macs?.length),
+        running: [...l.running.values()],
+        history: this.historyOf(x.id),
       };
     };
     return {
       on: this.data.on,
+      mode: this.data.mode,
+      notify: this.data.notify,
       id: this.id,
-      local: { done: this.local.done, tokens: this.local.tokens, speed: Object.fromEntries(this.local.speed) },
+      measuring: this.measuring,
+      measured: this.data.measured || null,
+      local: { done: this.local.done, tokens: this.local.tokens, speed: Object.fromEntries(this.local.speed), history: this.historyOf('local') },
       workers: [...this.data.workers.map((w) => row(w, 'agent-hq')), ...this.data.ollamas.map((o) => row(o, 'ollama'))],
       codes: this.data.codes.filter((c) => c.expiresAt > Date.now()).length,
       wanted: [...new Set([...this.wanted(), ...this.asked])].filter(Boolean),

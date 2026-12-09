@@ -1129,7 +1129,7 @@ async function own(sub, rest, opts) {
 async function agents() {
   await ensureRunning();
   const st = await api('/api/state');
-  table(st.agents.map((a) => [`${a.emoji || ''} ${a.name}`.trim(), a.id, a.role || a.title || '', a.live?.status || 'idle', String(a.live?.activity || '').slice(0, 60)]), ['AGENT', 'ID', 'ROLE', 'NOW', '']);
+  table(st.agents.map((a) => [`${a.emoji || ''} ${a.name}`.trim(), a.id, a.role || a.title || '', a.live?.status || 'idle', `${a.live?.place ? `⚡ ${a.live.place} · ` : ''}${String(a.live?.activity || '').slice(0, 60)}`]), ['AGENT', 'ID', 'ROLE', 'NOW', '']);
   return 0;
 }
 
@@ -1773,6 +1773,14 @@ async function poolCmd(sub, args, opts) {
       const rows = [[p.local.name || 'this PC', 'this PC', p.local.ready ? 'online' : 'not ready', p.local.slots, team && p.local.models?.includes(team) ? 'yes' : '', tps(p.local.speed?.[team]), p.local.done || 0, hwLine(p.local.hw)]];
       for (const w of p.workers) rows.push([w.name, w.kind === 'ollama' ? 'Ollama' : 'Agent HQ', helperState(w), w.slots, team ? (w.models.includes(team) || w.models.includes(`${team}:latest`) ? 'yes' : w.pulls?.some((x) => x.model === team) ? 'downloading' : 'no') : '', tps(w.speed?.[team]), w.done, w.kind === 'ollama' ? w.url : hwLine(w.hw)]);
       table(rows, ['PC', 'KIND', 'STATE', 'PLACES', 'HAS MODEL', 'SPEED', 'DONE', 'HARDWARE']);
+      out(edim(`\nRouting: ${POOL_MODES[p.mode] || p.mode}${p.notify ? ' · notifies when a helper comes or goes' : ''}`));
+      // what each PC writes right now
+      const now = [...(p.local.running || []).map((r) => [p.local.name || 'this PC', r]), ...p.workers.flatMap((w) => (w.running || []).map((r) => [w.name, r]))];
+      if (now.length) {
+        out(bold('\nRight now'));
+        for (const [pc, r] of now) out(`  ${pc}: ${r.label || 'a request'} · ${r.model}${r.path && r.path !== '/api/chat' ? ` · ${r.path}` : ''} · ${Math.round((Date.now() - r.since) / 1000)} s`);
+      }
+      for (const w of p.workers) if (w.online && w.note) out(edim(`  ${w.name}: ${words(w.note, { n: w.ownBusy || 0 })}`));
       if (!p.workers.length) out(edim(p.open ? '\nNo helpers yet. agent pool key makes a join key for another PC (agent join KEY there).' : '\nNo other PC can reach this one yet: agent server open (or HTTPS, or Tailscale) first.'));
       if (p.lend?.joined) out(`\nThis PC also lends its power to ${bold(p.lend.mother || p.lend.url)} (${p.lend.connected ? 'connected' : 'not connected'}).`);
       return 0;
@@ -1825,8 +1833,40 @@ async function poolCmd(sub, args, opts) {
       out(`${o.name} (${o.url}) was added: ${o.models?.length || 0} model(s) there.`);
       return 0;
     }
+    // the speed test: one short answer on every PC, timed
+    case 'measure':
+    case 'bench':
+    case 'speed': {
+      const model = args[0] || '';
+      if (process.stdout.isTTY) out(edim('Measuring on every PC at once (a model that has to load first takes longer)…'));
+      const m = await api('/api/server/pool/measure', { method: 'POST', body: model ? { model } : {} });
+      const best = Math.max(...m.results.map((r) => r.tps || 0), 0);
+      table([...m.results].sort((a, b) => (b.tps || 0) - (a.tps || 0)).map((r) => [r.name || 'this PC', r.tps ? tps(r.tps) : words(r.error) || r.error, r.ms ? `${(r.ms / 1000).toFixed(1)} s` : '', r.tps && best ? '█'.repeat(Math.max(1, Math.round((r.tps / best) * 20))) : '']), ['PC', `SPEED (${m.model})`, 'TOOK', '']);
+      return 0;
+    }
+    // where the agents' steps go first
+    case 'mode':
+    case 'routing': {
+      if (!POOL_MODES[args[0]]) throw new CliError('agent pool mode fastest | helpers | here', Object.entries(POOL_MODES).map(([k, v]) => `${k}: ${v}`).join('\n'));
+      await api('/api/server/pool', { method: 'PUT', body: { mode: args[0] } });
+      out(`Routing: ${POOL_MODES[args[0]]}.`);
+      return 0;
+    }
+    case 'notify': {
+      if (!['on', 'off'].includes(args[0])) throw new CliError('agent pool notify on | off');
+      await api('/api/server/pool', { method: 'PUT', body: { notify: args[0] === 'on' } });
+      out(args[0] === 'on' ? 'A phone notification when a helper goes offline or comes back (when notifications are set up: Settings).' : 'No notifications about helpers.');
+      return 0;
+    }
+    // Wake-on-LAN: a helper that sleeps
+    case 'wake': {
+      const w = await findHelper(args.join(' '));
+      const r = await api(`/api/server/pool/workers/${encodeURIComponent(w.id)}/wake`, { method: 'POST', body: {} });
+      out(`⏰ Wake-up sent to ${w.name} (${r.sent} packet(s)). It answers within a minute or two when its network card allows waking.`);
+      return 0;
+    }
     default:
-      throw new CliError('agent pool [list] | key | on | off | pause NAME | resume NAME | places NAME N | remove NAME | add URL');
+      throw new CliError('agent pool [list] | key | on | off | pause NAME | resume NAME | places NAME N | remove NAME | add URL | measure [MODEL] | mode fastest|helpers|here | notify on|off | wake NAME');
   }
 }
 
@@ -1840,8 +1880,32 @@ async function joinCmd(args, opts) {
   out(edim(`It runs that PC's agents' requests on its own AI${opts['no-pull'] ? '' : ', and downloads the team\'s model when it is missing'}. agent leave stops it.`));
   return 0;
 }
-async function lendCmd(sub) {
+const POOL_MODES = { fastest: 'the fastest PC first (this one or a helper)', helpers: 'helpers first, this PC only when they are all busy', here: 'this PC first, helpers only when it is full' };
+const DAY_NAMES = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+async function lendCmd(sub, args = [], opts = {}) {
   await ensureRunning();
+  // lending hours: agent lend hours 22:00-07:00 [--days mon,tue,…] | off
+  if (sub === 'hours') {
+    if (args[0] === 'off' || args[0] === 'always') {
+      await api('/api/server/lend', { method: 'PATCH', body: { hours: { on: false } } });
+      out('This PC lends its power at any hour.');
+      return 0;
+    }
+    const m = /^(\d{1,2}:\d{2})-(\d{1,2}:\d{2})$/.exec(args[0] || '');
+    if (!m) throw new CliError('agent lend hours FROM-TO [--days mon,tue,wed,thu,fri,sat,sun] | off', 'e.g. agent lend hours 22:00-07:00, or 09:00-17:00 --days sat,sun');
+    const pad = (x) => x.padStart(5, '0');
+    const days = typeof opts.days === 'string' ? opts.days.toLowerCase().split(/[\s,]+/).map((d) => DAY_NAMES.indexOf(d.slice(0, 3))).filter((d) => d >= 0) : undefined;
+    const v = await api('/api/server/lend', { method: 'PATCH', body: { hours: { on: true, from: pad(m[1]), to: pad(m[2]), ...(days ? { days } : {}) } } });
+    out(`This PC lends its power from ${v.hours.from} to ${v.hours.to} on ${v.hours.days.length === 7 ? 'every day' : v.hours.days.map((d) => DAY_NAMES[d]).join(', ')}${v.inHours ? ' (that is now)' : ' (not now)'}.`);
+    return 0;
+  }
+  // its own work first: agent lend own-first on | off
+  if (sub === 'own-first') {
+    if (!['on', 'off'].includes(args[0])) throw new CliError('agent lend own-first on | off');
+    await api('/api/server/lend', { method: 'PATCH', body: { ownFirst: args[0] === 'on' } });
+    out(args[0] === 'on' ? 'This PC lends one place fewer for each one its own agents use.' : 'This PC lends all its places, whatever its own agents do.');
+    return 0;
+  }
   if (sub === 'pause' || sub === 'resume') {
     await api('/api/server/lend', { method: 'PATCH', body: { paused: sub === 'pause' } });
     out(sub === 'pause' ? 'This PC lends no power for now.' : 'This PC lends its power again.');
@@ -1854,7 +1918,8 @@ async function lendCmd(sub) {
     return 0;
   }
   out(`⚡ Lending to ${bold(v.mother || v.url)}: ${v.paused ? 'paused' : v.connected ? 'connected' : `not connected${v.error ? ` (${words(v.error)})` : ''}`}`);
-  out(`   ${v.slots} place(s) · ${v.done || 0} done · ${count(v.tokens || 0)} tokens written · downloads ${v.allowPull ? 'allowed' : 'not allowed'}${v.now ? ` · ${v.now} running now` : ''}`);
+  out(`   ${v.slots} of ${v.offered ?? v.slots} place(s) lent now · ${v.done || 0} done · ${count(v.tokens || 0)} tokens written · downloads ${v.allowPull ? 'allowed' : 'not allowed'}${v.running?.length ? ` · ${v.running.length} running now` : ''}`);
+  out(edim(`   own work first: ${v.ownFirst !== false ? 'yes' : 'no'} · hours: ${v.hours?.on ? `${v.hours.from}–${v.hours.to}${v.hours.days.length === 7 ? '' : ` (${v.hours.days.map((d) => DAY_NAMES[d]).join(', ')})`}` : 'any'}${v.note ? ` · ${words(v.note, { n: v.ownBusy || 0 })}` : ''}`));
   return 0;
 }
 async function leaveCmd() {
@@ -2015,8 +2080,14 @@ The server (admins; here or on another computer):
   pool on | off           helpers may join and work, or not
   pool pause | resume NAME    pool places NAME N    pool remove NAME
   pool add URL            an Ollama on another PC by its address (--name N --slots N)
+  pool measure [MODEL]    the speed test: one short answer on every PC, timed
+  pool mode MODE          fastest (default) | helpers (helpers first) | here (this PC first)
+  pool notify on | off    a phone notification when a helper goes or comes back
+  pool wake NAME          wake a sleeping helper (Wake-on-LAN, same network)
   join KEY                lend this PC's power to another one (--slots N --no-pull --name N)
   lend [pause|resume]     how lending goes          leave   stop lending
+  lend hours 22:00-07:00  lend only then (--days mon,tue,… ; lend hours off: any time)
+  lend own-first on|off   lend one place fewer for each one this PC's own agents use
 
 Another computer's Agent HQ:
   login URL               sign in there (name and password, or --key KEY); its own
@@ -2173,7 +2244,7 @@ export async function main(argv = process.argv.slice(2)) {
     case 'leave':
       return leaveCmd();
     case 'lend':
-      return lendCmd(args[0]);
+      return lendCmd(args[0], args.slice(1), opts);
     case 'sessions':
       return sessionsCmd(args[0], args.slice(1));
     case 'devices':
