@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Agent HQ · Sign in</title>
+  <meta name="theme-color" content="#090b12" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Agent HQ" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/icons/icon-180.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+  <link rel="stylesheet" href="/style.css" />
+  <style>
+    html, body { overflow: auto; height: auto; min-height: 100%; }
+    body.login {
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: max(24px, var(--sat)) max(16px, var(--sar)) max(24px, var(--sab)) max(16px, var(--sal));
+      background:
+        radial-gradient(1200px 600px at 20% -10%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 60%),
+        radial-gradient(900px 500px at 110% 110%, color-mix(in srgb, var(--live) 12%, transparent), transparent 60%),
+        var(--ground);
+    }
+    .login-card { width: min(400px, 100%); padding: 28px 26px 22px; border-radius: var(--radius); background: var(--glass); border: 1px solid var(--line); box-shadow: var(--shadow); backdrop-filter: blur(14px); display: grid; gap: 16px; }
+    .login-brand { display: flex; align-items: center; gap: 10px; font-family: var(--font-display); font-weight: 700; font-size: 20px; }
+    .login-brand .crest { font-size: 26px; }
+    .login-sub { margin: -8px 0 0; color: var(--ink-soft); font-size: 13.5px; }
+    .login-card form { display: grid; gap: 12px; }
+    .login-card label { display: grid; gap: 5px; font-size: 12.5px; color: var(--ink-soft); letter-spacing: 0.02em; }
+    .login-card input[type=text], .login-card input[type=password] { padding: 11px 12px; border-radius: var(--radius-xs); border: 1px solid var(--line-strong); background: var(--surface); font-size: 15px; }
+    .login-card input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .login-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--ink-soft); }
+    .login-row label { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+    .login-card button[type=submit] { padding: 11px 14px; border-radius: var(--radius-xs); border: 0; background: var(--accent); color: var(--on-accent); font-weight: 700; font-size: 15px; cursor: pointer; }
+    .login-card button[type=submit]:disabled { opacity: 0.6; cursor: progress; }
+    .login-switch { background: none; border: 0; padding: 0; color: var(--info); cursor: pointer; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
+    .login-error { margin: 0; padding: 9px 11px; border-radius: var(--radius-xs); background: color-mix(in srgb, var(--bad) 14%, transparent); color: var(--bad); font-size: 13.5px; }
+    .login-foot { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; color: var(--ink-faint); font-size: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+    .login-foot select { background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; color: var(--ink-soft); font-size: 12px; }
+    .login-lock { display: inline-flex; align-items: center; gap: 5px; }
+    .login-code { letter-spacing: 0.35em; font-family: var(--font-mono); text-align: center; }
+  </style>
+</head>
+<body class="login">
+  <main class="login-card" aria-labelledby="login-title">
+    <div class="login-brand"><span class="crest" aria-hidden="true">🏰</span><span id="login-title" data-i18n="app.title">Agent HQ</span></div>
+    <p class="login-sub" data-i18n="login.sub">Sign in to this server.</p>
+    <p class="login-error" id="login-error" role="alert" hidden></p>
+    <form id="login-form" autocomplete="on">
+      <label id="row-name"><span data-i18n="login.name">Name</span><input type="text" name="name" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="40" /></label>
+      <label><span id="pw-label" data-i18n="login.password">Password</span><input type="password" name="password" autocomplete="current-password" maxlength="200" required /></label>
+      <label id="row-code" hidden><span data-i18n="login.code">The 6-digit code from your authenticator app</span><input type="text" name="code" class="login-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" pattern="[0-9 ]*" /></label>
+      <div class="login-row">
+        <label><input type="checkbox" name="remember" checked /> <span data-i18n="login.remember">Keep me signed in (30 days)</span></label>
+      </div>
+      <button type="submit" data-i18n="login.go">Sign in</button>
+    </form>
+    <div class="login-row"><button type="button" class="login-switch" id="login-mode" data-i18n="login.useCode">Sign in with the access code instead</button></div>
+    <div class="login-foot">
+      <span class="login-lock" id="login-secure"></span>
+      <select id="login-lang" aria-label="Language"></select>
+    </div>
+  </main>
+  <script type="module" src="/js/login.js"></script>
+</body>
+</html>

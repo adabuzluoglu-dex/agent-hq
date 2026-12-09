@@ -13,6 +13,7 @@
 //
 // It talks to the Agent HQ running on this PC, and starts it in the
 // background when it isn't running. `agent help` lists everything.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,8 +23,16 @@ import { fileURLToPath } from 'node:url';
 import { DATA_DIR, PORT, ROOT, logTail, openBrowser, running, start as startHq, stop as stopHq, token, url } from './launch.js';
 import { say } from './hq.js';
 import { hfModelFiles, resolveModelRef, searchHf } from '../server/anymodel.js';
+import { CONFIG_DIR, ask, askHidden, cleanUrl, inspectTls, loadRemotes, nameFor, pickTarget, request, saveCa, saveRemotes, trustedAlready } from './remote.js';
 
-const BASE = `http://127.0.0.1:${PORT}`;
+// The Agent HQ it talks to: this PC's, or another computer's (agent login,
+// agent remote use, --remote NAME, AGENT_HQ_URL).
+let BASE = `http://127.0.0.1:${PORT}`;
+let REMOTE = null; // { name, url, key, ca, who }
+// Who we are to it: this PC's access code, or the key a sign-in gave us…
+const authHeaders = () => (REMOTE ? (REMOTE.key ? { Authorization: `Bearer ${REMOTE.key}` } : {}) : { 'X-Access-Token': token() });
+// …and to the local AI (on another computer: through its model API)
+const aiHeaders = () => (REMOTE?.key ? { Authorization: `Bearer ${REMOTE.key}` } : {});
 const OWN_MODEL = 'our-own-ai';
 const VERSION = (() => {
   try {
@@ -94,7 +103,7 @@ function table(rows, head) {
 // ---------- the command line ----------
 
 // --flag, --flag=value, --flag value (for these), and the words
-const TAKES_VALUE = new Set(['system', 'name', 'file', 'f', 'keepalive', 'limit', 'dir', 'version', 'from']);
+const TAKES_VALUE = new Set(['system', 'name', 'file', 'f', 'keepalive', 'limit', 'dir', 'version', 'from', 'as', 'key', 'password', 'code', 'user', 'role', 'models', 'rpm', 'daily', 'days', 'port', 'fingerprint', 'every', 'names', 'cert', 'keyfile', 'parallel', 'queue', 'lines']);
 export function parseArgs(list) {
   const positional = [];
   const opts = {};
@@ -124,7 +133,7 @@ async function api(pathname, { method = 'GET', body, raw, timeout = 120_000 } = 
   try {
     res = await fetch(BASE + pathname, {
       method,
-      headers: { 'Content-Type': raw ? 'application/octet-stream' : 'application/json', 'X-Access-Token': token() },
+      headers: { 'Content-Type': raw ? 'application/octet-stream' : 'application/json', ...authHeaders() },
       body: raw ?? (body ? JSON.stringify(body) : undefined),
       duplex: raw ? 'half' : undefined,
       signal: AbortSignal.timeout(timeout),
@@ -133,12 +142,17 @@ async function api(pathname, { method = 'GET', body, raw, timeout = 120_000 } = 
     throw new CliError(`Agent HQ didn't answer at ${BASE}.`, err?.cause?.code || err?.message || '');
   }
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new CliError(words(data?.error) || `HTTP ${res.status}`, data?.detail || '');
+  if (!res.ok) {
+    if (REMOTE && res.status === 401) throw new CliError(`Not signed in to ${REMOTE.name} (or the key was revoked).`, `agent login ${REMOTE.url}`);
+    if (REMOTE && data?.error === 'auth.adminOnly') throw new CliError(words(data.error), `${REMOTE.who?.name || 'this key'} is ${REMOTE.who?.role || 'not an admin'} on ${REMOTE.name}`);
+    throw new CliError(words(data?.error, data?.vars) || `HTTP ${res.status}`, data?.detail || '');
+  }
   return data;
 }
 
 // Agent HQ running (started in the background when it isn't).
 async function ensureRunning() {
+  if (REMOTE) return remoteUp();
   if (await running()) return;
   info(edim('Agent HQ isn\'t running: starting it in the background (agent stop stops it)…'));
   // (what the launcher says goes to stderr, so an answer piped on stays clean)
@@ -153,6 +167,19 @@ async function ensureRunning() {
   if (code) throw new CliError('Agent HQ could not start.', `see ${path.join(DATA_DIR, 'agent-hq.log')}`);
 }
 
+// Another computer's Agent HQ answers, and we have a key for it.
+async function remoteUp() {
+  try {
+    const res = await fetch(`${BASE}/healthz`, { signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  } catch (err) {
+    const why = err?.cause?.code || err?.cause?.message || err?.message || '';
+    if (/CERT|self.signed|certificate/i.test(why)) throw new CliError(`${REMOTE.name}'s certificate isn't trusted here.`, `agent login ${REMOTE.url} checks it and trusts it`);
+    throw new CliError(`${REMOTE.name} (${BASE}) doesn't answer.`, why);
+  }
+  if (!REMOTE.key) throw new CliError(`Not signed in to ${REMOTE.name}.`, `agent login ${REMOTE.url}`);
+}
+
 const UP = new Set(['needsKey', 'noModel', 'modelMissing', 'loading', 'loadFailed', 'ready']);
 // The local AI (Ollama) up: { url, kind, phase, model, ... } (the host's state).
 async function localAi({ quiet = false } = {}) {
@@ -160,7 +187,9 @@ async function localAi({ quiet = false } = {}) {
   let told = false;
   for (let i = 0; i < 180; i++) {
     const h = (await api('/api/state')).host || {};
-    if (UP.has(h.phase)) return h;
+    // (another computer's local AI: through its model API, with our key)
+    if (UP.has(h.phase)) return REMOTE ? { ...h, url: h.kind === 'ollama' ? `${BASE}/ollama` : BASE } : h;
+    if (h.phase === 'notInstalled' && REMOTE) throw new CliError(`Ollama, the local AI app, isn't installed on ${REMOTE.name}.`, 'an admin there sets it up: agent setup (or the Local AI page)');
     if (h.phase === 'notInstalled') {
       throw new CliError('Ollama, the local AI app, isn\'t installed.', process.platform === 'win32'
         ? 'agent setup installs it (and a model that suits this PC).'
@@ -182,7 +211,7 @@ async function localAi({ quiet = false } = {}) {
 // once it listens.
 function listen(onEvent) {
   const ctrl = new AbortController();
-  const ready = fetch(`${BASE}/api/events`, { headers: { 'X-Access-Token': token() }, signal: ctrl.signal });
+  const ready = fetch(`${BASE}/api/events`, { headers: authHeaders(), signal: ctrl.signal });
   ready
     .then(async (res) => {
       const decoder = new TextDecoder();
@@ -263,7 +292,8 @@ async function pull(ref, { name = '' } = {}) {
   const r = resolveModelRef(input);
   if (r.kind === 'bad') throw new CliError(words(r.error), `agent pull takes a name (qwen3:8b), a Hugging Face name or link (hf.co/user/repo:Q4_K_M), a link to a .gguf file, or a .gguf file on this PC`);
   if (r.kind === 'file' && !fs.existsSync(r.path)) throw new CliError(words('any.noFile'), r.path);
-  await localAi();
+  const h0 = await localAi();
+  if (REMOTE && r.kind === 'file') return pushFile(r.path, name || r.name, h0);
   const line = progressLine();
   let stopWaiting = null;
   const finished = new Promise((resolve, reject) => (stopWaiting = { resolve, reject }));
@@ -461,7 +491,7 @@ async function answer(backend, messages, { think, signal, keepAlive, show }) {
   if (backend.kind === 'ollama') {
     const res = await fetch(`${backend.base}/api/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...aiHeaders() },
       body: JSON.stringify({ model: backend.model, messages, stream: true, ...(think === undefined ? {} : { think }), ...(keepAlive ? { keep_alive: keepAlive } : {}) }),
       signal,
     });
@@ -490,7 +520,7 @@ async function answer(backend, messages, { think, signal, keepAlive, show }) {
   const own = backend.kind === 'own';
   const res = await fetch(own ? `${BASE}/own/v1/chat/completions` : `${backend.base}/v1/chat/completions`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(own ? { 'X-Access-Token': token() } : {}) },
+    headers: { 'Content-Type': 'application/json', ...(own ? authHeaders() : aiHeaders()) },
     body: JSON.stringify({ model: backend.model, messages, stream: true, stream_options: { include_usage: true } }),
     signal,
   });
@@ -769,7 +799,7 @@ async function show(ref) {
   if (!m) throw new CliError(`${ref} isn't here.`, `agent pull ${ref} gets it`);
   let j = null;
   if (h.kind === 'ollama') {
-    const res = await fetch(`${h.url}/api/show`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: m.id }) }).catch(() => null);
+    const res = await fetch(`${h.url}/api/show`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...aiHeaders() }, body: JSON.stringify({ model: m.id }) }).catch(() => null);
     j = res?.ok ? await res.json() : null;
   }
   const mi = j?.model_info || {};
@@ -825,7 +855,7 @@ async function copy(from, to) {
   if (!from || !to) throw new CliError('agent cp FROM TO');
   const h = await localAi({ quiet: true });
   if (h.kind !== 'ollama') throw new CliError('Copying a model needs Ollama as the local AI.');
-  const res = await fetch(`${h.url}/api/copy`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: from, destination: to }) });
+  const res = await fetch(`${h.url}/api/copy`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...aiHeaders() }, body: JSON.stringify({ source: from, destination: to }) });
   if (!res.ok) throw new CliError(`Couldn't copy ${from}: ${await failure(res)}`);
   out(`copied '${from}' to '${to}'`);
   return 0;
@@ -922,7 +952,7 @@ async function create(name, opts) {
   }
   try {
     info(`creating ${bold(name)} from ${from}`);
-    const res = await fetch(`${h.url}/api/create`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: name, from, ...extras, stream: false }) });
+    const res = await fetch(`${h.url}/api/create`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...aiHeaders() }, body: JSON.stringify({ model: name, from, ...extras, stream: false }) });
     if (!res.ok) throw new CliError(`Ollama couldn't make ${name}: ${await failure(res)}`);
     // (its answer: one line, or several when it streams anyway; an error may come in it)
     const said = (await res.text()).split('\n').filter((l) => l.trim()).map((l) => {
@@ -935,7 +965,7 @@ async function create(name, opts) {
     const error = said.find((j) => j.error)?.error;
     if (error) throw new CliError(`Ollama couldn't make ${name}: ${error}`);
   } finally {
-    if (tmp) await fetch(`${h.url}/api/delete`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: tmp }) }).catch(() => {});
+    if (tmp) await fetch(`${h.url}/api/delete`, { method: 'DELETE', headers: { 'Content-Type': 'application/json', ...aiHeaders() }, body: JSON.stringify({ model: tmp }) }).catch(() => {});
   }
   out(`created '${name}'`);
   return 0;
@@ -1074,7 +1104,7 @@ async function own(sub, rest, opts) {
       return 0;
     }
     case 'export': {
-      const res = await fetch(`${BASE}/api/own/export${opts.version ? `?version=${encodeURIComponent(opts.version)}` : ''}`, { headers: { 'X-Access-Token': token() } });
+      const res = await fetch(`${BASE}/api/own/export${opts.version ? `?version=${encodeURIComponent(opts.version)}` : ''}`, { headers: authHeaders() });
       if (!res.ok) throw new CliError(words((await res.json().catch(() => ({}))).error) || `HTTP ${res.status}`);
       const named = /filename="?([^";]+)"?/.exec(res.headers.get('content-disposition') || '')?.[1] || 'our-own-ai.zip';
       const to = path.resolve(rest[0] || named);
@@ -1135,7 +1165,8 @@ async function task(who, text, opts) {
 // ---------- Agent HQ itself ----------
 
 async function status() {
-  const now = await running();
+  if (REMOTE) await ensureRunning();
+  const now = REMOTE ? { lan: true } : await running();
   if (!now) {
     out('Agent HQ is not running (agent start starts it).');
     return 3;
@@ -1143,7 +1174,8 @@ async function status() {
   const st = await api('/api/state');
   const h = st.host || {};
   const working = (st.agents || []).filter((a) => a.live?.status && a.live.status !== 'idle').length;
-  out(`Agent HQ   ${url()}${now.lan ? ' (open to the other devices on the network)' : ''} · version ${VERSION}`);
+  const who = REMOTE ? REMOTE.who || (await api('/auth/me').catch(() => ({}))).who || {} : null;
+  out(REMOTE ? `Agent HQ   ${BASE} (${REMOTE.name}) · signed in as ${who.name || '?'} (${who.role || '?'})` : `Agent HQ   ${url()}${now.lan ? ' (open to the other devices on the network)' : ''} · version ${VERSION}`);
   out(`Local AI   ${h.app || 'Ollama'} at ${h.url || '?'} · ${h.phase || '?'}${h.model ? ` · team's model ${h.model}` : ''}`);
   if (h.pulls?.length) out(`Downloads  ${h.pulls.map((p) => `${p.model} ${p.total ? `${Math.floor((p.completed / p.total) * 100)}%` : ''}`).join(', ')}`);
   out(`Agents     ${working} working, ${(st.agents || []).length - working} idle`);
@@ -1190,10 +1222,15 @@ async function doctor(opts) {
 
 async function version() {
   out(`agent version ${VERSION}`);
+  if (REMOTE) {
+    const v = await fetch(`${BASE}/healthz`).then((r) => r.json()).catch(() => null);
+    out(`${REMOTE.name}: Agent HQ ${v?.version || '?'}`);
+    return 0;
+  }
   if (await running()) {
     const h = (await api('/api/state').catch(() => ({}))).host || {};
     if (h.kind === 'ollama') {
-      const v = await fetch(`${h.url}/api/version`).then((r) => r.json()).catch(() => null);
+      const v = await fetch(`${h.url}/api/version`, { headers: aiHeaders() }).then((r) => r.json()).catch(() => null);
       if (v?.version) out(`ollama version ${v.version}`);
     }
   }
@@ -1256,6 +1293,531 @@ function installCli(opts) {
   return 0;
 }
 
+// ---------- another computer's Agent HQ ----------
+
+// A .gguf file on this computer into another computer's Ollama: sent as a
+// blob through its model API, then made into a model.
+async function pushFile(file, name, h) {
+  if (h.kind !== 'ollama') throw new CliError('Sending a model file needs Ollama as the local AI there.');
+  const size = fs.statSync(file).size;
+  const line = progressLine();
+  const hash = crypto.createHash('sha256');
+  let read = 0;
+  for await (const chunk of fs.createReadStream(file)) {
+    hash.update(chunk);
+    read += chunk.length;
+    line.show(`checking ${path.basename(file)} ${String(Math.floor((read / size) * 100)).padStart(3)}% ${bar(read, size)}`);
+  }
+  const digest = `sha256:${hash.digest('hex')}`;
+  line.done();
+  const blob = `${h.url}/api/blobs/${digest}`;
+  const have = await fetch(blob, { method: 'HEAD', headers: aiHeaders() }).catch(() => null);
+  if (!have?.ok) {
+    const speed = speedOf();
+    let sent = 0;
+    const stream = fs.createReadStream(file);
+    stream.on('data', (c) => {
+      sent += c.length;
+      const bps = speed(sent);
+      line.show(`sending ${String(Math.floor((sent / size) * 100)).padStart(3)}% ${bar(sent, size)} ${gb(sent)}/${gb(size)}${bps ? `  ${gb(bps)}/s` : ''}`);
+    });
+    const res = await fetch(blob, { method: 'POST', headers: { ...aiHeaders(), 'Content-Type': 'application/octet-stream', 'Content-Length': String(size) }, body: stream, duplex: 'half' });
+    line.done();
+    if (!res.ok) throw new CliError(`Couldn't send ${path.basename(file)}: ${await failure(res)}`);
+  }
+  const model = String(name || path.basename(file, '.gguf')).toLowerCase();
+  info(`making ${bold(model)} on ${REMOTE.name}…`);
+  const res = await fetch(`${h.url}/api/create`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...aiHeaders() }, body: JSON.stringify({ model, files: { [path.basename(file)]: digest }, stream: false }) });
+  const said = await res.text();
+  if (!res.ok || /"error"/.test(said)) throw new CliError(`Ollama couldn't make ${model}: ${said.match(/"error"\s*:\s*"([^"]+)"/)?.[1] || res.status}`);
+  info('success');
+  return model;
+}
+
+// agent login URL: sign in to another computer's Agent HQ, once. It keeps a
+// key of its own (revoked from the Server page, or with agent logout).
+async function login(target, opts) {
+  if (!target) throw new CliError('Which server? agent login https://192.168.1.5:3443   (or: agent login NAME)', 'the Server page shows its addresses');
+  const store = loadRemotes();
+  let url = store.remotes[target]?.url || cleanUrl(target);
+  const name = typeof opts.as === 'string' && opts.as ? opts.as : store.remotes[target] ? target : nameFor(url);
+  // (plain http that the server sends on to https: there)
+  if (url.startsWith('http:')) {
+    const r = await request(`${url}/auth/me`).catch((err) => {
+      throw new CliError(`${url} doesn't answer.`, err.code || err.message);
+    });
+    if ([301, 302, 307, 308].includes(r.status) && /^https:/.test(r.headers.location || '')) url = cleanUrl(r.headers.location);
+    else info(edim(`⚠️  ${url} isn't encrypted: the password and the work travel as plain text (turn on HTTPS on the Server page).`));
+  }
+  // HTTPS with the server's own certificate: trusted once its fingerprint is checked
+  let ca = '';
+  let caFile = '';
+  let fingerprint = '';
+  if (url.startsWith('https:') && !(await trustedAlready(url))) {
+    const t = await inspectTls(url).catch((err) => {
+      throw new CliError(`${url} doesn't answer.`, err.code || err.message);
+    });
+    if (!t.selfMade || !t.signedByCa) throw new CliError(`${url}'s certificate isn't trusted, and it isn't one Agent HQ made.`, 'install its certificate authority on this computer, or use a trusted certificate there');
+    fingerprint = t.caFingerprint;
+    const known = store.remotes[name]?.fingerprint;
+    if (known && known !== fingerprint) {
+      info(ered(`The certificate of ${name} changed since you signed in last time!`));
+      info(`  before: ${known}\n  now:    ${fingerprint}`);
+    }
+    const expected = typeof opts.fingerprint === 'string' ? opts.fingerprint.toUpperCase().replace(/[^0-9A-F]/g, '') : '';
+    if (expected) {
+      if (fingerprint.replace(/:/g, '') !== expected) throw new CliError('That fingerprint doesn\'t match the server\'s.', fingerprint);
+    } else if (!Object.values(store.remotes).some((x) => x.fingerprint === fingerprint) && !opts.yes) {
+      info(`${bold(name)} uses a certificate it made itself.`);
+      info(`  its authority's fingerprint: ${bold(fingerprint)}`);
+      info(edim('  Compare it with Server › Access › CA fingerprint on that computer.'));
+      if (!process.stdin.isTTY) throw new CliError('Not trusted without checking.', 'agent login URL --fingerprint FP (or --yes) to trust it');
+      const yes = await ask('Trust it? [y/N] ');
+      if (!/^y(es)?$|^e(vet)?$/i.test(yes)) throw new CliError('Not signed in.', '', 1);
+    }
+    ca = t.caPem;
+    caFile = saveCa(name, ca);
+  }
+  // a key given (made on the Server page): checked, and kept
+  if (typeof opts.key === 'string' && opts.key) {
+    const r = await request(`${url}/auth/me`, { headers: { Authorization: `Bearer ${opts.key}` }, ca });
+    if (!r.json?.signedIn) throw new CliError('That key doesn\'t work there.', 'make one on the Server page › API keys');
+    return keep({ url, key: opts.key, keyId: '', who: r.json.who });
+  }
+  const me = (await request(`${url}/auth/me`, { ca })).json || {};
+  let user = typeof opts.name === 'string' ? opts.name : typeof opts.user === 'string' ? opts.user : null;
+  if (user === null) user = me.accounts === false ? '' : await ask(`Name${me.accounts === false ? '' : ' (empty: the access code)'}: `);
+  let password = typeof opts.password === 'string' ? opts.password : process.env.AGENT_HQ_PASSWORD || '';
+  if (!password) password = await askHidden(user ? 'Password: ' : 'Access code: ');
+  let code = typeof opts.code === 'string' ? opts.code : '';
+  for (let tries = 0; tries < 3; tries++) {
+    const r = await request(`${url}/auth/login`, { method: 'POST', body: { name: user, password, code, cli: os.hostname() }, ca });
+    if (r.status === 200 && r.json?.key) return keep({ url, key: r.json.key, keyId: r.json.keyId, who: r.json.who });
+    const err = r.json?.error || `HTTP ${r.status}`;
+    if ((err === 'access.needCode' || err === 'access.wrongCode') && process.stdin.isTTY && tries < 2) {
+      if (err === 'access.wrongCode') info(ered(words(err)));
+      code = (await ask('Code from your authenticator app: ')).replace(/\s/g, '');
+      continue;
+    }
+    throw new CliError(words(err, r.json?.vars));
+  }
+  throw new CliError('Not signed in.');
+
+  function keep({ url: u, key, keyId, who }) {
+    const s = loadRemotes();
+    s.remotes[name] = { url: u, key, keyId, who: who ? { name: who.name, role: who.role, kind: who.kind } : null, ca: caFile, fingerprint, addedAt: Date.now() };
+    if (!opts.keep) s.current = name;
+    saveRemotes(s);
+    out(`✅ Signed in to ${bold(name)} (${u}) as ${who?.name || '?'} (${who?.role || '?'}).`);
+    if (!opts.keep) out(edim(`   agent commands go there now (agent remote use local: back to this PC).`));
+    return 0;
+  }
+}
+
+async function logout(target) {
+  const s = loadRemotes();
+  const name = target || s.current;
+  const r = s.remotes[name];
+  if (!r) throw new CliError(target ? `No server called ${target}.` : 'Not signed in anywhere.', 'agent remote lists them');
+  // (its key is revoked there too, when the server still answers)
+  await request(`${r.url}/auth/logout`, { method: 'POST', headers: { Authorization: `Bearer ${r.key}` }, body: { revoke: true }, ca: r.ca && fs.existsSync(r.ca) ? fs.readFileSync(r.ca) : undefined }).catch(() => null);
+  delete s.remotes[name];
+  if (s.current === name) s.current = '';
+  saveRemotes(s);
+  if (r.ca) fs.rmSync(r.ca, { force: true });
+  out(`Signed out of ${name}.`);
+  return 0;
+}
+
+async function remotes(sub, args, opts) {
+  const s = loadRemotes();
+  switch (sub || 'list') {
+    case 'list':
+    case 'ls': {
+      const rows = Object.entries(s.remotes).map(([n, r]) => [n === s.current ? `* ${n}` : `  ${n}`, r.url, r.who ? `${r.who.name} (${r.who.role})` : '', r.ca ? '🔒 own CA' : r.url.startsWith('https') ? '🔒' : '⚠️ http']);
+      rows.unshift([!s.current ? '* local' : '  local', `http://127.0.0.1:${PORT}`, 'this PC', '']);
+      table(rows, ['NAME', 'URL', 'SIGNED IN AS', '']);
+      out(edim(`\n(${path.join(CONFIG_DIR, 'remotes.json')})`));
+      return 0;
+    }
+    case 'use':
+    case 'switch': {
+      const n = args[0];
+      if (!n || n === 'local' || n === 'here') s.current = '';
+      else if (!s.remotes[n]) throw new CliError(`No server called ${n}.`, 'agent remote lists them; agent login URL adds one');
+      else s.current = n;
+      saveRemotes(s);
+      out(s.current ? `agent commands go to ${bold(s.current)} (${s.remotes[s.current].url}).` : 'agent commands go to this PC.');
+      return 0;
+    }
+    case 'add':
+      return login(args[1] || args[0], { ...opts, as: args[1] ? args[0] : opts.as });
+    case 'remove':
+    case 'rm':
+      return logout(args[0]);
+    default:
+      throw new CliError(`agent remote list | use NAME | add [NAME] URL | remove NAME`);
+  }
+}
+
+// ---------- the server itself (admins) ----------
+
+const pct = (v) => (v === null || v === undefined ? '–' : `${Math.round(v)}%`);
+const meter = (frac, width = 20) => {
+  const f = Math.max(0, Math.min(1, frac || 0));
+  const full = Math.round(f * width);
+  const s = `${'█'.repeat(full)}${'░'.repeat(width - full)}`;
+  return tty ? `\x1b[${f > 0.9 ? 31 : f > 0.75 ? 33 : 36}m${s}\x1b[39m` : s;
+};
+
+// agent top: the server's processor, memory, graphics cards, disks and AI, live.
+async function top(opts) {
+  await ensureRunning();
+  const once = Boolean(opts.once) || !process.stdout.isTTY;
+  const draw = async () => {
+    const m = await api('/api/server/metrics');
+    const n = m.now;
+    const lines = [];
+    const where = REMOTE ? `${REMOTE.name} (${BASE})` : 'this PC';
+    lines.push(`${bold('Agent HQ')} on ${where} · ${m.machine.hostname} · ${m.machine.os} · up ${duration(m.machine.uptime * 1000)} · ${new Date().toLocaleTimeString()}`);
+    lines.push('');
+    lines.push(`CPU    ${meter(n.cpu / 100)} ${pct(n.cpu).padStart(4)}  ${m.machine.cores} cores · load ${n.load.join(' ')}${n.temp !== null ? ` · ${n.temp}°C` : ''}`);
+    lines.push(`Memory ${meter(n.mem.used / n.mem.total)} ${pct((n.mem.used / n.mem.total) * 100).padStart(4)}  ${gb(n.mem.used)} of ${gb(n.mem.total)}${n.mem.swapTotal ? ` · swap ${gb(n.mem.swapUsed)}` : ''}`);
+    for (const g of n.gpus || []) lines.push(`GPU ${String(g.index)}  ${meter((g.util || 0) / 100)} ${pct(g.util).padStart(4)}  ${g.name} · ${gb(g.memUsed)} of ${gb(g.memTotal)}${g.temp !== null ? ` · ${g.temp}°C` : ''}${g.power !== null ? ` · ${Math.round(g.power)} W` : ''}`);
+    for (const d of m.disks || []) lines.push(`Disk   ${meter(1 - d.free / d.total)} ${pct((1 - d.free / d.total) * 100).padStart(4)}  ${gb(d.free)} free of ${gb(d.total)} (${d.labels.join(' + ')})`);
+    if (n.net.rx !== null) lines.push(`Net    ↓ ${gb(n.net.rx)}/s  ↑ ${gb(n.net.tx)}/s`);
+    lines.push('');
+    const ai = m.localAi || {};
+    lines.push(`Local AI   ${ai.phase || '?'}${ai.model ? ` · team's model ${ai.model}` : ''}${(ai.loaded || []).length ? ` · in memory: ${ai.loaded.map((x) => x.id || x).join(', ')}` : ''}`);
+    lines.push(`Agent HQ   ${gb(n.proc.rss)} · ${n.proc.cpu}% CPU · delay ${n.proc.lagMs} ms · tasks ${m.tasks?.running || 0} running, ${m.tasks?.queued || 0} waiting · ${m.devices || 0} device(s) open`);
+    lines.push(`Model API  ${m.gateway?.active || 0} answering, ${m.gateway?.waiting || 0} waiting, ${m.gateway?.lastMinute || 0} in the last minute`);
+    if (n.cores?.length > 1) {
+      const bars = ' ▁▂▃▄▅▆▇█';
+      lines.push(`Cores      ${n.cores.map((c) => bars[Math.min(8, Math.round((c / 100) * 8))]).join('')}`);
+    }
+    return lines.join('\n');
+  };
+  if (once) {
+    out(await draw());
+    return 0;
+  }
+  const every = Math.max(1, Number(opts.every) || 2) * 1000;
+  let stop = false;
+  process.once('SIGINT', () => {
+    stop = true;
+  });
+  process.stdout.write('\x1b[?25l');
+  try {
+    while (!stop) {
+      const text = await draw().catch((err) => `${ered(err.message)}${err.detail ? `\n${edim(err.detail)}` : ''}`);
+      process.stdout.write(`\x1b[H\x1b[2J${text}\n\n${dim('Ctrl+C: leave')}\n`);
+      for (let t = 0; t < every && !stop; t += 200) await new Promise((r) => setTimeout(r, 200));
+    }
+  } finally {
+    process.stdout.write('\x1b[?25h');
+  }
+  return 0;
+}
+
+async function serverCmd(sub, args, opts) {
+  await ensureRunning();
+  const put = (body) => api('/api/server/settings', { method: 'PUT', body });
+  const onOff = (v) => {
+    if (/^(on|yes|true|1|aç|ac)$/i.test(v || '')) return true;
+    if (/^(off|no|false|0|kapat)$/i.test(v || '')) return false;
+    throw new CliError('on or off?');
+  };
+  switch (sub || 'status') {
+    case 'status':
+    case 'info': {
+      const o = await api('/api/server');
+      const h = o.listen.https;
+      out(`${bold('Agent HQ')} ${o.version} on ${o.reach.hostname}${REMOTE ? ` (${REMOTE.name})` : ''}`);
+      out(`Network    ${o.listen.http.lan ? `open to other devices, port ${o.listen.http.port}` : 'only this PC'}`);
+      out(`HTTPS      ${h.running ? `on, port ${h.port}${o.settings.https.only ? ' (other devices only over HTTPS)' : ''}` : h.error ? `off: ${words(h.error)}` : 'off'}`);
+      if (h.info) out(`           ${h.info.source === 'self' ? 'its own certificate' : 'your certificate'} until ${new Date(h.info.notAfter).toLocaleDateString()} · CA ${h.info.caFingerprint || '–'}`);
+      out(`Tailscale  ${o.reach.tailscale?.running ? `on: ${o.reach.tailscale.name || o.reach.tailscale.ips?.[0]}` : o.reach.tailscale?.installed ? 'installed, not connected' : 'not installed'}`);
+      out(`Service    ${o.service ? `${o.service.kind}: ${o.service.installed ? (o.service.active ? 'running' : 'installed') : 'not installed'}` : '–'}`);
+      out(`Allowed    ${o.settings.allow.length ? o.settings.allow.join(', ') : 'any address (after signing in)'}`);
+      out(`Security   admins from elsewhere may run commands: ${o.settings.remoteAdmin ? 'yes' : 'no'} · sign-in notices: ${o.settings.notifyLogins ? 'on' : 'off'} · /metrics open: ${o.settings.metricsPublic ? 'yes' : 'no'}`);
+      out(`People     ${o.counts.users} · keys ${o.counts.keys} · signed-in devices ${o.counts.sessions} · open now ${o.counts.devices}${o.counts.lockouts ? ` · ${ered(`${o.counts.lockouts} locked out`)}` : ''}`);
+      if (o.reach.urls.length) {
+        out('Addresses');
+        for (const u of o.reach.urls) out(`           ${u.url}  ${dim(u.kind)}`);
+      }
+      return 0;
+    }
+    case 'open':
+    case 'close': {
+      await api('/api/server/open', { method: 'POST', body: { lan: sub === 'open' } });
+      out(sub === 'open' ? 'Agent HQ starts again, open to the other devices on the network (they sign in).' : 'Agent HQ starts again, only for this PC.');
+      return 0;
+    }
+    case 'restart':
+      await api('/api/server/restart', { method: 'POST', body: {} });
+      out('Agent HQ is starting again.');
+      return 0;
+    case 'https': {
+      const patch = {};
+      if (args[0]) patch.on = onOff(args[0]);
+      if (opts.port) patch.port = Number(opts.port);
+      if (opts.only !== undefined) patch.only = opts.only !== 'false' && opts.only !== 'off';
+      if (typeof opts.cert === 'string' && typeof opts.keyfile === 'string') Object.assign(patch, { cert: 'files', certFile: path.resolve(opts.cert), keyFile: path.resolve(opts.keyfile) });
+      if (opts.self) patch.cert = 'self';
+      if (typeof opts.names === 'string') patch.names = opts.names.split(/[\s,]+/).filter(Boolean);
+      const o = await put({ https: patch });
+      const h = o.listen.https;
+      out(h.running ? `🔒 HTTPS is on, port ${h.port}. CA fingerprint: ${h.info?.caFingerprint || '–'}` : h.error ? ered(`HTTPS: ${words(h.error)}${h.detail ? ` (${h.detail})` : ''}`) : 'HTTPS is off.');
+      return h.error ? 1 : 0;
+    }
+    case 'ca': {
+      const res = await fetch(`${BASE}/auth/ca`);
+      if (!res.ok) throw new CliError(words('tls.notSelf'));
+      process.stdout.write(await res.text());
+      return 0;
+    }
+    case 'renew':
+      await api('/api/server/tls/renew', { method: 'POST', body: {} });
+      out('A new certificate is in use.');
+      return 0;
+    case 'allow': {
+      const o = await api('/api/server');
+      let list = [...o.settings.allow];
+      const [how, ...ranges] = args;
+      if (!how || how === 'list') {
+        out(list.length ? list.join('\n') : 'Any address may try to sign in (agent server allow add RANGE limits it).');
+        return 0;
+      }
+      if (how === 'add') list.push(...ranges.flatMap((r) => o.presets[r] || [r]));
+      else if (how === 'remove' || how === 'rm') list = list.filter((x) => !ranges.includes(x));
+      else if (how === 'clear' || how === 'any') list = [];
+      else if (o.presets[how]) list.push(...o.presets[how]);
+      else throw new CliError('agent server allow list | add RANGE... | remove RANGE... | clear | lan | tailscale');
+      list = [...new Set(list)];
+      await put({ allow: list });
+      out(list.length ? `Allowed: ${list.join(', ')}` : 'Any address may try to sign in.');
+      return 0;
+    }
+    case 'remote-admin':
+      await put({ remoteAdmin: onOff(args[0]) });
+      out(`Admins on other devices ${onOff(args[0]) ? 'may' : 'may not'} run commands.`);
+      return 0;
+    case 'notify':
+      await put({ notifyLogins: onOff(args[0]) });
+      out(`Sign-in notices are ${onOff(args[0]) ? 'on' : 'off'}.`);
+      return 0;
+    case 'metrics':
+      await put({ metricsPublic: onOff(args[0]) });
+      out(`/metrics ${onOff(args[0]) ? 'answers without a key' : 'needs a key'}.`);
+      return 0;
+    case 'gateway':
+    case 'api': {
+      const patch = {};
+      if (args[0]) patch.on = onOff(args[0]);
+      if (opts.parallel) patch.parallel = Number(opts.parallel);
+      if (opts.queue !== undefined) patch.queue = Number(opts.queue);
+      if (opts.cors !== undefined) patch.cors = opts.cors !== 'false' && opts.cors !== 'off';
+      if (Object.keys(patch).length) await put({ gateway: patch });
+      const g = await api('/api/server/gateway');
+      out(`Model API ${g.settings.on ? 'on' : 'off'} · ${g.settings.parallel} at once, ${g.settings.queue} may wait · CORS ${g.settings.cors ? 'on' : 'off'}`);
+      out(`Now: ${g.active} answering, ${g.waiting} waiting · ${g.lastMinute} in the last minute · ${g.served} since starting`);
+      out(`Addresses: ${BASE}/v1 (OpenAI's way) · ${BASE}/ollama (Ollama's way)`);
+      if (g.keys.length) table(g.keys.map((k) => [k.name, String(k.requests), count(k.input + k.output), count(k.today), String(k.errors)]), ['KEY', 'REQUESTS', 'TOKENS', 'TODAY', 'ERRORS']);
+      return 0;
+    }
+    case 'lockouts': {
+      if (args[0] === 'unlock' || args[0] === 'clear') {
+        await api(`/api/server/lockouts/${encodeURIComponent(args[1] || '*')}`, { method: 'DELETE' });
+        out('Let in again.');
+        return 0;
+      }
+      const l = await api('/api/server/lockouts');
+      if (!l.length) out('Nobody is locked out.');
+      else table(l.map((x) => [x.id, x.ip, x.name || '', new Date(x.until).toLocaleTimeString()]), ['ID', 'ADDRESS', 'NAME', 'UNTIL']);
+      return 0;
+    }
+    default:
+      throw new CliError(`Unknown: agent server ${sub}`, 'agent help server');
+  }
+}
+
+async function userCmd(sub, args, opts) {
+  await ensureRunning();
+  const users = () => api('/api/server/users');
+  const find = async (n) => {
+    const u = (await users()).find((x) => x.name.toLowerCase() === String(n || '').toLowerCase() || x.id === n);
+    if (!u) throw new CliError(`No one called ${n}.`, 'agent user list');
+    return u;
+  };
+  const patch = async (n, body) => api(`/api/server/users/${encodeURIComponent((await find(n)).id)}`, { method: 'PATCH', body });
+  const newPassword = async () => {
+    if (typeof opts.password === 'string') return opts.password;
+    const a = await askHidden('New password: ');
+    if (process.stdin.isTTY && (await askHidden('Again: ')) !== a) throw new CliError('The two don\'t match.');
+    return a;
+  };
+  switch (sub || 'list') {
+    case 'list':
+    case 'ls': {
+      const l = await users();
+      if (!l.length) out('No accounts yet (only the access code signs in). agent user add NAME');
+      else table(l.map((u) => [u.name, u.role, u.disabled ? 'paused' : '', u.twoStep ? '2-step' : '', u.lastLoginAt ? ago(u.lastLoginAt) : 'never', String(u.sessions)]), ['NAME', 'ROLE', '', '', 'LAST SIGN-IN', 'DEVICES']);
+      return 0;
+    }
+    case 'add': {
+      if (!args[0]) throw new CliError('agent user add NAME [--role viewer|operator|admin] [--password P]');
+      const u = await api('/api/server/users', { method: 'POST', body: { name: args[0], role: typeof opts.role === 'string' ? opts.role : 'operator', password: await newPassword() } });
+      out(`${u.name} (${u.role}) can sign in now.`);
+      return 0;
+    }
+    case 'role':
+      await patch(args[0], { role: args[1] });
+      out(`${args[0]} is ${args[1]} now.`);
+      return 0;
+    case 'password':
+    case 'passwd':
+      await patch(args[0], { password: await newPassword() });
+      out(`New password set; ${args[0]}'s devices are signed out.`);
+      return 0;
+    case 'disable':
+    case 'pause':
+      await patch(args[0], { disabled: true });
+      out(`${args[0]} can't sign in now.`);
+      return 0;
+    case 'enable':
+      await patch(args[0], { disabled: false });
+      out(`${args[0]} can sign in again.`);
+      return 0;
+    case 'reset-2fa':
+    case 'reset-two-step':
+      await patch(args[0], { twoStep: false });
+      out(`Two-step sign-in is off for ${args[0]}.`);
+      return 0;
+    case 'remove':
+    case 'rm':
+    case 'delete':
+      await api(`/api/server/users/${encodeURIComponent((await find(args[0])).id)}`, { method: 'DELETE' });
+      out(`${args[0]} is deleted.`);
+      return 0;
+    default:
+      throw new CliError(`agent user list | add NAME | role NAME ROLE | password NAME | disable NAME | enable NAME | reset-2fa NAME | remove NAME`);
+  }
+}
+
+async function keyCmd(sub, args, opts) {
+  await ensureRunning();
+  switch (sub || 'list') {
+    case 'list':
+    case 'ls': {
+      const l = await api('/api/server/keys');
+      if (!l.length) out('No keys yet. agent key create NAME');
+      else table(l.map((k) => [k.id, k.name, k.role, k.prefix, [k.models.length ? k.models.join(',') : '', k.rpm ? `${k.rpm}/min` : '', k.dailyTokens ? `${count(k.dailyTokens)}/day` : ''].filter(Boolean).join(' · '), k.expired ? 'expired' : k.expiresAt ? `until ${new Date(k.expiresAt).toLocaleDateString()}` : '', k.lastUsedAt ? ago(k.lastUsedAt) : 'unused']), ['ID', 'NAME', 'ROLE', 'KEY', 'LIMITS', '', 'USED']);
+      return 0;
+    }
+    case 'create':
+    case 'new':
+    case 'add': {
+      if (!args[0]) throw new CliError('agent key create NAME [--role api|viewer|operator|admin] [--models a,b] [--rpm N] [--daily TOKENS] [--days N]');
+      const k = await api('/api/server/keys', { method: 'POST', body: { name: args[0], role: typeof opts.role === 'string' ? opts.role : 'api', models: typeof opts.models === 'string' ? opts.models : '', rpm: Number(opts.rpm) || 0, dailyTokens: Number(opts.daily) || 0, days: Number(opts.days) || 0 } });
+      if (!process.stdout.isTTY) {
+        out(k.key);
+        return 0;
+      }
+      out(`🔑 ${bold(k.name)} (${k.role}): ${bold(k.key)}`);
+      out(edim('   Shown only this once. Use it as the API key:'));
+      out(edim(`   OpenAI's way:  base URL ${BASE}/v1`));
+      out(edim(`   Ollama's way:  ${BASE}/ollama  (header Authorization: Bearer KEY)`));
+      return 0;
+    }
+    case 'revoke':
+    case 'rm':
+    case 'remove':
+    case 'delete': {
+      const l = await api('/api/server/keys');
+      const k = l.find((x) => x.id === args[0] || x.name === args[0] || x.prefix === args[0] || (args[0] && args[0].startsWith(x.prefix.replace(/…$/, ''))));
+      if (!k) throw new CliError(`No key ${args[0] || ''}.`, 'agent key list');
+      await api(`/api/server/keys/${encodeURIComponent(k.id)}`, { method: 'DELETE' });
+      out(`${k.name} no longer works.`);
+      return 0;
+    }
+    default:
+      throw new CliError('agent key list | create NAME | revoke ID|NAME');
+  }
+}
+
+async function sessionsCmd(sub, args) {
+  await ensureRunning();
+  if (sub === 'end' || sub === 'signout') {
+    const r = await api(`/api/server/sessions/${encodeURIComponent(args[0] || 'others')}`, { method: 'DELETE' });
+    out(`${r.ended} signed out.`);
+    return 0;
+  }
+  const l = await api('/api/server/sessions');
+  if (!l.length) out('No signed-in devices.');
+  else table(l.map((x) => [x.id, x.who, x.role, x.device, x.ip, ago(x.lastSeenAt)]), ['ID', 'WHO', 'ROLE', 'DEVICE', 'ADDRESS', 'SEEN']);
+  return 0;
+}
+
+async function devicesCmd(sub, args) {
+  await ensureRunning();
+  if (sub === 'end' || sub === 'signout') {
+    const r = await api(`/api/server/devices/${encodeURIComponent(args[0] || '')}`, { method: 'DELETE' });
+    out(`${r.ended} signed out.`);
+    return 0;
+  }
+  const l = await api('/api/server/devices');
+  if (!l.length) out('No device has Agent HQ open.');
+  else table(l.map((d) => [d.id, d.who, d.role, d.device, d.ip, d.secure ? '🔒' : '', ago(d.since)]), ['ID', 'WHO', 'ROLE', 'DEVICE', 'ADDRESS', '', 'SINCE']);
+  return 0;
+}
+
+async function auditCmd(query, opts) {
+  await ensureRunning();
+  const l = await api(`/api/server/audit?limit=${Number(opts.limit) || 50}&q=${encodeURIComponent(query || '')}`);
+  if (!l.length) out('Nothing.');
+  for (const e of [...l].reverse()) out(`${dim(new Date(e.at).toLocaleString())}  ${/failed|locked/.test(e.event) ? ered(e.event) : bold(e.event)}  ${[e.who || e.name, e.ip, e.method && `${e.method} ${e.path} ${e.status || ''}`, e.detail].filter(Boolean).join(' · ')}`);
+  return 0;
+}
+
+// agent service install: Agent HQ starts with the machine (systemd, launchd).
+async function serviceCmd(sub) {
+  if (REMOTE) {
+    await ensureRunning();
+    if (sub === 'install' || sub === 'remove') {
+      const r = await api(`/api/server/service/${sub}`, { method: 'POST', body: {} });
+      out(r.ok === false ? ered(`Couldn't: ${(r.steps || []).filter((x) => !x.ok).map((x) => `${x.step}: ${words(x.detail)}`).join('; ')}`) : `Done (${sub}).`);
+      return r.ok === false ? 1 : 0;
+    }
+    const st = await api('/api/server/service');
+    out(`${st.kind}: ${st.installed ? (st.active ? 'running' : 'installed') : 'not installed'}${st.file ? ` (${st.file})` : ''}`);
+    return 0;
+  }
+  const { installService, removeService, serviceStatus } = await import('../server/service.js');
+  const o = { root: ROOT, dataDir: DATA_DIR, port: PORT };
+  if (sub === 'install') {
+    // (the one running now stops: the service starts it on the same port)
+    if (await running()) {
+      info(edim('Stopping the Agent HQ that runs now, so the service can start it…'));
+      await stopHq();
+    }
+    const r = await installService(o, { start: true });
+    for (const st of r.steps) out(`${st.ok ? '✅' : '❌'} ${st.step}${st.detail ? `  ${dim(words(st.detail).split('\n')[0].slice(0, 120))}` : ''}`);
+    if (r.ok) out(`Agent HQ starts with the machine now (${r.kind}). agent service remove takes it away.`);
+    return r.ok ? 0 : 1;
+  }
+  if (sub === 'remove' || sub === 'uninstall') {
+    const r = await removeService(o);
+    out(r.ok === false ? 'Couldn\'t remove it all.' : 'The service is removed.');
+    return r.ok === false ? 1 : 0;
+  }
+  const st = await serviceStatus(o);
+  out(`${st.kind}${st.scope ? ` (${st.scope})` : ''}: ${st.installed ? (st.active ? 'running' : 'installed, not running') : 'not installed'}`);
+  if (st.file) out(dim(st.file));
+  if (st.linger === false && st.installed) out('It starts once you sign in: sudo loginctl enable-linger $USER to start at boot.');
+  if (sub === 'show' && st.text) out(`\n${st.text}`);
+  return 0;
+}
+
 // ---------- help ----------
 
 const HELP = `Agent HQ on the command line: the local AI's models, our own AI and the team.
@@ -1307,15 +1869,71 @@ Agent HQ:
   setup [MODEL]           set up the local AI (Ollama and a model that suits this PC)
   doctor [--fix]          check the local AI from end to end
   install [--remove]      put "agent" on this PC's PATH, to use it from any folder
+  service install|remove|status   start Agent HQ with the machine (systemd, launchd)
   version
+
+The server (admins; here or on another computer):
+  top [--once]            the processor, memory, graphics cards, disks and AI, live
+  server                  how other devices reach it: network, HTTPS, Tailscale, the service
+  server open | close     open it to the other devices on the network, or only this PC
+  server https on|off     encryption on a second port (--port 3443 --only --names a,b
+                          --cert FILE --keyfile FILE for your own certificate)
+  server allow [add|remove RANGE...|lan|tailscale|clear]   the addresses that may connect
+  server remote-admin on|off   may admins on other devices run commands
+  server gateway [on|off] the model API (/v1, /ollama): --parallel N --queue N --cors
+  server lockouts [unlock ID]   addresses locked out after wrong passwords
+  server ca | renew | restart | notify on|off | metrics on|off
+  user list | add NAME [--role R] | role NAME R | password NAME | disable | enable | remove
+  key list | create NAME [--role api] [--models a,b] [--rpm N] [--daily TOKENS] [--days N]
+  key revoke ID|NAME
+  sessions [end ID|others]   devices signed in       devices [end ID]   open now
+  audit [WORDS] [--limit N]  who signed in, what changed
+  logs [ollama|audit] [N]
+
+Another computer's Agent HQ:
+  login URL               sign in there (name and password, or --key KEY); its own
+                          certificate is trusted once you check its fingerprint
+  logout [NAME]           sign out (its key is revoked there)
+  remote [list]           the servers signed in to (* the one commands go to)
+  remote use NAME|local   send the commands there, or to this PC again
+  --remote NAME|URL       one command to another server (AGENT_HQ_URL and AGENT_HQ_KEY too)
+  Models, run, own, agents, task, status and the server commands all work there:
+  agent run MODEL talks to that computer's AI through its model API.
 
 Agent HQ runs at ${url()} (PORT=3001 agent ... for another port).`;
 
 // ---------- main ----------
 
+// --remote NAME|URL anywhere on the line: which Agent HQ (taken out of it).
+export function remoteFlag(argv) {
+  const list = [...argv];
+  for (let i = 0; i < list.length; i++) {
+    const m = /^--remote(?:=(.*))?$/.exec(list[i]);
+    if (!m) continue;
+    const value = m[1] ?? list[i + 1] ?? '';
+    list.splice(i, m[1] === undefined ? 2 : 1);
+    return { argv: list, flag: value };
+  }
+  return { argv: list, flag: '' };
+}
+// (commands about this computer itself, or about the servers list)
+const NO_TARGET = new Set(['login', 'logout', 'remote', 'remotes', 'serve', 'start', 'install', 'uninstall', 'help', '--help', '-h', 'service']);
+export function targetFor(argv) {
+  const { argv: list, flag } = remoteFlag(argv);
+  const cmd = String(list[0] || 'help').toLowerCase();
+  if (NO_TARGET.has(cmd) && !(cmd === 'service' && flag)) return null;
+  return pickTarget(flag);
+}
+
 export async function main(argv = process.argv.slice(2)) {
-  const [cmd = 'help', ...rest] = argv;
+  const target = targetFor(argv);
+  REMOTE = target;
+  BASE = target ? target.url : `http://127.0.0.1:${PORT}`;
+  const [cmd = 'help', ...rest] = remoteFlag(argv).argv;
   const { words: args, opts } = parseArgs(rest);
+  const here = (what) => {
+    if (REMOTE) throw new CliError(`${what} works on this computer only, and agent commands go to ${REMOTE.name} now.`, `agent --remote local ${cmd}   (or: agent remote use local)`);
+  };
   switch (cmd.toLowerCase()) {
     case 'run':
     case 'chat':
@@ -1352,6 +1970,7 @@ export async function main(argv = process.argv.slice(2)) {
       return use(args[0]);
     case 'stop':
       if (args[0]) return unload(args[0]);
+      here('Stopping Agent HQ');
       return stopHq();
     case 'own':
     case 'brain3':
@@ -1373,10 +1992,24 @@ export async function main(argv = process.argv.slice(2)) {
     case 'status':
       return status();
     case 'logs':
-    case 'log':
-      out(logTail(Number(args[0]) || 40) || 'Nothing written yet.');
+    case 'log': {
+      const which = ['ollama', 'audit'].includes(args[0]) ? args.shift() : typeof opts.file === 'string' ? opts.file : 'app';
+      const n = Number(args[0]) || 40;
+      if (REMOTE || which !== 'app') {
+        await ensureRunning();
+        const l = await api(`/api/server/logs?file=${which}&lines=${n}`);
+        out(l.lines.join('\n') || 'Nothing written yet.');
+        return 0;
+      }
+      out(logTail(n) || 'Nothing written yet.');
       return 0;
+    }
     case 'open':
+      if (REMOTE) {
+        openBrowser(BASE);
+        out(`Opening ${BASE}`);
+        return 0;
+      }
       if (!(await running())) await ensureRunning();
       openBrowser(url());
       out(`Opening ${url()}`);
@@ -1385,7 +2018,37 @@ export async function main(argv = process.argv.slice(2)) {
       return setup(args[0] || '');
     case 'doctor':
     case 'check':
+      here('agent doctor');
       return doctor(opts);
+    case 'login':
+      return login(args[0], opts);
+    case 'logout':
+      return logout(args[0]);
+    case 'remote':
+    case 'remotes':
+      return remotes(args[0], args.slice(1), opts);
+    case 'top':
+      return top(opts);
+    case 'server':
+      return serverCmd(args[0], args.slice(1), opts);
+    case 'user':
+    case 'users':
+      return userCmd(args[0], args.slice(1), opts);
+    case 'key':
+    case 'keys':
+      return keyCmd(args[0], args.slice(1), opts);
+    case 'sessions':
+      return sessionsCmd(args[0], args.slice(1));
+    case 'devices':
+      return devicesCmd(args[0], args.slice(1));
+    case 'audit':
+      return auditCmd(args.join(' '), opts);
+    case 'service':
+      if (remoteFlag(argv).flag) {
+        REMOTE = pickTarget(remoteFlag(argv).flag);
+        BASE = REMOTE ? REMOTE.url : BASE;
+      }
+      return serviceCmd(args[0] || 'status');
     case 'install':
       return installCli(opts);
     case 'uninstall':
@@ -1404,9 +2067,36 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// A server with a certificate it made itself: node takes extra authorities
+// only when it starts, so the command starts again with it.
+async function withServerCa() {
+  if (process.env.AGENT_HQ_CA_SET) return null;
+  let t = null;
   try {
-    process.exitCode = await main();
+    t = targetFor(process.argv.slice(2));
+  } catch {
+    return null;
+  }
+  if (!t?.ca || !fs.existsSync(t.ca)) return null;
+  let file = t.ca;
+  const before = process.env.NODE_EXTRA_CA_CERTS;
+  if (before && path.resolve(before) !== path.resolve(t.ca) && fs.existsSync(before)) {
+    file = path.join(CONFIG_DIR, `bundle-${path.basename(t.ca)}`);
+    fs.writeFileSync(file, `${fs.readFileSync(before, 'utf8')}\n${fs.readFileSync(t.ca, 'utf8')}`);
+  }
+  const child = spawn(process.execPath, [...process.execArgv, process.argv[1], ...process.argv.slice(2)], { stdio: 'inherit', env: { ...process.env, NODE_EXTRA_CA_CERTS: file, AGENT_HQ_CA_SET: '1' } });
+  process.on('SIGINT', () => {}); // (the command gets it, and stops what it does)
+  return new Promise((resolve) => child.on('exit', (code, signal) => resolve(code ?? (signal ? 130 : 1))));
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // (piped into head, less…: done when it stops reading)
+  process.stdout.on('error', (err) => {
+    if (err.code === 'EPIPE') process.exit(0);
+  });
+  try {
+    const again = await withServerCa();
+    process.exitCode = again ?? (await main());
   } catch (err) {
     if (!(err instanceof CliError)) throw err;
     info(ered(`Error: ${err.message}`));

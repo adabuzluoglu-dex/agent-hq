@@ -79,8 +79,21 @@ It was written on 2026-12-01 and last updated on 2026-12-07, after Claude Code i
 
 ```
 server/
-  index.js        HTTP server, every /api route, SSE /api/events, guard (access token),
-                  /own/v1 (Brain 3), shutdown, the "owner window" watch
+  index.js        HTTP server, every /api route, SSE /api/events, whoIs()/guard() (who is
+                  asking and what their role may do), /auth/* (sign in/out, /auth/ca),
+                  /api/me, /api/server/* (the Server page), the gateway's /v1 and /ollama,
+                  /healthz, /metrics, HTTPS on a second port (startHttps), /own/v1 (Brain 3),
+                  shutdown, the "owner window" watch
+  access.js       people, roles (api < viewer < operator < admin), scrypt passwords, sessions,
+                  TOTP second step, API keys (only SHA-256 kept), lock-outs, allowed addresses
+                  (net.BlockList), audit log; data/access.json (0600), data/audit.jsonl
+  tls.js          own certificate authority + server certificates, written in plain JS (ASN.1),
+                  renewed when a name/address changes or 30 days before the end; or own files
+  gateway.js      model API: /v1 (OpenAI) and /ollama/api (Ollama) → the local AI, with the
+                  key's models, rpm, daily tokens; a queue (parallel/queue); usage (gateway.json)
+  monitor.js      samples every 5 s (CPU per core, memory, nvidia-smi GPUs, disks, network,
+                  temperatures, event-loop lag), 1 h + 24 h history, prometheus()
+  service.js      systemd (system or user + linger) / launchd service; addresses(); tailscale()
   runtime.js      the agents' work loop (tasks, steps, tools), training, reviews, think()
   providers.js    talks to local AIs (Ollama / OpenAI-style), runTask()
   host.js         keeps the local AI (Ollama) running; phases: notInstalled/down/ready…
@@ -115,7 +128,9 @@ server/
   apps.js         the user's own programs agents may run; stopAllApps() on shutdown
   documents.js, pdf.js, images.js, localweb.js, finder.js, shortcut.js (Start with Windows .lnk)
 public/
-  index.html, style.css, js/ui.js (all UI, about 9,300 lines), locales/
+  index.html, style.css, js/ui.js (all UI, about 9,900 lines; the Server page is the
+                  renderServer()/renderSrv*() block before renderPanel()), locales/
+  login.html, js/login.js   the sign-in page other devices get (open without signing in)
   js/game.js      the agents' behaviour, camera, minimap; draws the 2.5D hall or hands each
                   frame to the 3D view (Graphics '3d')
   js/world.js     the floor plan both views share (rooms, items, spots, walls, pathfinding)
@@ -128,9 +143,12 @@ scripts/
   agent.js        the `agent` command, like `ollama` (run, pull, list, ps, show, rm, cp, create,
                   search, sizes, own, agents, task, serve, start, stop, install…); talks to the
                   running Agent HQ, starting it when needed; Ollama-style REPL and progress bars
+  remote.js       the `agent` command's other computers: ~/.agent-hq/remotes.json (0600,
+                  AGENT_HQ_CONFIG), pickTarget(), request() with a CA, inspectTls() (TOFU)
   build-package.js  builds the 5 packages; bundles deps with esbuild; writes app/files.txt
   doctor.js, improve.js, hq.js, check*.js (tests; check-cli.js runs every agent command
-                  against a pretend Ollama and a real Agent HQ)
+                  against a pretend Ollama and a real Agent HQ; check-server.js the accounts,
+                  TOTP, lock-outs, TLS, the gateway and the CLI signing in "from elsewhere")
 packaging/        launchers + READ ME per OS (windows/*.cmd, mac/*.command, linux/agent-hq),
                   and the `agent` command's launcher (windows/agent.cmd, mac/agent, linux/agent)
 site/             the website (index.html, site.css, site.js with the Turkish texts)
@@ -301,12 +319,24 @@ The user wrote (Turkish): *"just as Ollama starts in cmd with `ollama run`, make
 - **Honest limit:** our own AI still trains in plain JavaScript on the processor; more memory and cores make it learn faster, not make it a large model. A big server's real gain is running big MoE models through Ollama.
 - **Test:** `scripts/check-cli.js` (in `npm run check`): the resolver and Hugging Face parsing with a fake fetch, Modelfile parsing, then every command against a pretend Ollama (models, blobs, `/api/create`) and a file server.
 
+### The server commit (on main, **not released**)
+
+The user wrote (Turkish): *"make the app a very comprehensive server interface that can be connected to remotely; add every detail you can think of."* Built:
+
+- **Identity** (`whoIs` in index.js): a request from this PC (loopback socket, no proxy headers, Host localhost/127.0.0.1/::1) is `pc` (admin, `here`). Everything else needs a session cookie (`hq_session`, HttpOnly, SameSite=Strict), the access code (`owner`), or an `ahq_…` key (`Authorization: Bearer`, `X-API-Key`, `X-Access-Token`, `?token=`). A request through a proxy on this PC counts as remote, with the proxy's X-Forwarded-For as its address (the tests use that). `guard()`: api keys only for the gateway, viewers GET only, `adminOnly()` routes.
+- **Accounts** (`server/access.js`): roles, scrypt, sessions (12 h, or 30 days that renew), TOTP (a code works once: `lastStep`), keys with models/rpm/daily tokens/expiry, lock-out (10 fails an address, 5 a name from an address, 15 min; never this PC), allowed addresses (`wouldAllow` refuses a list that would lock the admin out), `remoteAdmin` only settable here, notifications on a new address, audit log (5 MB, then `.1.jsonl`).
+- **HTTPS** (`server/tls.js`): a second port (default 3443, listens on 0.0.0.0), own CA (ECDSA P-256), server cert 397 days with every name and address of this PC + Tailscale + the extra names; `https.only` sends plain HTTP from elsewhere there (308). `/auth/ca` gives the CA.
+- **Gateway** (`server/gateway.js`), **monitor** (`server/monitor.js`), **service** (`server/service.js`), `/healthz`, `/metrics`.
+- **The Server page** (🛰️ in the rail, `state.srv`, polled every 5 s): Overview, Access (addresses + QR, open/close, HTTPS, CA, service), People, API keys, Model API, Security (allowed addresses, lock-outs, audit), Logs (the app's log from memory when it wasn't started by the launcher). Non-admins see only their own account (password, second step, sessions). The top bar's `#btn-me` chip shows who is signed in.
+- **The `agent` command on other computers** (`scripts/remote.js` + agent.js): `login` (http→https redirect followed, own CA trusted by fingerprint or `--yes`, re-exec with `NODE_EXTRA_CA_CERTS` in `withServerCa()` because fetch reads extra CAs only at start), `logout` (revokes its key), `remote list|use|add|remove`, `--remote NAME|URL|local`, `AGENT_HQ_URL`/`AGENT_HQ_KEY`/`AGENT_HQ_CA`; `server …`, `user …`, `key …`, `sessions`, `devices`, `audit`, `lockouts`, `top`, `service`. `run` on a remote talks to its AI through the gateway; `pull ./file.gguf` uploads the blob to the remote.
+- **Test:** `scripts/check-server.js` (in `npm run check`). The CLI part needs another address of this computer (127.0.0.2, or a network address) and is skipped with a note when none answers.
+
 ---
 
 ## 5. Current state (where things stand)
 
-- `main` has the Claude Code, the 3D, the graphics-switching and the agent-command commits, pushed. The working tree is clean.
-- `package.json` version is still **0.13.0**. The tutor, Brain 3, export/import, the .gguf import, Claude Code in the Chat, the 3D headquarters, the new graphics picker, the `agent` command and any-model downloads are all **unreleased**.
+- `main` has the Claude Code, the 3D, the graphics-switching, the agent-command and the server commits, pushed. The working tree is clean.
+- `package.json` version is still **0.13.0**. The tutor, Brain 3, export/import, the .gguf import, Claude Code in the Chat, the 3D headquarters, the new graphics picker, the `agent` command, any-model downloads and the server (accounts, HTTPS, model API, Server page, remote `agent`) are all **unreleased**.
 - **Out of date** (to update at the next release):
   - The website (`site/`) shows **v0.13** and its "What's new" list, with 2.5D screenshots. It mentions none of the unreleased features; new screenshots of the 3D headquarters would be good.
   - `.github/release-notes.md` describes 0.13 and needs a new top section.
@@ -325,7 +355,7 @@ The last request ended with **"…also add"**. Ask the user what they wanted add
 ### When the user says "release" (they said they'll say so every 5–6 requests)
 
 1. Bump the version in `package.json` and `package-lock.json` with `npm version 0.14.0 --no-git-tag-version`. Use whatever number the user wants; the scheme so far is 0.12 → 0.13 → 0.14.
-2. Add a "New in 0.14" section on top of `.github/release-notes.md` covering the 3D headquarters, Claude Code in the Chat, the `agent` command, any model (Hugging Face), the tutor, Brain 3, export/import and the .gguf import.
+2. Add a "New in 0.14" section on top of `.github/release-notes.md` covering the 3D headquarters, Claude Code in the Chat, the `agent` command, any model (Hugging Face), the server (people, keys, HTTPS, the model API, the Server page, `agent login`), the tutor, Brain 3, export/import and the .gguf import.
 3. Update `site/index.html` (English) and `site/site.js` (Turkish) in the same places as before:
    - the version (`<span class="ver">`)
    - the release pill
@@ -353,7 +383,8 @@ The last request ended with **"…also add"**. Ask the user what they wanted add
 ```bash
 npm ci                                   # install (dev deps include esbuild)
 npm start                                # run from source (http://localhost:3000)
-npm run check                            # all 14 test suites
+npm run check                            # all 16 test suites
+node scripts/check-server.js             # just the server: accounts, TLS, gateway, remote CLI (about 20 s)
 node scripts/check-3d.js --browser       # the 3D headquarters in headless Chromium (about 40 s)
 node scripts/check-brain3.js             # just our own AI / Brain 3 (about 25 s)
 node scripts/build-package.js --os windows --arch x64   # -> dist/AgentHQ-Windows-x64.zip
@@ -375,6 +406,8 @@ curl localhost:3941/own/v1/models
 - `HQ_BRAIN3_TOKENS`, `HQ_TUTOR_EVERY_MS`
 - `HQ_CLAUDE_URL`, `HQ_GEMINI_URL` (point Brain 1 at a fake server in tests)
 - `AGENT_HQ_OWNER_PID` (the console window that owns the server)
+- `ACCESS_TOKEN` (the access code), `HOST` (`0.0.0.0` = open to the network)
+- `AGENT_HQ_URL`, `AGENT_HQ_KEY`, `AGENT_HQ_CA`, `AGENT_HQ_CONFIG`, `AGENT_HQ_PASSWORD` (the `agent` command and other computers)
 
 ---
 
@@ -395,6 +428,11 @@ curl localhost:3941/own/v1/models
 ### The mind's messages
 
 - The mind's `state` reply has **no `id`**, so don't `ask('state')` and wait for it. The mind announces `{ready:true, view}` by itself when it starts.
+
+### Remote requests in tests
+
+- Use `X-Forwarded-For: <ip>` from 127.0.0.1 to play another device (the server trusts a proxy on this PC). For the `agent` command, which can't add headers, use another address of this computer (127.0.0.2 on Linux/Windows, a LAN address) with the server on `HOST=0.0.0.0`.
+- A Host header that isn't localhost makes even a loopback request "remote" (e.g. http://192.0.2.2:4211 from the same machine).
 
 ### Other
 

@@ -1,6 +1,6 @@
 import { Game } from './game.js';
 import { LANGUAGES, applyStatic, loadLanguage, t } from './i18n.js';
-import { api, apiStream, features, subscribe, uploadFile, downloadFile, sendFile } from './transport.js';
+import { api, apiStream, features, subscribe, uploadFile, downloadFile, sendFile, signOut, whoAmI } from './transport.js';
 import { levelOf, modelName } from './models.js';
 import { markdown, esc } from './markdown.js';
 import { charStyle, drawCharacter, portrait, setCharStyle, skinOf } from './sprites.js';
@@ -438,7 +438,7 @@ function tasksFor(agentId) {
 
 // The place that's open is lit on the rail.
 function markPlace() {
-  const place = { localai: 'localai', team: 'team', agent: 'team', task: 'team', live: 'live', results: 'results', questlog: 'questlog', missions: 'missions', research: 'research', engine: 'engine', training: 'training', usage: 'usage', library: 'library' }[state.view.name];
+  const place = { localai: 'localai', team: 'team', agent: 'team', task: 'team', live: 'live', results: 'results', questlog: 'questlog', missions: 'missions', research: 'research', engine: 'engine', training: 'training', usage: 'usage', library: 'library', server: 'server', terminal: 'terminal', chat: 'chat', web: 'web' }[state.view.name];
   for (const b of document.querySelectorAll('#toolbar [data-tool]')) b.classList.toggle('active', b.dataset.tool === place);
 }
 
@@ -518,6 +518,7 @@ function renderTop() {
   chipDone.textContent = `🏆 ${t('top.done', { n: state.agents.reduce((s, a) => s + (a.stats?.done || 0), 0) })}`;
   chipDone.title = t('results.title');
   renderHostChip();
+  renderMe();
   const pause = $('#btn-pause');
   pause.innerHTML = `<span aria-hidden="true">${state.paused ? '▶️' : '⏸️'}</span> <span class="label">${esc(t(state.paused ? 'top.resume' : 'top.pause'))}</span>`;
   pause.title = t(state.paused ? 'top.resume' : 'top.pause');
@@ -5622,7 +5623,7 @@ function openHelp() {
     ...(features.research ? [['S', 'help.k.research']] : []), ...(features.training ? [['P', 'help.k.training']] : []), ...(features.usage ? [['A', 'help.k.usage']] : []),
     ['D', 'help.k.results'], ['L', 'help.k.questlog'], ['B', 'help.k.library'],
     ['R', 'help.k.records'], ['T', 'help.k.trophies'], ['F', 'help.k.follow'], ['+ / −', 'help.k.zoom'], ['C', 'help.k.recenter'],
-    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ...(features.bunker ? [['G', 'help.k.bunker']] : []), ['V', 'help.k.looks'], ...(features.chat ? [['Q', 'help.k.chat']] : []), ...(features.terminal ? [['X', 'help.k.terminal']] : []), ...(features.web ? [['Z', 'help.k.web']] : []), ...(canListen ? [['J', 'help.k.voice']] : []), ...(features.upgrade ? [['U', 'help.k.upgrade']] : []), ['?', 'help.k.help'],
+    ['M', 'help.k.sound'], ['N', 'help.k.minimap'], ['E', 'help.k.engine'], ...(features.connections ? [['K', 'help.k.connections']] : []), ...(features.bunker ? [['G', 'help.k.bunker']] : []), ['V', 'help.k.looks'], ...(features.chat ? [['Q', 'help.k.chat']] : []), ...(features.terminal ? [['X', 'help.k.terminal']] : []), ...(features.web ? [['Z', 'help.k.web']] : []), ...(features.server ? [['Y', 'help.k.server']] : []), ...(canListen ? [['J', 'help.k.voice']] : []), ...(features.upgrade ? [['U', 'help.k.upgrade']] : []), ['?', 'help.k.help'],
   ];
   dlg.innerHTML = `
     <div class="dialog-body">
@@ -5960,6 +5961,21 @@ $('#viewer-close').addEventListener('click', () => $('#viewer').close());
 
 // ---------- top bar & toolbar ----------
 
+// Who is signed in (on another device): the chip in the top bar, to one's account.
+function renderMe() {
+  const b = $('#btn-me');
+  const me = state.me;
+  if (!b) return;
+  b.hidden = !me?.who || me.here;
+  if (b.hidden) return;
+  b.innerHTML = `<span aria-hidden="true">${me.secure ? '🔒' : '👤'}</span> <span class="label">${esc(me.who.name)}</span>`;
+  b.title = t('me.chip', { name: me.who.name, role: t(`srv.role.${me.who.role}`) });
+}
+$('#btn-me').addEventListener('click', () => {
+  state.srv.tab = 'people';
+  openServer();
+});
+
 $('#btn-pause').addEventListener('click', async () => {
   try {
     const res = await api('/api/pause', { method: 'POST', body: { paused: !state.paused } });
@@ -6001,6 +6017,7 @@ const TOOLS = {
   terminal: () => openTerminal(),
   chat: () => openChat(),
   web: () => openWeb(),
+  server: () => openServer(),
   live: () => openLive(),
   missions: () => openMissions(),
   research: () => (features.research ? openResearch() : null),
@@ -6097,7 +6114,7 @@ document.addEventListener('keydown', (e) => {
     if (a) openAgent(a.id);
     return;
   }
-  const map = { q: 'chat', x: 'terminal', z: 'web', j: 'voice', v: 'looks', g: 'bunker', o: 'localai', h: 'team', w: 'live', i: 'missions', s: 'research', p: 'training', a: 'usage', d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
+  const map = { y: 'server', q: 'chat', x: 'terminal', z: 'web', j: 'voice', v: 'looks', g: 'bunker', o: 'localai', h: 'team', w: 'live', i: 'missions', s: 'research', p: 'training', a: 'usage', d: 'results', e: 'engine', k: 'connections', u: 'upgrade', l: 'questlog', b: 'library', r: 'records', t: 'trophies', f: 'follow', c: 'recenter', m: 'sound', n: 'minimap', '+': 'zoomin', '=': 'zoomin', '-': 'zoomout', '?': 'help' };
   if (map[key] || map[e.key]) {
     e.preventDefault();
     TOOLS[map[key] || map[e.key]]();
@@ -9250,6 +9267,789 @@ function restoreInputs(saved, { focus = true } = {}) {
 // Opening another view starts it at the top, with its own draft (if any).
 let shownView = '';
 const viewDrafts = new Map();
+// ---------- the Server page: Agent HQ as a server for other devices ----------
+//
+// How the server is doing (live charts), how other devices reach it (the
+// network, HTTPS, Tailscale, a service), who may come in (people, sessions,
+// the devices open now), the API keys and the model gateway, security
+// (allowed addresses, lockouts, the audit log) and the logs.
+
+const SRV_TABS = ['overview', 'access', 'people', 'keys', 'gateway', 'security', 'logs'];
+state.srv = { denied: false, error: '', tab: 'overview', range: '1h', overview: null, metrics: null, users: null, keys: null, sessions: null, devices: null, lockouts: null, audit: null, auditQ: '', gateway: null, logs: null, logFile: 'app', logAuto: true, logFilter: '', newKey: null, twoStep: null, me: null, busy: new Set(), confirm: '' };
+let srvTimer = null;
+
+function openServer() {
+  if (!features.server) return;
+  openView('server');
+}
+
+const srvBytes = (n) => {
+  if (n === null || n === undefined || !Number.isFinite(n)) return '–';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  let v = Math.abs(n);
+  while (v >= 1024 && i < u.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${u[i]}`;
+};
+const srvRate = (n) => (n === null || n === undefined ? '–' : `${srvBytes(n)}/s`);
+const srvWhen = (ts) => (ts ? `${fmtDate(ts, DATE_TIME)} · ${relTime(ts)}` : '–');
+const srvUptime = (secs) => duration((secs || 0) * 1000);
+const srvRole = (r) => t(`srv.role.${r}`);
+// A certificate's name as people write it ("IP Address:0:0:0:0:0:0:0:1" is ::1).
+function srvName(n) {
+  const v = String(n).replace(/^DNS:|^IP Address:/, '');
+  if (!/^[0-9a-f:]+$/i.test(v) || !v.includes(':')) return v;
+  const full = v.split(':').map((x) => x.replace(/^0+(?=.)/, '').toLowerCase()).join(':');
+  const runs = [...`:${full}:`.matchAll(/:(?:0:)+/g)].sort((a, b) => b[0].length - a[0].length);
+  if (!runs.length) return full;
+  const r = runs[0];
+  const s = `:${full}:`;
+  return `${s.slice(0, r.index)}::${s.slice(r.index + r[0].length)}`.replace(/^:(?!:)|(?<!:):$/g, '');
+}
+
+// A small area chart of one value over time (0..max).
+function srvChart(points, key, { max = 100, format = (v) => `${Math.round(v)}%`, height = 96, cls = '' } = {}) {
+  const pts = (points || []).filter((p) => p[key] !== null && p[key] !== undefined);
+  const width = Math.max(260, Math.min(760, (panel.clientWidth || 400) - 40));
+  if (pts.length < 2) return `<div class="srv-chart empty" style="height:${height}px">${esc(t('srv.collecting'))}</div>`;
+  const t0 = pts[0].at;
+  const t1 = pts[pts.length - 1].at;
+  const top = Math.max(max, 1e-9);
+  const x = (at) => ((at - t0) / Math.max(1, t1 - t0)) * (width - 2) + 1;
+  const y = (v) => height - 2 - (Math.min(v, top) / top) * (height - 6);
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.at).toFixed(1)},${y(p[key]).toFixed(1)}`).join('');
+  const area = `${line}L${x(t1).toFixed(1)},${height}L${x(t0).toFixed(1)},${height}Z`;
+  const last = pts[pts.length - 1][key];
+  const peak = Math.max(...pts.map((p) => p[key]));
+  return `<div class="srv-chart ${cls}">
+    <svg viewBox="0 0 ${width} ${height}" width="100%" height="${height}" preserveAspectRatio="none" role="img" aria-label="${esc(t('srv.chartLabel', { now: format(last), peak: format(peak) }))}">
+      <line class="grid" x1="0" x2="${width}" y1="${y(top / 2)}" y2="${y(top / 2)}"></line>
+      <path class="area" d="${area}"></path><path class="line" d="${line}"></path>
+    </svg>
+    <div class="srv-chart-legend"><span>${esc(t('srv.now'))} <b>${esc(format(last))}</b></span><span>${esc(t('srv.peak'))} <b>${esc(format(peak))}</b></span><span>${esc(format(top))}</span></div>
+  </div>`;
+}
+const srvMeter = (frac, cls = '') => `<div class="srv-meter ${cls}${frac > 0.9 ? ' hot' : frac > 0.75 ? ' warm' : ''}"><span style="width:${Math.max(0, Math.min(100, Math.round((frac || 0) * 100)))}%"></span></div>`;
+
+function renderServer() {
+  const s = state.srv;
+  if (!SRV_TABS.includes(s.tab)) s.tab = 'overview';
+  // (only an admin sees the server; the others, their own account)
+  if (state.me?.who && state.me.who.role !== 'admin') s.denied = true;
+  if (s.denied) s.tab = 'people';
+  const tabs = s.denied ? ['people'] : SRV_TABS;
+  panel.innerHTML = `${viewHead('🛰️', t('srv.title'), t(s.denied ? 'srv.hintMine' : 'srv.hint'))}
+    <div id="srv-status"></div>
+    <div class="tabs" role="tablist"${s.denied ? ' hidden' : ''}>${tabs.map((k) => `<button role="tab" aria-selected="${s.tab === k}" data-srv-tab="${k}" class="${s.tab === k ? 'active' : ''}">${esc(t(`srv.tab.${k}`))}</button>`).join('')}</div>
+    <div id="srv-body"><p class="empty">${esc(t('local.checking'))}</p></div>`;
+  renderSrvStatus();
+  renderSrvBody();
+  srvLoad();
+  clearInterval(srvTimer);
+  srvTimer = setInterval(() => {
+    if (state.view.name !== 'server') {
+      clearInterval(srvTimer);
+      srvTimer = null;
+      return;
+    }
+    if (document.hidden) return;
+    const tab = state.srv.tab;
+    if (tab === 'overview') srvFetch('metrics');
+    if (tab === 'gateway') srvFetch('gateway');
+    if (tab === 'logs' && state.srv.logAuto) srvFetch('logs');
+    if (tab === 'people' && !state.srv.denied) srvFetch('devices');
+  }, 5000);
+}
+
+// What each tab needs from the server.
+const SRV_NEEDS = {
+  overview: ['overview', 'metrics'],
+  access: ['overview'],
+  people: ['overview', 'users', 'sessions', 'devices', 'me'],
+  keys: ['overview', 'keys', 'gateway'],
+  gateway: ['overview', 'gateway'],
+  security: ['overview', 'lockouts', 'audit'],
+  logs: ['logs'],
+};
+async function srvLoad() {
+  await Promise.all((state.srv.denied ? ['me'] : SRV_NEEDS[state.srv.tab]).map((what) => srvFetch(what, { quiet: true })));
+  if (state.view.name === 'server') renderSrvBody();
+}
+async function srvFetch(what, { quiet = false } = {}) {
+  const s = state.srv;
+  const url = {
+    overview: '/api/server',
+    metrics: `/api/server/metrics?range=${s.range}`,
+    users: '/api/server/users',
+    keys: '/api/server/keys',
+    sessions: '/api/server/sessions',
+    devices: '/api/server/devices',
+    lockouts: '/api/server/lockouts',
+    audit: `/api/server/audit?limit=200&q=${encodeURIComponent(s.auditQ)}`,
+    gateway: '/api/server/gateway',
+    logs: `/api/server/logs?file=${s.logFile}&lines=400`,
+    me: '/api/me',
+  }[what];
+  try {
+    s[what] = await api(url);
+    if (what !== 'me') s.error = '';
+  } catch (err) {
+    // (only an admin sees the server: the others, their own account)
+    if (err.message === 'auth.adminOnly') {
+      const first = !s.denied;
+      s.denied = true;
+      s.tab = 'people';
+      if (first && state.view.name === 'server') renderServer();
+      return;
+    }
+    s.error = err.message;
+  }
+  if (!quiet && state.view.name === 'server') {
+    if (what === 'metrics' && s.tab === 'overview') renderSrvOverview();
+    else if (what === 'logs' && s.tab === 'logs') renderSrvLogText();
+    else renderSrvBody();
+  }
+}
+
+// The line at the top: how other devices reach this server right now.
+function renderSrvStatus() {
+  const box = $('#srv-status');
+  const o = state.srv.overview;
+  if (!box) return;
+  if (!o) {
+    box.innerHTML = state.srv.error ? `<p class="note bad">⚠️ ${esc(t(state.srv.error))}</p>` : '';
+    return;
+  }
+  const http = o.listen.http;
+  const h = o.listen.https;
+  const parts = [
+    http.lan ? `<span class="badge ok">📶 ${esc(t('srv.st.network', { port: http.port }))}</span>` : `<span class="badge">🏠 ${esc(t('srv.st.thisPc'))}</span>`,
+    h.running ? `<span class="badge ok">🔒 HTTPS :${h.port}</span>` : h.error ? `<span class="badge bad">🔒 ${esc(t(h.error))}</span>` : '',
+    o.reach.tailscale?.running ? `<span class="badge violet">🛰️ Tailscale</span>` : '',
+    o.service?.installed ? `<span class="badge ${o.service.active ? 'ok' : ''}">⚙️ ${esc(t('srv.st.service'))}</span>` : '',
+    `<span class="badge">👥 ${esc(t('srv.st.counts', { users: o.counts.users, keys: o.counts.keys, devices: o.counts.devices }))}</span>`,
+    o.counts.lockouts ? `<span class="badge bad">🔒 ${esc(t('srv.st.locked', { n: o.counts.lockouts }))}</span>` : '',
+  ];
+  const count = $('#count-server');
+  if (count) {
+    count.hidden = !o.counts.lockouts;
+    count.textContent = String(o.counts.lockouts);
+  }
+  box.innerHTML = `<div class="srv-strip">${parts.filter(Boolean).join('')}</div>${state.srv.error ? `<p class="note bad">⚠️ ${esc(t(state.srv.error))}</p>` : ''}`;
+}
+
+function renderSrvBody() {
+  const box = $('#srv-body');
+  if (!box) return;
+  renderSrvStatus();
+  const s = state.srv;
+  if (s.denied && s.tab !== 'people') s.tab = 'people';
+  const render = { overview: renderSrvOverview, access: renderSrvAccess, people: renderSrvPeople, keys: renderSrvKeys, gateway: renderSrvGateway, security: renderSrvSecurity, logs: renderSrvLogs }[s.tab];
+  render();
+  applyStatic(box);
+}
+
+// ---------- overview ----------
+
+function renderSrvOverview() {
+  const box = $('#srv-body');
+  const m = state.srv.metrics;
+  if (!box) return;
+  if (!m) {
+    box.innerHTML = `<p class="empty">${esc(t('local.checking'))}</p>`;
+    return;
+  }
+  const n = m.now;
+  const memFrac = n.mem.used / n.mem.total;
+  const disk = m.disks?.[0];
+  const gpus = n.gpus || [];
+  const gpuUtil = gpus.length ? Math.round(gpus.reduce((a, g) => a + (g.util || 0), 0) / gpus.length) : null;
+  const series = m.series || [];
+  const tiles = `<div class="srv-tiles">
+    <div class="stat-tile"><b>${esc(`${Math.round(n.cpu)}%`)}</b><span>${esc(t('srv.cpu', { cores: m.machine.cores }))}</span>${srvMeter(n.cpu / 100)}</div>
+    <div class="stat-tile"><b>${esc(srvBytes(n.mem.used))}</b><span>${esc(t('srv.memOf', { total: srvBytes(n.mem.total) }))}</span>${srvMeter(memFrac)}</div>
+    ${gpus.length ? `<div class="stat-tile"><b>${esc(`${gpuUtil}%`)}</b><span>${esc(t('srv.gpus', { n: gpus.length }))}</span>${srvMeter(gpuUtil / 100)}</div>` : ''}
+    ${disk ? `<div class="stat-tile"><b>${esc(srvBytes(disk.free))}</b><span>${esc(t('srv.diskFree', { total: srvBytes(disk.total) }))}</span>${srvMeter(1 - disk.free / disk.total)}</div>` : ''}
+    <div class="stat-tile"><b>${n.net.rx === null ? '–' : `↓${esc(srvRate(n.net.rx))}`}</b><span>${n.net.tx === null ? esc(t('srv.netNone')) : `↑${esc(srvRate(n.net.tx))} · ${esc(t('srv.net'))}`}</span></div>
+    <div class="stat-tile"><b>${esc(n.load.map((v) => v.toFixed(1)).join(' '))}</b><span>${esc(t('srv.load'))}</span></div>
+  </div>`;
+  const seg = `<div class="seg srv-range" role="radiogroup">${['1h', '24h'].map((r) => `<label><input type="radio" name="srv-range" value="${r}" ${state.srv.range === r ? 'checked' : ''} /><span>${esc(t(`srv.range.${r}`))}</span></label>`).join('')}</div>`;
+  const charts = `<div class="srv-charts">
+    <div><h4>🧮 ${esc(t('srv.cpuTitle'))}</h4>${srvChart(series, 'cpu', { max: 100 })}</div>
+    <div><h4>🧠 ${esc(t('srv.memTitle'))}</h4>${srvChart(series, 'mem', { max: n.mem.total, format: srvBytes, cls: 'violet' })}</div>
+    ${series.some((p) => p.gpu !== null) ? `<div><h4>🎮 ${esc(t('srv.gpuTitle'))}</h4>${srvChart(series, 'gpu', { max: 100, cls: 'live' })}</div>` : ''}
+    ${series.some((p) => p.rx !== null) ? `<div><h4>🌐 ${esc(t('srv.netTitle'))}</h4>${srvChart(series, 'rx', { max: Math.max(1024, ...series.map((p) => Math.max(p.rx || 0, p.tx || 0))), format: srvRate, cls: 'info' })}</div>` : ''}
+  </div>`;
+  const cores = `<div class="srv-cores" title="${esc(t('srv.coresHint'))}">${n.cores.map((c, i) => `<i style="--v:${Math.round(c)}%" title="${esc(`#${i}: ${Math.round(c)}%`)}"></i>`).join('')}</div>`;
+  const gpuList = gpus.length ? `<h3>🎮 ${esc(t('srv.gpuList'))}</h3><div class="srv-list">${gpus.map((g) => `<div class="box srv-gpu">
+      <div class="row"><b>${esc(g.name)}</b><span class="shrink">${g.temp !== null ? `🌡️ ${esc(g.temp)}°C` : ''} ${g.power !== null ? `⚡ ${esc(Math.round(g.power))} W` : ''}</span></div>
+      <div class="srv-kv"><span>${esc(t('srv.gpuUse'))}</span>${srvMeter((g.util || 0) / 100)}<b>${esc(g.util ?? '–')}%</b></div>
+      <div class="srv-kv"><span>${esc(t('srv.gpuMem'))}</span>${srvMeter(g.memUsed / g.memTotal)}<b>${esc(srvBytes(g.memUsed))} / ${esc(srvBytes(g.memTotal))}</b></div>
+    </div>`).join('')}</div>` : '';
+  const ai = m.localAi || {};
+  const facts = [
+    [t('srv.f.host'), m.machine.hostname],
+    [t('srv.f.os'), `${m.machine.os} · ${m.machine.arch}`],
+    [t('srv.f.cpu'), `${m.machine.cpuModel} · ${m.machine.cores} ${t('srv.f.cores')}`],
+    [t('srv.f.mem'), srvBytes(m.machine.memTotal) + (n.mem.swapTotal ? ` · swap ${srvBytes(n.mem.swapUsed)} / ${srvBytes(n.mem.swapTotal)}` : '')],
+    [t('srv.f.up'), srvUptime(m.machine.uptime)],
+    ...(n.temp !== null ? [[t('srv.f.temp'), `${n.temp}°C`]] : []),
+    [t('srv.f.app'), `${t('srv.f.appUp', { time: srvUptime(m.process.uptime) })} · ${srvBytes(n.proc.rss)} · ${n.proc.cpu}% · pid ${m.process.pid} · Node ${m.process.node}${m.process.service ? ` · ${m.process.service}` : ''}`],
+    [t('srv.f.lag'), `${n.proc.lagMs} ms`],
+    ...(m.disks || []).map((d) => [t('srv.f.disk', { which: d.labels.map((l) => t(`srv.disk.${l}`)).join(' + ') }), `${srvBytes(d.free)} ${t('srv.free')} / ${srvBytes(d.total)} · ${d.path}`]),
+  ];
+  const now = `<div class="srv-tiles three">
+    <div class="stat-tile"><b>${esc(ai.phase === 'ready' ? '✅' : ai.phase ? '⏳' : '–')} ${esc(ai.model ? modelName(ai.model) : '–')}</b><span>${esc(t('srv.localAi', { n: (ai.loaded || []).length }))}</span></div>
+    <div class="stat-tile"><b>${esc(`${m.tasks?.running || 0} / ${m.tasks?.queued || 0}`)}</b><span>${esc(t('srv.tasks'))}</span></div>
+    <div class="stat-tile"><b>${esc(String(m.devices || 0))} · ${esc(String(m.gateway?.lastMinute || 0))}</b><span>${esc(t('srv.devicesGw'))}</span></div>
+  </div>`;
+  setHtml(box, `${tiles}${now}<div class="row srv-h"><h3>📈 ${esc(t('srv.history'))}</h3>${seg}</div>${charts}<h3>🧩 ${esc(t('srv.cores', { n: n.cores.length }))}</h3>${cores}${gpuList}
+    <h3>🖥️ ${esc(t('srv.machine'))}</h3><dl class="srv-facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
+    <p class="note">📡 ${esc(t('srv.metricsHint'))} <code>/metrics</code> · <code>/healthz</code> · <code>agent top</code></p>`);
+}
+
+// ---------- remote access ----------
+
+function srvBase() {
+  const o = state.srv.overview;
+  if (location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') return location.origin;
+  const u = o?.reach.urls.find((x) => x.scheme === 'https') || o?.reach.urls.find((x) => x.scheme === 'http');
+  return u ? u.url.replace(/\/$/, '') : location.origin;
+}
+
+function renderSrvAccess() {
+  const box = $('#srv-body');
+  const o = state.srv.overview;
+  if (!o) return;
+  const h = o.settings.https;
+  const hs = o.listen.https;
+  const you = o.you || {};
+  const conf = state.srv.confirm;
+  const mode = `<div class="box srv-mode">
+    <div class="srv-mode-now">${o.listen.http.lan ? `📶 <b>${esc(t('srv.open.now.on'))}</b> <span>${esc(t('srv.open.now.onHint', { port: o.listen.http.port }))}</span>` : `🏠 <b>${esc(t('srv.open.now.off'))}</b> <span>${esc(t('srv.open.now.offHint'))}</span>`}</div>
+    ${conf === 'open' || conf === 'close' ? `<p class="note">${esc(t(conf === 'open' ? 'srv.open.confirmOn' : 'srv.open.confirmOff'))}</p>
+      <div class="row"><span></span><button type="button" data-srv="cancel">${esc(t('srv.cancel'))}</button><button type="button" class="primary" data-srv="${conf === 'open' ? 'open-yes' : 'close-yes'}">${esc(t('srv.open.restart'))}</button></div>`
+      : `<div class="row"><span class="note" style="margin:0">${esc(t('srv.open.hint'))}</span>${o.listen.http.lan ? `<button type="button" data-srv="close">🏠 ${esc(t('srv.open.off'))}</button>` : `<button type="button" class="primary" data-srv="open">📶 ${esc(t('srv.open.on'))}</button>`}</div>`}
+  </div>`;
+  const cert = hs.info ? `<dl class="srv-facts">
+      <dt>${esc(t('srv.tls.source'))}</dt><dd>${esc(t(`srv.tls.src.${hs.info.source}`))} · ${esc(hs.info.subject || '')}</dd>
+      <dt>${esc(t('srv.tls.until'))}</dt><dd>${esc(fmtDate(hs.info.notAfter, DATE_TIME))}</dd>
+      <dt>${esc(t('srv.tls.fp'))}</dt><dd><code class="srv-fp">${esc(hs.info.fingerprint)}</code></dd>
+      ${hs.info.caFingerprint ? `<dt>${esc(t('srv.tls.caFp'))}</dt><dd><code class="srv-fp">${esc(hs.info.caFingerprint)}</code></dd>` : ''}
+      <dt>${esc(t('srv.tls.names'))}</dt><dd class="srv-names">${(hs.info.names || []).map((n) => `<code>${esc(srvName(n))}</code>`).join(' ')}</dd>
+    </dl>
+    <div class="row srv-btns">${hs.info.source === 'self' ? `<button type="button" data-srv="ca">⬇️ ${esc(t('srv.tls.downloadCa'))}</button><button type="button" data-srv="renew">🔄 ${esc(t('srv.tls.renew'))}</button>` : ''}</div>
+    ${hs.info.source === 'self' ? `<details class="srv-how"><summary>📲 ${esc(t('srv.tls.howTitle'))}</summary><ul>${['ios', 'android', 'windows', 'mac', 'linux', 'cli'].map((k) => `<li>${esc(t(`srv.tls.how.${k}`))}</li>`).join('')}</ul></details>` : ''}` : '';
+  const httpsForm = `<form id="srv-https-form" class="box srv-form">
+    <label class="ability" style="margin:0"><input type="checkbox" name="on" ${h.on ? 'checked' : ''} /><span>🔒 ${esc(t('srv.tls.on'))}<small>${esc(t('srv.tls.onHint'))}</small></span></label>
+    <div class="srv-grid2">
+      <label>${esc(t('srv.tls.port'))}<input name="port" type="number" min="1" max="65535" value="${esc(h.port)}" /></label>
+      <label>${esc(t('srv.tls.cert'))}<select name="cert"><option value="self" ${h.cert === 'self' ? 'selected' : ''}>${esc(t('srv.tls.src.self'))}</option><option value="files" ${h.cert === 'files' ? 'selected' : ''}>${esc(t('srv.tls.src.files'))}</option></select></label>
+    </div>
+    <div class="srv-files" ${h.cert === 'files' ? '' : 'hidden'}>
+      <label>${esc(t('srv.tls.certFile'))}<input name="certFile" value="${esc(h.certFile)}" placeholder="/etc/letsencrypt/live/example.com/fullchain.pem" spellcheck="false" /></label>
+      <label>${esc(t('srv.tls.keyFile'))}<input name="keyFile" value="${esc(h.keyFile)}" placeholder="/etc/letsencrypt/live/example.com/privkey.pem" spellcheck="false" /></label>
+    </div>
+    <label>${esc(t('srv.tls.extra'))}<input name="names" value="${esc(h.names.join(', '))}" placeholder="ai.example.com, 203.0.113.7" spellcheck="false" /></label>
+    <label class="ability" style="margin:6px 0 0"><input type="checkbox" name="only" ${h.only ? 'checked' : ''} /><span>${esc(t('srv.tls.only'))}<small>${esc(t('srv.tls.onlyHint'))}</small></span></label>
+    ${hs.error ? `<p class="note bad">⚠️ ${esc(t(hs.error))}${hs.detail ? ` · ${esc(hs.detail)}` : ''}</p>` : ''}
+    <div class="row" style="margin-top:8px"><span class="note" style="margin:0">${hs.running ? `✅ ${esc(t('srv.tls.running', { port: hs.port }))}` : ''}</span><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
+  </form>`;
+  const ts = o.reach.tailscale || {};
+  const urls = o.reach.urls.length ? `<div class="srv-urls">${o.reach.urls.map((u, i) => `<div class="srv-url">
+      <span class="badge ${u.kind === 'tailscale' ? 'violet' : u.kind === 'public' ? 'warn' : ''}">${esc(t(`srv.kind.${u.kind}`))}</span>
+      <code>${esc(u.url)}</code>
+      <button type="button" class="ghost icon" data-srv="copy" data-text="${esc(u.url)}" title="${esc(t('srv.copy'))}">📋</button>
+      <button type="button" class="ghost icon" data-srv="qr" data-i="${i}" title="QR">🔳</button>
+    </div><div class="srv-qr" id="srv-qr-${i}" hidden></div>`).join('')}</div>` : `<p class="note">${esc(t('srv.urls.none'))}</p>`;
+  const tailscale = `<div class="box srv-ts">${ts.running
+    ? `<b>🛰️ ${esc(t('srv.ts.on'))}</b><p class="note">${esc(t('srv.ts.onHint', { name: ts.name || ts.ips?.[0] || '' }))}</p>`
+    : ts.installed ? `<b>🛰️ ${esc(t('srv.ts.off'))}</b><p class="note">${esc(t('srv.ts.offHint'))}</p>`
+      : `<b>🛰️ ${esc(t('srv.ts.none'))}</b><p class="note">${esc(t('srv.ts.noneHint'))} <a href="https://tailscale.com/download" target="_blank" rel="noopener noreferrer">tailscale.com/download</a></p>`}
+    <details class="srv-how"><summary>🌍 ${esc(t('srv.internet.title'))}</summary><ul>${['tailscale', 'funnel', 'cloudflare', 'router', 'vpn'].map((k) => `<li>${esc(t(`srv.internet.${k}`))}</li>`).join('')}</ul></details>
+  </div>`;
+  const sv = o.service;
+  const service = sv ? `<div class="box srv-service">
+    <div class="row"><b>⚙️ ${esc(t(`srv.svc.kind.${sv.kind}`))}</b><span class="shrink">${sv.installed ? `<span class="badge ${sv.active ? 'ok' : ''}">${esc(t(sv.active ? 'srv.svc.active' : 'srv.svc.installed'))}</span>` : `<span class="badge">${esc(t('srv.svc.not'))}</span>`}</span></div>
+    <p class="note">${esc(t(`srv.svc.hint.${sv.kind}`))}${sv.running ? ` ${esc(t('srv.svc.runningAs', { kind: sv.running }))}` : ''}</p>
+    ${sv.file ? `<p class="note"><code>${esc(sv.file)}</code>${sv.linger === false && sv.installed ? ` · ⚠️ ${esc(t('srv.svc.linger'))}` : ''}</p>` : ''}
+    ${sv.kind === 'windows' ? `<div class="row"><span></span><button type="button" data-srv="autostart">🔌 ${esc(t('srv.svc.windows'))}</button></div>`
+      : you.mayCommand ? `<div class="row"><span></span>${sv.installed ? `<button type="button" data-srv="svc-remove">🗑 ${esc(t('srv.svc.remove'))}</button>` : `<button type="button" class="primary" data-srv="svc-install">⚙️ ${esc(t('srv.svc.install'))}</button>`}</div>`
+        : `<p class="note">${esc(t('srv.svc.cli'))} <code>agent service install</code></p>`}
+  </div>` : '';
+  setHtml(box, `${mode}
+    <h3>🔒 HTTPS</h3>${httpsForm}${cert}
+    <h3>🌐 ${esc(t('srv.urls.title'))}</h3><p class="note" style="margin-top:0">${esc(t('srv.urls.hint'))}</p>${urls}
+    <h3>🛰️ ${esc(t('srv.ts.title'))}</h3>${tailscale}
+    <h3>⚙️ ${esc(t('srv.svc.title'))}</h3>${service}
+    <h3>🔑 ${esc(t('srv.code.title'))}</h3><p class="note" style="margin-top:0">${esc(t('srv.code.hint', { code: o.accessCode }))}${features.ipad ? ` <button type="button" class="ghost" data-srv="ipad">📱 ${esc(t('srv.code.qr'))}</button>` : ''}</p>`);
+}
+
+// ---------- people ----------
+
+function renderSrvPeople() {
+  const box = $('#srv-body');
+  const s = state.srv;
+  const me = s.me || {};
+  const you = s.overview?.you || {};
+  const admin = !s.denied;
+  const signedIn = me.who && !me.here ? `<div class="box srv-signed"><span>${me.secure ? '🔒' : '👤'} ${esc(t('srv.me.signedIn', { name: me.who.name, role: srvRole(me.who.role) }))}${me.secure ? '' : ` · <span class="note">${esc(t('login.notSecure'))}</span>`}</span><button type="button" data-srv="sign-out">🚪 ${esc(t('srv.signOut'))}</button></div>` : '';
+  const mine = me.who?.kind === 'user' ? `<h3>🙂 ${esc(t('srv.me.title', { name: me.who.name }))}</h3>
+    <form id="srv-pw-form" class="box srv-form" autocomplete="off">
+      <b>${esc(t('srv.me.password'))}</b>
+      <div class="srv-grid2"><label>${esc(t('srv.me.old'))}<input type="password" name="old" autocomplete="current-password" required /></label><label>${esc(t('srv.me.new'))}<input type="password" name="password" autocomplete="new-password" minlength="8" required /></label></div>
+      <div class="row"><span class="note" style="margin:0">${esc(t('srv.me.pwHint'))}</span><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
+    </form>
+    <div class="box srv-form">
+      <div class="row"><b>📲 ${esc(t('srv.me.twoStep'))}</b><span class="shrink">${me.twoStep ? `<span class="badge ok">${esc(t('srv.me.on'))}</span>` : `<span class="badge">${esc(t('srv.me.off'))}</span>`}</span></div>
+      <p class="note">${esc(t('srv.me.twoStepHint'))}</p>
+      ${s.twoStep ? `<div class="srv-2fa"><div class="srv-qr-img">${s.twoStep.qr}</div><div><p class="note">${esc(t('srv.me.scan'))}</p><code class="srv-fp">${esc(s.twoStep.secret.replace(/(.{4})/g, '$1 ').trim())}</code>
+          <form id="srv-2fa-form" class="row" style="margin-top:8px"><input name="code" inputmode="numeric" maxlength="7" placeholder="123456" autocomplete="one-time-code" /><button class="primary" type="submit">${esc(t('srv.me.confirm'))}</button></form></div></div>`
+        : me.twoStep ? `<form id="srv-2fa-off" class="row"><input type="password" name="password" placeholder="${esc(t('srv.me.old'))}" autocomplete="current-password" /><button type="submit">${esc(t('srv.me.turnOff'))}</button></form>`
+          : `<div class="row"><span></span><button type="button" class="primary" data-srv="2fa-start">${esc(t('srv.me.turnOn'))}</button></div>`}
+    </div>` : '';
+  if (!admin || !s.users) {
+    const out = me.signedIn === undefined ? `<p class="empty">${esc(t('local.checking'))}</p>` : '';
+    setHtml(box, `${signedIn}${mine}${!admin ? (mine ? '' : `<p class="note">🔐 ${esc(t('srv.adminOnly'))}</p>`) : out}`);
+    return;
+  }
+  const roles = ['viewer', 'operator', 'admin'];
+  const users = s.users.length ? `<div class="srv-list">${s.users.map((u) => `<div class="box srv-user${u.disabled ? ' off' : ''}">
+      <div class="row"><b>👤 ${esc(u.name)}</b><span class="shrink">${u.twoStep ? '<span class="badge ok">📲 2FA</span>' : ''} ${u.disabled ? `<span class="badge bad">${esc(t('srv.user.disabled'))}</span>` : ''}</span></div>
+      <div class="note" style="margin:2px 0 6px">${esc(t('srv.user.last', { when: u.lastLoginAt ? relTime(u.lastLoginAt) : t('srv.never'), n: u.sessions }))}</div>
+      <div class="row srv-btns">
+        <select data-srv-role="${esc(u.id)}" aria-label="${esc(t('srv.user.role'))}">${roles.map((r) => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${esc(srvRole(r))}</option>`).join('')}</select>
+        <button type="button" data-srv="user-pw" data-id="${esc(u.id)}">🔑 ${esc(t('srv.user.pw'))}</button>
+        <button type="button" data-srv="user-toggle" data-id="${esc(u.id)}" data-off="${u.disabled ? '0' : '1'}">${u.disabled ? `▶️ ${esc(t('srv.user.enable'))}` : `⏸ ${esc(t('srv.user.disable'))}`}</button>
+        ${u.twoStep ? `<button type="button" data-srv="user-2fa" data-id="${esc(u.id)}">📲 ${esc(t('srv.user.reset2fa'))}</button>` : ''}
+        <button type="button" class="ghost" data-srv="user-del" data-id="${esc(u.id)}">🗑</button>
+      </div>
+      ${s.confirm === `pw:${u.id}` ? `<form class="row srv-inline" data-srv-form="user-pw" data-id="${esc(u.id)}"><input type="password" name="password" minlength="8" placeholder="${esc(t('srv.me.new'))}" autocomplete="new-password" required /><button class="primary" type="submit">${esc(t('settings.save'))}</button></form>` : ''}
+      ${s.confirm === `del:${u.id}` ? `<div class="row srv-inline"><span class="note" style="margin:0">${esc(t('srv.user.delConfirm', { name: u.name }))}</span><button type="button" data-srv="cancel">${esc(t('srv.cancel'))}</button><button type="button" class="danger" data-srv="user-del-yes" data-id="${esc(u.id)}">${esc(t('srv.delete'))}</button></div>` : ''}
+    </div>`).join('')}</div>` : `<p class="note">${esc(t('srv.users.none'))}</p>`;
+  const add = `<form id="srv-user-form" class="box srv-form" autocomplete="off">
+    <b>➕ ${esc(t('srv.users.add'))}</b>
+    <div class="srv-grid3">
+      <label>${esc(t('login.name'))}<input name="name" maxlength="40" required autocapitalize="off" spellcheck="false" /></label>
+      <label>${esc(t('login.password'))}<input type="password" name="password" minlength="8" required autocomplete="new-password" /></label>
+      <label>${esc(t('srv.user.role'))}<select name="role">${roles.map((r) => `<option value="${r}" ${r === 'operator' ? 'selected' : ''}>${esc(srvRole(r))}</option>`).join('')}</select></label>
+    </div>
+    <div class="row"><span class="note" style="margin:0">${esc(t('srv.roles.hint'))}</span><button class="primary" type="submit">${esc(t('srv.users.addGo'))}</button></div>
+  </form>`;
+  const sessions = (s.sessions || []).length ? `<div class="table-wrap"><table class="records-table srv-table"><thead><tr><th>${esc(t('srv.sess.who'))}</th><th>${esc(t('srv.sess.device'))}</th><th>${esc(t('srv.sess.seen'))}</th><th></th></tr></thead><tbody>${s.sessions.map((x) => `<tr>
+      <td>${esc(x.who)} <small class="note">${esc(srvRole(x.role))}</small>${x.current ? ` <span class="badge ok">${esc(t('srv.sess.this'))}</span>` : ''}</td>
+      <td>${esc(x.device)}<br /><small class="note">${esc(x.ip)}</small></td>
+      <td>${esc(relTime(x.lastSeenAt))}<br /><small class="note">${esc(t('srv.sess.until', { when: fmtDate(x.expiresAt, DATE_TIME) }))}</small></td>
+      <td>${x.current ? '' : `<button type="button" class="ghost" data-srv="sess-end" data-id="${esc(x.id)}" title="${esc(t('srv.sess.end'))}">✕</button>`}</td></tr>`).join('')}</tbody></table></div>
+      <div class="row"><span></span><button type="button" data-srv="sess-others">${esc(t('srv.sess.others'))}</button></div>` : `<p class="note">${esc(t('srv.sess.none'))}</p>`;
+  const devices = (s.devices || []).length ? `<div class="srv-list">${s.devices.map((d) => `<div class="srv-device">
+      <span>${d.kind === 'pc' ? '🖥️' : /iPad|iPhone|Android/.test(d.device) ? '📱' : '💻'}</span>
+      <div><b>${esc(d.who)}</b> <small class="note">${esc(srvRole(d.role))}</small><br /><small class="note">${esc(d.device)} · ${esc(d.ip)}${d.secure ? ' · 🔒' : ''} · ${esc(relTime(d.since))}</small></div>
+      ${d.kind === 'pc' || d.sessionId === you.sessionId ? '' : `<button type="button" class="ghost" data-srv="dev-end" data-id="${esc(d.id)}">${esc(t('srv.dev.end'))}</button>`}
+    </div>`).join('')}</div>` : `<p class="note">${esc(t('srv.dev.none'))}</p>`;
+  setHtml(box, `${signedIn}${mine}<h3>👥 ${esc(t('srv.users.title'))}</h3>${users}${add}
+    <h3>📡 ${esc(t('srv.dev.title'))}</h3>${devices}
+    <h3>🔐 ${esc(t('srv.sess.title'))}</h3>${sessions}`);
+}
+
+// ---------- API keys ----------
+
+function srvExamples(key) {
+  const base = srvBase();
+  const k = key || 'ahq_…';
+  return {
+    curl: `curl ${base}/v1/chat/completions \\\n  -H "Authorization: Bearer ${k}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"qwen3:8b","messages":[{"role":"user","content":"Hello"}]}'`,
+    python: `from openai import OpenAI\nclient = OpenAI(base_url="${base}/v1", api_key="${k}")\nr = client.chat.completions.create(model="qwen3:8b", messages=[{"role": "user", "content": "Hello"}])\nprint(r.choices[0].message.content)`,
+    agent: `agent login ${base} --key ${k}\nagent run qwen3:8b`,
+    ollama: `curl ${base}/ollama/api/chat -H "Authorization: Bearer ${k}" \\\n  -d '{"model":"qwen3:8b","messages":[{"role":"user","content":"Hello"}]}'`,
+  };
+}
+function srvCode(examples) {
+  return `<div class="srv-examples">${Object.entries(examples).map(([k, code]) => `<details${k === 'curl' ? ' open' : ''}><summary>${esc(t(`srv.ex.${k}`))}<button type="button" class="ghost icon" data-srv="copy" data-text="${esc(code)}" title="${esc(t('srv.copy'))}">📋</button></summary><pre><code>${esc(code)}</code></pre></details>`).join('')}</div>`;
+}
+
+function renderSrvKeys() {
+  const box = $('#srv-body');
+  const s = state.srv;
+  if (!s.keys) return;
+  const usage = new Map((s.gateway?.keys || []).map((k) => [k.id, k]));
+  const roles = ['api', 'viewer', 'operator', 'admin'];
+  const fresh = s.newKey ? `<div class="box srv-newkey">
+      <b>🔑 ${esc(t('srv.key.made', { name: s.newKey.name }))}</b>
+      <p class="note">${esc(t('srv.key.once'))}</p>
+      <div class="row"><code class="srv-fp srv-secret">${esc(s.newKey.key)}</code><button type="button" class="primary" data-srv="copy" data-text="${esc(s.newKey.key)}">📋 ${esc(t('srv.copy'))}</button></div>
+      ${srvCode(srvExamples(s.newKey.key))}
+      <div class="row"><span></span><button type="button" data-srv="key-done">${esc(t('srv.key.done'))}</button></div>
+    </div>` : '';
+  const form = `<form id="srv-key-form" class="box srv-form" autocomplete="off">
+    <b>➕ ${esc(t('srv.key.new'))}</b>
+    <div class="srv-grid2">
+      <label>${esc(t('srv.key.name'))}<input name="name" maxlength="60" required placeholder="${esc(t('srv.key.namePh'))}" /></label>
+      <label>${esc(t('srv.user.role'))}<select name="role">${roles.map((r) => `<option value="${r}">${esc(srvRole(r))}</option>`).join('')}</select></label>
+    </div>
+    <label>${esc(t('srv.key.models'))}<input name="models" placeholder="qwen3:8b, gpt-oss" spellcheck="false" /></label>
+    <div class="srv-grid3">
+      <label>${esc(t('srv.key.rpm'))}<input name="rpm" type="number" min="0" placeholder="0 = ${esc(t('srv.key.noLimit'))}" /></label>
+      <label>${esc(t('srv.key.daily'))}<input name="dailyTokens" type="number" min="0" placeholder="0 = ${esc(t('srv.key.noLimit'))}" /></label>
+      <label>${esc(t('srv.key.days'))}<input name="days" type="number" min="0" max="3650" placeholder="0 = ${esc(t('srv.key.never'))}" /></label>
+    </div>
+    <div class="row"><span class="note" style="margin:0">${esc(t('srv.key.roleHint'))}</span><button class="primary" type="submit">${esc(t('srv.key.create'))}</button></div>
+  </form>`;
+  const list = s.keys.length ? `<div class="srv-list">${s.keys.map((k) => {
+    const u = usage.get(k.id);
+    return `<div class="box srv-key${k.expired ? ' off' : ''}">
+      <div class="row"><b>🔑 ${esc(k.name)}</b><span class="shrink"><span class="badge">${esc(srvRole(k.role))}</span>${k.expired ? ` <span class="badge bad">${esc(t('srv.key.expired'))}</span>` : ''}</span></div>
+      <div class="note srv-keymeta"><code>${esc(k.prefix)}</code> · ${esc(t('srv.key.by', { who: k.owner || k.createdBy || '–', when: fmtDate(k.createdAt, DATE_TIME) }))}${k.expiresAt ? ` · ${esc(t('srv.key.until', { when: fmtDate(k.expiresAt, DATE_TIME) }))}` : ''}</div>
+      <div class="note srv-keymeta">${k.models.length ? `🧠 ${esc(k.models.join(', '))} · ` : ''}${k.rpm ? `⏱ ${esc(t('srv.key.rpmN', { n: k.rpm }))} · ` : ''}${k.dailyTokens ? `🎫 ${esc(t('srv.key.dailyN', { n: fmtTokens(k.dailyTokens) }))} · ` : ''}${k.lastUsedAt ? esc(t('srv.key.used', { when: relTime(k.lastUsedAt), ip: k.lastIp, device: k.lastUa })) : esc(t('srv.key.unused'))}</div>
+      ${u ? `<div class="note srv-keymeta">📊 ${esc(t('srv.key.usage', { requests: u.requests, tokens: fmtTokens(u.input + u.output), today: fmtTokens(u.today) }))}</div>` : ''}
+      ${k.dailyTokens && u ? srvMeter(u.today / k.dailyTokens) : ''}
+      ${s.confirm === `key:${k.id}` ? `<div class="row srv-inline"><span class="note" style="margin:0">${esc(t('srv.key.revokeConfirm'))}</span><button type="button" data-srv="cancel">${esc(t('srv.cancel'))}</button><button type="button" class="danger" data-srv="key-revoke-yes" data-id="${esc(k.id)}">${esc(t('srv.key.revoke'))}</button></div>`
+        : `<div class="row"><span></span><button type="button" class="ghost" data-srv="key-revoke" data-id="${esc(k.id)}">🗑 ${esc(t('srv.key.revoke'))}</button></div>`}
+    </div>`;
+  }).join('')}</div>` : `<p class="note">${esc(t('srv.key.none'))}</p>`;
+  setHtml(box, `${fresh}${form}<h3>🔑 ${esc(t('srv.key.list'))}</h3>${list}`);
+}
+
+// ---------- the model gateway ----------
+
+function renderSrvGateway() {
+  const box = $('#srv-body');
+  const g = state.srv.gateway;
+  if (!g) return;
+  const st = g.settings;
+  const base = srvBase();
+  const form = `<form id="srv-gw-form" class="box srv-form">
+    <label class="ability" style="margin:0"><input type="checkbox" name="on" ${st.on ? 'checked' : ''} /><span>🚪 ${esc(t('srv.gw.on'))}<small>${esc(t('srv.gw.onHint'))}</small></span></label>
+    <div class="srv-grid2">
+      <label>${esc(t('srv.gw.parallel'))}<input name="parallel" type="number" min="1" max="64" value="${esc(st.parallel)}" /></label>
+      <label>${esc(t('srv.gw.queue'))}<input name="queue" type="number" min="0" max="1000" value="${esc(st.queue)}" /></label>
+    </div>
+    <label class="ability" style="margin:6px 0 0"><input type="checkbox" name="cors" ${st.cors ? 'checked' : ''} /><span>${esc(t('srv.gw.cors'))}<small>${esc(t('srv.gw.corsHint'))}</small></span></label>
+    <div class="row" style="margin-top:8px"><span></span><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
+  </form>`;
+  const tiles = `<div class="srv-tiles">
+    <div class="stat-tile"><b>${esc(String(g.active))}</b><span>${esc(t('srv.gw.active'))}</span></div>
+    <div class="stat-tile"><b>${esc(String(g.waiting))}</b><span>${esc(t('srv.gw.waiting'))}</span></div>
+    <div class="stat-tile"><b>${esc(String(g.lastMinute))}</b><span>${esc(t('srv.gw.minute'))}</span></div>
+    <div class="stat-tile"><b>${esc(String(g.served))}</b><span>${esc(t('srv.gw.served'))}</span></div>
+  </div>`;
+  const ends = `<div class="srv-urls">
+    <div class="srv-url"><span class="badge">OpenAI</span><code>${esc(base)}/v1</code><button type="button" class="ghost icon" data-srv="copy" data-text="${esc(`${base}/v1`)}">📋</button></div>
+    <div class="srv-url"><span class="badge">Ollama</span><code>${esc(base)}/ollama</code><button type="button" class="ghost icon" data-srv="copy" data-text="${esc(`${base}/ollama`)}">📋</button></div>
+  </div>`;
+  const chart = g.days.some((d) => d.requests) ? barChart(g.days, { value: (d) => d.requests, label: (d) => `${d.date}: ${t('srv.gw.dayTip', { requests: d.requests, tokens: fmtTokens(d.tokens), errors: d.errors })}`, format: (v) => String(Math.round(v)), fitWidth: box.clientWidth || panel.clientWidth - 40 }) : `<p class="note">${esc(t('srv.gw.noneYet'))}</p>`;
+  const keys = g.keys.length ? `<div class="table-wrap"><table class="records-table"><thead><tr><th>${esc(t('srv.gw.who'))}</th><th>${esc(t('srv.gw.requests'))}</th><th>${esc(t('usage.tokens'))}</th><th>${esc(t('srv.gw.today'))}</th><th>⚠️</th></tr></thead><tbody>${g.keys.map((k) => `<tr><td>${esc(k.name)}</td><td>${k.requests}</td><td>${esc(fmtTokens(k.input + k.output))}</td><td>${esc(fmtTokens(k.today))}</td><td>${k.errors}</td></tr>`).join('')}</tbody></table></div>` : '';
+  const recent = g.recent.length ? `<div class="table-wrap"><table class="records-table srv-table"><thead><tr><th>${esc(t('srv.gw.when'))}</th><th>${esc(t('srv.gw.who'))}</th><th>${esc(t('srv.gw.what'))}</th><th>${esc(t('usage.tokens'))}</th><th>ms</th></tr></thead><tbody>${g.recent.map((r) => `<tr class="${r.status >= 400 ? 'bad' : ''}">
+      <td>${esc(clockTime(r.at))}</td><td>${esc(r.who)}<br /><small class="note">${esc(r.ip)}</small></td>
+      <td style="text-align:left"><code>${esc(r.route)}</code><br /><small class="note">${esc(r.model || '')} · ${esc(String(r.status))}${r.aborted ? ` · ${esc(t('srv.gw.aborted'))}` : ''}</small></td>
+      <td>${esc(fmtTokens(r.input))} / ${esc(fmtTokens(r.output))}</td><td>${esc(String(r.ms))}</td></tr>`).join('')}</tbody></table></div>` : '';
+  setHtml(box, `<p class="note" style="margin-top:0">${esc(t('srv.gw.hint'))}</p>${form}${tiles}
+    <h3>🔌 ${esc(t('srv.gw.endpoints'))}</h3>${ends}${srvCode(srvExamples(''))}
+    <p class="note">${esc(t('srv.gw.keysHint'))}</p>
+    <h3>📊 ${esc(t('srv.gw.days'))}</h3>${chart}
+    ${keys ? `<h3>🔑 ${esc(t('srv.gw.perKey'))}</h3>${keys}` : ''}
+    ${recent ? `<h3>🕘 ${esc(t('srv.gw.recent'))}</h3>${recent}` : ''}`);
+  bindChartTips(box);
+}
+
+// ---------- security ----------
+
+function renderSrvSecurity() {
+  const box = $('#srv-body');
+  const s = state.srv;
+  const o = s.overview;
+  if (!o) return;
+  const st = o.settings;
+  const you = o.you || {};
+  const allow = `<form id="srv-allow-form" class="box srv-form">
+    <b>🧱 ${esc(t('srv.sec.allow'))}</b>
+    <p class="note">${esc(t('srv.sec.allowHint'))}</p>
+    <textarea name="allow" rows="4" spellcheck="false" placeholder="192.168.1.0/24&#10;100.64.0.0/10">${esc(st.allow.join('\n'))}</textarea>
+    <div class="row srv-btns"><button type="button" data-srv="preset" data-preset="lan">🏠 ${esc(t('srv.sec.presetLan'))}</button><button type="button" data-srv="preset" data-preset="tailscale">🛰️ Tailscale</button><button type="button" data-srv="preset" data-preset="">🌍 ${esc(t('srv.sec.presetAny'))}</button></div>
+    <div class="row"><span class="note" style="margin:0">${esc(t('srv.sec.you', { ip: you.ip || '?' }))}</span><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
+  </form>`;
+  const switches = `<form id="srv-sec-form" class="box srv-form">
+    <label class="ability" style="margin:0"><input type="checkbox" name="remoteAdmin" ${st.remoteAdmin ? 'checked' : ''} ${you.here ? '' : 'disabled'} /><span>⌨️ ${esc(t('srv.sec.remoteAdmin'))}<small>${esc(t(you.here ? 'srv.sec.remoteAdminHint' : 'srv.sec.remoteAdminHere'))}</small></span></label>
+    <label class="ability"><input type="checkbox" name="notifyLogins" ${st.notifyLogins ? 'checked' : ''} /><span>🔔 ${esc(t('srv.sec.notify'))}<small>${esc(t('srv.sec.notifyHint'))}</small></span></label>
+    <label class="ability"><input type="checkbox" name="metricsPublic" ${st.metricsPublic ? 'checked' : ''} /><span>📡 ${esc(t('srv.sec.metrics'))}<small>${esc(t('srv.sec.metricsHint'))}</small></span></label>
+    <div class="row" style="margin-top:8px"><span></span><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
+  </form>`;
+  const locks = (s.lockouts || []).length ? `<div class="srv-list">${s.lockouts.map((l) => `<div class="srv-device"><span>🔒</span><div><b>${esc(l.ip)}</b>${l.name ? ` · ${esc(l.name)}` : ''}<br /><small class="note">${esc(t('srv.sec.lockedUntil', { when: clockTime(l.until) }))}</small></div><button type="button" class="ghost" data-srv="unlock" data-id="${esc(l.id)}">${esc(t('srv.sec.unlock'))}</button></div>`).join('')}</div>` : `<p class="note">${esc(t('srv.sec.noLocks'))}</p>`;
+  const audit = (s.audit || []).length ? `<div class="srv-audit">${s.audit.map((e) => `<div class="srv-ev ${/failed|locked/.test(e.event) || e.status >= 400 ? 'bad' : ''}">
+      <span class="when">${esc(fmtDate(e.at, DATE_TIME))}</span>
+      <span class="what">${esc(t(`srv.ev.${e.event}`) === `srv.ev.${e.event}` ? e.event : t(`srv.ev.${e.event}`))}</span>
+      <span class="who">${esc([e.who || e.name, e.ip, e.ua].filter(Boolean).join(' · '))}</span>
+      ${e.path || e.detail ? `<span class="detail">${esc([e.method, e.path, e.status, e.detail].filter(Boolean).join(' '))}</span>` : ''}
+    </div>`).join('')}</div>` : `<p class="note">${esc(t('srv.sec.noAudit'))}</p>`;
+  setHtml(box, `${allow}${switches}
+    <h3>🔒 ${esc(t('srv.sec.locks'))}</h3>${locks}
+    <h3>📜 ${esc(t('srv.sec.audit'))}</h3>
+    <form id="srv-audit-form" class="row"><input name="q" value="${esc(s.auditQ)}" placeholder="${esc(t('srv.sec.auditPh'))}" /><button type="submit">🔎</button></form>
+    ${audit}`);
+}
+
+// ---------- logs ----------
+
+function renderSrvLogs() {
+  const box = $('#srv-body');
+  const s = state.srv;
+  setHtml(box, `<div class="row srv-logbar">
+      <div class="seg" role="radiogroup">${['app', 'ollama', 'audit'].map((f) => `<label><input type="radio" name="srv-log" value="${f}" ${s.logFile === f ? 'checked' : ''} /><span>${esc(t(`srv.log.${f}`))}</span></label>`).join('')}</div>
+    </div>
+    <div class="row srv-logbar"><input id="srv-log-filter" value="${esc(s.logFilter)}" placeholder="${esc(t('srv.log.filter'))}" /><label class="srv-auto"><input type="checkbox" id="srv-log-auto" ${s.logAuto ? 'checked' : ''} /> ${esc(t('srv.log.auto'))}</label><button type="button" data-srv="log-copy">📋</button></div>
+    <pre id="srv-log" class="srv-log" tabindex="0"></pre>`);
+  renderSrvLogText();
+}
+function renderSrvLogText() {
+  const pre = $('#srv-log');
+  const l = state.srv.logs;
+  if (!pre) return;
+  if (!l) {
+    pre.textContent = t('local.checking');
+    return;
+  }
+  const words = state.srv.logFilter.toLowerCase().split(/\s+/).filter(Boolean);
+  const lines = l.lines.filter((x) => words.every((w) => x.toLowerCase().includes(w)));
+  const atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+  pre.textContent = lines.length ? lines.join('\n') : t('srv.log.empty');
+  if (atBottom || !pre.dataset.shown) pre.scrollTop = pre.scrollHeight;
+  pre.dataset.shown = '1';
+}
+
+// ---------- what the buttons and forms do ----------
+
+async function srvDo(fn, { reload = [], ok = '' } = {}) {
+  try {
+    const out = await fn();
+    if (ok) toast(ok, { gold: true });
+    await Promise.all(reload.map((w) => srvFetch(w, { quiet: true })));
+    if (state.view.name === 'server') renderSrvBody();
+    return out;
+  } catch (err) {
+    toast(`${t(err.message, err.vars || {})}${err.detail ? ` (${String(err.detail).slice(0, 140)})` : ''}`);
+    return null;
+  }
+}
+
+async function srvCopy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(t('srv.copied'));
+  } catch {
+    toast(text);
+  }
+}
+
+panel.addEventListener('click', async (e) => {
+  if (state.view.name !== 'server') return;
+  const tab = e.target.closest('[data-srv-tab]');
+  if (tab) {
+    state.srv.tab = tab.dataset.srvTab;
+    state.srv.confirm = '';
+    for (const b of panel.querySelectorAll('[data-srv-tab]')) {
+      b.classList.toggle('active', b === tab);
+      b.setAttribute('aria-selected', String(b === tab));
+    }
+    renderSrvBody();
+    srvLoad();
+    return;
+  }
+  const b = e.target.closest('[data-srv]');
+  if (!b) return;
+  const s = state.srv;
+  const id = b.dataset.id;
+  const post = (path, body = {}) => api(path, { method: 'POST', body });
+  switch (b.dataset.srv) {
+    case 'cancel':
+      s.confirm = '';
+      return renderSrvBody();
+    case 'copy':
+      return srvCopy(b.dataset.text);
+    case 'qr': {
+      const holder = $(`#srv-qr-${b.dataset.i}`);
+      const u = s.overview.reach.urls[Number(b.dataset.i)];
+      if (!holder || !u) return;
+      if (!holder.hidden) {
+        holder.hidden = true;
+        return;
+      }
+      try {
+        const got = await api(`/api/server/qr?text=${encodeURIComponent(u.url)}`);
+        holder.innerHTML = got.svg;
+        holder.hidden = false;
+      } catch (err) {
+        toast(t(err.message));
+      }
+      return;
+    }
+    case 'open':
+    case 'close':
+      s.confirm = b.dataset.srv;
+      return renderSrvBody();
+    case 'open-yes':
+    case 'close-yes':
+      s.confirm = '';
+      await srvDo(() => post('/api/server/open', { lan: b.dataset.srv === 'open-yes' }), { ok: t('srv.open.restarting') });
+      return;
+    case 'ca':
+      return downloadFile('/api/server/tls/ca', 'agent-hq-ca.crt').catch((err) => toast(t(err.message)));
+    case 'renew':
+      return srvDo(() => post('/api/server/tls/renew'), { reload: ['overview'], ok: t('srv.tls.renewed') });
+    case 'svc-install': {
+      const out = await srvDo(() => post('/api/server/service/install'), { reload: ['overview'] });
+      if (out) toast(out.ok ? t('srv.svc.installed') : t('srv.svc.failed', { detail: out.steps.filter((x) => !x.ok).map((x) => `${x.step}: ${x.detail}`).join('; ') }), { gold: out.ok });
+      return;
+    }
+    case 'svc-remove':
+      return srvDo(() => post('/api/server/service/remove'), { reload: ['overview'], ok: t('srv.svc.removed') });
+    case 'autostart':
+      return openSetup({ step: 'connect' });
+    case 'ipad':
+      return openIpadDialog();
+    case '2fa-start':
+      s.twoStep = await srvDo(() => post('/api/me/two-step/start'));
+      return renderSrvBody();
+    case 'user-pw':
+      s.confirm = s.confirm === `pw:${id}` ? '' : `pw:${id}`;
+      return renderSrvBody();
+    case 'user-del':
+      s.confirm = `del:${id}`;
+      return renderSrvBody();
+    case 'user-del-yes':
+      s.confirm = '';
+      return srvDo(() => api(`/api/server/users/${encodeURIComponent(id)}`, { method: 'DELETE' }), { reload: ['users', 'sessions'], ok: t('srv.user.deleted') });
+    case 'user-toggle':
+      return srvDo(() => api(`/api/server/users/${encodeURIComponent(id)}`, { method: 'PATCH', body: { disabled: b.dataset.off === '1' } }), { reload: ['users', 'sessions'] });
+    case 'user-2fa':
+      return srvDo(() => api(`/api/server/users/${encodeURIComponent(id)}`, { method: 'PATCH', body: { twoStep: false } }), { reload: ['users'], ok: t('srv.user.reset2faDone') });
+    case 'sess-end':
+      return srvDo(() => api(`/api/server/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }), { reload: ['sessions', 'devices'] });
+    case 'sess-others':
+      return srvDo(() => api('/api/server/sessions/others', { method: 'DELETE' }), { reload: ['sessions', 'devices'], ok: t('srv.sess.othersDone') });
+    case 'dev-end':
+      return srvDo(() => api(`/api/server/devices/${encodeURIComponent(id)}`, { method: 'DELETE' }), { reload: ['devices', 'sessions'] });
+    case 'key-done':
+      s.newKey = null;
+      return renderSrvBody();
+    case 'key-revoke':
+      s.confirm = `key:${id}`;
+      return renderSrvBody();
+    case 'key-revoke-yes':
+      s.confirm = '';
+      return srvDo(() => api(`/api/server/keys/${encodeURIComponent(id)}`, { method: 'DELETE' }), { reload: ['keys'], ok: t('srv.key.revoked') });
+    case 'unlock':
+      return srvDo(() => api(`/api/server/lockouts/${encodeURIComponent(id)}`, { method: 'DELETE' }), { reload: ['lockouts', 'overview'] });
+    case 'preset': {
+      const box = $('#srv-allow-form textarea');
+      const list = b.dataset.preset ? s.overview.presets[b.dataset.preset] : [];
+      box.value = [...new Set([...(b.dataset.preset ? box.value.split(/[\s,]+/).filter(Boolean) : []), ...list])].join('\n');
+      return;
+    }
+    case 'sign-out':
+      return signOut();
+    case 'log-copy':
+      return srvCopy($('#srv-log')?.textContent || '');
+    default:
+  }
+});
+
+panel.addEventListener('change', (e) => {
+  if (state.view.name !== 'server') return;
+  const s = state.srv;
+  if (e.target.name === 'srv-range') {
+    s.range = e.target.value;
+    s.metrics = null;
+    renderSrvOverview();
+    srvFetch('metrics');
+  }
+  if (e.target.name === 'srv-log') {
+    s.logFile = e.target.value;
+    s.logs = null;
+    renderSrvLogText();
+    srvFetch('logs');
+  }
+  if (e.target.id === 'srv-log-auto') s.logAuto = e.target.checked;
+  if (e.target.name === 'cert' && e.target.form?.id === 'srv-https-form') $('#srv-https-form .srv-files').hidden = e.target.value !== 'files';
+  if (e.target.dataset.srvRole) {
+    srvDo(() => api(`/api/server/users/${encodeURIComponent(e.target.dataset.srvRole)}`, { method: 'PATCH', body: { role: e.target.value } }), { reload: ['users'], ok: t('srv.user.roleDone') });
+  }
+});
+
+panel.addEventListener('input', (e) => {
+  if (state.view.name !== 'server' || e.target.id !== 'srv-log-filter') return;
+  state.srv.logFilter = e.target.value;
+  renderSrvLogText();
+});
+
+panel.addEventListener('submit', async (e) => {
+  if (state.view.name !== 'server') return;
+  const f = e.target;
+  const s = state.srv;
+  const known = ['srv-https-form', 'srv-user-form', 'srv-key-form', 'srv-gw-form', 'srv-allow-form', 'srv-sec-form', 'srv-audit-form', 'srv-pw-form', 'srv-2fa-form', 'srv-2fa-off'];
+  if (!known.includes(f.id) && !f.dataset.srvForm) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  const put = (body) => api('/api/server/settings', { method: 'PUT', body });
+  const num = (v) => Number(v) || 0;
+  if (f.id === 'srv-https-form') {
+    const body = { https: { on: f.on.checked, port: num(f.port.value), only: f.only.checked, cert: f.cert.value, certFile: f.certFile.value.trim(), keyFile: f.keyFile.value.trim(), names: f.names.value.split(/[\s,]+/).filter(Boolean) } };
+    const out = await srvDo(() => put(body));
+    if (out) {
+      s.overview = { ...s.overview, ...out };
+      renderSrvBody();
+      toast(out.listen.https.running ? t('srv.tls.running', { port: out.listen.https.port }) : out.listen.https.error ? t(out.listen.https.error) : t('srv.saved'), { gold: out.listen.https.running });
+    }
+  }
+  if (f.id === 'srv-user-form') {
+    const out = await srvDo(() => api('/api/server/users', { method: 'POST', body: { name: f.name.value.trim(), password: f.password.value, role: f.role.value } }), { reload: ['users', 'overview'] });
+    if (out) toast(t('srv.users.added', { name: out.name }), { gold: true });
+  }
+  if (f.dataset.srvForm === 'user-pw') {
+    s.confirm = '';
+    await srvDo(() => api(`/api/server/users/${encodeURIComponent(f.dataset.id)}`, { method: 'PATCH', body: { password: f.password.value } }), { reload: ['users', 'sessions'], ok: t('srv.user.pwDone') });
+  }
+  if (f.id === 'srv-key-form') {
+    const out = await srvDo(() => api('/api/server/keys', { method: 'POST', body: { name: f.name.value.trim(), role: f.role.value, models: f.models.value, rpm: num(f.rpm.value), dailyTokens: num(f.dailyTokens.value), days: num(f.days.value) } }), { reload: ['keys', 'overview'] });
+    if (out) {
+      s.newKey = out;
+      renderSrvBody();
+    }
+  }
+  if (f.id === 'srv-gw-form') {
+    await srvDo(() => put({ gateway: { on: f.on.checked, parallel: num(f.parallel.value), queue: num(f.queue.value), cors: f.cors.checked } }), { reload: ['gateway', 'overview'], ok: t('srv.saved') });
+  }
+  if (f.id === 'srv-allow-form') {
+    await srvDo(() => put({ allow: f.allow.value.split(/[\s,]+/).filter(Boolean) }), { reload: ['overview'], ok: t('srv.saved') });
+  }
+  if (f.id === 'srv-sec-form') {
+    const body = { notifyLogins: f.notifyLogins.checked, metricsPublic: f.metricsPublic.checked };
+    if (!f.remoteAdmin.disabled) body.remoteAdmin = f.remoteAdmin.checked;
+    await srvDo(() => put(body), { reload: ['overview'], ok: t('srv.saved') });
+  }
+  if (f.id === 'srv-audit-form') {
+    s.auditQ = f.q.value.trim();
+    await srvFetch('audit', { quiet: true });
+    renderSrvBody();
+  }
+  if (f.id === 'srv-pw-form') {
+    const ok = await srvDo(() => api('/api/me/password', { method: 'POST', body: { old: f.old.value, password: f.password.value } }), { ok: t('srv.me.pwDone') });
+    if (ok) f.reset();
+  }
+  if (f.id === 'srv-2fa-form') {
+    const ok = await srvDo(() => api('/api/me/two-step/confirm', { method: 'POST', body: { code: f.code.value.replace(/\s/g, '') } }), { reload: ['me'], ok: t('srv.me.twoStepOn') });
+    if (ok) {
+      s.twoStep = null;
+      renderSrvBody();
+    }
+  }
+  if (f.id === 'srv-2fa-off') {
+    await srvDo(() => api('/api/me/two-step/off', { method: 'POST', body: { password: f.password.value } }), { reload: ['me'], ok: t('srv.me.twoStepOff') });
+  }
+}, true);
+
 function renderPanel() {
   const render = () => {
     if (state.view.name === 'team') renderTeam();
@@ -9269,6 +10069,7 @@ function renderPanel() {
     else if (state.view.name === 'terminal') renderTerminal();
     else if (state.view.name === 'chat') renderChat();
     else if (state.view.name === 'web') renderWeb();
+    else if (state.view.name === 'server') renderServer();
   };
   const key = `${state.view.name}:${state.view.id || ''}`;
   if (key === shownView) {
@@ -9288,7 +10089,7 @@ function renderPanel() {
   // the Chat and the Terminal get a wider panel
   document.documentElement.toggleAttribute('data-wide-panel', WIDE_VIEWS.has(state.view.name));
 }
-const WIDE_VIEWS = new Set(['chat', 'terminal', 'web']);
+const WIDE_VIEWS = new Set(['chat', 'terminal', 'web', 'server']);
 
 // Live events come in bursts while the team works (several a second): they
 // redraw at most once per frame.
@@ -9345,9 +10146,37 @@ function applySnapshot(snap) {
   updateWorld();
 }
 
+// Agent HQ starts again (opened to the network, a new setting): the page
+// comes back by itself once it answers again.
+let restartWait = null;
+function backAfterRestart() {
+  if (restartWait) return;
+  const until = Date.now() + 90_000;
+  restartWait = setInterval(async () => {
+    if (Date.now() > until) {
+      clearInterval(restartWait);
+      restartWait = null;
+      return;
+    }
+    try {
+      const res = await fetch('/healthz', { cache: 'no-store' });
+      if (res.ok) {
+        clearInterval(restartWait);
+        location.reload();
+      }
+    } catch {
+      // (not yet)
+    }
+  }, 2500);
+}
+
 function connect() {
   subscribe(async (name, data) => {
     switch (name) {
+      case 'closing':
+        toast(t(data.restart ? 'srv.restartingNow' : 'srv.closingNow'), { gold: true });
+        if (data.restart) backAfterRestart();
+        break;
       case 'snapshot': {
         const firstLoad = !state.agents.length;
         applySnapshot(data);
@@ -9606,6 +10435,10 @@ await loadLanguage('en');
 layout();
 renderTop();
 connect();
+whoAmI().then((me) => {
+  state.me = me;
+  renderMe();
+}).catch(() => {});
 api('/api/connect').then((c) => {
   state.here = Boolean(c.here);
   state.lan = Boolean(c.lan);

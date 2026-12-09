@@ -44,6 +44,7 @@ export const features = {
   images: true, // pictures: the agents make images with the image app on this PC (ComfyUI, a Stable Diffusion WebUI)
   chat: true, // the chat: talk with a local AI of your choice, see its thinking, let it use the terminal
   terminal: true, // the terminal: commands on this PC (only from the PC itself)
+  server: true, // the Server page: other devices, people, API keys, the model gateway, HTTPS, security, logs
   web: true, // Local Web: the articles downloaded to this PC (the offline library), searched and read like the web
   hintKey: 'team.hint',
 };
@@ -60,15 +61,42 @@ const TOKEN = (() => {
   }
 })();
 
+// Signed out (a session that ended, a password changed elsewhere): to the
+// sign-in page, and back here afterwards.
+function signIn() {
+  if (location.pathname.startsWith('/login')) return;
+  location.href = `/login.html?next=${encodeURIComponent(location.pathname + location.search.replace(/([?&])token=[^&]*&?/, '$1').replace(/[?&]$/, ''))}`;
+}
+async function failed(res) {
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data.error === 'auth.required') signIn();
+  return Object.assign(new Error(data.error || res.statusText), { vars: data.vars, detail: data.detail, status: res.status });
+}
+
+// Who this page is (the Server page and the top bar use it): { who, here, mayCommand, … }.
+export async function whoAmI() {
+  const res = await fetch('/auth/me', { headers: TOKEN ? { 'X-Access-Token': TOKEN } : {} });
+  return res.json();
+}
+
+export async function signOut() {
+  try {
+    localStorage.removeItem('hq-token');
+  } catch {
+    // (private window)
+  }
+  await fetch('/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
+  location.href = '/login.html';
+}
+
 export async function api(path, { method = 'GET', body } = {}) {
   const res = await fetch(path, {
     method,
     headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(TOKEN ? { 'X-Access-Token': TOKEN } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { vars: data.vars, detail: data.detail });
-  return data;
+  if (!res.ok) throw await failed(res);
+  return res.json().catch(() => ({}));
 }
 
 // A request whose answer comes as lines of JSON while the server works
@@ -80,10 +108,7 @@ export async function apiStream(path, body, onItem, { signal } = {}) {
     body: JSON.stringify(body),
     signal,
   });
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || res.statusText);
-  }
+  if (!res.ok) throw await failed(res);
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let rest = '';
@@ -105,18 +130,14 @@ export async function uploadFile(agentId, file) {
     headers: { 'Content-Type': 'application/octet-stream', ...(TOKEN ? { 'X-Access-Token': TOKEN } : {}) },
     body: file,
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || res.statusText);
-  return data;
+  if (!res.ok) throw await failed(res);
+  return res.json().catch(() => ({}));
 }
 
 // Saves what the server sends at `path` (a backup, an agent's file) as a download.
 export async function downloadFile(path, filename) {
   const res = await fetch(path, { headers: TOKEN ? { 'X-Access-Token': TOKEN } : {} });
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || res.statusText);
-  }
+  if (!res.ok) throw await failed(res);
   const url = URL.createObjectURL(await res.blob());
   const link = document.createElement('a');
   link.href = url;
@@ -134,17 +155,20 @@ export async function sendFile(path, file) {
     headers: { 'Content-Type': 'application/octet-stream', ...(TOKEN ? { 'X-Access-Token': TOKEN } : {}) },
     body: file,
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || res.statusText);
-  return data;
+  if (!res.ok) throw await failed(res);
+  return res.json().catch(() => ({}));
 }
 
-const EVENTS = ['snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'draft', 'achievement', 'library', 'local', 'upgrade', 'earnings', 'health', 'hours', 'training', 'host', 'growth', 'debug', 'coach', 'own', 'bunker', 'documents', 'images', 'chat', 'terminal', 'claudecode'];
+const EVENTS = ['closing', 'snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'draft', 'achievement', 'library', 'local', 'upgrade', 'earnings', 'health', 'hours', 'training', 'host', 'growth', 'debug', 'coach', 'own', 'bunker', 'documents', 'images', 'chat', 'terminal', 'claudecode'];
 
 // Calls on(name, data) for every live event, plus 'connected'/'disconnected'.
 export function subscribe(on) {
   const es = new EventSource(`/api/events${TOKEN ? `?token=${encodeURIComponent(TOKEN)}` : ''}`);
   for (const name of EVENTS) es.addEventListener(name, (e) => on(name, JSON.parse(e.data)));
-  es.onerror = () => on('disconnected');
+  es.onerror = () => {
+    on('disconnected');
+    // signed out meanwhile? (the stream can't say why it ended)
+    whoAmI().then((me) => !me.signedIn && signIn()).catch(() => {});
+  };
   es.onopen = () => on('connected');
 }

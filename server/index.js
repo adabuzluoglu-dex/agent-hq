@@ -1,5 +1,7 @@
 import http from 'node:http';
+import https from 'node:https';
 import fs from 'node:fs';
+import { inspect } from 'node:util';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
@@ -55,6 +57,11 @@ import { Terminal, stopAllRuns } from './terminal.js';
 import { Chats } from './chat.js';
 import { findLocalAis, startLmStudio } from './finder.js';
 import { LocalWeb } from './localweb.js';
+import { Access, AccessError, PRESETS, ROLES, checkPassword, cleanIp, deviceName, isLoopback, rank } from './access.js';
+import { Tls, TlsError } from './tls.js';
+import { Gateway } from './gateway.js';
+import { Monitor, tailFile } from './monitor.js';
+import { addresses, installService, removeService, serviceStatus, tailscale } from './service.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -62,6 +69,21 @@ if (Number(process.versions.node.split('.')[0]) < 20) {
 }
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// What this Agent HQ writes, kept in memory too: Server › Logs shows it when
+// nothing saves it to a file (started in a terminal rather than the launcher).
+const STARTED_AT = Date.now();
+const ownLines = [];
+for (const level of ['log', 'warn', 'error']) {
+  const write = console[level].bind(console);
+  console[level] = (...args) => {
+    write(...args);
+    const text = args.map((a) => (typeof a === 'string' ? a : a instanceof Error ? a.stack || a.message : inspect(a, { depth: 2, breakLength: 160 }))).join(' ');
+    const at = new Date().toISOString().replace('T', ' ').slice(0, 19);
+    for (const line of text.split('\n')) ownLines.push(`${at} ${line}`);
+    if (ownLines.length > 3000) ownLines.splice(0, ownLines.length - 3000);
+  };
+}
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data'));
 const WORKSPACE_DIR = path.join(DATA_DIR, 'workspace');
@@ -72,8 +94,12 @@ const config = new Config(DATA_DIR);
 // HQ reachable from other devices on your Wi-Fi.
 const HOST = process.env.HOST || (process.argv.includes('--lan') || config.data.lan ? '0.0.0.0' : '127.0.0.1');
 const LOOPBACK = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
-const ACCESS_TOKEN = LOOPBACK ? process.env.ACCESS_TOKEN || '' : loadAccessToken(DATA_DIR);
+// The access code: the owner's key from other devices (the iPad link's
+// ?token=…, and signing in with it). It exists also when Agent HQ listens only
+// to this PC, for HTTPS and the `agent` command on other computers.
+const ACCESS_TOKEN = loadAccessToken(DATA_DIR);
 const TOKEN_COOKIE = 'hq_token';
+const SESSION_COOKIE = 'hq_session';
 const MAX_BACKUP_BYTES = 600 * 1024 * 1024;
 const MAX_CHAIN_STEPS = 5;
 
@@ -133,6 +159,33 @@ const debuggers = new SectionDebugger({
   earnings: () => ({ summary: earningsSummary(store.earnings), goal: goalProgress(config.data.incomeGoal, store.earnings) }),
 });
 
+// ---------- the server for other devices (the Server page) ----------
+
+// Who may come in, and as what (access.js); a security notice goes to the
+// phone when notifications are set up.
+const access = new Access({
+  dataDir: DATA_DIR,
+  ownerCode: () => ACCESS_TOKEN,
+  notify: (title, text) => {
+    if (config.data.notifyUrl) sendNotification(config.data.notifyUrl, { event: 'security', title, text, task: null }).catch(() => {});
+  },
+});
+// HTTPS, with this server's own certificates (tls.js), on a port of its own.
+const tls = new Tls({ dataDir: DATA_DIR });
+// The model gateway: the models for programs elsewhere, the OpenAI and the Ollama way (gateway.js).
+const gateway = new Gateway({ access, host, own, dataDir: DATA_DIR, onAudit: (who, req, what) => access.audit({ event: 'gateway', who: who.name, role: who.role, ip: clientIp(req), detail: what }) });
+// How the server is doing (monitor.js): processor, memory, disks, network, graphics cards.
+const monitor = new Monitor({
+  dataDir: DATA_DIR,
+  modelsDir: process.env.OLLAMA_MODELS || path.join(os.homedir(), '.ollama', 'models'),
+  extra: () => ({
+    localAi: { phase: host.state.phase, model: host.teamModel(), kind: host.state.kind, version: host.state.version || '', loaded: host.state.loaded || [] },
+    tasks: { running: [...store.tasks.values()].filter((t) => t.status === 'running').length, queued: [...store.tasks.values()].filter((t) => t.status === 'queued').length },
+    devices: devices().length,
+    gateway: { active: gateway.active, waiting: gateway.line.length, lastMinute: gateway.recent.filter((r) => Date.now() - r.at < 60_000).length },
+  }),
+});
+
 // ---------- live updates (Server-Sent Events) ----------
 
 const clients = new Set();
@@ -140,10 +193,15 @@ function broadcast(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of clients) res.write(payload);
 }
-// …only to the pages open on this PC itself (the terminal's output)
+// …only to the pages that may run commands (this PC, or an admin when that's
+// allowed from other devices): the terminal's output
 function broadcastHere(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of clients) if (res.fromThisPc) res.write(payload);
+}
+// The devices with Agent HQ open right now (one per page).
+function devices() {
+  return [...clients].map((r) => r.device).filter(Boolean);
 }
 for (const event of ['agent', 'task', 'log', 'notes', 'draft', 'achievement', 'library', 'earnings', 'hours', 'training', 'growth']) runtime.on(event, (data) => broadcast(event, data));
 runtime.on('health', (data) => broadcast('health', { health: data }));
@@ -405,43 +463,107 @@ function readJson(req, maxBytes = 1024 * 1024) {
   });
 }
 
-// The HQ holds your API keys and can spend them, so only accept requests from
-// the HQ page itself (and, when exposed beyond localhost, with ACCESS_TOKEN).
+// ---------- who is asking (access.js) ----------
+//
+// The HQ holds your API keys and can run commands, so a request is only
+// served when it comes from this PC itself (127.0.0.1, to localhost), or with
+// a valid key: a signed-in session, the access code, or an API key.
+
+// A request a reverse proxy on this PC passed on (nginx, Caddy, Cloudflare
+// Tunnel, tailscale serve) is from elsewhere, whatever its address says.
+const PROXY_HEADERS = ['x-forwarded-for', 'forwarded', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip', 'tailscale-user-login', 'x-forwarded-host'];
+const proxied = (req) => PROXY_HEADERS.some((h) => req.headers[h]);
+
+// The address of the device asking (the proxy's word for it, when a proxy on this PC passed it on).
+function clientIp(req) {
+  const ip = cleanIp(req.socket.remoteAddress);
+  if (isLoopback(ip) && proxied(req)) {
+    const fwd = String(req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || req.headers['cf-connecting-ip'] || '').split(',')[0].trim();
+    return cleanIp(fwd) || 'proxy';
+  }
+  return ip;
+}
+
+// A request from this PC itself (not another device, not through a proxy).
+function fromThisPc(req) {
+  return isLoopback(req.socket.remoteAddress) && !proxied(req);
+}
+function localRequest(req) {
+  const hostName = (req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
+  return fromThisPc(req) && ['localhost', '127.0.0.1', '::1'].includes(hostName);
+}
+
+function cookieOf(req, name) {
+  const m = (req.headers.cookie || '').match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+  return m ? decodeURIComponent(m[1]) : '';
+}
+
+// What the request carries: the access code, an API key, a session cookie.
+// cookies: false for requests from other sites (the gateway's CORS).
+function credentials(req, url, { cookies = true } = {}) {
+  const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1] || '';
+  const header = String(req.headers['x-access-token'] || '');
+  const apiKey = String(req.headers['x-api-key'] || '');
+  const query = url.searchParams.get('token') || '';
+  const key = [apiKey, bearer, header, query].find((x) => x.startsWith('ahq_')) || '';
+  const token = [header, query, bearer].find((x) => x && !x.startsWith('ahq_')) || (cookies ? cookieOf(req, TOKEN_COOKIE) : '');
+  return { key, token, session: cookies ? cookieOf(req, SESSION_COOKIE) : '' };
+}
+
+// { kind: 'pc'|'owner'|'user'|'key', name, role, here, … } or null.
+function whoIs(req, url, opts) {
+  if (req.who !== undefined) return req.who;
+  if (localRequest(req)) return (req.who = { kind: 'pc', id: 'pc', name: 'this PC', role: 'admin', here: true });
+  const c = credentials(req, url, opts);
+  const who = access.identify(c);
+  if (who) {
+    access.touch(who, { ip: clientIp(req), ua: req.headers['user-agent'] });
+    return (req.who = { ...who, here: false });
+  }
+  // a wrong key or code counts as a failed sign-in (an old session cookie doesn't)
+  if (c.key || c.token) access.failed(clientIp(req));
+  return (req.who = null);
+}
+
+// May this request run commands on the server (the Terminal, the chat's
+// terminal tool, Claude Code, the agents' programs, installing)? This PC
+// may; an admin elsewhere only when that's switched on (on this PC).
+function mayCommand(req) {
+  const who = req.who;
+  return Boolean(who && (who.here || (who.role === 'admin' && access.settings.remoteAdmin)));
+}
+
+// What only admins may change: the server itself, its keys and settings, backups.
+function adminOnly(a, b, method) {
+  if (['server', 'backup', 'quit', 'restart', 'console', 'connections'].includes(a)) return true;
+  if (a === 'settings' && method !== 'GET') return true;
+  if (a === 'coach' && method !== 'GET') return true;
+  return false;
+}
+
+// null when the request may go on; else { status, error }.
 function guard(req, url) {
-  const hostName = (req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
-  if (LOOPBACK && !['localhost', '127.0.0.1', '::1'].includes(hostName)) return 'Unknown host';
   const origin = req.headers.origin;
   if (origin && origin !== 'null') {
     try {
-      if (new URL(origin).host !== req.headers.host) return 'Cross-origin request blocked';
+      if (new URL(origin).host !== req.headers.host) return { status: 403, error: 'Cross-origin request blocked' };
     } catch {
-      return 'Bad origin';
+      return { status: 403, error: 'Bad origin' };
     }
   }
   // JSON, or raw bytes for file uploads. Both make browsers check with the
   // server before a cross-site request, which this server never allows.
   if (req.method !== 'GET' && req.method !== 'DELETE' && !/application\/(json|octet-stream)/.test(req.headers['content-type'] || '')) {
-    return 'Content-Type must be application/json';
+    return { status: 415, error: 'Content-Type must be application/json' };
   }
-  // (in iPad mode this PC itself, by its own name, needs no code: as when
-  // Agent HQ only listens to this PC; the other devices do)
-  const local = fromThisPc(req) && ['localhost', '127.0.0.1', '::1'].includes(hostName);
-  if (ACCESS_TOKEN && !local && givenToken(req, url) !== ACCESS_TOKEN) return 'Access token required';
+  const who = whoIs(req, url);
+  if (!who) return { status: 401, error: 'auth.required' };
+  const [a, b] = url.pathname.split('/').filter(Boolean).slice(1);
+  if (a === 'me') return null; // (everyone may see and change their own account)
+  if (who.role === 'api') return { status: 403, error: 'auth.apiOnly' };
+  if (who.role === 'viewer' && req.method !== 'GET') return { status: 403, error: 'auth.readOnly' };
+  if (rank(who.role) < rank('admin') && adminOnly(a, b, req.method)) return { status: 403, error: 'auth.adminOnly' };
   return null;
-}
-
-// A request from this PC itself (not another device on the Wi-Fi): only
-// these may run commands.
-function fromThisPc(req) {
-  const ip = String(req.socket.remoteAddress || '');
-  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
-}
-
-function givenToken(req, url) {
-  const cookie = (req.headers.cookie || '').match(new RegExp(`(?:^|;\\s*)${TOKEN_COOKIE}=([^;]+)`));
-  // (programs that talk to Brain 3 the OpenAI way send it as their API key)
-  const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1] || '';
-  return req.headers['x-access-token'] || url.searchParams.get('token') || (cookie ? decodeURIComponent(cookie[1]) : '') || bearer;
 }
 
 const MIME = {
@@ -466,7 +588,7 @@ function serveStatic(req, res, url) {
     // Opening the HQ link with ?token=… remembers it, so an iPad Home Screen
     // icon keeps working without the token in the address.
     if (ACCESS_TOKEN && url.searchParams.get('token') === ACCESS_TOKEN) {
-      headers['Set-Cookie'] = `${TOKEN_COOKIE}=${encodeURIComponent(ACCESS_TOKEN)}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict`;
+      headers['Set-Cookie'] = `${TOKEN_COOKIE}=${encodeURIComponent(ACCESS_TOKEN)}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict${req.socket.encrypted ? '; Secure' : ''}`;
     }
     res.writeHead(200, headers);
     res.end(body);
@@ -629,7 +751,9 @@ async function api(req, res, url) {
   if (a === 'events' && method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot())}\n\n`);
-    res.fromThisPc = fromThisPc(req);
+    res.fromThisPc = mayCommand(req);
+    const who = req.who;
+    res.device = { id: Math.random().toString(36).slice(2, 10), who: who.name, role: who.role, kind: who.kind, ip: clientIp(req), device: deviceName(req.headers['user-agent']), since: Date.now(), sessionId: who.sessionId || '', secure: Boolean(req.socket.encrypted) };
     clients.add(res);
     req.on('close', () => clients.delete(res));
     return;
@@ -640,7 +764,7 @@ async function api(req, res, url) {
   if (a === 'search' && method === 'GET') return send(res, 200, store.search(url.searchParams.get('q') || ''));
 
   if (a === 'connect' && method === 'GET') {
-    const here = fromThisPc(req);
+    const here = mayCommand(req);
     if (LOOPBACK) return send(res, 200, { lan: false, here });
     return send(res, 200, { lan: true, here, urls: lanUrls(PORT, ACCESS_TOKEN).map((u) => ({ ...u, qr: qrSvg(u.url) })) });
   }
@@ -649,7 +773,7 @@ async function api(req, res, url) {
   // to the devices on the Wi-Fi or only to this PC (the iPad window): only
   // from this PC. It starts again through the launcher, in the background.
   if (a === 'quit' && method === 'POST') {
-    if (!fromThisPc(req)) return send(res, 403, { error: 'term.onlyHere' });
+    if (!mayCommand(req)) return send(res, 403, { error: 'term.onlyHere' });
     send(res, 200, { ok: true });
     broadcast('closing', { restart: false });
     setTimeout(shutdown, 300);
@@ -658,7 +782,7 @@ async function api(req, res, url) {
   // The Agent HQ window (the console) that started it: "/background" there
   // keeps it running once the window is closed.
   if (a === 'console' && method === 'POST') {
-    if (!fromThisPc(req)) return send(res, 403, { error: 'term.onlyHere' });
+    if (!mayCommand(req)) return send(res, 403, { error: 'term.onlyHere' });
     const body = await readJson(req);
     if (body.background === true) {
       ownerPid = 0;
@@ -667,21 +791,18 @@ async function api(req, res, url) {
     return send(res, 200, { owned: Boolean(ownerPid) });
   }
   if (a === 'restart' && method === 'POST') {
-    if (!fromThisPc(req)) return send(res, 403, { error: 'term.onlyHere' });
+    if (rank(req.who.role) < rank('admin')) return send(res, 403, { error: 'auth.adminOnly' });
     const body = await readJson(req);
     if (typeof body.lan === 'boolean') {
       config.data.lan = body.lan;
       config.save();
     }
     try {
-      spawn(process.execPath, [path.join(ROOT, 'scripts', 'launch.js'), 'restart', '--no-open'], { cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, PORT: String(PORT) } }).unref();
+      restartSelf();
     } catch (err) {
       return send(res, 500, { error: err.message });
     }
-    send(res, 200, { ok: true });
-    broadcast('closing', { restart: true });
-    setTimeout(shutdown, 300);
-    return;
+    return send(res, 200, { ok: true });
   }
 
   // The team's local AI and model, checked first (is it there, is the model
@@ -1116,7 +1237,7 @@ async function api(req, res, url) {
     // A model file (.gguf) brought into Ollama (importer.js). The file is the
     // body; its progress shows as the host's "importing".
     if (b === 'import' && method === 'POST') {
-      if (!fromThisPc(req)) return send(res, 403, { error: 'term.onlyHere' });
+      if (rank(req.who.role) < rank('operator')) return send(res, 403, { error: 'auth.readOnly' });
       const name = String(url.searchParams.get('name') || '').trim().toLowerCase();
       const filename = String(url.searchParams.get('file') || 'model.gguf').slice(0, 200);
       if (!goodModelName(name)) return send(res, 400, { error: 'models.import.badName' });
@@ -1162,7 +1283,7 @@ async function api(req, res, url) {
         if (host.state.kind !== 'ollama') return send(res, 409, { error: 'any.noOllama' });
         return send(res, 202, { kind: 'ollama', model: r.model, started: host.pull(r.model) });
       }
-      if (r.kind === 'file' && !fromThisPc(req)) return send(res, 403, { error: 'term.onlyHere' });
+      if (r.kind === 'file' && !mayCommand(req)) return send(res, 403, { error: 'term.onlyHere' });
       if (r.kind === 'url' && config.data.offline) return send(res, 409, { error: 'any.offline' });
       if (host.state.importing && !['done', 'failed'].includes(host.state.importing.phase)) return send(res, 409, { error: 'models.import.busy' });
       if (host.state.kind !== 'ollama') return send(res, 409, { error: 'models.import.noOllama' });
@@ -1274,7 +1395,7 @@ async function api(req, res, url) {
   // AI apps Agent HQ knows), its thinking and answers streaming in as 'chat'
   // events. The AI may use the terminal only for messages sent on this PC.
   if (a === 'chat') {
-    const here = fromThisPc(req);
+    const here = mayCommand(req);
     const chatError = (err) => send(res, err.message === 'chat.err.notFound' ? 404 : 400, { error: err.message, detail: err.detail || '' });
     try {
       if (!b && method === 'GET') return send(res, 200, { list: chats.list(), here });
@@ -1333,7 +1454,7 @@ async function api(req, res, url) {
   // see it (not the iPad, whatever its access token): the output comes as
   // 'terminal' events to the pages open on this PC.
   if (a === 'terminal') {
-    const here = fromThisPc(req);
+    const here = mayCommand(req);
     if (method === 'GET' && !b) return send(res, 200, here ? { ...terminal.view(), here } : { here, shell: terminal.view().shell });
     if (!here) return send(res, 403, { error: 'term.onlyHere' });
     if (b === 'run' && method === 'POST') {
@@ -1604,7 +1725,7 @@ async function api(req, res, url) {
   if (a === 'claude-code') {
     if (!b && method === 'GET') return send(res, 200, claudeCode.status());
     if (b === 'install' && method === 'POST') {
-      if (!fromThisPc(req)) return send(res, 403, { error: 'term.onlyHere' });
+      if (!mayCommand(req)) return send(res, 403, { error: 'term.onlyHere' });
       let told = 0;
       claudeCode.install({ onProgress: (p) => {
         if (p.phase === 'downloading' && Date.now() - told < 700) return;
@@ -1782,6 +1903,7 @@ async function api(req, res, url) {
       }
     }
     if (c === 'apps') {
+      if (!mayCommand(req)) return send(res, 403, { error: 'term.onlyHere' });
       if (!d && method === 'PUT') {
         try {
           config.setApps(agent.id, normalizeApps((await readJson(req)).apps, DATA_DIR));
@@ -1946,30 +2068,439 @@ async function api(req, res, url) {
   return send(res, 404, { error: 'Not found' });
 }
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://localhost');
+// ---------- signing in (/auth), the account (/api/me), the server (/api/server) ----------
+
+function setCookie(res, req, name, value, maxAge) {
+  const parts = [`${name}=${encodeURIComponent(value)}`, 'Path=/', 'HttpOnly', 'SameSite=Strict'];
+  if (maxAge !== undefined) parts.push(`Max-Age=${maxAge}`);
+  if (req.socket.encrypted) parts.push('Secure');
+  const prev = res.getHeader('Set-Cookie');
+  res.setHeader('Set-Cookie', [...(Array.isArray(prev) ? prev : prev ? [prev] : []), parts.join('; ')]);
+}
+
+const accessFail = (res, err) => {
+  if (err instanceof AccessError) return send(res, err.status, { error: err.message, vars: err.vars });
+  throw err;
+};
+
+// What a signed-in page needs to know about itself.
+function meView(req) {
+  const who = req.who;
+  const user = who?.kind === 'user' ? access.userList().find((u) => u.id === who.id) : null;
+  return {
+    signedIn: Boolean(who),
+    who: who ? { kind: who.kind, name: who.name, role: who.role } : null,
+    here: Boolean(who?.here),
+    mayCommand: mayCommand(req),
+    twoStep: Boolean(user?.twoStep),
+    secure: Boolean(req.socket.encrypted),
+    remote: !LOOPBACK || httpsRunning(),
+    version: APP_VERSION,
+  };
+}
+
+async function auth(req, res, url) {
+  const route = url.pathname.replace(/^\/auth\/?/, '');
+  if (route === 'me' && req.method === 'GET') {
+    whoIs(req, url);
+    return send(res, 200, { ...meView(req), accounts: access.users.length > 0 });
+  }
+  // the certificate authority of this server's HTTPS (public: devices install it to trust the server)
+  if (route === 'ca' && req.method === 'GET') {
+    if (access.settings.https.cert !== 'self') return send(res, 404, { error: 'tls.notSelf' });
+    return sendFile(res, 'agent-hq-ca.crt', 'application/x-x509-ca-cert', Buffer.from(tls.caCert()));
+  }
+  if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed' });
+  const blocked = guardOrigin(req);
+  if (blocked) return send(res, 403, { error: blocked });
+  if (!access.ipAllowed(clientIp(req))) return send(res, 403, { error: 'access.notAllowed' });
+  if (route === 'login') {
+    const body = await readJson(req);
+    try {
+      const got = access.login({ name: body.name, password: body.password, code: body.code, remember: body.remember !== false, ip: clientIp(req), ua: req.headers['user-agent'] });
+      // the `agent` command signs in for a key of its own (revoked from the Server page)
+      if (typeof body.cli === 'string' && body.cli) {
+        access.logout(got.session.split('.')[0]);
+        const userId = got.who.kind === 'user' ? got.who.id : '';
+        const key = access.createKey({ name: `agent command · ${body.cli.slice(0, 40)}`, role: got.who.role, userId }, got.who);
+        return send(res, 200, { who: got.who, key: key.key, keyId: key.id });
+      }
+      setCookie(res, req, SESSION_COOKIE, got.session, got.maxAge || undefined);
+      return send(res, 200, { who: got.who });
+    } catch (err) {
+      return accessFail(res, err);
+    }
+  }
+  if (route === 'logout') {
+    whoIs(req, url);
+    const body = await readJson(req).catch(() => ({}));
+    if (req.who?.sessionId) access.logout(req.who.sessionId);
+    // (the agent command signing out: its key stops working)
+    if (req.who?.kind === 'key' && body?.revoke) access.revokeKey(req.who.keyId, req.who.name);
+    if (req.who && !req.who.here) access.audit({ event: 'logout', who: req.who.name, ip: clientIp(req) });
+    setCookie(res, req, SESSION_COOKIE, '', 0);
+    setCookie(res, req, TOKEN_COOKIE, '', 0);
+    return send(res, 200, { ok: true });
+  }
+  return send(res, 404, { error: 'Not found' });
+}
+
+function guardOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin || origin === 'null') return null;
   try {
+    return new URL(origin).host === req.headers.host ? null : 'Cross-origin request blocked';
+  } catch {
+    return 'Bad origin';
+  }
+}
+
+// /api/me: one's own account (a name and password: people, not the access code).
+async function meApi(req, res, parts) {
+  const [, b, c] = parts;
+  const who = req.who;
+  const method = req.method;
+  if (!b && method === 'GET') return send(res, 200, meView(req));
+  if (who.kind !== 'user') return send(res, 409, { error: 'access.noAccount' });
+  try {
+    if (b === 'password' && method === 'POST') {
+      const body = await readJson(req);
+      const user = access.user(who.id);
+      if (!checkPassword(body.old, user)) {
+        access.failed(clientIp(req), who.name);
+        return send(res, 401, { error: 'access.wrong' });
+      }
+      access.updateUser(who.id, { password: body.password, keepSession: who.sessionId || '' }, who.name);
+      return send(res, 200, { ok: true });
+    }
+    if (b === 'two-step' && c === 'start' && method === 'POST') {
+      const got = access.startTwoStep(who.id);
+      return send(res, 200, { ...got, qr: qrSvg(got.uri) });
+    }
+    if (b === 'two-step' && c === 'confirm' && method === 'POST') return send(res, 200, { ok: access.confirmTwoStep(who.id, (await readJson(req)).code) });
+    if (b === 'two-step' && c === 'off' && method === 'POST') {
+      if (!checkPassword((await readJson(req)).password, access.user(who.id))) return send(res, 401, { error: 'access.wrong' });
+      access.updateUser(who.id, { twoStep: false }, who.name);
+      return send(res, 200, { ok: true });
+    }
+    if (b === 'sessions' && method === 'GET') return send(res, 200, access.sessionList().filter((x) => x.who === who.name));
+  } catch (err) {
+    return accessFail(res, err);
+  }
+  return send(res, 404, { error: 'Not found' });
+}
+
+// ---------- HTTPS: a second port, with this server's own certificate ----------
+
+let httpsServer = null;
+let httpsState = { running: false, port: 0, error: '', detail: '', info: null };
+const httpsRunning = () => httpsState.running;
+
+async function startHttps() {
+  const h = access.settings.https;
+  if (httpsServer) {
+    await new Promise((r) => httpsServer.close(() => r()));
+    httpsServer = null;
+  }
+  httpsState = { running: false, port: h.port, error: '', detail: '', info: null };
+  if (!h.on) return httpsState;
+  let material;
+  try {
+    const ts = await tailscale().catch(() => null);
+    material = tls.material(h, { dns: ts?.name ? [ts.name] : [], ips: ts?.ips || [] });
+  } catch (err) {
+    httpsState = { ...httpsState, error: err instanceof TlsError ? err.message : 'tls.failed', detail: err.vars?.detail || err.message };
+    return httpsState;
+  }
+  const { key, cert, ...info } = material;
+  return new Promise((resolve) => {
+    const srv = https.createServer({ key, cert, minVersion: 'TLSv1.2' }, (req, res) => handle(req, res));
+    srv.on('error', (err) => {
+      httpsState = { ...httpsState, running: false, error: err.code === 'EADDRINUSE' ? 'tls.portBusy' : 'tls.failed', detail: err.message };
+      console.warn(`HTTPS: ${err.message}`);
+      resolve(httpsState);
+    });
+    srv.listen(h.port, '0.0.0.0', () => {
+      httpsServer = srv;
+      httpsState = { running: true, port: h.port, error: '', detail: '', info: { ...info, ca: undefined } };
+      console.log(`🔒 HTTPS for other devices: https://<this server>:${h.port}/ (certificate ${info.fingerprint.slice(0, 23)}…)`);
+      resolve(httpsState);
+    });
+  });
+}
+// once a day: a certificate about to run out, or a new address, gets a new certificate
+setInterval(async () => {
+  if (!httpsServer) return;
+  try {
+    const ts = await tailscale().catch(() => null);
+    const m = tls.material(access.settings.https, { dns: ts?.name ? [ts.name] : [], ips: ts?.ips || [] });
+    if (m.fresh || m.fingerprint !== httpsState.info?.fingerprint) {
+      httpsServer.setSecureContext({ key: m.key, cert: m.cert, minVersion: 'TLSv1.2' });
+      const { key, cert, ca, ...info } = m;
+      httpsState.info = info;
+    }
+  } catch (err) {
+    console.warn(`HTTPS certificate: ${err.message}`);
+  }
+}, 6 * 3600_000).unref();
+
+// Every address this server answers on, for the Server page and the QR codes.
+async function reachableAt() {
+  const ts = await tailscale().catch(() => ({ installed: false, running: false, name: '', ips: [] }));
+  const list = addresses();
+  const urls = [];
+  const add = (hostName, kind) => {
+    const h = hostName.includes(':') ? `[${hostName}]` : hostName;
+    if (!LOOPBACK) urls.push({ kind, scheme: 'http', url: `http://${h}:${PORT}/` });
+    if (httpsState.running) urls.push({ kind, scheme: 'https', url: `https://${h}:${httpsState.port}/` });
+  };
+  if (ts.name) add(ts.name, 'tailscale');
+  for (const a of list) if (a.kind !== 'virtual') add(a.address, a.kind);
+  return { addresses: list, tailscale: ts, urls, hostname: os.hostname() };
+}
+
+async function serverOverview() {
+  return {
+    version: APP_VERSION,
+    settings: access.settings,
+    presets: PRESETS,
+    roles: ROLES,
+    listen: { http: { host: HOST, port: PORT, lan: !LOOPBACK, lanSaved: Boolean(config.data.lan) }, https: httpsState },
+    reach: await reachableAt(),
+    counts: { users: access.users.length, keys: access.keys.length, sessions: access.sessionList().length, devices: devices().length, lockouts: access.lockouts().length },
+    service: await serviceStatus({ root: ROOT, dataDir: DATA_DIR, port: PORT }).then(({ text, ...rest }) => rest).catch(() => null),
+    accessCode: ACCESS_TOKEN ? `${ACCESS_TOKEN.slice(0, 3)}…` : '',
+  };
+}
+
+const LOGS = { app: () => path.join(DATA_DIR, 'agent-hq.log'), ollama: () => path.join(DATA_DIR, 'ollama.log'), audit: () => path.join(DATA_DIR, 'audit.jsonl') };
+
+// /api/server: the Server page (admins only: guard()).
+async function serverApi(req, res, url, parts) {
+  const [, b, c] = parts;
+  const method = req.method;
+  const who = req.who;
+  const by = who.name;
+  try {
+    if (!b && method === 'GET') return send(res, 200, { ...(await serverOverview()), you: { ip: clientIp(req), name: who.name, kind: who.kind, here: who.here, mayCommand: mayCommand(req), sessionId: who.sessionId || '' } });
+    if (b === 'metrics' && method === 'GET') return send(res, 200, monitor.view(url.searchParams.get('range') === '24h' ? '24h' : '1h'));
+    if (b === 'settings' && method === 'PUT') {
+      const body = await readJson(req);
+      const before = JSON.stringify(access.settings.https);
+      if (Array.isArray(body.allow) && !who.here && !access.wouldAllow(body.allow.filter((e) => typeof e === 'string'), clientIp(req))) {
+        return send(res, 409, { error: 'access.wouldLockOut', vars: { ip: clientIp(req) } });
+      }
+      access.setSettings(body, { here: who.here });
+      access.audit({ event: 'settings', who: by, ip: clientIp(req), detail: Object.keys(body).join(', ') });
+      if (JSON.stringify(access.settings.https) !== before) await startHttps();
+      return send(res, 200, await serverOverview());
+    }
+    // open to the network (or only to this PC): Agent HQ starts again
+    if (b === 'open' && method === 'POST') {
+      const body = await readJson(req);
+      config.data.lan = Boolean(body.lan);
+      config.save();
+      access.audit({ event: 'open', who: by, ip: clientIp(req), detail: body.lan ? 'network' : 'this PC only' });
+      send(res, 200, { ok: true, restarting: true });
+      restartSelf();
+      return;
+    }
+    if (b === 'restart' && method === 'POST') {
+      access.audit({ event: 'restart', who: by, ip: clientIp(req) });
+      send(res, 200, { ok: true });
+      restartSelf();
+      return;
+    }
+    if (b === 'users') {
+      if (!c && method === 'GET') return send(res, 200, access.userList());
+      if (!c && method === 'POST') return send(res, 201, access.addUser(await readJson(req), by));
+      if (c && method === 'PATCH') {
+        const out = access.updateUser(c, await readJson(req), by);
+        for (const r of clients) if (r.device && !access.sessions.some((s) => s.id === r.device.sessionId) && r.device.kind === 'user') r.end();
+        return send(res, 200, out);
+      }
+      if (c && method === 'DELETE') {
+        access.removeUser(c, by);
+        for (const r of clients) if (r.device?.kind === 'user' && !access.sessions.some((s) => s.id === r.device.sessionId)) r.end();
+        return send(res, 200, { ok: true });
+      }
+    }
+    if (b === 'keys') {
+      if (!c && method === 'GET') return send(res, 200, access.keyList());
+      if (!c && method === 'POST') return send(res, 201, access.createKey(await readJson(req), who));
+      if (c && method === 'DELETE') return send(res, 200, { ok: access.revokeKey(c, by) });
+    }
+    if (b === 'sessions') {
+      if (!c && method === 'GET') return send(res, 200, access.sessionList().map((x) => ({ ...x, current: x.id === who.sessionId })));
+      if (c && method === 'DELETE') {
+        const ended = c === 'others' ? access.sessions.filter((x) => x.id !== who.sessionId).map((x) => x.id) : [c];
+        for (const id of ended) access.logout(id);
+        for (const r of clients) if (r.device?.sessionId && ended.includes(r.device.sessionId)) r.end();
+        access.audit({ event: 'sessions-ended', who: by, ip: clientIp(req), detail: String(ended.length) });
+        return send(res, 200, { ended: ended.length });
+      }
+    }
+    if (b === 'devices') {
+      if (!c && method === 'GET') return send(res, 200, devices());
+      if (c && method === 'DELETE') {
+        let n = 0;
+        for (const r of clients) {
+          if (r.device?.id !== c) continue;
+          if (r.device.sessionId) access.logout(r.device.sessionId);
+          r.end();
+          n++;
+        }
+        access.audit({ event: 'device-signed-out', who: by, ip: clientIp(req), detail: c });
+        return send(res, 200, { ended: n });
+      }
+    }
+    if (b === 'lockouts') {
+      if (!c && method === 'GET') return send(res, 200, access.lockouts());
+      if (c && method === 'DELETE') {
+        access.unlock(c);
+        return send(res, 200, { ok: true });
+      }
+    }
+    if (b === 'audit' && method === 'GET') return send(res, 200, access.auditTail({ limit: Math.min(1000, Number(url.searchParams.get('limit')) || 200), q: url.searchParams.get('q') || '' }));
+    if (b === 'logs' && method === 'GET') {
+      const which = LOGS[url.searchParams.get('file')] ? url.searchParams.get('file') : 'app';
+      const lines = Math.min(5000, Number(url.searchParams.get('lines')) || 300);
+      if (which === 'app' && !(fs.statSync(LOGS.app(), { throwIfNoEntry: false })?.mtimeMs >= STARTED_AT)) {
+        return send(res, 200, { file: which, lines: ownLines.slice(-lines), size: 0, at: Date.now(), memory: true });
+      }
+      return send(res, 200, { file: which, ...tailFile(LOGS[which](), lines) });
+    }
+    if (b === 'gateway' && method === 'GET') return send(res, 200, gateway.view());
+    if (b === 'qr' && method === 'GET') return send(res, 200, { svg: qrSvg(String(url.searchParams.get('text') || '').slice(0, 600)) });
+    if (b === 'tls') {
+      if (!c && method === 'GET') return send(res, 200, httpsState);
+      if (c === 'ca' && method === 'GET') return sendFile(res, 'agent-hq-ca.crt', 'application/x-x509-ca-cert', Buffer.from(tls.caCert()));
+      if (c === 'renew' && method === 'POST') {
+        fs.rmSync(path.join(DATA_DIR, 'tls', 'server-cert.pem'), { force: true });
+        return send(res, 200, await startHttps());
+      }
+    }
+    if (b === 'service') {
+      const opts = { root: ROOT, dataDir: DATA_DIR, port: PORT };
+      if (!c && method === 'GET') return send(res, 200, await serviceStatus(opts));
+      if (!mayCommand(req)) return send(res, 403, { error: 'srv.svc.onlyHere' });
+      if (c === 'install' && method === 'POST') {
+        const out = await installService(opts, { start: false });
+        access.audit({ event: 'service-installed', who: by, ip: clientIp(req), detail: out.ok ? 'ok' : 'failed' });
+        return send(res, 200, out);
+      }
+      if (c === 'remove' && method === 'POST') {
+        const out = await removeService(opts);
+        access.audit({ event: 'service-removed', who: by, ip: clientIp(req) });
+        return send(res, 200, out);
+      }
+    }
+  } catch (err) {
+    return accessFail(res, err);
+  }
+  return send(res, 404, { error: 'Not found' });
+}
+
+// ---------- every request ----------
+
+const SECURITY_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'SAMEORIGIN', 'Referrer-Policy': 'same-origin' };
+// (the sign-in page and what it needs, without signing in)
+const OPEN_FILES = /^\/(login\.html|style\.css|favicon\.ico|manifest\.webmanifest|icons\/.*|fonts\/.*|locales\/[a-z]{2}\.json|js\/(i18n|login)\.js)$/;
+
+async function handle(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  const secure = Boolean(req.socket.encrypted);
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+  if (secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+  try {
+    // a health check for monitors and load balancers (says nothing private)
+    if (url.pathname === '/healthz') return send(res, 200, { ok: true, version: APP_VERSION, uptime: Math.round(process.uptime()), localAi: host.state.phase });
+    const ip = clientIp(req);
+    const local = localRequest(req);
+    if (!local && !access.ipAllowed(ip)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('Agent HQ: this address may not connect (Server › Security › Allowed addresses).');
+    }
+    if (!local && access.locked(ip)) {
+      res.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': '900' });
+      return res.end(JSON.stringify({ error: 'access.locked', vars: { minutes: Math.ceil((access.locked(ip) - Date.now()) / 60_000) } }));
+    }
+    // "other devices only over HTTPS": plain HTTP from elsewhere goes to the HTTPS port
+    if (!secure && !local && !fromThisPc(req) && access.settings.https.only && httpsState.running) {
+      const hostName = (req.headers.host || 'localhost').replace(/:\d+$/, '');
+      res.writeHead(308, { Location: `https://${hostName}:${httpsState.port}${req.url}` });
+      return res.end();
+    }
+    if (url.pathname.startsWith('/auth/')) return await auth(req, res, url);
+    // the model gateway (OpenAI's and Ollama's ways)
+    if (url.pathname.startsWith('/v1/') || url.pathname.startsWith('/ollama/')) {
+      const sameSite = !req.headers.origin || !guardOrigin(req);
+      return await gateway.handle(req, res, url, whoIs(req, url, { cookies: sameSite }));
+    }
+    // for a monitoring system (Prometheus): with a key that may see, or open when that's on
+    if (url.pathname === '/metrics' && req.method === 'GET') {
+      const who = whoIs(req, url);
+      if (!access.settings.metricsPublic && (!who || rank(who.role) < rank('viewer'))) return send(res, 401, { error: 'auth.required' });
+      res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(monitor.prometheus(prometheusExtra()));
+    }
     if (url.pathname.startsWith('/api/')) {
       const blocked = guard(req, url);
-      if (blocked) return send(res, 403, { error: blocked });
+      if (blocked) return send(res, blocked.status, { error: blocked.error });
+      const parts = url.pathname.split('/').filter(Boolean).slice(1).map((p) => decodeURIComponent(p));
+      // remote changes go into the audit log
+      if (req.method !== 'GET' && (!req.who.here || parts[0] === 'server')) {
+        res.on('finish', () => access.audit({ event: 'api', who: req.who.name, role: req.who.role, ip, method: req.method, path: url.pathname.slice(0, 200), status: res.statusCode }));
+      }
+      if (parts[0] === 'me') return await meApi(req, res, parts);
+      if (parts[0] === 'server') return await serverApi(req, res, url, parts);
       return await api(req, res, url);
     }
     // Brain 3, our own AI, as a local AI that answers the OpenAI way (own/serve.js)
     if (url.pathname.startsWith('/own/v1/')) {
       const blocked = guard(req, url);
-      if (blocked) return send(res, 403, { error: { message: blocked, type: 'forbidden' } });
+      if (blocked) return send(res, blocked.status, { error: { message: blocked.error, type: 'forbidden' } });
       return await serveOwn(req, res, url, { own, readJson });
     }
-    if (req.method !== 'GET') return send(res, 405, { error: 'Method not allowed' });
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Method not allowed' });
+    // other devices sign in first (the iPad link's ?token=… signs in by itself)
+    if (!local && !OPEN_FILES.test(url.pathname)) {
+      const who = whoIs(req, url);
+      if (!who && (url.pathname === '/' || url.pathname === '/index.html')) {
+        res.writeHead(302, { Location: `/login.html${url.search ? `?next=${encodeURIComponent(url.pathname + url.search)}` : ''}` });
+        return res.end();
+      }
+    }
     serveStatic(req, res, url);
   } catch (err) {
     if (!res.headersSent) send(res, 400, { error: err.message });
   }
-});
+}
+
+// What Agent HQ adds to /metrics: the team's tasks, the local AI, the gateway.
+function prometheusExtra() {
+  const tasks = [...store.tasks.values()];
+  const byStatus = {};
+  for (const t of tasks) byStatus[t.status] = (byStatus[t.status] || 0) + 1;
+  const gv = gateway.view();
+  return {
+    tasks: { help: 'Tasks by status.', values: Object.entries(byStatus).map(([st, n]) => [`status="${st}"`, n]) },
+    local_ai_up: { help: 'The local AI is ready.', values: [['', host.state.phase === 'ready' ? 1 : 0]] },
+    models_loaded: { help: 'Models in memory.', values: [['', (host.state.loaded || []).length]] },
+    clients_connected: { help: 'Pages open right now.', values: [['', devices().length]] },
+    gateway_active: { help: 'Gateway answers being written now.', values: [['', gv.active]] },
+    gateway_waiting: { help: 'Gateway requests waiting in line.', values: [['', gv.waiting]] },
+    gateway_requests_total: { help: 'Gateway requests since Agent HQ started.', type: 'counter', values: [['', gv.served]] },
+    gateway_tokens_today: { help: 'Tokens through the gateway today, per key.', values: gv.keys.map((k) => [`key="${String(k.name).replace(/["\\\n]/g, '_')}"`, k.today]) },
+    own_tokens_read: { help: 'Tokens our own AI has read.', type: 'counter', values: [['', own.mindView?.tokens || 0]] },
+  };
+}
+
+const server = http.createServer(handle);
 
 const OPEN_BROWSER = process.argv.includes('--open');
 const shownHost = HOST === '0.0.0.0' ? 'localhost' : HOST;
-const localUrl = `http://${shownHost}:${PORT}/${ACCESS_TOKEN ? `?token=${ACCESS_TOKEN}` : ''}`;
+const localUrl = `http://${shownHost}:${PORT}/${!LOOPBACK && ACCESS_TOKEN ? `?token=${ACCESS_TOKEN}` : ''}`;
 
 // Started twice (e.g. the Windows launcher double-clicked again)? Then just
 // open the copy that's already running.
@@ -1999,6 +2530,8 @@ server.listen(PORT, HOST, async () => {
   // the local AI comes up now: started if it isn't running, the team's model loaded into memory
   host.start();
   setInterval(() => upgrader.maybeRunWeekly(), 15 * 60_000);
+  monitor.start();
+  startHttps().catch((err) => console.warn(`HTTPS: ${err.message}`));
   console.log(`\n🏰 AI Agent HQ is open at ${localUrl}`);
   if (process.env.AGENT_HQ_LAUNCHER) console.log('   It runs in the background. To stop it: Settings › Stop Agent HQ (or the launcher\'s "stop").');
   else console.log('   Keep this window open: the agents work while it runs. Close it (or press Ctrl+C) to stop them.');
@@ -2013,10 +2546,20 @@ server.listen(PORT, HOST, async () => {
   }
 });
 
+// Starting again: as a service, the service starts it again (it ends with
+// an error code for that); otherwise through the launcher, in the background.
+function restartSelf() {
+  if (!process.env.AGENT_HQ_SERVICE) {
+    spawn(process.execPath, [path.join(ROOT, 'scripts', 'launch.js'), 'restart', '--no-open'], { cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, PORT: String(PORT) } }).unref();
+  }
+  broadcast('closing', { restart: true });
+  setTimeout(() => shutdown(process.env.AGENT_HQ_SERVICE ? 75 : 0), 300);
+}
+
 // Closing: work in progress goes back in the queue, the models leave memory
 // and an Ollama that Agent HQ started stops with it.
 let closing = false;
-async function shutdown() {
+async function shutdown(code = 0) {
   if (closing) return;
   closing = true;
   stopAllRuns(); // the commands still running in the terminal
@@ -2028,12 +2571,16 @@ async function shutdown() {
   images.stop();
   chats.stop();
   store.flush();
+  access.flush();
+  gateway.flush();
+  monitor.stop();
+  httpsServer?.close();
   await Promise.race([host.shutdown(), new Promise((r) => setTimeout(r, 6000))]).catch(() => {});
-  process.exit(0);
+  process.exit(typeof code === 'number' ? code : 0);
 }
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
-process.on('SIGHUP', shutdown); // the window was closed
+process.on('SIGINT', () => shutdown());
+process.on('SIGTERM', () => shutdown());
+process.on('SIGHUP', () => shutdown()); // the window was closed
 
 // Started from the Agent HQ window (the console): it stops when that window
 // is closed (or its program ends), so nothing is left running unseen that

@@ -251,6 +251,28 @@ export function tarGz(entries) {
   return zlib.gzipSync(Buffer.concat(blocks), { level: 9 });
 }
 
+// Every import of the app's own code (a path starting with ./ or ../, also
+// dynamic ones) finds its file in the package: a script left out of the list
+// above would only fail on the user's computer.
+export function brokenImports(dir) {
+  const out = [];
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const abs = path.join(d, e.name);
+      if (e.isDirectory()) {
+        if (e.name !== 'node_modules') walk(abs);
+      } else if (/\.m?js$/.test(e.name)) {
+        const text = fs.readFileSync(abs, 'utf8');
+        for (const m of text.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)['"](\.{1,2}\/[^'"]+)['"]/gm)) {
+          if (!fs.existsSync(path.resolve(path.dirname(abs), m[1]))) out.push(`${path.relative(dir, abs).replace(/\\/g, '/')} → ${m[1]}`);
+        }
+      }
+    }
+  };
+  walk(dir);
+  return out;
+}
+
 function copy(rel, to = rel) {
   fs.cpSync(path.join(ROOT, rel), path.join(APP, to), { recursive: true });
 }
@@ -261,7 +283,9 @@ async function main() {
 
   // the app
   for (const rel of ['server', 'public', 'package.json', 'package-lock.json', 'README.md', 'LICENSE']) copy(rel);
-  for (const rel of ['scripts/launch.js', 'scripts/console.js', 'scripts/hq.js', 'scripts/doctor.js', 'scripts/improve.js', 'scripts/agent.js']) copy(rel);
+  for (const rel of ['scripts/launch.js', 'scripts/console.js', 'scripts/hq.js', 'scripts/doctor.js', 'scripts/improve.js', 'scripts/agent.js', 'scripts/remote.js']) copy(rel);
+  const broken = brokenImports(APP);
+  if (broken.length) throw new Error(`Files the app imports but the package leaves out:\n  ${broken.join('\n  ')}`);
   console.log('Installing dependencies');
   execSync('npm ci --omit=dev --ignore-scripts --no-audit --no-fund', { cwd: APP, stdio: 'inherit' });
   await bundleDependencies(APP);

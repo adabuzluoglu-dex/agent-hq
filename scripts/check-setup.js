@@ -10,7 +10,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { downloadOllamaSetup, installOllama, ollamaSpawnOptions, signatureOf, signedByOllama, windowsPowerShellEnv } from '../server/local.js';
 import { launcherOf } from '../server/shortcut.js';
-import { tarGz, untar } from './build-package.js';
+import { brokenImports, tarGz, untar } from './build-package.js';
 import { missingFiles, missingMessage } from './launch.js';
 import { appsRunning, runApp, stopAllApps } from '../server/apps.js';
 import { createInOllama, goodModelName, modelNameFor, receiveFile } from '../server/importer.js';
@@ -18,6 +18,9 @@ import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { Config } from '../server/config.js';
 import { LocalHost } from '../server/host.js';
+import { fileURLToPath } from 'node:url';
+
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 let failures = 0;
 const ok = (cond, what) => {
@@ -155,6 +158,19 @@ try {
   const long = `AgentHQ/app/node_modules/${'deep/'.repeat(24)}file.js`;
   const files = untar(zlib.gunzipSync(tarGz([['AgentHQ/agent-hq', Buffer.from('#!/bin/sh\n'), true], [long, Buffer.from('x'.repeat(1000)), false]])));
   ok(files['AgentHQ/agent-hq']?.toString() === '#!/bin/sh\n' && files[long]?.length === 1000, `a .tar.gz reads back whole, long names too (${Object.keys(files).length} files)`);
+}
+
+// ---------- the package: every file the app imports is in it ----------
+{
+  const app = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-imports-'));
+  fs.mkdirSync(path.join(app, 'scripts'));
+  fs.mkdirSync(path.join(app, 'server'));
+  fs.writeFileSync(path.join(app, 'server', 'a.js'), "export const a = 1;\n");
+  fs.writeFileSync(path.join(app, 'scripts', 'agent.js'), "import { a } from '../server/a.js';\nimport { b } from './remote.js';\nconst c = await import('./later.js');\nimport('node:fs');\n");
+  const broken = brokenImports(app);
+  ok(broken.length === 2 && broken.includes('scripts/agent.js → ./remote.js') && broken.includes('scripts/agent.js → ./later.js'), `a file the app imports but the package leaves out is caught (${broken})`);
+  ok(!brokenImports(path.join(ROOT_DIR, 'server')).length && !brokenImports(path.join(ROOT_DIR, 'public')).length, `the app's own imports all resolve (${[...brokenImports(path.join(ROOT_DIR, 'server')), ...brokenImports(path.join(ROOT_DIR, 'public'))]})`);
+  fs.rmSync(app, { recursive: true, force: true });
 }
 
 // ---------- the package's list of files: what wasn't extracted is named ----------

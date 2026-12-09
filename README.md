@@ -245,6 +245,61 @@ agent run gpt-oss:120b
 ./agent-hq start --lan --no-open   # the app, open to the other devices on your network
 ```
 
+## 🛰️ The server: other devices, people, keys, HTTPS and a model API
+
+Agent HQ can be the AI server of a home, a team or a lab: one computer (a big one, or one with a graphics card) runs the local AI and the agents, and the others (laptops, phones, an iPad, programs, other computers' `agent` command) connect to it. Everything for that is on the **🛰️ Server** page in the left rail. Only admins see all of it; everyone else sees their own account there.
+
+**📈 Overview.** The processor (each core), memory, graphics cards (memory, use, temperature), disks and network over the last hour or 24 hours, the local AI and the tasks, Agent HQ itself (memory, uptime, how quickly it answers), and the devices connected right now.
+
+**🌐 Access.** How other devices reach this computer: its addresses on the network and on [Tailscale](https://tailscale.com), each with a QR code; **Open to the network** or **Only this PC**; **HTTPS** on a second port (3443) with a certificate Agent HQ makes itself, from its own certificate authority (devices trust it once: download it from the page, or check its fingerprint), or your own certificate files; **Other devices only over HTTPS** (plain HTTP from elsewhere is sent there); **Start with the machine** (a systemd service on Linux, launchd on macOS, Start with Windows on Windows), so it runs from boot, before anyone signs in, and comes back by itself after a crash.
+
+**👥 People.** Accounts with a name and a password (scrypt), each with a role:
+
+| Role | May |
+|---|---|
+| **Viewer** | see everything, change nothing |
+| **Operator** | use the HQ: tasks, chat, models, the library… |
+| **Admin** | also the Server page, settings, backups, people and keys |
+| **API** (keys only) | the model API, nothing else |
+
+Each person can change their own password and turn on a **second step** (a code from an authenticator app: scan the QR code), and sees where they're signed in. Admins add, change, switch off and remove people (the last admin stays), sign out a device, or every device at once. The access code (`data/access-token`) still signs in as the owner.
+
+**🔑 API keys.** For programs and other computers: a name, a role, the models it may use (`qwen3` means every size of it), requests a minute, tokens a day, an end date. A key is shown once; only its SHA-256 is kept. The list says when and from where each was used last.
+
+**🚪 Model API.** The local AI, for any program, with a key, OpenAI's way and Ollama's way:
+
+```bash
+# OpenAI's way (any OpenAI library or app: base URL + key)
+curl http://SERVER:3000/v1/chat/completions -H "Authorization: Bearer ahq_…" \
+  -H "Content-Type: application/json" -d '{"model":"qwen3:8b","messages":[{"role":"user","content":"Hi"}]}'
+# Ollama's way (OLLAMA_HOST-style apps: base URL SERVER:3000/ollama)
+curl http://SERVER:3000/ollama/api/chat -H "Authorization: Bearer ahq_…" -d '{"model":"qwen3:8b","messages":[…]}'
+```
+
+`/v1/models`, `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, and Ollama's `/api/chat`, `generate`, `embed`, `tags`, `show`, `ps`, `version` (and for operators `pull`, `copy`, `create`, `blobs`; admins `delete`). Answers stream as they come. A key sees only its models. The gateway runs a few answers at once and queues the rest (both set on the page), counts each key's tokens and speed, and lists the newest requests. Our own AI is a model there too once it's Brain 3.
+
+**🛡️ Security.** **Allowed addresses** (single addresses and ranges; *Home network* and *Tailscale* in one click; nobody can lock themselves out, and this PC always may); too many wrong passwords and that address (or that name from it) waits 15 minutes, and the page lets it in again; **Admins from other devices may run commands** (the Terminal, Claude Code, the agents' programs: off unless switched on at the PC itself); a phone notification when someone signs in from a new address; `/metrics` without a key, or not. The **audit log** keeps every sign-in, failed sign-in, lock-out and change made from elsewhere, searchable.
+
+**📜 Logs.** Agent HQ's, Ollama's and the audit log, live, filterable, copyable.
+
+For monitors: `/healthz` answers anyone (`{"ok":true}`, nothing private), and `/metrics` is Prometheus's format (processor, memory, graphics cards, disks, the local AI, tasks, the gateway's requests and tokens per key).
+
+### The `agent` command on another computer
+
+```bash
+agent login https://ai-box.lan:3443        # name, password (and the code, with the second step)
+                                           # its own certificate: trusted once its fingerprint is checked
+agent remote                               # the servers signed in to (* where commands go now)
+agent run qwen3:8b                         # that computer's AI, through its model API
+agent agents | task nova "…" | status | top
+agent remote use local                     # back to this PC (or: --remote NAME for one command)
+agent logout                               # signed out, and its key revoked there
+```
+
+Every command works there: models (`pull` takes a `.gguf` from this computer to that one), `run`, `own`, the team, and for admins the server itself: `agent server` (how it's reached), `server open|close`, `server https on --only`, `server allow add 192.168.1.0/24`, `server gateway --parallel 2`, `user add ada --role operator`, `key create robot --models qwen3 --rpm 60`, `sessions`, `devices`, `lockouts`, `audit login-failed`, `logs ollama`, `top` (live), `service install`. In scripts: `AGENT_HQ_URL` and `AGENT_HQ_KEY` (and `AGENT_HQ_CA` for a certificate file), and `agent key create NAME` prints only the key when piped. The list of servers is kept in `~/.agent-hq/remotes.json`, readable only by you.
+
+**Safe by default:** Agent HQ listens only to this PC until you open it; other devices sign in (the sign-in page) before they see anything; cookies are HttpOnly and SameSite; other sites can't send requests; passwords and keys are kept only as hashes; commands from elsewhere are off; and on the open internet use HTTPS (or Tailscale), allowed addresses, and the second step for admins.
+
 ## 🖥️ The local AI
 
 ### It starts with Agent HQ and keeps running
@@ -851,6 +906,9 @@ Use **⏸ Pause all** in the top bar to stop all work immediately. Work that's i
 | `PORT` | `3000` | HTTP port |
 | `HOST` | `127.0.0.1` | Interface to listen on. iPad mode (📱 › Open to this Wi-Fi, `npm run ipad` or `--lan`) uses `0.0.0.0` so other devices on your Wi-Fi can connect. |
 | `ACCESS_TOKEN` | auto | Access code required when `HOST` isn't localhost. If unset, one is generated and saved in `data/access-token`. |
+| `AGENT_HQ_URL`, `AGENT_HQ_KEY`, `AGENT_HQ_CA` | | The `agent` command: another computer's Agent HQ, a key for it, its certificate authority's file |
+| `AGENT_HQ_PASSWORD` | | `agent login` without asking for the password |
+| `AGENT_HQ_CONFIG` | `~/.agent-hq` | Where the `agent` command keeps the servers it signed in to |
 | `DATA_DIR` | `./data` | Where tasks, settings and agent files are stored |
 | `OLLAMA_MODELS` | Ollama's default | Where Ollama keeps its models, also used for the free disk space check |
 | `TRAIN_IDLE_MINUTES` | `20` | How long an agent has nothing to do before it trains itself |
@@ -930,6 +988,13 @@ server/
   config.js     Settings and per-agent brain overrides
   store.js      Tasks, AI usage and the growth record (data/state.json)
   connect.js    iPad mode: access code, Wi-Fi addresses, QR codes
+  access.js     People, roles, passwords (scrypt), sessions, the second step (TOTP), API keys, lock-outs,
+                the allowed addresses, the audit log (data/access.json, data/audit.jsonl)
+  tls.js        HTTPS: its own certificate authority and the server's certificates (written in plain
+                JavaScript), or certificate files of your own
+  gateway.js    The model API: /v1 (OpenAI's way) and /ollama (Ollama's), keys, models, limits, a queue, usage
+  monitor.js    The server's processor, memory, graphics cards, disks and network over time, /metrics
+  service.js    Start with the machine (systemd, launchd), the addresses, Tailscale
   uploads.js    Files given to agents: storage, and what each task gets
   pdf.js        Reads PDFs without a library: text page by page, fonts' Unicode tables, copy-protected PDFs
   documents.js  Your documents: folders of PDFs, Word, Excel… read into a word index the agents search (and its worker)
@@ -963,6 +1028,7 @@ public/
   js/models.js  Model names, file kinds, levels
   js/sectors.js The Money engine: each agent's sector, jobs, schedules and rules
   js/transport.js  Connection to the server (REST and live updates)
+  login.html, js/login.js  The sign-in page for other devices (name, password, the second step)
   js/extract.js Reads any file: zips, Office documents, text detection
   locales/      Translations
   manifest.webmanifest, icons/   Home Screen app (iPad/iPhone/Android)
@@ -978,6 +1044,9 @@ scripts/
   build-package.js  Builds the packages (`npm run build:all`, or build:windows, build:mac, build:linux)
   check.js          Checks that every room and spot is reachable (`npm run check`)
   check-cli.js      Checks the `agent` command against a pretend Ollama: every command, any model, Modelfiles
+  remote.js         The `agent` command and other computers: the servers signed in to, their certificates
+  check-server.js   Checks the server: accounts, the second step, lock-outs, addresses, HTTPS, the model API,
+                    /metrics, the `agent` command signing in from elsewhere
   check-3d.js       Checks the 3D headquarters: three.js complete, a 3D model for every piece of furniture, the
                     settings and languages (`--browser`: opens it in a headless browser too)
 .github/workflows/packages.yml  Builds and tests the packages on Windows, macOS and Linux for every push; makes the releases
