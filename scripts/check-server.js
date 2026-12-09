@@ -14,6 +14,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Access, AccessError, base32, checkPassword, cleanIp, deviceName, fromBase32, hashPassword, isLoopback, parseRange, rank, totpCode, totpStep } from '../server/access.js';
+import { Alerts } from '../server/alerts.js';
+import { FIXES, checkup } from '../server/checkup.js';
 import { Tls, TlsError } from '../server/tls.js';
 import { tailFile } from '../server/monitor.js';
 
@@ -166,6 +168,144 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   ok(again.users.length === 3 && again.identify({ session: keep.session })?.name === 'boss' && again.users.find((u) => u.name === 'Ada').totp?.on, 'people, sessions and the second step are kept');
 }
 
+// ---------- invite links (server/access.js) ----------
+{
+  const dir = path.join(tmp, 'invites');
+  const notes = [];
+  const access = new Access({ dataDir: dir, ownerCode: () => '', notify: (t, x) => notes.push(x) });
+  access.addUser({ name: 'boss', password: 'boss-password-1', role: 'admin' });
+  throws(() => access.createInvite({ role: 'api' }, 'boss'), 'access.badRole', 'an invite never makes an API key');
+  const inv = access.createInvite({ role: 'viewer', note: 'Ayşe', days: 2, uses: 2 }, 'boss');
+  ok(inv.code.startsWith('hqi_') && inv.uses === 2 && inv.role === 'viewer' && inv.note === 'Ayşe' && Math.abs(inv.expiresAt - Date.now() - 2 * 86400_000) < 5000, 'an invite: a code, its role, uses and end');
+  ok(!JSON.stringify(access.inviteList()).includes(inv.code), 'the list never shows the code again');
+  const ip = '203.0.113.40';
+  ok(access.peekInvite(inv.code, ip).role === 'viewer', 'opening the link says what it offers');
+  const before = access.recentFailures();
+  throws(() => access.peekInvite('hqi_wrong', ip), 'access.badInvite', 'a wrong code');
+  ok(access.recentFailures() === before + 1, 'a wrong code counts as a failed sign-in');
+  const got = access.acceptInvite({ code: inv.code, name: 'Ayse', password: 'ayse-password-1', ip, ua: 'curl/8' });
+  ok(got.who.name === 'Ayse' && got.who.role === 'viewer' && access.identify({ session: got.session })?.name === 'Ayse', 'the new account is signed in at once, with the invite\'s role');
+  ok(notes.some((n) => n.includes('Ayse')), 'the admins hear about it');
+  throws(() => access.acceptInvite({ code: inv.code, name: 'ayse', password: 'ayse-password-1', ip }), 'access.nameTaken', 'a name is still one of a kind');
+  throws(() => access.acceptInvite({ code: inv.code, name: 'Bora', password: 'short', ip }), 'access.shortPassword', 'and a password still long enough');
+  ok(access.inviteList()[0]?.used === 1 && access.inviteList()[0].names[0] === 'Ayse', 'the list shows who used it (and a refused account used nothing)');
+  access.acceptInvite({ code: inv.code, name: 'Bora', password: 'bora-password-1', ip });
+  ok(!access.inviteList().length, 'used up: gone from the list');
+  throws(() => access.peekInvite(inv.code, ip), 'access.badInvite', 'a used-up link doesn\'t work');
+  const two = access.createInvite({ role: 'operator' }, 'boss');
+  access.revokeInvite(two.id, 'boss');
+  throws(() => access.peekInvite(two.code, ip), 'access.badInvite', 'a revoked link doesn\'t work');
+  throws(() => access.revokeInvite(two.id), 'access.noInvite', 'revoked twice');
+  const guesser = '198.51.100.44';
+  const three = access.createInvite({ role: 'operator', days: 1 }, 'boss');
+  for (let i = 0; i < 10; i++) {
+    try {
+      access.peekInvite(`hqi_guess-${i}`, guesser);
+    } catch {
+      // (wrong)
+    }
+  }
+  throws(() => access.peekInvite(three.code, guesser), 'access.locked', 'guessing codes locks that address out, even for a right one');
+  ok(access.peekInvite(three.code, '127.0.0.1').role === 'operator', 'this PC is never locked out');
+  ok(access.auditTail({ q: 'invite-made' }).length === 3 && access.auditTail({ q: 'invite-used' }).length === 2 && access.auditTail({ q: 'invite-revoked' }).length === 1, 'invites in the audit log');
+  access.flush();
+  ok(!fs.readFileSync(path.join(dir, 'access.json'), 'utf8').includes(three.code), 'only the code\'s hash is kept');
+  const again = new Access({ dataDir: dir, ownerCode: () => '' });
+  ok(again.inviteList().length === 1 && again.peekInvite(three.code, '127.0.0.1').role === 'operator', 'open invites are kept over a restart');
+}
+
+// ---------- the security check-up (server/checkup.js) ----------
+{
+  const old = Date.now() - 100 * 86400_000;
+  const open = checkup({ lan: true, port: 3000, https: { running: false }, allow: [], users: [{ name: 'boss', role: 'admin' }], remoteAdmin: true, metricsPublic: true, notifyUrl: true, notifyLogins: false, keys: [{ name: 'old', role: 'admin', createdAt: old }], gateway: { on: true, cors: true }, failures24h: 60, lockouts: 2, pool: { on: true, helpers: 2 }, invites: [{ role: 'admin' }], service: { installed: false } });
+  const item = (c, id) => c.items.find((i) => i.id === id) || {};
+  ok(open.grade === 'weak' && open.score === 3 && open.items[0].id === 'https' && item(open, 'https').level === 'bad' && item(open, 'https').fix === 'https-on', `wide open: weak, plain HTTP first (${open.score})`);
+  ok(['allow', 'twoStep', 'remoteAdmin', 'metrics', 'notify', 'keys', 'failures', 'pool', 'invites'].every((id) => item(open, id).level === 'warn'), `each open door is a warning (${open.items.map((i) => `${i.id}:${i.level}`)})`);
+  ok(item(open, 'twoStep').vars.names === 'boss' && item(open, 'keys').vars.stale === 'old' && item(open, 'failures').vars.locked === 2, 'the warnings name who and what');
+  ok(item(open, 'cors').level === 'info' && item(open, 'service').level === 'info' && item(open, 'open').level === 'info', 'worth knowing, not wrong');
+  ok(open.items.every((i) => !i.fix || FIXES.includes(i.fix)) && item(open, 'allow').fix === 'allow-lan' && item(open, 'remoteAdmin').fix === 'remote-admin-off', 'every fix is one the server knows');
+  ok(open.items.every((i, n) => !n || ['bad', 'warn', 'info', 'ok'].indexOf(open.items[n - 1].level) <= ['bad', 'warn', 'info', 'ok'].indexOf(i.level)), 'the worst first');
+  const half = checkup({ lan: true, port: 3000, https: { running: true, only: false, port: 3443 }, allow: ['192.168.0.0/16'], users: [{ name: 'boss', role: 'admin', twoStep: true }], remoteAdmin: false, metricsPublic: false, notifyUrl: false, keys: [], failures24h: 1 });
+  ok(half.grade === 'great' && half.score === 92 && item(half, 'https').level === 'warn' && item(half, 'https').fix === 'https-only' && item(half, 'notify').level === 'info' && !item(half, 'notify').fix, `HTTPS but not only HTTPS (${half.score})`);
+  const safe = checkup({ lan: true, port: 3000, https: { running: true, only: true, port: 3443 }, allow: ['192.168.0.0/16'], users: [{ name: 'boss', role: 'admin', twoStep: true }, { name: 'off', role: 'admin', disabled: true }], remoteAdmin: false, metricsPublic: false, notifyUrl: true, notifyLogins: true, keys: [{ name: 'ci', role: 'api', expiresAt: Date.now() + 86400_000, createdAt: old }], gateway: { on: true, cors: false }, failures24h: 0, pool: { on: true, helpers: 1 }, invites: [], service: { installed: true } });
+  ok(safe.score === 100 && safe.grade === 'great' && safe.items.every((i) => (i.level === 'ok' || i.id === 'open') && !i.fix), `locked well: 100 (${safe.items.filter((i) => i.level !== 'ok').map((i) => i.id)})`);
+  const here = checkup({ lan: false, port: 3000, users: [{ name: 'boss', role: 'admin' }], remoteAdmin: true });
+  ok(here.score === 100 && !['https', 'allow', 'metrics', 'accounts'].some((id) => item(here, id).id) && item(here, 'twoStep').level === 'info' && item(here, 'remoteAdmin').level === 'info', 'only this PC: the network checks don\'t apply');
+}
+
+// ---------- alerts (server/alerts.js) ----------
+{
+  const dir = path.join(tmp, 'alerts');
+  fs.mkdirSync(dir);
+  const sent = [];
+  let disks = [{ labels: ['C:'], total: 1000e9, free: 500e9 }];
+  let fails = 0;
+  const audit = [];
+  const al = new Alerts({ dataDir: dir, send: (t) => sent.push(t), audit: (e) => audit.push(e), disks: () => disks, failures: () => fails, words: (k, v) => `${k} ${v.value ?? v.name ?? v.count ?? ''}` });
+  ok(al.view().settings.cpu === 95 && al.view().settings.on && !al.active().length, 'alerts: on, with their limits, none yet');
+  ok(al.setSettings({ minutes: 2, cpu: 90, temp: 5, failures: 99999 }).settings.temp === 50 && al.settings.failures === 1000, 'limits stay sensible');
+  al.setSettings({ temp: 80, failures: 20 });
+  let at = Date.now();
+  const feed = (n, sample) => {
+    for (let i = 0; i < n; i++) {
+      al.observe({ mem: { total: 100, used: 40 }, ...sample, at });
+      at += 30_000;
+    }
+  };
+  feed(3, { cpu: 99 });
+  ok(!al.active().length, 'a short peak (a model loading) is no alert');
+  feed(3, { cpu: 99 });
+  const cpu = al.active().find((a) => a.kind === 'cpu');
+  ok(cpu?.vars.value === 99 && cpu.vars.limit === 90 && cpu.vars.minutes === 2 && sent.length === 1 && sent[0] === '🚨 alert.cpu.title 99', `CPU over the limit for 2 minutes: one alert, one message (${JSON.stringify(sent)})`);
+  ok(audit.some((e) => e.event === 'alert' && /cpu/.test(e.detail)), 'and a line in the audit log');
+  feed(4, { cpu: 97 });
+  ok(al.active().length === 1 && sent.length === 1 && al.active()[0].vars.value === 97, 'still high: the same alert with the newest value, no new message');
+  feed(2, { cpu: 30 });
+  ok(!al.active().length && al.list[0].endedAt > 0, 'back to normal: it ends');
+  feed(2, { cpu: 99 });
+  feed(1, { cpu: 40 });
+  feed(3, { cpu: 99 });
+  ok(!al.active().length, 'one dip inside the window: no alert');
+  feed(5, { cpu: 10, gpus: [{ temp: 91 }] });
+  ok(al.active().find((a) => a.kind === 'temp')?.level === 'bad', 'a hot graphics card: a red alert');
+  feed(2, { cpu: 10, gpus: [{ temp: 60 }] });
+  disks = [{ labels: ['C:'], total: 1000e9, free: 30e9 }];
+  feed(1, { cpu: 10 });
+  const disk = al.active().find((a) => a.kind === 'disk');
+  ok(disk?.subject === 'C:' && disk.vars.value === 97 && disk.vars.free === 30e9 && !al.active().some((a) => a.kind === 'temp'), 'a full disk: at once, by its name');
+  disks = [{ labels: ['C:'], total: 1000e9, free: 400e9 }];
+  fails = 25;
+  feed(1, { cpu: 10 });
+  ok(!al.active().some((a) => a.kind === 'disk') && al.active().some((a) => a.kind === 'signins' && a.vars.count === 25), 'room again; many failed sign-ins');
+  fails = 3;
+  feed(1, { cpu: 10 });
+  al.helper({ type: 'offline', id: 'w1', name: 'Mini PC' });
+  ok(al.active().length === 1 && al.active()[0].kind === 'helper' && al.active()[0].vars.name === 'Mini PC', 'a helper PC went away');
+  al.helper({ type: 'online', id: 'w1', name: 'Mini PC' });
+  ok(!al.active().length, 'and came back');
+  // dismissed while still too hot: hidden, and it doesn't ring again
+  feed(5, { cpu: 99 });
+  const n = sent.length;
+  ok(al.dismiss(al.active()[0].id) === 1 && !al.active().length, 'dismissed');
+  feed(3, { cpu: 99 });
+  ok(!al.active().length && sent.length === n, 'a dismissed alert doesn\'t ring again while it lasts');
+  feed(2, { cpu: 20 });
+  ok(!al.list.some((a) => a.hidden), 'and leaves quietly when it ends');
+  const ended = al.list.filter((a) => a.endedAt).length;
+  ok(ended >= 4 && al.dismiss('*') === ended && !al.list.length, 'clearing the old ones');
+  feed(5, { cpu: 99 });
+  al.setSettings({ on: false });
+  ok(!al.active().length, 'switched off: what was open ends');
+  feed(5, { cpu: 99 });
+  ok(!al.active().length, 'and nothing new comes');
+  al.setSettings({ on: true, notify: false });
+  const quiet = sent.length;
+  feed(5, { cpu: 99 });
+  ok(al.active().length === 1 && sent.length === quiet, 'messages off: the alert is listed, nothing is sent');
+  const back = new Alerts({ dataDir: dir });
+  ok(back.settings.cpu === 90 && back.settings.notify === false && back.active().length === 1, 'limits and alerts are kept over a restart');
+}
+
 // ---------- the server's own certificates (server/tls.js) ----------
 {
   const tls = new Tls({ dataDir: path.join(tmp, 'tls') });
@@ -304,6 +444,7 @@ try {
   }
   ok(up, 'Agent HQ started');
   const ip = '203.0.113.7';
+  let elsewhereRan = false;
 
   // ---- before signing in ----
   let r = await call('/healthz', { ip: '192.0.2.99' });
@@ -482,6 +623,7 @@ try {
       break;
     }
   }
+  elsewhereRan = Boolean(elsewhere);
   if (!elsewhere) console.log('(the agent command from another computer: skipped, no other address of this computer answers)');
   else {
     const cli = { AGENT_HQ_CONFIG: path.join(tmp, 'cli') };
@@ -525,6 +667,96 @@ try {
     ok(c.code !== 0, `a wrong key from the environment is refused (${show(c)})`);
   }
 
+  // ---- the security check-up, invite links, alerts ----
+  r = await call('/api/server/checkup', { ip, cookie: boss.cookie });
+  const chk = r.json;
+  ok(r.status === 200 && Number.isInteger(chk?.score) && chk.items.find((i) => i.id === 'https')?.level === 'warn' && chk.items.find((i) => i.id === 'https').fix === 'https-only', `the check-up: HTTPS is on, but not only (${r.text.slice(0, 200)})`);
+  // (`agent login` as boss made an admin key, when that part ran)
+  ok(chk?.items?.find((i) => i.id === 'keys')?.level === (elsewhereRan ? 'warn' : 'ok') && chk.items.find((i) => i.id === 'failures')?.vars.n >= 6, `it reads the keys and the failed sign-ins of the day (${JSON.stringify(chk?.items?.filter((i) => ['keys', 'failures'].includes(i.id)))})`);
+  r = await call('/api/server/checkup', { ip, cookie: ada.cookie });
+  ok(r.status === 403, 'the check-up is for admins');
+  r = await call('/api/server/checkup/fix', { method: 'POST', body: { id: 'rm -rf' }, ip, cookie: boss.cookie });
+  ok(r.status === 400 && r.json?.error === 'checkup.badFix', 'only the known fixes');
+  await call('/api/server/settings', { method: 'PUT', body: { metricsPublic: true } });
+  r = await call('/api/server/checkup', { ip, cookie: boss.cookie });
+  ok(r.json?.items?.find((i) => i.id === 'metrics')?.level === 'warn', '/metrics without a key: a warning');
+  r = await call('/api/server/checkup/fix', { method: 'POST', body: { id: 'metrics-private' }, ip, cookie: boss.cookie });
+  ok(r.status === 200 && r.json.items.find((i) => i.id === 'metrics')?.level === 'ok' && r.json.score > chk.score - 1, 'one click mends it, and the check-up runs again');
+  r = await call('/metrics', { ip });
+  ok(r.status === 401, 'and /metrics needs a key again');
+  r = await call('/api/server/checkup/fix', { method: 'POST', body: { id: 'allow-lan' }, ip, cookie: boss.cookie });
+  ok(r.status === 409 && r.json?.error === 'access.wouldLockOut', 'a fix that would lock the admin out is refused');
+  r = await call('/api/server/audit?q=checkup-fix', { ip, cookie: boss.cookie });
+  ok(r.json?.[0]?.detail === 'metrics-private' && r.json[0].who === 'boss', 'fixes are in the audit log');
+
+  const guest = '203.0.113.90';
+  r = await call('/api/server/invites', { method: 'POST', body: { role: 'viewer', note: 'tablet', days: 1, uses: 1 }, ip, cookie: boss.cookie });
+  const invite = r.json;
+  ok(r.status === 201 && invite?.code?.startsWith('hqi_') && invite.links.length && invite.links.every((l) => l.endsWith(`/login.html?invite=${invite.code}`)), `an invite link, for each address (${r.text.slice(0, 200)})`);
+  r = await call('/api/server/invites', { method: 'POST', body: { role: 'viewer' }, ip, cookie: ada.cookie });
+  ok(r.status === 403, 'only admins invite');
+  r = await call(`/auth/invite?code=${invite.code}`, { ip: guest });
+  ok(r.status === 200 && r.json?.role === 'viewer' && r.json.note === 'tablet' && !('code' in r.json), 'the sign-in page reads the invite, signed out');
+  r = await call('/auth/invite?code=hqi_nope', { ip: guest });
+  ok(r.status === 404 && r.json?.error === 'access.badInvite', 'a wrong code');
+  r = await call('/auth/invite', { method: 'POST', body: { code: invite.code, name: 'tab', password: 'short' }, ip: guest });
+  ok(r.status === 400 && r.json?.error === 'access.shortPassword', 'the password rules still hold');
+  r = await call('/auth/invite', { method: 'POST', body: { code: invite.code, name: 'tab', password: 'tablet-password-1' }, ip: guest });
+  const tab = (r.headers.get('set-cookie') || '').split(';')[0];
+  ok(r.status === 200 && r.json?.who?.name === 'tab' && r.json.who.role === 'viewer' && /^hq_session=/.test(tab), `an account from the invite, signed in at once (${r.text.slice(0, 120)})`);
+  r = await call('/api/state', { ip: guest, cookie: tab });
+  ok(r.status === 200, 'and it sees the HQ');
+  r = await call('/auth/invite', { method: 'POST', body: { code: invite.code, name: 'tab2', password: 'tablet-password-1' }, ip: guest });
+  ok(r.status === 404, 'a link for one person works once');
+  r = await call('/auth/login', { method: 'POST', body: { name: 'tab', password: 'tablet-password-1' }, ip: guest });
+  ok(r.status === 200, 'from then on: name and password');
+  r = await call('/api/server/invites', { method: 'POST', body: { role: 'admin', uses: 3 }, ip, cookie: boss.cookie });
+  const adminInvite = r.json;
+  r = await call('/api/server/invites', { ip, cookie: boss.cookie });
+  ok(r.json?.length === 1 && r.json[0].role === 'admin' && r.json[0].uses === 3 && !JSON.stringify(r.json).includes('hqi_'), 'the open invites, without their codes');
+  r = await call('/api/server', { ip, cookie: boss.cookie });
+  ok(r.json?.counts?.invites === 1 && 'alerts' in r.json.counts, 'the overview counts invites and alerts');
+  r = await call('/api/server/checkup', { ip, cookie: boss.cookie });
+  ok(r.json?.items?.find((i) => i.id === 'invites')?.level === 'warn', 'an open admin invite is a warning');
+  r = await call(`/api/server/invites/${adminInvite?.id}`, { method: 'DELETE', ip, cookie: boss.cookie });
+  ok(r.status === 200, 'revoked');
+  r = await call(`/auth/invite?code=${adminInvite?.code}`, { ip: guest });
+  ok(r.status === 404, 'a revoked link doesn\'t work');
+  r = await call('/api/server/audit?q=invite', { ip, cookie: boss.cookie });
+  ok(['invite-made', 'invite-used', 'invite-failed', 'invite-revoked'].every((ev) => r.json?.some?.((e) => e.event === ev)), 'invites in the audit log');
+
+  r = await call('/api/server/alerts', { ip, cookie: boss.cookie });
+  ok(r.status === 200 && r.json?.settings?.on === true && Array.isArray(r.json.active), 'the alerts and their limits');
+  r = await call('/api/server/alerts', { method: 'PUT', body: { cpu: 80, disk: 99, minutes: 3 }, ip, cookie: boss.cookie });
+  ok(r.status === 200 && r.json.settings.cpu === 80 && r.json.settings.disk === 99 && r.json.settings.minutes === 3, 'limits changed');
+  r = await call('/api/server/alerts', { method: 'PUT', body: { cpu: 10 }, ip, cookie: ada.cookie });
+  ok(r.status === 403, 'by admins only');
+  r = await call('/api/server/alerts/*', { method: 'DELETE', ip, cookie: boss.cookie });
+  ok(r.status === 200 && typeof r.json?.removed === 'number', 'the old ones cleared');
+  r = await call('/metrics', { ip, cookie: vic.cookie });
+  ok(/^agenthq_alerts_active \d+$/m.test(r.text), '/metrics counts the open alerts');
+
+  // …and the same from the agent command (an admin: this PC, or `adm` when that part ran)
+  let cmd = await agentCli(['server', 'checkup', '--all']);
+  ok(cmd.code === 0 && /Security check-up: \d+\/100/.test(cmd.stdout) && /✅/.test(cmd.stdout) && /agent server checkup fix https-only/.test(cmd.stdout), `agent server checkup (${show(cmd)})`);
+  cmd = await agentCli(['server', 'checkup', 'fix', 'nonsense']);
+  ok(cmd.code !== 0, `agent server checkup fix: only known fixes (${show(cmd)})`);
+  cmd = await agentCli(['user', 'invite', '--role', 'viewer', '--days', '1', '--note', 'phone']);
+  const link = cmd.stdout.trim();
+  ok(cmd.code === 0 && /^https?:\/\/.+\/login\.html\?invite=hqi_[\w-]+$/.test(link), `agent user invite prints just the link when piped (${show(cmd)})`);
+  r = await call(`/auth/invite?code=${link.split('invite=')[1]}`, { ip: guest });
+  ok(r.status === 200 && r.json?.note === 'phone', 'and the link works');
+  cmd = await agentCli(['user', 'invites']);
+  const invId = (await call('/api/server/invites')).json?.[0]?.id;
+  ok(cmd.code === 0 && /viewer/.test(cmd.stdout) && /phone/.test(cmd.stdout) && invId && cmd.stdout.includes(invId), `agent user invites (${show(cmd)})`);
+  cmd = await agentCli(['user', 'uninvite', invId]);
+  ok(cmd.code === 0 && !(await call('/api/server/invites')).json?.length, `agent user uninvite (${show(cmd)})`);
+  cmd = await agentCli(['server', 'alerts', 'limits', '--cpu', '85', '--notify', 'off']);
+  ok(cmd.code === 0 && /CPU 85%/.test(cmd.stdout) && /messages off/.test(cmd.stdout), `agent server alerts limits (${show(cmd)})`);
+  cmd = await agentCli(['server', 'alerts', 'off']);
+  ok(cmd.code === 0 && /Alerts off/.test(cmd.stdout) && (await call('/api/server/alerts')).json?.settings?.on === false, `agent server alerts off (${show(cmd)})`);
+  await agentCli(['server', 'alerts', 'on']);
+
   // ---- signing out ----
   r = await call('/auth/logout', { method: 'POST', body: {}, cookie: ada.cookie, ip });
   r = await call('/api/state', { ip, cookie: ada.cookie });
@@ -540,4 +772,4 @@ if (failures) {
   console.error(`\n${failures} server check(s) failed.`);
   process.exit(1);
 }
-console.log('Server checks passed: accounts, the second step, lock-outs, addresses, HTTPS, the gateway, /metrics, the agent command from elsewhere.');
+console.log('Server checks passed: accounts, the second step, lock-outs, addresses, invite links, the check-up, alerts, HTTPS, the gateway, /metrics, the agent command from elsewhere.');

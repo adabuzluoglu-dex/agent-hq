@@ -396,6 +396,8 @@ try {
     ok(/agenthq_pool_helper_up\{pc="Gaming PC",kind="agent-hq"\} 1/.test(metrics) && /agenthq_pool_helper_tokens_per_second\{pc="Gaming PC"/.test(metrics), 'the helpers in /metrics');
     c0 = await agentCli(['pool', 'measure']);
     ok(c0.code === 0 && /Gaming PC/.test(c0.stdout) && /tok\/s/.test(c0.stdout), `agent pool measure (${show(c0)})`);
+    c0 = await agentCli(['top', '--once']);
+    ok(c0.code === 0 && /⚡ Gaming PC/.test(c0.stdout) && /place\(s\)|working/.test(c0.stdout), `agent top shows the helper PCs (${show(c0)})`);
 
     // ---- paused: the mother does it alone ----
     await M(`/api/server/pool/workers/${row.id}`, { method: 'PATCH', body: { paused: true } });

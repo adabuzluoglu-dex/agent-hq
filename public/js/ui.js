@@ -9367,13 +9367,13 @@ function renderServer() {
 
 // What each tab needs from the server.
 const SRV_NEEDS = {
-  overview: ['overview', 'metrics'],
+  overview: ['overview', 'metrics', 'alerts'],
   access: ['overview'],
-  people: ['overview', 'users', 'sessions', 'devices', 'me'],
+  people: ['overview', 'users', 'sessions', 'devices', 'me', 'invites'],
   keys: ['overview', 'keys', 'gateway'],
   gateway: ['overview', 'gateway'],
   power: ['overview', 'pool'],
-  security: ['overview', 'lockouts', 'audit'],
+  security: ['overview', 'checkup', 'lockouts', 'audit'],
   logs: ['logs'],
 };
 async function srvLoad() {
@@ -9393,6 +9393,9 @@ async function srvFetch(what, { quiet = false } = {}) {
     audit: `/api/server/audit?limit=200&q=${encodeURIComponent(s.auditQ)}`,
     gateway: '/api/server/gateway',
     pool: '/api/server/pool',
+    checkup: '/api/server/checkup',
+    alerts: '/api/server/alerts',
+    invites: '/api/server/invites',
     logs: `/api/server/logs?file=${s.logFile}&lines=400`,
     me: '/api/me',
   }[what];
@@ -9509,9 +9512,47 @@ function renderSrvOverview() {
     <div class="stat-tile"><b>${esc(`${m.tasks?.running || 0} / ${m.tasks?.queued || 0}`)}</b><span>${esc(t('srv.tasks'))}</span></div>
     <div class="stat-tile"><b>${esc(String(m.devices || 0))} · ${esc(String(m.gateway?.lastMinute || 0))}</b><span>${esc(t('srv.devicesGw'))}</span></div>
   </div>`;
-  setHtml(box, `${tiles}${now}<div class="row srv-h"><h3>📈 ${esc(t('srv.history'))}</h3>${seg}</div>${charts}<h3>🧩 ${esc(t('srv.cores', { n: n.cores.length }))}</h3>${cores}${gpuList}
+  setHtml(box, `${srvAlertsBox()}${tiles}${now}<div class="row srv-h"><h3>📈 ${esc(t('srv.history'))}</h3>${seg}</div>${charts}<h3>🧩 ${esc(t('srv.cores', { n: n.cores.length }))}</h3>${cores}${gpuList}
     <h3>🖥️ ${esc(t('srv.machine'))}</h3><dl class="srv-facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
     <p class="note">📡 ${esc(t('srv.metricsHint'))} <code>/metrics</code> · <code>/healthz</code> · <code>agent top</code></p>`);
+}
+
+// 🚨 the server's alerts: open ones first, then the ended ones; their limits
+function srvAlertsBox() {
+  const a = state.srv.alerts;
+  if (!a) return '';
+  const st = a.settings;
+  const icon = { cpu: '🧮', mem: '🧠', disk: '💾', temp: '🌡️', helper: '⚡', signins: '🔐' };
+  const vars = (x) => ({ ...x.vars, ...(x.vars.free ? { free: srvBytes(x.vars.free) } : {}) });
+  const row = (x) => `<div class="srv-alert ${x.endedAt ? 'ended' : x.level}">
+      <span class="srv-alert-icon" aria-hidden="true">${icon[x.kind] || '🚨'}</span>
+      <div><b>${esc(t(`alert.${x.kind}.title`, vars(x)))}</b><br /><small class="note">${esc(t(`alert.${x.kind}.text`, vars(x)))}</small><br />
+        <small class="note">${esc(x.endedAt ? t('srv.al.ended', { from: fmtDate(x.at, DATE_TIME), to: clockTime(x.endedAt) }) : t('srv.al.since', { when: relTime(x.at) }))}</small></div>
+      <button type="button" class="ghost icon" data-srv="alert-dismiss" data-id="${esc(x.id)}" title="${esc(t('srv.al.dismiss'))}">✕</button>
+    </div>`;
+  const open = a.active;
+  const ended = a.list.filter((x) => x.endedAt).slice(0, 8);
+  const opened = state.srv.alertForm;
+  const form = opened ? `<form id="srv-alert-form" class="srv-form srv-alert-form">
+      <label class="ability" style="margin:0"><input type="checkbox" name="on" ${st.on ? 'checked' : ''} /><span>🚨 ${esc(t('srv.al.on'))}<small>${esc(t('srv.al.onHint'))}</small></span></label>
+      <label class="ability"><input type="checkbox" name="notify" ${st.notify ? 'checked' : ''} /><span>🔔 ${esc(t('srv.al.notify'))}<small>${esc(t('srv.al.notifyHint'))}</small></span></label>
+      <div class="srv-grid3">
+        <label>${esc(t('srv.al.cpu'))}<input name="cpu" type="number" min="50" max="100" value="${esc(st.cpu)}" /></label>
+        <label>${esc(t('srv.al.mem'))}<input name="mem" type="number" min="50" max="100" value="${esc(st.mem)}" /></label>
+        <label>${esc(t('srv.al.disk'))}<input name="disk" type="number" min="50" max="100" value="${esc(st.disk)}" /></label>
+        <label>${esc(t('srv.al.temp'))}<input name="temp" type="number" min="50" max="110" value="${esc(st.temp)}" /></label>
+        <label>${esc(t('srv.al.minutes'))}<input name="minutes" type="number" min="1" max="60" value="${esc(st.minutes)}" /></label>
+        <label>${esc(t('srv.al.failures'))}<input name="failures" type="number" min="3" max="1000" value="${esc(st.failures)}" /></label>
+      </div>
+      <div class="row" style="margin-top:8px"><button type="button" data-srv="alert-form">${esc(t('srv.cancel'))}</button><button class="primary" type="submit">${esc(t('settings.save'))}</button></div>
+    </form>` : '';
+  return `<div class="box srv-alerts${open.length ? ' open' : ''}">
+    <div class="row"><b>🚨 ${esc(t('srv.al.title'))}</b><span class="shrink">${st.on ? (open.length ? `<span class="badge bad">${esc(t('srv.al.open', { n: open.length }))}</span>` : `<span class="badge ok">${esc(t('srv.al.none'))}</span>`) : `<span class="badge">${esc(t('srv.al.off'))}</span>`}
+      ${ended.length ? `<button type="button" class="ghost" data-srv="alert-clear">${esc(t('srv.al.clear'))}</button>` : ''}<button type="button" class="ghost" data-srv="alert-form">⚙️ ${esc(t('srv.al.limits'))}</button></span></div>
+    ${open.length ? `<div class="srv-alert-list">${open.map(row).join('')}</div>` : `<p class="note" style="margin:6px 0 0">${esc(t(st.on ? 'srv.al.quiet' : 'srv.al.offHint', { cpu: st.cpu, mem: st.mem, disk: st.disk, temp: st.temp, minutes: st.minutes }))}</p>`}
+    ${ended.length ? `<details class="srv-alert-old"><summary>${esc(t('srv.al.earlier', { n: ended.length }))}</summary><div class="srv-alert-list">${ended.map(row).join('')}</div></details>` : ''}
+    ${form}
+  </div>`;
 }
 
 // ---------- remote access ----------
@@ -9653,7 +9694,7 @@ function renderSrvPeople() {
       <div><b>${esc(d.who)}</b> <small class="note">${esc(srvRole(d.role))}</small><br /><small class="note">${esc(d.device)} · ${esc(d.ip)}${d.secure ? ' · 🔒' : ''} · ${esc(relTime(d.since))}</small></div>
       ${d.kind === 'pc' || d.sessionId === you.sessionId ? '' : `<button type="button" class="ghost" data-srv="dev-end" data-id="${esc(d.id)}">${esc(t('srv.dev.end'))}</button>`}
     </div>`).join('')}</div>` : `<p class="note">${esc(t('srv.dev.none'))}</p>`;
-  setHtml(box, `${signedIn}${mine}<h3>👥 ${esc(t('srv.users.title'))}</h3>${users}${add}
+  setHtml(box, `${signedIn}${mine}<h3>👥 ${esc(t('srv.users.title'))}</h3>${users}${add}${srvInvitesBox(roles)}
     <h3>📡 ${esc(t('srv.dev.title'))}</h3>${devices}
     <h3>🔐 ${esc(t('srv.sess.title'))}</h3>${sessions}`);
 }
@@ -9936,6 +9977,55 @@ function srvDayName(d) {
   return new Date(2024, 0, 7 + d).toLocaleDateString(document.documentElement.lang || undefined, { weekday: 'short' });
 }
 
+// 🔗 invite links: a person makes their own account (their own name and
+// password), with the role chosen here; nobody sends a password around
+function srvInvitesBox(roles) {
+  const s = state.srv;
+  const fresh = s.newInvite;
+  const made = fresh ? `<div class="box srv-newkey">
+      <b>🔗 ${esc(t('srv.inv.made', { role: srvRole(fresh.role), when: fmtDate(fresh.expiresAt, DATE_TIME) }))}</b>
+      <p class="note">${esc(t('srv.inv.madeHint'))}</p>
+      ${(fresh.links.length ? fresh.links : [`${location.origin}/login.html?invite=${fresh.code}`]).slice(0, 4).map((l) => `<div class="srv-url"><code class="srv-secret">${esc(l)}</code><button type="button" class="ghost icon" data-srv="copy" data-text="${esc(l)}">📋</button></div>`).join('')}
+      <div class="row"><span></span><button type="button" data-srv="invite-done">${esc(t('srv.key.done'))}</button></div>
+    </div>` : '';
+  const list = (s.invites || []).length ? `<div class="srv-list">${s.invites.map((i) => `<div class="srv-device"><span>🔗</span>
+      <div><b>${esc(srvRole(i.role))}</b>${i.note ? ` · ${esc(i.note)}` : ''}<br /><small class="note">${esc(t('srv.inv.row', { used: i.used, uses: i.uses, when: fmtDate(i.expiresAt, DATE_TIME), by: i.createdBy || '–' }))}${i.names.length ? ` · ${esc(i.names.join(', '))}` : ''}</small></div>
+      <button type="button" class="ghost" data-srv="invite-revoke" data-id="${esc(i.id)}">${esc(t('srv.inv.revoke'))}</button></div>`).join('')}</div>` : '';
+  return `<form id="srv-invite-form" class="box srv-form">
+    <b>🔗 ${esc(t('srv.inv.title'))}</b>
+    <p class="note">${esc(t('srv.inv.hint'))}</p>
+    <div class="srv-grid3">
+      <label>${esc(t('srv.user.role'))}<select name="role">${roles.map((r) => `<option value="${r}" ${r === 'operator' ? 'selected' : ''}>${esc(srvRole(r))}</option>`).join('')}</select></label>
+      <label>${esc(t('srv.inv.days'))}<input name="days" type="number" min="1" max="30" value="7" /></label>
+      <label>${esc(t('srv.inv.uses'))}<input name="uses" type="number" min="1" max="50" value="1" /></label>
+    </div>
+    <label>${esc(t('srv.inv.note'))}<input name="note" maxlength="60" placeholder="${esc(t('srv.inv.notePh'))}" /></label>
+    <div class="row" style="margin-top:8px"><span class="note" style="margin:0">${esc(t('srv.inv.roleHint'))}</span><button class="primary" type="submit">🔗 ${esc(t('srv.inv.make'))}</button></div>
+    ${made}${list}
+  </form>`;
+}
+
+// 🛡️ the security check-up: each setting the way an attacker reads it, with a fix
+function srvCheckupBox() {
+  const c = state.srv.checkup;
+  if (!c) return '';
+  const icon = { ok: '✅', info: 'ℹ️', warn: '⚠️', bad: '⛔' };
+  const items = c.items.map((i) => {
+    const v = { ...i.vars };
+    return `<div class="srv-check ${i.level}">
+      <span aria-hidden="true">${icon[i.level]}</span>
+      <div><b>${esc(t(`checkup.${i.id}.${i.level}`, v))}</b><br /><small class="note">${esc(t(`checkup.${i.id}.${i.level}Hint`, v))}</small></div>
+      <span class="srv-check-do">${i.fix ? `<button type="button" class="${i.level === 'bad' ? 'primary' : ''}" data-srv="checkup-fix" data-id="${esc(i.fix)}">🛠️ ${esc(t(`checkup.fix.${i.fix}`))}</button>` : i.level !== 'ok' && i.tab && i.tab !== 'security' ? `<button type="button" class="ghost" data-srv-tab="${esc(i.tab)}">${esc(t('checkup.open'))} →</button>` : ''}</span>
+    </div>`;
+  }).join('');
+  const problems = c.items.filter((i) => i.level === 'bad' || i.level === 'warn').length;
+  return `<div class="box srv-checkup">
+    <div class="row"><b>🛡️ ${esc(t('checkup.title'))}</b><span class="shrink"><span class="srv-score ${c.grade}">${esc(String(c.score))}<small>/100</small></span><button type="button" class="ghost" data-srv="checkup-again">↻</button></span></div>
+    <p class="note" style="margin:4px 0 8px">${esc(t(`checkup.grade.${c.grade}`, { n: problems }))}</p>
+    <div class="srv-checks">${items}</div>
+  </div>`;
+}
+
 // ---------- security ----------
 
 function renderSrvSecurity() {
@@ -9965,7 +10055,7 @@ function renderSrvSecurity() {
       <span class="who">${esc([e.who || e.name, e.ip, e.ua].filter(Boolean).join(' · '))}</span>
       ${e.path || e.detail ? `<span class="detail">${esc([e.method, e.path, e.status, e.detail].filter(Boolean).join(' '))}</span>` : ''}
     </div>`).join('')}</div>` : `<p class="note">${esc(t('srv.sec.noAudit'))}</p>`;
-  setHtml(box, `${allow}${switches}
+  setHtml(box, `${srvCheckupBox()}${allow}${switches}
     <h3>🔒 ${esc(t('srv.sec.locks'))}</h3>${locks}
     <h3>📜 ${esc(t('srv.sec.audit'))}</h3>
     <form id="srv-audit-form" class="row"><input name="q" value="${esc(s.auditQ)}" placeholder="${esc(t('srv.sec.auditPh'))}" /><button type="submit">🔎</button></form>
@@ -10030,9 +10120,11 @@ panel.addEventListener('click', async (e) => {
   if (tab) {
     state.srv.tab = tab.dataset.srvTab;
     state.srv.confirm = '';
-    for (const b of panel.querySelectorAll('[data-srv-tab]')) {
-      b.classList.toggle('active', b === tab);
-      b.setAttribute('aria-selected', String(b === tab));
+    // the check-up's "open" buttons also carry data-srv-tab, so match by name
+    for (const b of panel.querySelectorAll('[role="tab"][data-srv-tab]')) {
+      const on = b.dataset.srvTab === state.srv.tab;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', String(on));
     }
     renderSrvBody();
     srvLoad();
@@ -10129,6 +10221,30 @@ panel.addEventListener('click', async (e) => {
       box.value = [...new Set([...(b.dataset.preset ? box.value.split(/[\s,]+/).filter(Boolean) : []), ...list])].join('\n');
       return;
     }
+    case 'checkup-fix': {
+      const got = await srvDo(() => post('/api/server/checkup/fix', { id }), { reload: ['overview'] });
+      if (got) {
+        s.checkup = got;
+        renderSrvBody();
+        toast(t('checkup.fixed'), { gold: true });
+      }
+      return;
+    }
+    case 'checkup-again':
+      await srvFetch('checkup');
+      return renderSrvBody();
+    case 'alert-form':
+      s.alertForm = !s.alertForm;
+      return renderSrvBody();
+    case 'alert-dismiss':
+      return srvDo(() => api(`/api/server/alerts/${encodeURIComponent(id)}`, { method: 'DELETE' }), { reload: ['alerts'] });
+    case 'alert-clear':
+      return srvDo(() => api('/api/server/alerts/*', { method: 'DELETE' }), { reload: ['alerts'] });
+    case 'invite-done':
+      s.newInvite = null;
+      return renderSrvBody();
+    case 'invite-revoke':
+      return srvDo(() => api(`/api/server/invites/${encodeURIComponent(id)}`, { method: 'DELETE' }), { reload: ['invites'], ok: t('srv.inv.revoked') });
     case 'pool-key': {
       const got = await srvDo(() => post('/api/server/pool/key'));
       if (got) {
@@ -10199,7 +10315,7 @@ panel.addEventListener('submit', async (e) => {
   if (state.view.name !== 'server') return;
   const f = e.target;
   const s = state.srv;
-  const known = ['srv-https-form', 'srv-user-form', 'srv-key-form', 'srv-gw-form', 'srv-allow-form', 'srv-sec-form', 'srv-audit-form', 'srv-pw-form', 'srv-2fa-form', 'srv-2fa-off', 'srv-pool-form', 'srv-pool-ollama-form', 'srv-lend-form', 'srv-lend-edit', 'srv-pool-measure'];
+  const known = ['srv-https-form', 'srv-user-form', 'srv-key-form', 'srv-gw-form', 'srv-allow-form', 'srv-sec-form', 'srv-audit-form', 'srv-pw-form', 'srv-2fa-form', 'srv-2fa-off', 'srv-pool-form', 'srv-pool-ollama-form', 'srv-lend-form', 'srv-lend-edit', 'srv-pool-measure', 'srv-invite-form', 'srv-alert-form'];
   if (!known.includes(f.id) && !f.dataset.srvForm) return;
   e.preventDefault();
   e.stopImmediatePropagation();
@@ -10234,6 +10350,23 @@ panel.addEventListener('submit', async (e) => {
   }
   if (f.id === 'srv-pool-form') {
     await srvDo(() => api('/api/server/pool', { method: 'PUT', body: { on: f.on.checked, mode: f.mode.value, notify: f.notify.checked } }), { reload: ['pool'], ok: t('srv.saved') });
+  }
+  if (f.id === 'srv-invite-form') {
+    const out = await srvDo(() => api('/api/server/invites', { method: 'POST', body: { role: f.role.value, days: num(f.days.value) || 7, uses: num(f.uses.value) || 1, note: f.note.value.trim() } }), { reload: ['invites', 'overview'] });
+    if (out) {
+      s.newInvite = out;
+      renderSrvBody();
+    }
+  }
+  if (f.id === 'srv-alert-form') {
+    const body = { on: f.on.checked, notify: f.notify.checked };
+    for (const k of ['cpu', 'mem', 'disk', 'temp', 'minutes', 'failures']) body[k] = num(f[k].value);
+    const out = await srvDo(() => api('/api/server/alerts', { method: 'PUT', body }), { ok: t('srv.saved') });
+    if (out) {
+      s.alerts = out;
+      s.alertForm = false;
+      renderSrvBody();
+    }
   }
   if (f.id === 'srv-pool-measure') {
     const model = f.model.value.trim();

@@ -41,16 +41,19 @@
     .login-foot select { background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; color: var(--ink-soft); font-size: 12px; }
     .login-lock { display: inline-flex; align-items: center; gap: 5px; }
     .login-code { letter-spacing: 0.35em; font-family: var(--font-mono); text-align: center; }
+    .login-invite { margin: 0; padding: 10px 12px; border-radius: var(--radius-xs); background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); font-size: 13.5px; }
   </style>
 </head>
 <body class="login">
   <main class="login-card" aria-labelledby="login-title">
     <div class="login-brand"><span class="crest" aria-hidden="true">🏰</span><span id="login-title" data-i18n="app.title">Agent HQ</span></div>
     <p class="login-sub" data-i18n="login.sub">Sign in to this server.</p>
+    <p class="login-invite" id="login-invite" hidden></p>
     <p class="login-error" id="login-error" role="alert" hidden></p>
     <form id="login-form" autocomplete="on">
       <label id="row-name"><span data-i18n="login.name">Name</span><input type="text" name="name" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="40" /></label>
       <label><span id="pw-label" data-i18n="login.password">Password</span><input type="password" name="password" autocomplete="current-password" maxlength="200" required /></label>
+      <label id="row-password2" hidden><span data-i18n="login.password2">The password again</span><input type="password" name="password2" autocomplete="new-password" maxlength="200" /></label>
       <label id="row-code" hidden><span data-i18n="login.code">The 6-digit code from your authenticator app</span><input type="text" name="code" class="login-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" pattern="[0-9 ]*" /></label>
       <div class="login-row">
         <label><input type="checkbox" name="remember" checked /> <span data-i18n="login.remember">Keep me signed in (30 days)</span></label>

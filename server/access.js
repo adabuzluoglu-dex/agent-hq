@@ -36,6 +36,8 @@ const SESSION_HOURS = 12; // otherwise
 const MAX_SESSIONS = 300;
 const MAX_USERS = 100;
 const MAX_KEYS = 200;
+const MAX_INVITES = 50;
+const INVITE_DAYS = 30; // the longest an invite link may work
 const AUDIT_MAX_BYTES = 5 * 1024 * 1024;
 // Too many failures from one address: it waits.
 const LOCK = { fails: 10, perUser: 5, windowMs: 15 * 60_000, forMs: 15 * 60_000 };
@@ -190,6 +192,7 @@ export class Access {
     this.locks = new Map(); // ip or name|ip → until
     this.recent = new Map(); // key id → [request times] (requests a minute)
     this.seenIps = new Set(); // addresses that signed in before (for "a new address" notices)
+    this.failLog = []; // when sign-ins failed (from anywhere), for the alerts
     this.dirty = null;
     this.load();
   }
@@ -198,6 +201,7 @@ export class Access {
     const got = readJsonFile(this.file)?.data || {};
     this.users = Array.isArray(got.users) ? got.users.filter((u) => u?.id && u.name) : [];
     this.keys = Array.isArray(got.keys) ? got.keys.filter((k) => k?.id && k.hash) : [];
+    this.invites = Array.isArray(got.invites) ? got.invites.filter((i) => i?.id && i.hash && i.expiresAt > now()) : [];
     this.sessions = Array.isArray(got.sessions) ? got.sessions.filter((s) => s?.id && s.hash && s.expiresAt > now()) : [];
     this.settings = cleanSettings(got.settings);
     this.seenIps = new Set(Array.isArray(got.seenIps) ? got.seenIps.slice(-500) : []);
@@ -207,7 +211,7 @@ export class Access {
   save() {
     clearTimeout(this.dirty);
     this.dirty = null;
-    const body = JSON.stringify({ users: this.users, keys: this.keys, sessions: this.sessions, settings: this.settings, seenIps: [...this.seenIps].slice(-500) }, null, 2);
+    const body = JSON.stringify({ users: this.users, keys: this.keys, sessions: this.sessions, invites: this.invites, settings: this.settings, seenIps: [...this.seenIps].slice(-500) }, null, 2);
     writeJsonFile(this.file, body, { mode: 0o600 });
     try {
       fs.chmodSync(this.file, 0o600);
@@ -268,6 +272,8 @@ export class Access {
   failed(ip, name = '') {
     const a = cleanIp(ip);
     if (isLoopback(a)) return;
+    this.failLog.push(now());
+    if (this.failLog.length > 2000) this.failLog = this.failLog.slice(-1000);
     const count = (id, limit) => {
       const list = (this.fails.get(id) || []).filter((t) => now() - t < LOCK.windowMs);
       list.push(now());
@@ -282,6 +288,12 @@ export class Access {
     count(a, LOCK.fails);
     if (name) count(`${name.toLowerCase()}|${a}`, LOCK.perUser);
     if (this.fails.size > 5000) this.fails.clear(); // (a flood of addresses)
+  }
+
+  // Failed sign-ins (from other devices) in the last 15 minutes.
+  recentFailures(ms = 15 * 60_000) {
+    this.failLog = this.failLog.filter((t) => now() - t < 60 * 60_000);
+    return this.failLog.filter((t) => now() - t < ms).length;
   }
 
   lockouts() {
@@ -437,6 +449,86 @@ export class Access {
     this.save();
     this.audit({ event: 'login', ip, ua: s.ua, who: who.name, role: who.role });
     return { session: `${s.id}.${secret}`, who, maxAge: remember ? SESSION_DAYS * 86400 : 0 };
+  }
+
+  // ---------- invite links ----------
+  //
+  // An admin makes a link for a person (or a few): it opens the sign-in
+  // page, where they choose their own name and password, and the account
+  // gets the role the admin chose. Nobody has to send a password around.
+  // Only the code's hash is kept; it works until it expires or is used up,
+  // and the admin can take it back. A wrong code counts as a failed sign-in.
+
+  createInvite({ role = 'operator', note = '', days = 7, uses = 1 } = {}, by = '') {
+    if (!ROLES.includes(role) || role === 'api') throw new AccessError('access.badRole');
+    this.invites = this.invites.filter((i) => i.expiresAt > now() && i.used < i.uses);
+    if (this.invites.length >= MAX_INVITES) throw new AccessError('access.tooMany', 409);
+    const code = `hqi_${crypto.randomBytes(18).toString('base64url')}`;
+    const inv = {
+      id: randomId(6),
+      hash: sha256(code),
+      role,
+      note: String(note || '').trim().slice(0, 60),
+      uses: Math.max(1, Math.min(50, Math.round(Number(uses) || 1))),
+      used: 0,
+      names: [],
+      createdBy: by,
+      createdAt: now(),
+      expiresAt: now() + Math.max(1, Math.min(INVITE_DAYS * 24, Math.round((Number(days) || 7) * 24))) * 3600_000,
+    };
+    this.invites.push(inv);
+    this.save();
+    this.audit({ event: 'invite-made', who: by, detail: `${role}${inv.note ? ` · ${inv.note}` : ''} · ${inv.uses}×` });
+    return { ...this.inviteList().find((x) => x.id === inv.id), code };
+  }
+
+  inviteList() {
+    return this.invites.filter((i) => i.expiresAt > now() && i.used < i.uses).map((i) => ({ id: i.id, role: i.role, note: i.note, uses: i.uses, used: i.used, names: i.names, createdBy: i.createdBy, createdAt: i.createdAt, expiresAt: i.expiresAt }));
+  }
+
+  revokeInvite(id, by = '') {
+    const before = this.invites.length;
+    this.invites = this.invites.filter((i) => i.id !== id);
+    if (before === this.invites.length) throw new AccessError('access.noInvite', 404);
+    this.save();
+    this.audit({ event: 'invite-revoked', who: by, detail: id });
+    return true;
+  }
+
+  // The invite a code belongs to, while it still works (else null).
+  inviteFor(code) {
+    const h = sha256(String(code || ''));
+    return this.invites.find((i) => sameText(i.hash, h) && i.expiresAt > now() && i.used < i.uses) || null;
+  }
+
+  // Someone opened the link: what it offers (a wrong code counts as a failure).
+  peekInvite(code, ip = '') {
+    if (this.locked(ip)) throw new AccessError('access.locked', 429, { minutes: Math.ceil((this.locked(ip) - now()) / 60_000) });
+    const inv = this.inviteFor(code);
+    if (!inv) {
+      this.failed(ip);
+      throw new AccessError('access.badInvite', 404);
+    }
+    return { role: inv.role, note: inv.note, expiresAt: inv.expiresAt };
+  }
+
+  // …and made their account: it's signed in at once.
+  acceptInvite({ code, name, password, remember = true, ip = '', ua = '' } = {}) {
+    if (this.locked(ip)) throw new AccessError('access.locked', 429, { minutes: Math.ceil((this.locked(ip) - now()) / 60_000) });
+    const inv = this.inviteFor(code);
+    if (!inv) {
+      this.failed(ip);
+      this.audit({ event: 'invite-failed', ip, ua: deviceName(ua) });
+      throw new AccessError('access.badInvite', 404);
+    }
+    const user = this.addUser({ name, password, role: inv.role }, `invite ${inv.id}${inv.createdBy ? ` (${inv.createdBy})` : ''}`);
+    inv.used++;
+    inv.names.push(user.name);
+    if (inv.used >= inv.uses) this.invites = this.invites.filter((i) => i !== inv);
+    this.save();
+    this.audit({ event: 'invite-used', ip, ua: deviceName(ua), who: user.name, role: user.role, detail: inv.id });
+    this.notify?.('👋 Agent HQ', `${user.name} made an account with an invite link (${user.role}).`);
+    return this.login({ name: user.name, password, remember, ip, ua });
   }
 
   logout(sessionId) {

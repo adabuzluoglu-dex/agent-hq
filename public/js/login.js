@@ -1,6 +1,9 @@
 // The sign-in page, for other devices (login.html): a name and a password
 // (and the authenticator app's code when the account has that second step),
 // or the server's access code. It goes back where it came from afterwards.
+// With an invite link (?invite=…) it makes the person's account instead:
+// they choose their name and password, and the role is the one the admin
+// chose for the link.
 
 import { LANGUAGES, loadLanguage, t } from './i18n.js';
 
@@ -38,10 +41,25 @@ const next = (() => {
   return n.startsWith('/') && !n.startsWith('//') ? n : '/';
 })();
 
+// an invite link: what it offers (or why it doesn't work)
+const inviteCode = new URLSearchParams(location.search).get('invite') || '';
+let invite = null;
+let inviteError = '';
+if (inviteCode) {
+  try {
+    const r = await fetch(`/auth/invite?code=${encodeURIComponent(inviteCode)}`);
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) invite = d;
+    else inviteError = d.error || 'access.badInvite';
+  } catch {
+    inviteError = 'login.offline';
+  }
+}
+
 let me = null;
 try {
   me = await (await fetch('/auth/me')).json();
-  if (me.signedIn) location.replace(next);
+  if (me.signedIn && !invite) location.replace(next);
 } catch {
   // (it shows the form)
 }
@@ -49,6 +67,7 @@ try {
 if (me && !me.accounts) codeMode = true;
 
 function showMode() {
+  if (invite) return showInvite();
   $('#row-name').hidden = codeMode;
   $('#pw-label').textContent = t(codeMode ? 'login.accessCode' : 'login.password');
   form.password.autocomplete = codeMode ? 'off' : 'current-password';
@@ -59,9 +78,28 @@ function showSecure() {
   $('#login-secure').textContent = location.protocol === 'https:' ? `🔒 ${t('login.secure')}` : `⚠️ ${t('login.notSecure')}`;
   $('#login-secure').title = location.protocol === 'https:' ? '' : t('login.notSecureHint');
 }
+// making one's account from an invite link
+function showInvite() {
+  $('#login-invite').hidden = false;
+  $('#login-invite').textContent = t('login.invited', { role: t(`srv.role.${invite.role}`), until: new Date(invite.expiresAt).toLocaleString(document.documentElement.lang || undefined, { dateStyle: 'medium', timeStyle: 'short' }) }) + (invite.note ? ` · ${invite.note}` : '');
+  document.querySelector('.login-sub').textContent = t('login.inviteSub');
+  $('#row-name').hidden = false;
+  $('#row-name span').textContent = t('login.chooseName');
+  $('#pw-label').textContent = t('login.choosePassword');
+  $('#row-password2').hidden = false;
+  form.password.autocomplete = 'new-password';
+  form.password.minLength = 8;
+  form.name.required = true;
+  form.querySelector('button[type=submit]').textContent = t('login.makeAccount');
+  $('#login-mode').hidden = true;
+}
 showMode();
 showSecure();
-(codeMode ? form.password : form.name).focus();
+if (inviteError) {
+  error.textContent = t(inviteError);
+  error.hidden = false;
+}
+(codeMode && !invite ? form.password : form.name).focus();
 
 $('#login-mode').addEventListener('click', () => {
   codeMode = !codeMode;
@@ -74,9 +112,17 @@ form.addEventListener('submit', async (e) => {
   e.preventDefault();
   error.hidden = true;
   const button = form.querySelector('button[type=submit]');
+  if (invite && form.password.value !== form.password2.value) {
+    error.textContent = t('login.notSame');
+    error.hidden = false;
+    form.password2.select();
+    return;
+  }
   button.disabled = true;
   try {
-    const res = await fetch('/auth/login', {
+    const res = invite
+      ? await fetch('/auth/invite', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: inviteCode, name: form.name.value.trim(), password: form.password.value, remember: form.remember.checked }) })
+      : await fetch('/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: codeMode ? '' : form.name.value.trim(), password: form.password.value, code: form.code.value.replace(/\s/g, ''), remember: form.remember.checked }),

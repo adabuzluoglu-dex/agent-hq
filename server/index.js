@@ -62,6 +62,8 @@ import { Access, AccessError, PRESETS, ROLES, checkPassword, cleanIp, deviceName
 import { Tls, TlsError } from './tls.js';
 import { Gateway } from './gateway.js';
 import { Monitor, tailFile } from './monitor.js';
+import { Alerts } from './alerts.js';
+import { FIXES, checkup } from './checkup.js';
 import { addresses, installService, removeService, serviceStatus, tailscale } from './service.js';
 import { Pool, PoolError, instanceId } from './pool.js';
 import { Lender } from './lend.js';
@@ -190,6 +192,21 @@ const monitor = new Monitor({
     gateway: { active: gateway.active, waiting: gateway.line.length, lastMinute: gateway.recent.filter((r) => Date.now() - r.at < 60_000).length },
   }),
 });
+// The server watching itself (alerts.js): too busy, too full, too hot, a
+// helper gone, many failed sign-ins; on the phone when that's set up.
+const alerts = new Alerts({
+  dataDir: DATA_DIR,
+  send: (title, text) => {
+    if (config.data.notifyUrl) sendNotification(config.data.notifyUrl, { event: 'alert', title, text, task: null }).catch(() => {});
+  },
+  audit: (e) => access.audit(e),
+  disks: () => monitor.disks(),
+  failures: () => access.recentFailures(),
+  words: (key, vars = {}) => {
+    const v = { ...vars, ...(vars.free ? { free: `${(vars.free / 1e9).toFixed(1)} GB` } : {}) };
+    return String(locale(config.data.language)[key] || locale('en')[key] || key).replace(/\{(\w+)\}/g, (m, k) => (v[k] ?? m));
+  },
+});
 
 // ---------- the power of other PCs (Server › ⚡ Power) ----------
 
@@ -228,6 +245,7 @@ function poolModels() {
 // and on the phone when notifications are set up and Power's switch is on.
 function poolEvent(e) {
   access.audit({ event: `pool-${e.type}`, detail: e.why ? `${e.name}: ${e.why}` : e.name });
+  alerts.helper(e);
   if (!pool.data.notify || !config.data.notifyUrl) return;
   const tr = config.data.language === 'tr';
   const title = e.type === 'offline' ? (tr ? `⚡ ${e.name} çevrimdışı` : `⚡ ${e.name} went offline`) : tr ? `⚡ ${e.name} geri geldi` : `⚡ ${e.name} is back`;
@@ -2219,6 +2237,15 @@ async function auth(req, res, url) {
     if (access.settings.https.cert !== 'self') return send(res, 404, { error: 'tls.notSelf' });
     return sendFile(res, 'agent-hq-ca.crt', 'application/x-x509-ca-cert', Buffer.from(tls.caCert()));
   }
+  // an invite link opened: what it offers (the sign-in page asks for a name and a password then)
+  if (route === 'invite' && req.method === 'GET') {
+    if (!access.ipAllowed(clientIp(req))) return send(res, 403, { error: 'access.notAllowed' });
+    try {
+      return send(res, 200, access.peekInvite(url.searchParams.get('code') || '', clientIp(req)));
+    } catch (err) {
+      return accessFail(res, err);
+    }
+  }
   if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed' });
   const blocked = guardOrigin(req);
   if (blocked) return send(res, 403, { error: blocked });
@@ -2234,6 +2261,17 @@ async function auth(req, res, url) {
         const key = access.createKey({ name: `agent command · ${body.cli.slice(0, 40)}`, role: got.who.role, userId }, got.who);
         return send(res, 200, { who: got.who, key: key.key, keyId: key.id });
       }
+      setCookie(res, req, SESSION_COOKIE, got.session, got.maxAge || undefined);
+      return send(res, 200, { who: got.who });
+    } catch (err) {
+      return accessFail(res, err);
+    }
+  }
+  // …and the account made from it, signed in at once
+  if (route === 'invite') {
+    const body = await readJson(req);
+    try {
+      const got = access.acceptInvite({ code: body.code, name: body.name, password: body.password, remember: body.remember !== false, ip: clientIp(req), ua: req.headers['user-agent'] });
       setCookie(res, req, SESSION_COOKIE, got.session, got.maxAge || undefined);
       return send(res, 200, { who: got.who });
     } catch (err) {
@@ -2376,10 +2414,36 @@ async function serverOverview() {
     roles: ROLES,
     listen: { http: { host: HOST, port: PORT, lan: !LOOPBACK, lanSaved: Boolean(config.data.lan) }, https: httpsState },
     reach: await reachableAt(),
-    counts: { users: access.users.length, keys: access.keys.length, sessions: access.sessionList().length, devices: devices().length, lockouts: access.lockouts().length },
+    counts: { users: access.users.length, keys: access.keys.length, sessions: access.sessionList().length, devices: devices().length, lockouts: access.lockouts().length, alerts: alerts.active().length, invites: access.inviteList().length },
     service: await serviceStatus({ root: ROOT, dataDir: DATA_DIR, port: PORT }).then(({ text, ...rest }) => rest).catch(() => null),
     accessCode: ACCESS_TOKEN ? `${ACCESS_TOKEN.slice(0, 3)}…` : '',
   };
+}
+
+// The check-up's snapshot of how this server is set up (checkup.js reads it).
+async function securityCheckup() {
+  const day = Date.now() - 86400_000;
+  const failures24h = access.auditTail({ limit: 5000, q: 'login-failed' }).filter((e) => e.at >= day).length;
+  const pv = pool.view();
+  const service = await serviceStatus({ root: ROOT, dataDir: DATA_DIR, port: PORT }).catch(() => null);
+  return checkup({
+    lan: !LOOPBACK,
+    port: PORT,
+    https: { on: access.settings.https.on, running: Boolean(httpsState.running), only: access.settings.https.only, port: httpsState.port || access.settings.https.port },
+    allow: access.settings.allow,
+    remoteAdmin: access.settings.remoteAdmin,
+    metricsPublic: access.settings.metricsPublic,
+    notifyLogins: access.settings.notifyLogins,
+    notifyUrl: Boolean(config.data.notifyUrl),
+    users: access.userList(),
+    keys: access.keyList(),
+    gateway: access.settings.gateway,
+    failures24h,
+    lockouts: access.lockouts().length,
+    pool: { on: pv.on, helpers: pv.workers.filter((w) => w.kind === 'agent-hq').length },
+    invites: access.inviteList(),
+    service: service ? { installed: Boolean(service.installed) } : null,
+  });
 }
 
 const LOGS = { app: () => path.join(DATA_DIR, 'agent-hq.log'), ollama: () => path.join(DATA_DIR, 'ollama.log'), audit: () => path.join(DATA_DIR, 'audit.jsonl') };
@@ -2433,6 +2497,51 @@ async function serverApi(req, res, url, parts) {
         for (const r of clients) if (r.device?.kind === 'user' && !access.sessions.some((s) => s.id === r.device.sessionId)) r.end();
         return send(res, 200, { ok: true });
       }
+    }
+    // the security check-up, and its one-click fixes
+    if (b === 'checkup') {
+      if (!c && method === 'GET') return send(res, 200, await securityCheckup());
+      if (c === 'fix' && method === 'POST') {
+        const { id } = await readJson(req);
+        if (!FIXES.includes(id)) return send(res, 400, { error: 'checkup.badFix' });
+        const patch = {
+          'https-on': { https: { on: true } },
+          'https-only': { https: { only: true } },
+          'allow-lan': { allow: [...PRESETS.lan, ...PRESETS.tailscale] },
+          'remote-admin-off': { remoteAdmin: false },
+          'metrics-private': { metricsPublic: false },
+          'notify-logins': { notifyLogins: true },
+          'cors-off': { gateway: { cors: false } },
+        }[id];
+        if (patch.allow && !who.here && !access.wouldAllow(patch.allow, clientIp(req))) return send(res, 409, { error: 'access.wouldLockOut', vars: { ip: clientIp(req) } });
+        if (id === 'https-only' && !httpsState.running) return send(res, 409, { error: 'checkup.httpsFirst' });
+        const before = JSON.stringify(access.settings.https);
+        // (switching commands from elsewhere off is always allowed; on, only on this PC)
+        access.setSettings(patch, { here: who.here || id === 'remote-admin-off' });
+        access.audit({ event: 'checkup-fix', who: by, ip: clientIp(req), detail: id });
+        if (JSON.stringify(access.settings.https) !== before) await startHttps();
+        return send(res, 200, await securityCheckup());
+      }
+    }
+    // alerts: the list, and their limits
+    if (b === 'alerts') {
+      if (!c && method === 'GET') return send(res, 200, alerts.view());
+      if (!c && method === 'PUT') {
+        const out = alerts.setSettings(await readJson(req));
+        access.audit({ event: 'alerts', who: by, ip: clientIp(req), detail: JSON.stringify(out.settings) });
+        return send(res, 200, out);
+      }
+      if (c && method === 'DELETE') return send(res, 200, { removed: alerts.dismiss(c) });
+    }
+    // invite links: a person makes their own account, with the role chosen here
+    if (b === 'invites') {
+      if (!c && method === 'GET') return send(res, 200, access.inviteList());
+      if (!c && method === 'POST') {
+        const inv = access.createInvite(await readJson(req), by);
+        const links = (await reachableAt()).urls.map((u) => `${u.url.replace(/\/+$/, '')}/login.html?invite=${inv.code}`);
+        return send(res, 201, { ...inv, links });
+      }
+      if (c && method === 'DELETE') return send(res, 200, { ok: access.revokeInvite(c, by) });
     }
     if (b === 'keys') {
       if (!c && method === 'GET') return send(res, 200, access.keyList());
@@ -2663,6 +2772,7 @@ function prometheusExtra() {
     gateway_requests_total: { help: 'Gateway requests since Agent HQ started.', type: 'counter', values: [['', gv.served]] },
     gateway_tokens_today: { help: 'Tokens through the gateway today, per key.', values: gv.keys.map((k) => [`key="${String(k.name).replace(/["\\\n]/g, '_')}"`, k.today]) },
     own_tokens_read: { help: 'Tokens our own AI has read.', type: 'counter', values: [['', own.mindView?.tokens || 0]] },
+    alerts_active: { help: 'Alerts open now.', values: [['', alerts.active().length]] },
     ...poolMetrics(),
   };
 }
@@ -2719,6 +2829,7 @@ server.listen(PORT, HOST, async () => {
   host.start();
   setInterval(() => upgrader.maybeRunWeekly(), 15 * 60_000);
   monitor.start();
+  alerts.start(monitor);
   startHttps().catch((err) => console.warn(`HTTPS: ${err.message}`));
   console.log(`\n🏰 AI Agent HQ is open at ${localUrl}`);
   if (process.env.AGENT_HQ_LAUNCHER) console.log('   It runs in the background. To stop it: Settings › Stop Agent HQ (or the launcher\'s "stop").');

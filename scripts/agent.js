@@ -103,7 +103,7 @@ function table(rows, head) {
 // ---------- the command line ----------
 
 // --flag, --flag=value, --flag value (for these), and the words
-const TAKES_VALUE = new Set(['system', 'name', 'file', 'f', 'keepalive', 'limit', 'dir', 'version', 'from', 'as', 'key', 'password', 'code', 'user', 'role', 'models', 'rpm', 'daily', 'days', 'port', 'fingerprint', 'every', 'names', 'cert', 'keyfile', 'parallel', 'queue', 'lines', 'slots']);
+const TAKES_VALUE = new Set(['system', 'name', 'file', 'f', 'keepalive', 'limit', 'dir', 'version', 'from', 'as', 'key', 'password', 'code', 'user', 'role', 'models', 'rpm', 'daily', 'days', 'port', 'fingerprint', 'every', 'names', 'cert', 'keyfile', 'parallel', 'queue', 'lines', 'slots', 'uses', 'note', 'cpu', 'mem', 'disk', 'temp', 'minutes', 'failures', 'notify']);
 export function parseArgs(list) {
   const positional = [];
   const opts = {};
@@ -1495,6 +1495,19 @@ async function top(opts) {
       const bars = ' ▁▂▃▄▅▆▇█';
       lines.push(`Cores      ${n.cores.map((c) => bars[Math.min(8, Math.round((c / 100) * 8))]).join('')}`);
     }
+    // ⚡ the helper PCs, and 🚨 what's wrong (each only when there is something to say)
+    const [p, al] = await Promise.all([api('/api/server/pool').catch(() => null), api('/api/server/alerts').catch(() => null)]);
+    if (p?.on && p.workers?.length) {
+      lines.push('');
+      for (const w of p.workers) {
+        const busy = (w.running || []).length;
+        lines.push(`⚡ ${w.name.padEnd(14).slice(0, 14)} ${helperState(w).padEnd(9)} ${busy ? `${busy} of ${w.slots} working` : `${w.slots} place(s)`}${w.speed && Object.keys(w.speed).length ? ` · ${Object.entries(w.speed).map(([m, v]) => `${m} ${tps(v)}`).slice(0, 2).join(', ')}` : ''}${w.done ? ` · ${w.done} done` : ''}`);
+      }
+    }
+    if (al?.active?.length) {
+      lines.push('');
+      for (const a of al.active) lines.push(ered(`🚨 ${words(`alert.${a.kind}.title`, { ...a.vars, ...(a.vars.free ? { free: gb(a.vars.free) } : {}) })} (${ago(a.at)})`));
+    }
     return lines.join('\n');
   };
   if (once) {
@@ -1636,6 +1649,64 @@ async function serverCmd(sub, args, opts) {
       else table(l.map((x) => [x.id, x.ip, x.name || '', new Date(x.until).toLocaleTimeString()]), ['ID', 'ADDRESS', 'NAME', 'UNTIL']);
       return 0;
     }
+    // 🛡️ the security check-up: each setting the way an attacker reads it
+    case 'checkup':
+    case 'check': {
+      let c;
+      if (args[0] === 'fix') {
+        if (!args[1]) throw new CliError('agent server checkup fix ID', `IDs: https-on, https-only, allow-lan, remote-admin-off, metrics-private, notify-logins, cors-off`);
+        c = await api('/api/server/checkup/fix', { method: 'POST', body: { id: args[1] } });
+        out(`🛠️  Fixed: ${words(`checkup.fix.${args[1]}`)}`);
+      } else c = await api('/api/server/checkup');
+      if (opts.json) {
+        out(JSON.stringify(c, null, 2));
+        return 0;
+      }
+      const icon = { ok: '✅', info: 'ℹ️ ', warn: '⚠️ ', bad: '⛔' };
+      out(`${bold(`🛡️  Security check-up: ${c.score}/100`)} (${c.grade}) · ${words(`checkup.grade.${c.grade}`, { n: c.items.filter((i) => i.level === 'bad' || i.level === 'warn').length })}`);
+      for (const i of c.items) {
+        if (i.level === 'ok' && !opts.all) continue;
+        out(`${icon[i.level]} ${words(`checkup.${i.id}.${i.level}`, i.vars)}`);
+        out(dim(`   ${words(`checkup.${i.id}.${i.level}Hint`, i.vars)}`));
+        if (i.fix) out(`   → agent server checkup fix ${i.fix}`);
+      }
+      const fine = c.items.filter((i) => i.level === 'ok').length;
+      if (fine && !opts.all) out(dim(`✅ ${fine} more are fine (--all shows them)`));
+      return c.items.some((i) => i.level === 'bad') ? 2 : 0;
+    }
+    // 🚨 alerts: CPU, memory, heat, disks, helpers, password guessing
+    case 'alerts':
+    case 'alert': {
+      const [how] = args;
+      let v;
+      if (how === 'on' || how === 'off') v = await api('/api/server/alerts', { method: 'PUT', body: { on: how === 'on' } });
+      else if (how === 'clear') {
+        const r = await api('/api/server/alerts/*', { method: 'DELETE' });
+        out(`${r.removed} old alert(s) cleared.`);
+        return 0;
+      } else if (how === 'dismiss') {
+        await api(`/api/server/alerts/${encodeURIComponent(args[1] || '')}`, { method: 'DELETE' });
+        out('Dismissed.');
+        return 0;
+      } else if (how === 'limits' || ['cpu', 'mem', 'disk', 'temp', 'minutes', 'failures', 'notify'].some((k) => opts[k] !== undefined)) {
+        const body = {};
+        for (const k of ['cpu', 'mem', 'disk', 'temp', 'minutes', 'failures']) if (opts[k] !== undefined) body[k] = Number(opts[k]);
+        if (opts.notify !== undefined) body.notify = opts.notify !== 'false' && opts.notify !== 'off';
+        v = await api('/api/server/alerts', { method: Object.keys(body).length ? 'PUT' : 'GET', ...(Object.keys(body).length ? { body } : {}) });
+      } else if (how) throw new CliError('agent server alerts [on|off|clear|dismiss ID|limits --cpu N --mem N --disk N --temp N --minutes N --failures N --notify on|off]');
+      else v = await api('/api/server/alerts');
+      const st = v.settings;
+      out(`🚨 Alerts ${st.on ? 'on' : 'off'} · messages ${st.notify ? 'on' : 'off'} · CPU ${st.cpu}% · memory ${st.mem}% · heat ${st.temp} °C for ${st.minutes} min · disks ${st.disk}% · ${st.failures} failed sign-ins in 15 min`);
+      const vars = (a) => ({ ...a.vars, ...(a.vars.free ? { free: gb(a.vars.free) } : {}) });
+      if (!v.active.length) out(st.on ? 'All quiet.' : '');
+      else table(v.active.map((a) => [a.id, a.level === 'bad' ? '⛔' : '⚠️', words(`alert.${a.kind}.title`, vars(a)), ago(a.at)]), ['ID', '', 'OPEN', 'SINCE']);
+      const old = v.list.filter((a) => a.endedAt).slice(0, Number(opts.limit) || 5);
+      if (old.length) {
+        out(dim('Earlier:'));
+        for (const a of old) out(dim(`  ${new Date(a.at).toLocaleString()}  ${words(`alert.${a.kind}.title`, vars(a))}`));
+      }
+      return 0;
+    }
     default:
       throw new CliError(`Unknown: agent server ${sub}`, 'agent help server');
   }
@@ -1699,8 +1770,31 @@ async function userCmd(sub, args, opts) {
       await api(`/api/server/users/${encodeURIComponent((await find(args[0])).id)}`, { method: 'DELETE' });
       out(`${args[0]} is deleted.`);
       return 0;
+    // 🔗 an invite link: the person chooses their own name and password
+    case 'invite': {
+      const inv = await api('/api/server/invites', { method: 'POST', body: { role: typeof opts.role === 'string' ? opts.role : 'operator', days: Number(opts.days) || 7, uses: Number(opts.uses) || 1, note: typeof opts.note === 'string' ? opts.note : '' } });
+      if (!process.stdout.isTTY) {
+        out(inv.links[0] || inv.code);
+        return 0;
+      }
+      out(`🔗 An invite for a new ${inv.role} (${inv.uses === 1 ? 'one person' : `${inv.uses} people`}), until ${new Date(inv.expiresAt).toLocaleString()}. Shown once:`);
+      for (const l of inv.links.length ? inv.links : [inv.code]) out(`   ${l}`);
+      out(dim('Send the address the other device can reach. agent user invites lists them, agent user uninvite ID takes one back.'));
+      return 0;
+    }
+    case 'invites': {
+      const l = await api('/api/server/invites');
+      if (!l.length) out('No open invites. agent user invite --role viewer');
+      else table(l.map((i) => [i.id, i.role, `${i.used}/${i.uses}`, new Date(i.expiresAt).toLocaleString(), i.note || '', i.names.join(', ')]), ['ID', 'ROLE', 'USED', 'UNTIL', 'NOTE', 'WHO']);
+      return 0;
+    }
+    case 'uninvite':
+    case 'revoke-invite':
+      await api(`/api/server/invites/${encodeURIComponent(args[0] || '')}`, { method: 'DELETE' });
+      out('That invite link no longer works.');
+      return 0;
     default:
-      throw new CliError(`agent user list | add NAME | role NAME ROLE | password NAME | disable NAME | enable NAME | reset-2fa NAME | remove NAME`);
+      throw new CliError(`agent user list | add NAME | role NAME ROLE | password NAME | disable NAME | enable NAME | reset-2fa NAME | remove NAME | invite [--role R --days N --uses N --note T] | invites | uninvite ID`);
   }
 }
 
@@ -2066,8 +2160,15 @@ The server (admins; here or on another computer):
   server remote-admin on|off   may admins on other devices run commands
   server gateway [on|off] the model API (/v1, /ollama): --parallel N --queue N --cors
   server lockouts [unlock ID]   addresses locked out after wrong passwords
+  server checkup [--all]  🛡️ the security check-up: a score, what's open, how to fix it
+  server checkup fix ID   mend one (https-on, https-only, allow-lan, remote-admin-off,
+                          metrics-private, notify-logins, cors-off)
+  server alerts [on|off|clear]   🚨 CPU, memory, heat, disks, helpers, password guessing
+  server alerts limits --cpu N --mem N --disk N --temp N --minutes N --failures N
   server ca | renew | restart | notify on|off | metrics on|off
   user list | add NAME [--role R] | role NAME R | password NAME | disable | enable | remove
+  user invite [--role R] [--days N] [--uses N] [--note T]   🔗 a link: they pick name + password
+  user invites | uninvite ID
   key list | create NAME [--role api] [--models a,b] [--rpm N] [--daily TOKENS] [--days N]
   key revoke ID|NAME
   sessions [end ID|others]   devices signed in       devices [end ID]   open now
