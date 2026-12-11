@@ -1008,17 +1008,28 @@ export class OwnAI extends EventEmitter {
     const rec = this.records.tasks.findLast((t) => t.own && t.outcome === 'done' && !used.has(`${t.id}`));
     if (!rec) return;
     const topic = String(rec.text).split('\n').find((l) => l.trim().length > 8)?.replace(/[#*`>_[\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
-    this.state.webTopics = [...this.state.webTopics, `${rec.id}`].slice(-300);
+    const key = `${rec.id}`;
+    const lastAt = this.state.webAt || 0;
+    this.state.webTopics = [...this.state.webTopics, key].slice(-300);
     this.state.webAt = now;
     if (!topic) return;
     const abort = new AbortController();
     this.webReading = abort;
+    // stopped because the team needs the PC before a page was read: the topic
+    // isn't used up, it's looked up the next time the team is idle a while
+    const putBack = () => {
+      this.state.webTopics = this.state.webTopics.filter((k) => k !== key);
+      this.state.webAt = lastAt;
+    };
     this.readWeb({ topic }, { from: 'self', signal: abort.signal })
       .then((r) => {
+        if (abort.signal.aborted && !r.pages.length) return void putBack();
         this.state.webLast = { at: Date.now(), topic, pages: r.pages.length };
         this.save();
       })
-      .catch(() => {})
+      .catch(() => {
+        if (abort.signal.aborted) putBack();
+      })
       .finally(() => {
         if (this.webReading === abort) this.webReading = null;
         this.emit('own', {});

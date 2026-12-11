@@ -399,6 +399,7 @@ The user asked to find the mistakes in that work. Found and fixed (each with a c
 - **Another model could wait for ever.** A long task kept the turn as a "member" step after step. `TURN_FAIR_MS` (3 min, `HQ_TURN_FAIR_MS` for tests): once another model's request has waited that long, members don't go on and the switch happens after the answers in flight; the task goes on after, its model loaded back. The nextLocal timer wakes for it.
 - **LM Studio and other apps got model turns** through the model API (the gateway gated by address only). `setEngine({kind})` from bringUp; `gatedBase` only for Ollama.
 - **UI:** the turn card's wait time counts on (only the card is redrawn every 5 s, so focus stays; no aria-live). Texts say "about three minutes at most".
+- **Second pass:** our own AI's web reading (`maybeReadWeb`) marked its topic as used before reading; when the team needed the PC and stopped it before a page came, the topic was never looked up. Now it's put back (and `webAt` reset) when it stopped with no page read. `POST /api/own/teach` says `started: false` when the mind couldn't start (was true for anything but "queued"). Reviewed and fine: speed.js (flash test, num_batch, `only: 'batch'`), the chat's `localStep`, the gateway's turn, the bench's turn, `host.load`, the CLI's turn lines.
 
 ---
 

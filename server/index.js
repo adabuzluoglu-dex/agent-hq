@@ -1775,7 +1775,7 @@ async function api(req, res, url) {
       if (!own.enabled) return send(res, 409, { error: 'own.off' });
       // while the team works it's kept for later: it starts once the team has been idle a while (own/index.js: teach)
       const started = own.teach(Number(body.minutes) || 5);
-      return send(res, 202, { started: started !== 'queued', queued: started === 'queued', view: own.view() });
+      return send(res, 202, { started: started === true, queued: started === 'queued', view: own.view() });
     }
     // something for it to read: a page (url) or a topic it looks up (the top pages)
     if (b === 'read' && method === 'POST') {

@@ -164,6 +164,33 @@ ok(!batchWorks(1024, { ...tried, 1024: { ok: true, promptTps: 390, gpuPct: 100 }
   ok(own.teachPending === 0, 'our own AI switched off: nothing is kept');
 }
 
+// ---------- our own AI: its web reading stopped for the team doesn't use the topic up ----------
+{
+  const own = Object.create(OwnAI.prototype);
+  let pages = [];
+  Object.assign(own, {
+    config: { data: { own: { on: true, web: true, webPerDay: 20 } } },
+    runtime: {},
+    webReading: null,
+    state: { webTopics: [], webAt: 0, days: {} },
+    records: { tasks: [{ id: 7, own: true, outcome: 'done', text: 'Write the spring catalogue for the shop' }] },
+    readWeb: (_, { signal }) => new Promise((resolve) => signal.addEventListener('abort', () => resolve({ pages, found: 3 }))),
+    save() {},
+    emit() {},
+  });
+  own.maybeReadWeb(Date.now());
+  ok(own.webReading && own.state.webTopics.includes('7'), 'it looks the newest task up while the team is idle');
+  own.webReading.abort(); // the team needs the PC (tick)
+  await sleep(5);
+  ok(!own.webReading && !own.state.webTopics.includes('7') && own.state.webAt === 0, 'stopped before a page was read: the topic is looked up next time');
+  own.maybeReadWeb(Date.now());
+  ok(own.webReading && own.state.webTopics.includes('7'), 'and it is, the next time the team is idle');
+  pages = [{ url: 'https://example.org/a', title: 'a', chars: 900 }];
+  own.webReading.abort();
+  await sleep(5);
+  ok(own.state.webTopics.includes('7') && own.state.webLast?.pages === 1, 'a page was read before it stopped: that counts');
+}
+
 // ---------- one model in memory (a pretend Ollama) ----------
 const fake = { loaded: new Set(), calls: [], failLoad: new Set(), slowUnload: 0 };
 const server = http.createServer(async (req, res) => {
@@ -371,4 +398,4 @@ if (failures) {
   console.error(`\n${failures} engine check(s) failed.`);
   process.exit(1);
 }
-console.log('Engine checks passed: thinking as the user chose, Ollama\'s start settings, taking Ollama over (what may be stopped, when again), num_batch, the speed test\'s choices, "Teach it now" kept while the team works, one model in memory (turns, waiting, a swap, a model that doesn\'t fit, holds, no-load requests, a fair wait, other apps, the screens told).');
+console.log('Engine checks passed: thinking as the user chose, Ollama\'s start settings, taking Ollama over (what may be stopped, when again), num_batch, the speed test\'s choices, "Teach it now" kept while the team works, a web reading stopped for the team, one model in memory (turns, waiting, a swap, a model that doesn\'t fit, holds, no-load requests, a fair wait, other apps, the screens told).');
