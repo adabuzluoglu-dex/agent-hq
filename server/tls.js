@@ -35,7 +35,16 @@ const lenOf = (n) => {
 const tlv = (tag, body) => Buffer.concat([Buffer.from([tag]), lenOf(body.length), body]);
 const seq = (...items) => tlv(0x30, Buffer.concat(items));
 const set = (...items) => tlv(0x31, Buffer.concat(items));
-const integer = (buf) => tlv(0x02, buf[0] & 0x80 ? Buffer.concat([Buffer.from([0]), buf]) : buf);
+// A positive INTEGER in its shortest form, as DER wants it: no 0 byte in front
+// unless the next one starts with a 1 bit (a random serial can start with 0:
+// written as it was, one certificate in about 256 couldn't be read)
+export function derInteger(buf) {
+  let i = 0;
+  while (i < buf.length - 1 && buf[i] === 0 && !(buf[i + 1] & 0x80)) i++;
+  const body = buf.subarray(i);
+  return tlv(0x02, body[0] & 0x80 ? Buffer.concat([Buffer.from([0]), body]) : body);
+}
+const integer = derInteger;
 const small = (n) => integer(Buffer.from([n]));
 const bool = (b) => tlv(0x01, Buffer.from([b ? 0xff : 0]));
 const octets = (buf) => tlv(0x04, buf);

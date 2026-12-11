@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { Access, AccessError, base32, checkPassword, cleanIp, deviceName, fromBase32, hashPassword, isLoopback, parseRange, rank, totpCode, totpStep } from '../server/access.js';
 import { Alerts } from '../server/alerts.js';
 import { FIXES, checkup } from '../server/checkup.js';
-import { Tls, TlsError } from '../server/tls.js';
+import { Tls, TlsError, derInteger, makeCertificate } from '../server/tls.js';
 import { tailFile } from '../server/monitor.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -322,6 +322,22 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const m3 = tls.material({ cert: 'self', names: [...settings.names, 'ai.example.org'] });
   ok(m3.fresh && m3.fingerprint !== m.fingerprint && m3.caFingerprint === m.caFingerprint, 'a new name: a new certificate from the same authority');
   ok(new Tls({ dataDir: path.join(tmp, 'tls') }).caCert() === m.ca, 'the authority is kept');
+  // a serial (random) that starts with 0 is written in its shortest form: else ~1 in 256 can't be read
+  const hex = (b) => derInteger(Buffer.from(b)).toString('hex');
+  ok(hex([0x00, 0x05]) === '020105' && hex([0x00, 0x00, 0x85]) === '02020085' && hex([0x85]) === '02020085' && hex([0x7f, 0x00]) === '02027f00' && hex([0x00]) === '020100', 'integers in their shortest form');
+  {
+    const pair = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const issuer = { cn: 'Check CA', key: pair.privateKey, publicKey: pair.publicKey };
+    let unreadable = 0;
+    for (let i = 0; i < 1500; i++) {
+      try {
+        new crypto.X509Certificate(makeCertificate({ cn: 'check', publicKey: pair.publicKey, issuer, ca: true, days: 30 }));
+      } catch {
+        unreadable++;
+      }
+    }
+    ok(unreadable === 0, `1500 certificates, every one can be read (${unreadable} couldn't)`);
+  }
   try {
     tls.material({ cert: 'files', certFile: path.join(tmp, 'none.pem'), keyFile: path.join(tmp, 'none.key') });
     ok(false, 'missing certificate files: no error');

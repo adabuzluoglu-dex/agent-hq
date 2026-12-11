@@ -400,6 +400,7 @@ The user asked to find the mistakes in that work. Found and fixed (each with a c
 - **LM Studio and other apps got model turns** through the model API (the gateway gated by address only). `setEngine({kind})` from bringUp; `gatedBase` only for Ollama.
 - **UI:** the turn card's wait time counts on (only the card is redrawn every 5 s, so focus stays; no aria-live). Texts say "about three minutes at most".
 - **Second pass:** our own AI's web reading (`maybeReadWeb`) marked its topic as used before reading; when the team needed the PC and stopped it before a page came, the topic was never looked up. Now it's put back (and `webAt` reset) when it stopped with no page read. `POST /api/own/teach` says `started: false` when the mind couldn't start (was true for anything but "queued"). Reviewed and fine: speed.js (flash test, num_batch, `only: 'batch'`), the chat's `localStep`, the gateway's turn, the bench's turn, `host.load`, the CLI's turn lines.
+- **Self-made HTTPS certificates: about 1 in 256 couldn't be read** (found by a red Windows CI run: "asn1 … illegal padding"). tls.js wrote the random 16-byte serial as it was; when it started with a 0 byte followed by one under 0x80, the DER INTEGER wasn't in its shortest form, so HTTPS didn't come up at that start (the next start made it again). `derInteger` (exported) now strips such bytes. check-server.js: the encoding cases and 1500 certificates that must all be readable (fails on the old code).
 
 ---
 
