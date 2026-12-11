@@ -10,12 +10,14 @@
 // the speed test), and what the screens are told of it all (turnView).
 // Run by `npm run check`.
 import http from 'node:http';
-import { Config } from '../server/config.js';
-import { BATCH_SIZES, cleanBatch, engineEnv, engineSignature, hostFits, isMemoryError, localBase, runOptions, thinkFor, thinkRefused } from '../server/local.js';
-import { engineState, holdEngine, modelTurn, setEngine, turnView, yieldSlot } from '../server/providers.js';
-import { batchWorks, chooseFlash } from '../server/speed.js';
 
 process.env.HQ_OWN_QUIET_MS = '40'; // (our own AI: the team idle this long before it learns)
+process.env.HQ_TURN_FAIR_MS = '700'; // (another model waits this long at most for a task in the middle of its work)
+const { Config } = await import('../server/config.js');
+const { BATCH_SIZES, cleanBatch, engineEnv, engineSignature, hostFits, isMemoryError, localBase, runOptions, takeoverPlan, thinkFor, thinkRefused } = await import('../server/local.js');
+const { engineState, holdEngine, modelTurn, setEngine, turnView, yieldSlot } = await import('../server/providers.js');
+const { batchWorks, chooseFlash } = await import('../server/speed.js');
+const { takeoverDue } = await import('../server/host.js');
 const { OwnAI } = await import('../server/own/index.js');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -75,6 +77,30 @@ for (const [k, v] of Object.entries(saved)) {
   if (v === undefined) delete process.env[k];
   else process.env[k] = v;
 }
+
+// ---------- taking an Ollama over: what may be stopped, and when it's tried again ----------
+const ME = { pid: 500, name: 'ollama', ppid: 400, uid: 1000 };
+eq(takeoverPlan({ pid: 7, name: 'node' }, null, { uid: 1000, port: 11434 }).permanent, true, "a port that isn't Ollama's: left alone for good");
+ok(!takeoverPlan({ pid: 7, name: 'node' }, null, {}).stop, '… and nothing is stopped');
+let plan = takeoverPlan(ME, { pid: 400, name: 'bash', uid: 1000 }, { uid: 1000 });
+eq(plan.stop, [500], 'Ollama started in a terminal: only Ollama is stopped (never the terminal)');
+plan = takeoverPlan({ ...ME, name: 'ollama.exe' }, { pid: 400, name: 'ollama app.exe' }, {});
+eq([plan.stop, plan.app], [[400, 500], 'ollama app.exe'], 'the Ollama app first (it would start it again at once), then Ollama');
+plan = takeoverPlan({ ...ME, name: 'ollama.exe' }, { pid: 400, name: 'services.exe' }, {});
+ok(!plan.stop && plan.permanent && plan.service, 'a Windows service: used as it is, nothing stopped, not tried again by itself');
+ok(!takeoverPlan({ ...ME, name: 'ollama.exe' }, { pid: 400, name: 'nssm.exe' }, {}).stop, 'a service started by NSSM: the same');
+plan = takeoverPlan({ ...ME, uid: 997 }, { pid: 1, name: 'systemd', uid: 0 }, { uid: 1000 });
+ok(!plan.stop && plan.permanent && /systemctl/.test(plan.error), "Linux's Ollama service (another user): used as it is, with how to change that");
+eq(takeoverPlan({ ...ME, uid: 997 }, { pid: 1, name: 'systemd' }, { uid: 0 }).stop, [500], 'Agent HQ as root may stop it (a service that starts it again is found out then)');
+eq(takeoverPlan(ME, { pid: 1, name: 'systemd', uid: 0 }, { uid: 1000 }).stop, [500], "this user's own Ollama left behind (its terminal or an earlier Agent HQ gone): taken over");
+const T0 = 1_000_000_000;
+ok(takeoverDue(null, { now: T0 }) && takeoverDue({ ok: true, at: T0 }, { now: T0 + 1 }), 'never tried, or it worked before: now');
+ok(!takeoverDue({ ok: false, at: T0, fails: 1 }, { now: T0 + 29 * 60_000 }), 'a failed try: not again within half an hour');
+ok(takeoverDue({ ok: false, at: T0, fails: 1 }, { now: T0 + 31 * 60_000 }), '… then again');
+ok(!takeoverDue({ ok: false, at: T0, fails: 2 }, { now: T0 + 50 * 60_000 }) && takeoverDue({ ok: false, at: T0, fails: 2 }, { now: T0 + 61 * 60_000 }), 'the second failure waits twice as long');
+ok(!takeoverDue({ ok: false, at: T0, fails: 3 }, { now: T0 + 99 * 3600_000 }), 'after three failures: only by hand');
+ok(!takeoverDue({ ok: false, at: T0, fails: 1, permanent: true }, { now: T0 + 99 * 3600_000 }), "one that can't work (a service, another program that starts it again): never by itself");
+ok(takeoverDue({ ok: false, at: T0, fails: 3, permanent: true }, { force: true, now: T0 }), "the user's Start / Restart: always");
 
 // ---------- num_batch ----------
 eq(BATCH_SIZES, [256, 512, 1024, 2048], 'the sizes to pick from');
@@ -270,6 +296,63 @@ ok(await until(() => d.done) && !d.error, 'the task let go: delta gets its turn'
 ok([...fake.loaded].join() === 'delta', `delta alone in memory (${[...fake.loaded].join()})`);
 d.value?.();
 
+// a request that may not load a model (reading ahead, the tutor): another model has the turn → it ends at once,
+// and it isn't in the way of the model in memory meanwhile
+fake.calls.length = 0;
+const n1 = settled(modelTurn('alpha', { base: BASE, noSwitch: true, label: 'n1' }));
+ok(await until(() => n1.done, 300) && n1.error && /another model has the turn/.test(n1.error.message), `a no-load request for a model not in its turn ends at once (${n1.error?.message})`);
+const keepGoing = await modelTurn('delta', { base: BASE, label: 'k1' });
+const n2 = settled(modelTurn('alpha', { base: BASE, noSwitch: true, label: 'n2' }));
+const k2 = settled(modelTurn('delta', { base: BASE, label: 'k2' }));
+ok(await until(() => k2.done, 300) && !k2.error, "new work for the model in memory isn't held back by a no-load request");
+ok(n2.done && n2.error, '… which ended');
+k2.value?.();
+const n3 = settled(modelTurn('delta', { base: BASE, noSwitch: true, label: 'n3' }));
+ok(await until(() => n3.done, 300) && !n3.error, 'a no-load request for the model in memory goes');
+n3.value?.();
+keepGoing();
+ok(!fake.calls.length, 'nothing loaded or unloaded for any of them');
+
+// a task that keeps working doesn't keep another model out for ever: after HQ_TURN_FAIR_MS it gets its turn
+const long = { id: 'long-task' };
+let stepRelease = await modelTurn('delta', { base: BASE, owner: long, keep: true, label: 'L' });
+const g = settled(modelTurn('gamma', { base: BASE, label: 'g' }));
+let steps = 1;
+let waitedStep = null;
+const started = Date.now();
+while (!g.done && Date.now() - started < 3000) {
+  // the task's step ends and its next one starts at once (it's in the middle of its work)
+  stepRelease();
+  const next = settled(modelTurn('delta', { base: BASE, owner: long, keep: true, label: 'L' }));
+  await until(() => next.done || g.done, 300);
+  if (!next.done) {
+    waitedStep = next;
+    break;
+  }
+  stepRelease = next.value;
+  steps++;
+  await sleep(60);
+}
+ok(steps > 3, `the task worked on for a while first (${steps} steps)`);
+ok(await until(() => g.done, 2000) && !g.error, 'then gamma got its turn, though the task kept working');
+ok(Date.now() - started >= 600, `not before its fair wait (${Date.now() - started} ms)`);
+ok(waitedStep && !waitedStep.done, "the task's next step waits for gamma's work");
+g.value?.();
+ok(await until(() => waitedStep?.done, 2000) && !waitedStep.error, 'gamma done: the task goes on, its model loaded back');
+ok([...fake.loaded].join() === 'delta', `delta back in memory, alone (${[...fake.loaded].join()})`);
+waitedStep?.value?.();
+yieldSlot(long);
+
+// another local AI app at this address (LM Studio…): no turns there
+setEngine({ kind: 'openai' });
+const heldNow = await holdEngine({ why: 'restart' });
+const lm = settled(modelTurn('anything', { base: BASE, label: 'lm' }));
+await sleep(30);
+ok(lm.done && !lm.error, "another local AI app isn't held, nor given turns (it keeps as many models as it likes)");
+lm.value?.();
+heldNow();
+setEngine({ kind: 'ollama' });
+
 // a request that gives up while waiting is no longer counted
 const t2 = await modelTurn('delta', { base: BASE, label: 't2' });
 const ctl = new AbortController();
@@ -288,4 +371,4 @@ if (failures) {
   console.error(`\n${failures} engine check(s) failed.`);
   process.exit(1);
 }
-console.log('Engine checks passed: thinking as the user chose, Ollama\'s start settings, num_batch, the speed test\'s choices, "Teach it now" kept while the team works, one model in memory (turns, waiting, a swap, a model that doesn\'t fit, holds, the screens told).');
+console.log('Engine checks passed: thinking as the user chose, Ollama\'s start settings, taking Ollama over (what may be stopped, when again), num_batch, the speed test\'s choices, "Teach it now" kept while the team works, one model in memory (turns, waiting, a swap, a model that doesn\'t fit, holds, no-load requests, a fair wait, other apps, the screens told).');

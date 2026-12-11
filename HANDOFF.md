@@ -389,6 +389,17 @@ The user changed the Windows package on their own PC (another session) and sent 
 - **Our own AI**: `teach()` → `'queued'` while the team works (`teachPending`, started by `tick` after QUIET_MS idle; `pause()` keeps the rest); learning, web reading and the library feed stop when the team needs the PC. **New here:** the button says *Waiting for the team (5 min)*.
 - **Test:** new `scripts/check-engine.js` (in `npm run check`): thinkFor/thinkRefused, engineSignature/hostFits/engineEnv, cleanBatch/batchFor/runOptions, chooseFlash/batchWorks, the teach queue on a bare OwnAI, and the turns against a pretend Ollama (wait, swap order, onSwitch/onTurn, no line-jumping, a model that doesn't fit → the one before back, fail fast, holds, another computer not held, keep + yieldSlot, abort).
 
+### The engine bug round after it (on main, **not released**)
+
+The user asked to find the mistakes in that work. Found and fixed (each with a check in check-engine.js that fails on the old code):
+
+- **Taking Ollama over stopped the user's Ollama again and again.** A takeover that couldn't work (Linux's Ollama service under its own user, a Windows service, a program that starts Ollama again at once) was retried every 30 min forever, each time stopping Ollama and holding every request ~15 s. Now `takeoverPlan(me, parent, {uid})` (local.js, pure) decides first: not Ollama → left alone; another user's process (POSIX uid ≠ ours, unless root) or a Windows service parent (services.exe, nssm, winsw, srvany) → used as it is, nothing stopped; an `ollama*` parent app → app then server. Refusals are `permanent`. host.js `takeoverDue(last)` (pure): permanent → never by itself; else after 30 min, then 60, at most 3 tries; force (Start/Restart) always. A user's own Ollama orphaned to PID 1 is still taken over (only the uid decides on POSIX).
+- **A dead Ollama of ours stayed "ours".** `own` wasn't cleared when the Ollama Agent HQ started exited by itself; a later Ollama (the app) then counted as ours, and a restart would `taskkill /T` the old PID, which Windows may have given to another program. spawnEngine's `exit` now clears `own`.
+- **A no-load request (reading ahead, the tutor) blocked the model in memory.** It sat in the line as "another model waits", so no new task for the current model started until everything drained, and then it failed anyway. Now it fails at once when another model has the turn and never counts as waiting (`othersWaiting()` skips `noSwitch`). `modelTurn` takes `noSwitch` too.
+- **Another model could wait for ever.** A long task kept the turn as a "member" step after step. `TURN_FAIR_MS` (3 min, `HQ_TURN_FAIR_MS` for tests): once another model's request has waited that long, members don't go on and the switch happens after the answers in flight; the task goes on after, its model loaded back. The nextLocal timer wakes for it.
+- **LM Studio and other apps got model turns** through the model API (the gateway gated by address only). `setEngine({kind})` from bringUp; `gatedBase` only for Ollama.
+- **UI:** the turn card's wait time counts on (only the card is redrawn every 5 s, so focus stays; no aria-live). Texts say "about three minutes at most".
+
 ---
 
 ## 5. Current state (where things stand)

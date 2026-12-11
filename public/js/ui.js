@@ -4873,7 +4873,25 @@ function laiTurnBox(h) {
   else if (tv.model && h.model && !sameModel(tv.model, h.model)) lines.push(`<li>🔁 ${esc(t('localai.turn.other', { model: modelName(tv.model), team: modelName(h.model) }))}</li>`);
   for (const w of tv.waiting || []) lines.push(`<li class="lt-wait">⏳ ${esc(t('localai.turn.waiting', { model: modelName(w.model), n: w.n, time: duration(Math.max(0, Date.now() - w.since)) }))}</li>`);
   if (!lines.length) return '';
-  return `<div class="le-turn" role="status" aria-live="polite"><b>${esc(t('localai.turn.title'))}</b><ul>${lines.join('')}</ul><small>${esc(t('localai.turn.why'))}</small></div>`;
+  return `<div class="le-turn" role="status"><b>${esc(t('localai.turn.title'))}</b><ul>${lines.join('')}</ul><small>${esc(t('localai.turn.why'))}</small></div>`;
+}
+
+// (while something waits for its turn, how long it has waited goes on counting on the page)
+let laiTurnTimer = null;
+function laiTurnTick() {
+  clearTimeout(laiTurnTimer);
+  laiTurnTimer = null;
+  if (!state.host?.turn?.waiting?.length || state.view.name !== 'localai') return;
+  laiTurnTimer = setTimeout(() => {
+    laiTurnTimer = null;
+    // (only the card: a button in focus on the page stays in focus)
+    const card = state.view.name === 'localai' && state.host ? $('#lai-engine .le-turn') : null;
+    if (!card) return;
+    const html = laiTurnBox(state.host);
+    if (html) card.outerHTML = html;
+    else card.remove();
+    laiTurnTick();
+  }, 5000);
 }
 
 const PHASE_ICON = { ready: '🟢', checking: '⏳', starting: '⏳', loading: '⏳', notInstalled: '⚪', down: '🔴', needsKey: '🔑', noModel: '🟡', modelMissing: '🟡', loadFailed: '🔴' };
@@ -4911,6 +4929,7 @@ function renderLaiEngine() {
     ${su?.detail ? `<pre class="app-output le-error">${esc(su.detail)}</pre>` : ''}
     <div class="row le-actions">${buttons.join('')}</div>
   </div>`);
+  laiTurnTick();
 }
 
 function renderLaiLists() {

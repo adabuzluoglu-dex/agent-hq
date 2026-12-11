@@ -305,9 +305,15 @@ function freeSlotFor(req, now, localOk = true) {
 // reason. Only requests that may run elsewhere (on a helper PC) don't wait.
 // Nothing of this for an address on another computer, another local AI app
 // or a helper PC: it's this PC's Ollama only.
+// A task in the turn keeps it while it works, but not without end: once
+// another model's work has waited this long, the turn goes to it after the
+// answers being written now (the task carries on after that one's work,
+// with its model loaded back). One swap every few minutes at most.
 const MEMBER_MS = SLOT_FAIR_MS; // a task that didn't ask for this long isn't waited for
+const TURN_FAIR_MS = Number(process.env.HQ_TURN_FAIR_MS) || 180_000;
 const FAILED_MS = 60_000; // a model that couldn't be loaded isn't tried again at once
-let engine = { base: '', keepAlive: () => '30m', optionsFor: null, onError: null, onSwitch: null, onTurn: null };
+// kind: what answers at base ('ollama', or 'openai' for LM Studio, llama.cpp…: no turns there)
+let engine = { base: '', kind: '', keepAlive: () => '30m', optionsFor: null, onError: null, onSwitch: null, onTurn: null };
 const turn = { model: '', inflight: 0, members: new Map(), switching: '', holds: 0, holdWhy: [], failed: null, since: 0 };
 
 // The host says where this PC's Ollama is and how a model is loaded there.
@@ -359,22 +365,31 @@ function noteTurn() {
     // (a screen's trouble isn't the turn's)
   }
 }
-const gatedBase = (base) => Boolean(engine.base) && localBase(base || '') === engine.base && isLocalHost(engine.base);
+const gatedBase = (base) => Boolean(engine.base) && (!engine.kind || engine.kind === 'ollama') && localBase(base || '') === engine.base && isLocalHost(engine.base);
 const same = (a, b) => Boolean(a && b) && (a === b || `${a}:latest` === b || a === `${b}:latest`);
 const freshMember = (owner, now) => turn.members.has(owner) && now - turn.members.get(owner) < MEMBER_MS;
 const anyMember = (now) => [...turn.members.values()].some((at) => now - at < MEMBER_MS);
-const otherWaits = () => localQueue.some((r) => r.gated && !same(r.model, turn.model));
+// another model's work waits (requests that never bring their model in don't count: they don't get a turn)
+const othersWaiting = () => localQueue.filter((r) => r.gated && !r.noSwitch && !same(r.model, turn.model));
+const otherWaits = () => othersWaiting().length > 0;
+const otherWaitedLong = (now) => othersWaiting().some((r) => now - r.since >= TURN_FAIR_MS);
 
 // May this request use this PC's Ollama now? 'go' | 'wait' | 'switch' (its
-// model gets the turn: start that) | 'fail' (its model just failed to load)
+// model gets the turn: start that) | 'adopt' (the same, only when it's in
+// memory already) | 'fail' (its model just failed to load, or it may not
+// bring its model in while another one has the turn)
 function turnFor(req, now) {
   if (!req.gated) return 'go';
   if (turn.holds || turn.switching) return 'wait';
-  if (turn.model && same(req.model, turn.model)) return !otherWaits() || freshMember(req.owner, now) ? 'go' : 'wait';
-  if (turn.inflight || anyMember(now)) return 'wait';
-  // a request that may not load a model (reading ahead, our own AI's tutor): when no model has the
-  // turn yet, its model gets it only if it's in memory already (switchTo: adopt)
-  if (req.noSwitch) return turn.model ? 'fail' : 'adopt';
+  // the model in memory: on, unless another model waits (then only the tasks in the middle of their
+  // work go on, and not even they once it has waited TURN_FAIR_MS)
+  if (turn.model && same(req.model, turn.model)) return !otherWaits() || (freshMember(req.owner, now) && !otherWaitedLong(now)) ? 'go' : 'wait';
+  // a request that may not load a model (reading ahead, our own AI's tutor): another model has the
+  // turn, so it can't be answered now (it isn't kept waiting for nothing, nor in anyone's way)
+  if (req.noSwitch && turn.model) return 'fail';
+  if (turn.inflight || (anyMember(now) && now - req.since < TURN_FAIR_MS)) return 'wait';
+  // no model has the turn yet: its model gets it only if it's in memory already (switchTo: adopt)
+  if (req.noSwitch) return 'adopt';
   if (turn.failed && same(turn.failed.model, req.model) && now - turn.failed.at < FAILED_MS) return 'fail';
   return 'switch';
 }
@@ -503,10 +518,11 @@ export function engineState(now = Date.now()) {
 // (the Chat page, the "Try it" box, the model API, loading a model): it waits
 // while another model's work runs, and its model is loaded first, as for a
 // task. keep: the caller comes back for more (yieldSlot(owner) when it's done).
+// noSwitch: only with the model in memory now (it fails instead of loading it).
 // Resolves to release(); an address that isn't this PC's Ollama goes at once.
-export function modelTurn(model, { signal, owner = null, label = '', base = engine.base, keep = false } = {}) {
+export function modelTurn(model, { signal, owner = null, label = '', base = engine.base, keep = false, noSwitch = false } = {}) {
   if (!model || !gatedBase(base)) return Promise.resolve(Object.assign(() => {}, { target: 'local', pc: '', forget: () => {} }));
-  return localSlot(signal, owner, { model, label, base, lane: false, keep });
+  return localSlot(signal, owner, { model, label, base, lane: false, keep, noSwitch });
 }
 
 function nextLocal() {
@@ -555,8 +571,10 @@ function nextLocal() {
     const kept = slots.filter((x) => !x.busy && x.owner && !x.gone);
     if (kept.length) waits.push(...kept.map((x) => x.freedAt + SLOT_GRACE_MS - now), ...localQueue.map((r) => r.since + SLOT_FAIR_MS - now));
     // another model waits for tasks of this one that are away: look again when they count as gone
-    if (!turn.switching && !turn.holds && !turn.inflight && localQueue.some((r) => r.gated && !same(r.model, turn.model))) {
+    if (!turn.switching && !turn.holds && !turn.inflight && otherWaits()) {
       waits.push(...[...turn.members.values()].map((at) => at + MEMBER_MS - now).filter((ms) => ms > 0));
+      // (or when one of them has waited its fair time)
+      waits.push(...othersWaiting().map((r) => r.since + TURN_FAIR_MS - now).filter((ms) => ms > 0));
     }
     if (waits.length) {
       slotTimer = setTimeout(nextLocal, Math.max(50, Math.min(...waits)));

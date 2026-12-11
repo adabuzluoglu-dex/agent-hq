@@ -41,12 +41,23 @@ import { typesAt } from '../public/js/localtypes.js';
 const WATCH_MS = 15_000;
 const START_WAIT_MS = 90_000;
 const RELOAD_AFTER_FAIL_MS = 5 * 60_000;
-const TAKEOVER_RETRY_MS = 30 * 60_000; // a takeover that didn't work is tried again after this (or by hand)
+const TAKEOVER_RETRY_MS = 30 * 60_000; // a takeover that didn't work is tried again after this, then twice as long… (or by hand)
+const TAKEOVER_TRIES = 3; // after so many it's only tried by hand (the doctor's "Start", Restart)
 // the engine answers in these phases
 const UP = new Set(['needsKey', 'noModel', 'modelMissing', 'loading', 'loadFailed', 'ready']);
 
 const sameModel = (a, b) => a === b || `${a}:latest` === b || a === `${b}:latest`;
 const isLoaded = (loaded, model) => loaded.some((m) => sameModel(m.id, model));
+
+// After the last try to take Ollama over (host.takeover, or null): try now?
+// (pure: the checks call it) Again after TAKEOVER_RETRY_MS, then twice that…,
+// never by itself when it can't work or after TAKEOVER_TRIES.
+export function takeoverDue(last, { force = false, now = Date.now() } = {}) {
+  if (force || !last || last.ok) return true;
+  const fails = last.fails || 1;
+  if (last.permanent || fails >= TAKEOVER_TRIES) return false;
+  return now - last.at > TAKEOVER_RETRY_MS * 2 ** (fails - 1);
+}
 
 export class LocalHost extends EventEmitter {
   constructor({ config, dataDir }) {
@@ -201,6 +212,8 @@ export class LocalHost extends EventEmitter {
       await this.takeOver(base);
       found = await detect(base, { apiKey });
     }
+    // (model turns are for Ollama: another local AI app keeps as many models as it likes)
+    if (found) setEngine({ kind: found.kind });
     const installed = Boolean(ollamaBinary());
     if (!found) {
       const gone = { kind: null, version: '', models: [], loaded: [], ours: false, installed, memory: false };
@@ -288,14 +301,16 @@ export class LocalHost extends EventEmitter {
 
   // Should the Ollama at this address be taken over now? Only Ollama on this
   // PC that Agent HQ didn't start, with "start the local AI with Agent HQ" on,
-  // while nothing runs on it, and not again soon after a try that didn't work
-  // (force: the user asked, or the doctor's "Start").
+  // while nothing runs on it (force: the user asked, or the doctor's "Start").
+  // A try that didn't work isn't repeated soon (every try stops the Ollama
+  // there for a moment), and not at all by itself when it can't work (a
+  // service, another user's Ollama, a program that starts it again at once)
+  // or after TAKEOVER_TRIES: then the Ollama there is used as it is.
   wantsTakeover(base = this.url, { force = false } = {}) {
     if (!isLocalHost(base) || ownEngine()?.url === base || this.config.data.localAutoStart === false || this.tuning || this.closing) return false;
     if (!ollamaBinary()) return false;
     if (engineState().busy) return false;
-    const last = this.takeover;
-    return force || !last || last.ok || Date.now() - last.at > TAKEOVER_RETRY_MS;
+    return takeoverDue(this.takeover, { force });
   }
 
   // Takes over the Ollama another program started (the Ollama app, a command
@@ -307,7 +322,15 @@ export class LocalHost extends EventEmitter {
     try {
       this.set({ phase: 'starting', waited: 0, loaded: [], error: '' });
       const res = await takeOverOllama(base, { onWait: (sec) => this.set({ waited: sec }) });
-      this.takeover = { ok: Boolean(res.ok), error: res.ok ? '' : String(res.error || '').slice(0, 400), at: Date.now(), took: res.took || null };
+      this.takeover = {
+        ok: Boolean(res.ok),
+        error: res.ok ? '' : String(res.error || '').slice(0, 400),
+        at: Date.now(),
+        took: res.took || null,
+        permanent: !res.ok && Boolean(res.permanent), // (not tried again by itself: only by hand)
+        service: Boolean(res.service),
+        fails: res.ok ? 0 : (this.takeover?.ok === false ? this.takeover.fails || 1 : 0) + 1,
+      };
       this.warmed = '';
       this.refitted = '';
       this.set({ takeover: this.takeover, ours: ownEngine()?.url === base });

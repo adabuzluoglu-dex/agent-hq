@@ -512,7 +512,8 @@ export async function listenerPid(port) {
   return Number((await run('ss', ['-ltnpH', `sport = :${port}`])).match(/pid=(\d+)/)?.[1]) || 0;
 }
 
-// What a process is: { pid, name, ppid } (name '' when it's gone or can't be found out).
+// What a process is: { pid, name, ppid, uid } (name '' when it's gone or can't be
+// found out; uid, the user it runs as, only outside Windows).
 export async function processInfo(pid) {
   pid = Number(pid);
   if (!pid) return { pid: 0, name: '', ppid: 0 };
@@ -521,8 +522,31 @@ export async function processInfo(pid) {
     const [name = '', ppid = ''] = out.trim().split('|');
     return { pid, name: name.trim(), ppid: Number(ppid) || 0 };
   }
-  const m = (await run('ps', ['-o', 'ppid=,comm=', '-p', String(pid)])).trim().match(/^(\d+)\s+(.+)$/);
-  return { pid, name: m ? path.basename(m[2].trim()) : '', ppid: m ? Number(m[1]) : 0 };
+  const m = (await run('ps', ['-o', 'uid=,ppid=,comm=', '-p', String(pid)])).trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
+  return m ? { pid, name: path.basename(m[3].trim()), ppid: Number(m[2]), uid: Number(m[1]) } : { pid, name: '', ppid: 0 };
+}
+
+// Windows' own starters of services: an Ollama started by one of them is a service.
+const SERVICE_PARENT = /^(services\.exe|nssm(\.exe)?|winsw[\w.-]*|srvany[\w.-]*)$/i;
+
+// What may be done about the process listening on Ollama's port (pure: the
+// checks call it). me: the listener (processInfo); parent: its parent, or null;
+// uid: the user Agent HQ runs as (undefined on Windows). Only Ollama's own
+// processes, and only ones this user may stop and that nothing starts again
+// by itself: a system service (Windows' services, or Ollama running as another
+// user, as Linux's installer sets it up) is used as it is. A refusal is
+// "permanent": trying again later wouldn't change it (only the user can).
+//   -> { stop: [pids, the app first], app } or { error, permanent, service }
+export function takeoverPlan(me, parent, { uid, port = 11434 } = {}) {
+  if (!/ollama/i.test(me.name || '')) return { permanent: true, error: `Port ${port} belongs to ${me.name || `process ${me.pid}`}, not to Ollama: it was left alone.` };
+  if (uid !== undefined && uid !== 0 && me.uid !== undefined && me.uid !== uid) {
+    return { permanent: true, service: true, error: 'Ollama runs here as another user (a system service, as Linux\'s Ollama installer sets it up), so Agent HQ can\'t start it again with its own speed settings and uses it as it is. To have Agent HQ run Ollama itself, stop that service (for example: sudo systemctl disable --now ollama).' };
+  }
+  if (parent && SERVICE_PARENT.test(parent.name || '')) {
+    return { permanent: true, service: true, error: `Ollama runs here as a Windows service (${parent.name}), so Agent HQ can't start it again with its own speed settings and uses it as it is. To have Agent HQ run Ollama itself, stop that service and set it to start by hand.` };
+  }
+  const app = parent && /ollama/i.test(parent.name || '') ? parent : null;
+  return { stop: app ? [app.pid, me.pid] : [me.pid], app: app?.name || '' };
 }
 
 // Starts Ollama when it's installed but not running, and waits until it
@@ -594,6 +618,9 @@ async function spawnEngine(base, { logFile = '', parallel = 0, waitMs = 60_000, 
     });
     child.on('exit', (code) => {
       exited = code ?? -1;
+      // (it stopped by itself, or something stopped it: it's not ours any more. Its number may be
+      // given to another program later, which then must never be taken for it and stopped.)
+      if (own?.pid === child.pid) own = null;
     });
     child.unref();
   } catch (err) {
@@ -690,22 +717,21 @@ export async function stopForeignOllama(url) {
   const pid = await listenerPid(port);
   if (!pid) return { ok: false, error: `The program listening on port ${port} couldn't be found, so the Ollama there couldn't be stopped and started again by Agent HQ.` };
   const me = await processInfo(pid);
-  if (!/ollama/i.test(me.name)) return { ok: false, pid, name: me.name, error: `Port ${port} belongs to ${me.name || `process ${pid}`}, not to Ollama: it was left alone.` };
   const parent = me.ppid && me.ppid !== process.pid ? await processInfo(me.ppid) : null;
-  const app = parent && /ollama/i.test(parent.name) ? parent : null;
-  await killTree(app ? app.pid : pid);
-  if (app) await killTree(pid); // (in case it outlives its app)
+  const plan = takeoverPlan(me, parent, { uid: typeof process.getuid === 'function' ? process.getuid() : undefined, port });
+  if (!plan.stop) return { ok: false, pid, name: me.name, error: plan.error, permanent: plan.permanent, service: Boolean(plan.service) };
+  for (const p of plan.stop) await killTree(p); // (the app first, then the server in case it outlives it)
   const until = Date.now() + 15_000;
   while (Date.now() < until) {
-    if (!(await detect(base)) && !(await listenerPid(port))) return { ok: true, pid, name: me.name, app: app?.name || '' };
+    if (!(await detect(base)) && !(await listenerPid(port))) return { ok: true, pid, name: me.name, app: plan.app };
     await sleep(300);
   }
   const again = await listenerPid(port);
   if (again && again !== pid) {
     const who = await processInfo(again);
-    return { ok: false, pid, name: me.name, error: `Ollama was started again by another program as soon as it stopped (${who.name || 'a process'}, ${again}): a service or the Ollama app keeps it running, so Agent HQ couldn't start it with its own settings. Stop that one, and Agent HQ starts Ollama itself.` };
+    return { ok: false, pid, name: me.name, permanent: true, error: `Ollama was started again by another program as soon as it stopped (${who.name || 'a process'}, ${again}): a service or the Ollama app keeps it running, so Agent HQ couldn't start it with its own settings. Stop that one, and Agent HQ starts Ollama itself.` };
   }
-  return { ok: false, pid, name: me.name, error: `Ollama (${me.name}, process ${pid}) didn't stop: it may run as another user or as a service, which Agent HQ isn't allowed to stop.` };
+  return { ok: false, pid, name: me.name, permanent: true, error: `Ollama (${me.name}, process ${pid}) didn't stop: it may run as another user or as a service, which Agent HQ isn't allowed to stop.` };
 }
 
 // Takes over the Ollama at an address of this PC that another program

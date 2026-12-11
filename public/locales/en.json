@@ -3345,7 +3345,7 @@
   "localai.turn.switching": "Swapping {model} into memory (the other models leave it first)…",
   "localai.turn.other": "In memory now for other work: {model}. {team} comes back in its turn.",
   "localai.turn.waiting": "{model}: {n} waiting for its turn ({time})",
-  "localai.turn.why": "Two models at once would share the graphics card and both run slower, so work for another model waits until the tasks of the one in memory are done.",
+  "localai.turn.why": "Two models at once would share the graphics card and both run slower, so work for another model waits until the tasks of the one in memory are done, or about three minutes at most: then it gets its turn in between.",
   "localai.takenOver": "Agent HQ started again the Ollama that {name} had started, so it runs with Agent HQ's speed settings.",
   "own.teachWaiting": "Waiting for the team ({min} min)"
 }

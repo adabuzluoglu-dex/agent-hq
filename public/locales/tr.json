@@ -3345,7 +3345,7 @@
   "localai.turn.switching": "{model} belleğe alınıyor (önce diğer modeller boşaltılıyor)…",
   "localai.turn.other": "Şu an başka bir iş için bellekte: {model}. {team} sırası gelince geri yüklenir.",
   "localai.turn.waiting": "{model}: sırasını bekleyen {n} istek ({time})",
-  "localai.turn.why": "Aynı anda iki model ekran kartını paylaşır ve ikisi de yavaşlar; bu yüzden başka bir modelin işi, bellekteki modelin görevleri bitene kadar bekler.",
+  "localai.turn.why": "Aynı anda iki model ekran kartını paylaşır ve ikisi de yavaşlar; bu yüzden başka bir modelin işi, bellekteki modelin görevleri bitene kadar ya da en fazla yaklaşık üç dakika bekler, sonra araya girer.",
   "localai.takenOver": "Agent HQ, {name} tarafından başlatılan Ollama'yı kendi hız ayarlarıyla yeniden başlattı.",
   "own.teachWaiting": "Ekip bekleniyor ({min} dk)"
 }
