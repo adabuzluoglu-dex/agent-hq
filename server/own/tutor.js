@@ -120,6 +120,15 @@ export class Tutor {
     return !phase || ['ready', 'loading', 'modelMissing'].includes(phase);
   }
 
+  // Brain 2 teaches with the model that is in memory now: its lesson never
+  // loads a model of its own (the team's model has to be the one loaded).
+  localLoaded() {
+    const host = this.runtime?.host;
+    if (!host?.state || host.state.kind !== 'ollama') return true; // (another local AI app: it loads what it's asked for itself)
+    const model = this.runtime.config?.resolveBrain?.('')?.model || '';
+    return Boolean(model) && (host.state.loaded || []).some((m) => m.id === model || m.id === `${model}:latest` || `${m.id}:latest` === model);
+  }
+
   // Who teaches now: 'coach' (Brain 1), 'local' (Brain 2), or '' (no one can).
   who() {
     const { tutor } = this.settings;
@@ -141,7 +150,9 @@ export class Tutor {
     const { perDay } = this.settings;
     if (!perDay || this.lessonsToday() >= perDay) return;
     if (now - (s.lastAt || 0) < EVERY_MS || now < (s.failedUntil || 0)) return;
-    if (!this.own.mindView || !this.who()) return;
+    const who = this.who();
+    if (!this.own.mindView || !who) return;
+    if (who === 'local' && (this.own.busyNow?.() || !this.localLoaded())) return; // (waits for the team's model to be in memory, alone)
     this.lesson().catch(() => {});
   }
 
@@ -172,6 +183,9 @@ export class Tutor {
     const who = this.who();
     if (!who) throw new Error('own.tutor.noOne');
     if (!force && this.lessonsToday() >= this.settings.perDay) throw new Error('own.tutor.limit');
+    // Brain 2 is the team's local AI: not while the team works, and only with the model in memory now
+    if (who === 'local' && this.own.busyNow?.()) throw new Error('own.busy');
+    if (who === 'local' && !this.localLoaded()) throw new Error('own.tutor.notLoaded');
     const abort = new AbortController();
     this.busy = { abort, who, at: Date.now() };
     this.own.emit('own', {});
@@ -191,7 +205,7 @@ export class Tutor {
         data = out.data;
         model = out.model || '';
       } else {
-        const out = await this.runtime.think({ prompt, system: TUTOR_SYSTEM, effort: 'low', maxTokens: 1200, temperature: 0.3, signal: AbortSignal.any([abort.signal, AbortSignal.timeout(8 * 60_000)]) });
+        const out = await this.runtime.think({ prompt, system: TUTOR_SYSTEM, effort: 'low', maxTokens: 1200, temperature: 0.3, noLoad: true, signal: AbortSignal.any([abort.signal, AbortSignal.timeout(8 * 60_000)]) });
         data = jsonIn(out.text);
         model = this.runtime.config?.resolveBrain?.('')?.model || '';
       }
@@ -213,12 +227,23 @@ export class Tutor {
       // what it lacks, read on the web (when it may read there)
       if (clean.read.length && this.own.webOn && !this.own.webReading) {
         const perDay = Number(this.own.settings.webPerDay ?? 20);
-        if (perDay && this.own.pagesToday('tutor') < perDay) this.own.readWeb({ topic: clean.read[0] }, { from: 'tutor' }).catch(() => {});
+        if (perDay && this.own.pagesToday('tutor') < perDay) {
+          // (its web reading: stopped when the team needs the PC, own.tick)
+          const reading = new AbortController();
+          this.own.webReading = reading;
+          this.own.readWeb({ topic: clean.read[0] }, { from: 'tutor', signal: reading.signal })
+            .catch(() => {})
+            .finally(() => {
+              if (this.own.webReading === reading) this.own.webReading = null;
+            });
+        }
       }
       return lesson;
     } catch (err) {
-      s.error = abort.signal.aborted ? '' : String(err?.key || err?.message || err).slice(0, 120);
-      s.failedUntil = abort.signal.aborted ? 0 : Date.now() + AFTER_FAIL_MS;
+      // (stopped for the team, or another model had the local AI's turn: not a failure, the next lesson comes in its time)
+      const notNow = abort.signal.aborted || /another model has the turn/.test(String(err?.message || ''));
+      s.error = notNow ? '' : String(err?.key || err?.message || err).slice(0, 120);
+      s.failedUntil = notNow ? 0 : Date.now() + AFTER_FAIL_MS;
       this.own.save();
       throw err;
     } finally {

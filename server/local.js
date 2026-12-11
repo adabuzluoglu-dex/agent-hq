@@ -162,17 +162,45 @@ export async function modelInfo(url, model) {
 }
 // How a model is loaded, for every request to it: how much text it reads at
 // once (the setting, or less when the speed tuning found that faster on this
-// PC, and never more than the model was made for) and the processor threads
-// the tuning chose. One answer for everyone, so Ollama loads the model once.
+// PC, and never more than the model was made for), the processor threads
+// the tuning chose, and how many tokens of a prompt it reads in one go when
+// the user switched that on. One answer for everyone, so Ollama loads the
+// model once (a request with other loading options loads it again).
 //   context  the "text read at once" setting
 //   speed    the model's speed profile (speed.js), or null
-export async function runOptions(url, model, { context = 16384, speed = null } = {}) {
+//   batch    num_batch for every request, or 0 to leave it to the engine (config.loadSettings)
+export async function runOptions(url, model, { context = 16384, speed = null, batch = 0 } = {}) {
   const info = await modelInfo(url, model);
   let ctx = Math.max(2048, Number(context) || 16384);
   if (speed?.ctx && speed.ctx < ctx) ctx = speed.ctx;
   if (info.contextLength) ctx = Math.min(ctx, info.contextLength);
-  return { num_ctx: ctx, ...(speed?.threads ? { num_thread: speed.threads } : {}) };
+  return { num_ctx: ctx, ...(speed?.threads ? { num_thread: speed.threads } : {}), ...(BATCH_SIZES.includes(Number(batch)) ? { num_batch: Number(batch) } : {}) };
 }
+
+// The sizes the user can pick for num_batch (Settings › how the local AI runs).
+export const BATCH_SIZES = [256, 512, 1024, 2048];
+export const cleanBatch = (n) => (BATCH_SIZES.includes(Number(n)) ? Number(n) : 512);
+
+// Whether one request to a local model thinks first: true, false, or
+// undefined (the request goes without "think"). The user's choice (effort:
+// the agent's own, else the team's; config.resolveBrain) is stronger than
+// anything the model or an exam says:
+//   low     never: "think": false on every request, whether the model can think or not
+//   medium  at every step, when the model can think (one that can't is asked without it)
+//   auto    to plan at the start of a task (plan), then work; the exam's finding
+//           for this model (helps: 'yes' = at every step, 'worse' = never) decides the rest
+//   off     this step is asked without thinking (a model that got stuck thinking or looping)
+export function thinkFor({ effort = 'auto', capabilities = null, plan = false, helps = '', off = false } = {}) {
+  if (effort === 'low') return false;
+  if (!Array.isArray(capabilities) || !capabilities.includes('thinking')) return undefined;
+  if (off) return false;
+  if (effort === 'medium') return true;
+  if (helps === 'yes') return true;
+  if (helps === 'worse') return false;
+  return Boolean(plan);
+}
+// An Ollama that says it doesn't know "think" (an old one), or that this model can't.
+export const thinkRefused = (text) => /think/i.test(String(text || '')) && !isMemoryError(text);
 
 export async function capabilities(url, model) {
   return (await modelInfo(url, model)).capabilities;
@@ -263,18 +291,23 @@ export async function benchModel(url, model, { signal, options = {} } = {}) {
   const sig = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
     const caps = await capabilities(base, model);
-    const noThink = caps?.includes('thinking') ? { think: false } : {};
-    const gen = await getJson(`${base}/api/chat`, {
-      method: 'POST',
-      signal: sig,
-      body: {
-        model,
-        stream: false,
-        keep_alive: '30m',
-        options: { ...options, num_predict: 160, temperature: 0.2 },
-        ...noThink,
-        messages: [{ role: 'user', content: 'Write five short, practical tips for selling a printable planner online. One line each.' }],
-      },
+    // (a speed test: never with thinking; an old Ollama that doesn't know "think" is asked without it)
+    let noThink = { think: false };
+    const chat = async (body) => {
+      try {
+        return await getJson(`${base}/api/chat`, { method: 'POST', signal: sig, body: { ...body, ...noThink } });
+      } catch (err) {
+        if (!('think' in noThink) || err.status !== 400 || !thinkRefused(err.message)) throw err;
+        noThink = {};
+        return getJson(`${base}/api/chat`, { method: 'POST', signal: sig, body });
+      }
+    };
+    const gen = await chat({
+      model,
+      stream: false,
+      keep_alive: '30m',
+      options: { ...options, num_predict: 160, temperature: 0.2 },
+      messages: [{ role: 'user', content: 'Write five short, practical tips for selling a printable planner online. One line each.' }],
     });
     const sec = (ns) => (Number(ns) || 0) / 1e9;
     const tps = gen.eval_count && sec(gen.eval_duration) ? gen.eval_count / sec(gen.eval_duration) : 0;
@@ -283,18 +316,13 @@ export async function benchModel(url, model, { signal, options = {} } = {}) {
     let tools = caps && !caps.includes('tools') ? false : null;
     if (tools === null) {
       try {
-        const call = await getJson(`${base}/api/chat`, {
-          method: 'POST',
-          signal: sig,
-          body: {
-            model,
-            stream: false,
-            keep_alive: '30m',
-            options: { ...options, num_predict: 200, temperature: 0 },
-            ...noThink,
-            tools: [{ type: 'function', function: { name: 'web_search', description: 'Search the web', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } }],
-            messages: [{ role: 'user', content: 'Use the web_search tool to look up the current price of gold.' }],
-          },
+        const call = await chat({
+          model,
+          stream: false,
+          keep_alive: '30m',
+          options: { ...options, num_predict: 200, temperature: 0 },
+          tools: [{ type: 'function', function: { name: 'web_search', description: 'Search the web', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } }],
+          messages: [{ role: 'user', content: 'Use the web_search tool to look up the current price of gold.' }],
         });
         tools = Boolean(call.message?.tool_calls?.length) || /"name"\s*:\s*"web_search"|<tool_call>/.test(call.message?.content || '');
       } catch (err) {
@@ -333,8 +361,22 @@ export function ollamaBinary() {
 
 export const isLocalHost = (base) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(localBase(base));
 
-// The Ollama server Agent HQ started itself: { pid, url, at }, or null when
-// it was running already (the Ollama app, a service) or isn't running.
+// The port an address listens on ("http://127.0.0.1:11434" -> 11434).
+export function portOf(base) {
+  try {
+    const u = new URL(localBase(base));
+    return Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
+  } catch {
+    return 0;
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The Ollama server Agent HQ started itself: { pid, url, at, sig }, or null
+// when it isn't running, or another program started it (the Ollama app, a
+// service) and it couldn't be taken over. sig: the settings it was started
+// with (engineSignature), so a change of them is known to need a restart.
 let own = null;
 export const ownEngine = () => own;
 let startError = ''; // why the last start didn't work, in Ollama's words
@@ -350,10 +392,145 @@ function logTail(file, bytes = 3000) {
   }
 }
 
+// A program's output, as text ('' when it can't run or takes too long).
+function run(cmd, args, timeoutMs = 8000, { env } = {}) {
+  return new Promise((resolve) => {
+    let text = '';
+    let child;
+    try {
+      child = spawn(cmd, args, { windowsHide: true, cwd: os.homedir(), stdio: ['ignore', 'pipe', 'ignore'], ...(env ? { env } : {}) });
+    } catch {
+      return resolve('');
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // gone already
+      }
+      resolve(text);
+    }, timeoutMs);
+    child.stdout.on('data', (d) => (text += d.toString('utf8')));
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve('');
+    });
+    child.on('close', () => {
+      clearTimeout(timer);
+      resolve(text);
+    });
+  });
+}
+
+// Windows PowerShell, its output in UTF-8 (a user name or a folder with "ğ" in it comes through whole).
+function powershell(script, timeoutMs = 12_000) {
+  const encoded = Buffer.from(`[Console]::OutputEncoding = [Text.Encoding]::UTF8\n${script}`, 'utf16le').toString('base64');
+  return run('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], timeoutMs, { env: windowsPowerShellEnv() });
+}
+
+// What Ollama is started with: agents at once, flash attention, and the
+// memory type of the text a model reads (only with flash attention). Two
+// starts with the same signature run the same way.
+export function engineSignature({ parallel = 0, flash = true, kvCache = '' } = {}) {
+  return `p${Number(parallel) || 0} f${flash === false ? 0 : 1} kv${flash !== false && kvCache ? kvCache : '-'}`;
+}
+
+// The OLLAMA_* settings the user made for their account and this computer
+// (Windows keeps them apart from any program): the Ollama app started at
+// sign-in has them, also when Agent HQ was opened before they were made.
+// Read once; the user's own over the computer's.
+let savedEnv = null;
+export async function userOllamaEnv() {
+  if (savedEnv) return savedEnv;
+  const out = {};
+  if (process.platform === 'win32') {
+    const text = await powershell("foreach ($t in 'Machine', 'User') { $v = [Environment]::GetEnvironmentVariables($t); foreach ($k in $v.Keys) { if ($k -like 'OLLAMA_*') { Write-Output ($t + \"`t\" + $k + \"`t\" + $v[$k]) } } }");
+    for (const line of text.split(/\r?\n/)) {
+      const [, name, value] = line.split('\t');
+      if (name && value !== undefined) out[name.trim().toUpperCase()] = value.trim();
+    }
+  }
+  savedEnv = out;
+  return out;
+}
+
+// Did the user set this Ollama setting themselves (for Agent HQ or for their
+// account)? Then Agent HQ doesn't change it, and doesn't measure it either.
+export async function userSetsEngine(name) {
+  if (process.env[name]) return true;
+  return Boolean((await userOllamaEnv().catch(() => ({})))[name]);
+}
+
+// Does the user's own OLLAMA_HOST serve this address? (0.0.0.0:11434 serves
+// 127.0.0.1:11434, and the other devices on the network too: it stays.)
+export function hostFits(value, base) {
+  const v = String(value || '').trim().replace(/^\w+:\/\//, '').replace(/\/.*$/, '');
+  const m = v.match(/^(\[[^\]]*\]|[^:]*)(?::(\d+))?$/);
+  if (!v || !m) return false;
+  const host = m[1].replace(/^\[|\]$/g, '').toLowerCase();
+  let here = '';
+  try {
+    here = new URL(localBase(base)).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  } catch {
+    return false;
+  }
+  return (Number(m[2]) || 11434) === portOf(base) && ['', '0.0.0.0', '::', '127.0.0.1', '::1', 'localhost', here].includes(host);
+}
+
+// The environment Ollama is started with. What the user set stays (Agent HQ's
+// own environment first, then the account's): where the models are kept,
+// the address when it serves this one, and the settings below. Agent HQ adds
+// only what isn't set. Flash attention is set either way ('0' or '1'): an
+// Ollama left to itself turns it on for some models and not for others.
+export async function engineEnv(base, { parallel = 0, flash = true, kvCache = '' } = {}) {
+  const saved = await userOllamaEnv().catch(() => ({}));
+  const env = { ...process.env };
+  for (const [k, v] of Object.entries(saved)) if (!env[k]) env[k] = v;
+  env.OLLAMA_HOST = hostFits(env.OLLAMA_HOST, base) ? env.OLLAMA_HOST : new URL(base).host;
+  if (parallel > 0 && !env.OLLAMA_NUM_PARALLEL) env.OLLAMA_NUM_PARALLEL = String(parallel);
+  // less memory for the text a model reads, so more of the model fits on the graphics card
+  if (!env.OLLAMA_FLASH_ATTENTION) env.OLLAMA_FLASH_ATTENTION = flash === false ? '0' : '1';
+  if (flash !== false && kvCache && !env.OLLAMA_KV_CACHE_TYPE) env.OLLAMA_KV_CACHE_TYPE = kvCache;
+  return env;
+}
+
+// The process that listens on a port of this PC, or 0 (none, or it can't be found out).
+export async function listenerPid(port) {
+  port = Number(port);
+  if (!port) return 0;
+  if (process.platform === 'win32') {
+    // (read by its columns, not its words: Windows writes "LISTENING" in its own language)
+    const text = (await run('netstat', ['-ano', '-p', 'TCP'])) + (await run('netstat', ['-ano', '-p', 'TCPv6']));
+    for (const line of text.split(/\r?\n/)) {
+      const c = line.trim().split(/\s+/);
+      if (c.length >= 5 && /^TCP/i.test(c[0]) && c[1].endsWith(`:${port}`) && /^(0\.0\.0\.0|\[::\]):0$/.test(c[2])) return Number(c[c.length - 1]) || 0;
+    }
+    return 0;
+  }
+  const pid = Number((await run('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'])).trim().split(/\s+/)[0]);
+  if (pid) return pid;
+  return Number((await run('ss', ['-ltnpH', `sport = :${port}`])).match(/pid=(\d+)/)?.[1]) || 0;
+}
+
+// What a process is: { pid, name, ppid } (name '' when it's gone or can't be found out).
+export async function processInfo(pid) {
+  pid = Number(pid);
+  if (!pid) return { pid: 0, name: '', ppid: 0 };
+  if (process.platform === 'win32') {
+    const out = await powershell(`$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { Write-Output ([string]$p.Name + '|' + [string]$p.ParentProcessId) }`);
+    const [name = '', ppid = ''] = out.trim().split('|');
+    return { pid, name: name.trim(), ppid: Number(ppid) || 0 };
+  }
+  const m = (await run('ps', ['-o', 'ppid=,comm=', '-p', String(pid)])).trim().match(/^(\d+)\s+(.+)$/);
+  return { pid, name: m ? path.basename(m[2].trim()) : '', ppid: m ? Number(m[1]) : 0 };
+}
+
 // Starts Ollama when it's installed but not running, and waits until it
 // answers (a cold start on a slow disk can take half a minute).
 //   logFile   Ollama's output goes here, so a failed start can be explained
 //   parallel  how many agents it serves at the same time (OLLAMA_NUM_PARALLEL)
+//   flash     flash attention (OLLAMA_FLASH_ATTENTION: '1', or '0' when false)
+//   kvCache   the memory type of the text a model reads ('' = Ollama's own)
 //   waitMs    how long to wait for it to answer
 //   onWait    called about once a second while waiting, with the seconds so far
 //   force     try even when a start failed a moment ago
@@ -362,6 +539,7 @@ let startDefaults = () => ({});
 export function setStartDefaults(fn) {
   startDefaults = fn;
 }
+export const startSettings = () => startDefaults();
 let starting = null;
 let failedAt = 0;
 export function startOllama(url, options = {}) {
@@ -381,12 +559,19 @@ export function startOllama(url, options = {}) {
   return starting;
 }
 
-async function startNow(url, { logFile = '', parallel = 0, waitMs = 60_000, onWait = null, flash = true, kvCache = '' } = {}) {
+async function startNow(url, opts) {
   const base = localBase(url);
   if (await detect(base)) return true;
   startError = '';
+  if (!ollamaBinary() || !isLocalHost(base)) return false;
+  return spawnEngine(base, opts);
+}
+
+// Starts `ollama serve` for this address and waits until it answers.
+async function spawnEngine(base, { logFile = '', parallel = 0, waitMs = 60_000, onWait = null, flash = true, kvCache = '' } = {}) {
   const bin = ollamaBinary();
-  if (!bin || !isLocalHost(base)) return false;
+  if (!bin) return false;
+  const env = await engineEnv(base, { parallel, flash, kvCache });
   let out = 'ignore';
   try {
     if (logFile) out = fs.openSync(logFile, 'w');
@@ -396,11 +581,6 @@ async function startNow(url, { logFile = '', parallel = 0, waitMs = 60_000, onWa
   let child;
   let exited = null;
   try {
-    const env = { ...process.env, OLLAMA_HOST: new URL(base).host };
-    if (parallel > 0 && !process.env.OLLAMA_NUM_PARALLEL) env.OLLAMA_NUM_PARALLEL = String(parallel);
-    // less memory for the text a model reads, so more of the model fits on the graphics card
-    if (flash && !process.env.OLLAMA_FLASH_ATTENTION) env.OLLAMA_FLASH_ATTENTION = '1';
-    if (flash && kvCache && !process.env.OLLAMA_KV_CACHE_TYPE) env.OLLAMA_KV_CACHE_TYPE = kvCache;
     child = spawn(bin, ['serve'], ollamaSpawnOptions(env, out));
     if (process.platform === 'win32' && typeof out === 'number') {
       // (its words go to the log through pipes: see ollamaSpawnOptions)
@@ -425,10 +605,12 @@ async function startNow(url, { logFile = '', parallel = 0, waitMs = 60_000, onWa
   const began = Date.now();
   let told = 0;
   while (Date.now() - began < waitMs) {
-    await new Promise((r) => setTimeout(r, 400));
+    await sleep(400);
     if (await detect(base)) {
       // ours, unless it stopped at once because another Ollama had the port
-      own = exited === null ? { pid: child.pid, url: base, at: Date.now() } : null;
+      // (or another one answers there while ours is still coming up)
+      const there = exited === null ? await listenerPid(portOf(base)) : 0;
+      own = exited === null && (!there || there === child.pid) ? { pid: child.pid, url: base, at: Date.now(), sig: engineSignature({ parallel, flash, kvCache }) } : null;
       return true;
     }
     // it stopped by itself: wait a little longer (another Ollama may be coming up), then give up
@@ -480,7 +662,7 @@ export function killTree(pid) {
 }
 
 // Stops the Ollama that Agent HQ started (with the model processes it runs).
-// One that was running already is left alone.
+// One that was running already is left alone (stopForeignOllama stops that one).
 export async function stopOllama() {
   const mine = own;
   own = null;
@@ -489,9 +671,68 @@ export async function stopOllama() {
   // gone when the address stops answering
   for (let i = 0; i < 25; i++) {
     if (!(await detect(mine.url))) return true;
-    await new Promise((r) => setTimeout(r, 200));
+    await sleep(200);
   }
   return false;
+}
+
+// Stops the Ollama that answers at an address of this PC that Agent HQ didn't
+// start: the process listening on its port, and the Ollama app above it,
+// which would start it again at once (its tray icon does that). Only Ollama's
+// own processes: a port that belongs to another program is left alone, and
+// nothing is done at all for an address on another computer.
+// -> { ok, error, pid, name, app }
+export async function stopForeignOllama(url) {
+  const base = localBase(url);
+  if (!isLocalHost(base)) return { ok: false, error: 'Ollama on another computer is never stopped by Agent HQ.' };
+  if (own?.url === base) return { ok: await stopOllama(), pid: 0, name: 'ollama', app: '' };
+  const port = portOf(base);
+  const pid = await listenerPid(port);
+  if (!pid) return { ok: false, error: `The program listening on port ${port} couldn't be found, so the Ollama there couldn't be stopped and started again by Agent HQ.` };
+  const me = await processInfo(pid);
+  if (!/ollama/i.test(me.name)) return { ok: false, pid, name: me.name, error: `Port ${port} belongs to ${me.name || `process ${pid}`}, not to Ollama: it was left alone.` };
+  const parent = me.ppid && me.ppid !== process.pid ? await processInfo(me.ppid) : null;
+  const app = parent && /ollama/i.test(parent.name) ? parent : null;
+  await killTree(app ? app.pid : pid);
+  if (app) await killTree(pid); // (in case it outlives its app)
+  const until = Date.now() + 15_000;
+  while (Date.now() < until) {
+    if (!(await detect(base)) && !(await listenerPid(port))) return { ok: true, pid, name: me.name, app: app?.name || '' };
+    await sleep(300);
+  }
+  const again = await listenerPid(port);
+  if (again && again !== pid) {
+    const who = await processInfo(again);
+    return { ok: false, pid, name: me.name, error: `Ollama was started again by another program as soon as it stopped (${who.name || 'a process'}, ${again}): a service or the Ollama app keeps it running, so Agent HQ couldn't start it with its own settings. Stop that one, and Agent HQ starts Ollama itself.` };
+  }
+  return { ok: false, pid, name: me.name, error: `Ollama (${me.name}, process ${pid}) didn't stop: it may run as another user or as a service, which Agent HQ isn't allowed to stop.` };
+}
+
+// Takes over the Ollama at an address of this PC that another program
+// started (the Ollama app, a command window): it's stopped and started again
+// by Agent HQ, with the user's own Ollama settings and Agent HQ's (flash
+// attention, the memory type of the text a model reads, agents at once), so
+// those work and the speed tuning can measure them.
+// -> { ok, error, took: { pid, name, app } }
+export async function takeOverOllama(url, options = {}) {
+  const base = localBase(url);
+  if (!isLocalHost(base)) return { ok: false, error: 'Ollama on another computer is never stopped by Agent HQ.' };
+  if (own?.url === base) return { ok: true, already: true };
+  if (!ollamaBinary()) return { ok: false, error: "Ollama's program wasn't found on this PC, so Agent HQ couldn't start it again itself." };
+  while (starting) await starting.catch(() => {});
+  const opts = { ...startDefaults(), ...options };
+  const job = (async () => {
+    const stopped = await stopForeignOllama(base);
+    if (!stopped.ok) return stopped;
+    startError = '';
+    const ok = await spawnEngine(base, opts);
+    if (ok && own?.url === base) return { ok: true, took: { pid: stopped.pid, name: stopped.name, app: stopped.app } };
+    return { ok: false, error: ok ? 'Another Ollama took the address again before the one Agent HQ started answered.' : lastStartError() || "Ollama didn't start again." };
+  })();
+  starting = job.then((r) => r.ok).finally(() => {
+    starting = null;
+  });
+  return job;
 }
 
 // What's at one local AI address: running or not, its protocol and models.

@@ -155,7 +155,8 @@ scripts/
   doctor.js, improve.js, hq.js, check*.js (tests; check-cli.js runs every agent command
                   against a pretend Ollama and a real Agent HQ; check-server.js the accounts,
                   TOTP, lock-outs, TLS, the gateway and the CLI signing in "from elsewhere";
-                  check-pool.js ⚡ Power with two real Agent HQs)
+                  check-pool.js ⚡ Power with two real Agent HQs; check-engine.js one model
+                  in memory against a pretend Ollama, thinking, start settings, num_batch)
 packaging/        launchers + READ ME per OS (windows/*.cmd, mac/*.command, linux/agent-hq),
                   and the `agent` command's launcher (windows/agent.cmd, mac/agent, linux/agent)
 site/             the website (index.html, site.css, site.js with the Turkish texts)
@@ -377,12 +378,23 @@ The same request, for 🛰️ Server:
 - **CLI:** `agent server checkup [--all] [--json]` (exit 2 while something is red), `agent server checkup fix ID`, `agent server alerts [on|off|clear|dismiss ID|limits --cpu N …]`, `agent user invite [--role --days --uses --note]` (only the link when piped), `agent user invites`, `agent user uninvite ID`; `agent top` lists the helper PCs and the open alerts. New value flags: uses, note, cpu, mem, disk, temp, minutes, failures, notify.
 - **Test:** check-server.js adds invites (unit: roles, uses, revoke, guessing locks out, hash only, kept over a restart), the check-up (wide open = 3, half, locked = 100, only this PC), alerts with a fake clock (a peak is no alert, one message, a dip inside the window, heat, disks, sign-ins, helpers, dismiss, off, messages off, kept), and end to end: check-up + a fix + a refused fix, an invite used from "another device", used up, revoked, the alerts API, `/metrics`, and the CLI commands. check-pool.js checks `agent top` with a helper.
 
+### The engine commit (from the user's "AgentHQ V0.6" zip; on main, **not released**)
+
+The user changed the Windows package on their own PC (another session) and sent it back as a zip; those 16 files were taken over as they were (`server/local.js, providers.js, host.js, speed.js, config.js, chat.js, gateway.js, index.js, runtime.js, own/index.js, own/tutor.js, own/mind.js, bunker/index.js`, `public/js/ui.js`, both locales), then built on:
+
+- **One model in memory** (providers.js): `turn = {model, inflight, members, switching, holds, failed}` for this PC's Ollama only (`setEngine({base…})`, `gatedBase`). `turnFor(req)` → go | wait | switch | adopt | fail; `switchTo` unloads the others, waits for Ollama to let go, warms the model with `optionsFor`; a failed load warms the one before back, `onError`, fails the requests (`err.localMemory` / `err.overloaded`), `FAILED_MS` 60 s. `holdEngine({signal, why})` for restarts, the takeover and the speed test. `modelTurn(model, {owner, keep, base})` for work outside the agents' places (Chat, gateway WRITES, Try it, host load/doctor, bench). `readAhead` and our own AI's tutor are `noSwitch` (they never load a model). **New here:** `turnView()` (model, since, switching, held = why, waiting [{model, n, since}]) and `onTurn` → host `state.turn` → the Local AI page (`laiTurnBox`), `agent ps`, `agent top` (metrics `localAi.turn`).
+- **Thinking** (local.js `thinkFor`): 'low' sends `think:false` always; `thinkRefused` + `NO_THINK` ask again without it; host `thinkOf` for the Chat/Try it/doctor.
+- **Taking Ollama over** (local.js `takeOverOllama` / `stopForeignOllama`: only a process named *ollama* listening on the port, and its *ollama* parent app; `engineEnv` keeps the user's `OLLAMA_*`, `hostFits`, flash always '0'/'1'; `engineSignature` → `own.sig`; host `wantsTakeover` (localAutoStart on, nothing busy, 30 min after a failure), `applyEngineSettings` after a settings PUT. **New here:** the Local AI page says when it was taken over (`localai.takenOver`).
+- **num_batch**: `localBatchOn`/`localBatch` (config `batchFor`: 0 when the profile says that size isn't ok), `runOptions` adds it; the speed test's `batchTest` (`batchWorks`) and `flashTest` (`chooseFlash`), due reason `'batch'`.
+- **Our own AI**: `teach()` → `'queued'` while the team works (`teachPending`, started by `tick` after QUIET_MS idle; `pause()` keeps the rest); learning, web reading and the library feed stop when the team needs the PC. **New here:** the button says *Waiting for the team (5 min)*.
+- **Test:** new `scripts/check-engine.js` (in `npm run check`): thinkFor/thinkRefused, engineSignature/hostFits/engineEnv, cleanBatch/batchFor/runOptions, chooseFlash/batchWorks, the teach queue on a bare OwnAI, and the turns against a pretend Ollama (wait, swap order, onSwitch/onTurn, no line-jumping, a model that doesn't fit → the one before back, fail fast, holds, another computer not held, keep + yieldSlot, abort).
+
 ---
 
 ## 5. Current state (where things stand)
 
-- `main` has the Claude Code, the 3D, the graphics-switching, the agent-command, the server, the ⚡ Power commits and the Server commit after them (check-up, invites, alerts), pushed. The working tree is clean.
-- `package.json` version is still **0.13.0**. The tutor, Brain 3, export/import, the .gguf import, Claude Code in the Chat, the 3D headquarters, the new graphics picker, the `agent` command, any-model downloads and the server (accounts, HTTPS, model API, Server page, remote `agent`, the check-up, invite links, alerts) and ⚡ Power (other PCs run the agents too) are all **unreleased**.
+- `main` has the Claude Code, the 3D, the graphics-switching, the agent-command, the server, the ⚡ Power commits, the Server commit after them (check-up, invites, alerts) and the engine commit (the user's V0.6 changes + the turn on the screens), pushed. The working tree is clean.
+- `package.json` version is still **0.13.0**. The tutor, Brain 3, export/import, the .gguf import, Claude Code in the Chat, the 3D headquarters, the new graphics picker, the `agent` command, any-model downloads and the server (accounts, HTTPS, model API, Server page, remote `agent`, the check-up, invite links, alerts) and ⚡ Power (other PCs run the agents too), and the engine work from the user's V0.6 zip (one model in memory, taking Ollama over, flash attention and num_batch measured, thinking off for real) are all **unreleased**.
 - **Out of date** (to update at the next release):
   - The website (`site/`) shows **v0.13** and its "What's new" list, with 2.5D screenshots. It mentions none of the unreleased features; new screenshots of the 3D headquarters would be good.
   - `.github/release-notes.md` describes 0.13 and needs a new top section.

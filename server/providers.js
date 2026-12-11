@@ -1,6 +1,6 @@
 import { attachmentText } from './uploads.js';
 import { ProviderError, explainError, httpError } from './errors.js';
-import { DEFAULT_LOCAL_URL, kindOf, localBase, modelInfo, runOptions } from './local.js';
+import { DEFAULT_LOCAL_URL, isLocalHost, isMemoryError, kindOf, loadedModels, localBase, modelInfo, runOptions, thinkFor, thinkRefused, unloadModel, warmUp } from './local.js';
 
 // The AI on this PC runs one task to completion as a tool-use loop and
 // returns the agent's final answer: Ollama by its own API (runOllama), any
@@ -8,9 +8,10 @@ import { DEFAULT_LOCAL_URL, kindOf, localBase, modelInfo, runOptions } from './l
 // Jan, vLLM…). Both talk to the runtime through `ctx`:
 //   ctx.system, ctx.prompt, ctx.attachments, ctx.tools, ctx.maxSteps, ctx.signal
 //   ctx.webTools (false = no web search/fetch)
-//   ctx.effort: when a model that can think first does so: 'low' never, 'medium' at every
-//     step, 'auto' to plan at the start of a task (and by ctx.thinkHelps, what the exam
-//     found for this model: 'yes' = at every step, 'worse' = never)
+//   ctx.effort: when a model thinks first (local.js: thinkFor): 'low' never ("think": false
+//     on every request), 'medium' at every step when it can, 'auto' to plan at the start of
+//     a task (and by ctx.thinkHelps, what the exam found for this model: 'yes' = at every
+//     step, 'worse' = never). The user's choice: no exam turns it on against 'low'.
 //   ctx.callTool(name, input) -> { content, is_error? }
 //   ctx.log(kind, text), ctx.setStatus(status, activity)
 //   ctx.onDraft(text) while the answer is being written, ctx.onProgress(note)
@@ -273,8 +274,8 @@ export function takeHelper(model, { label = '', http = false } = {}) {
   release.forget = () => {};
   return release;
 }
-function freeSlotFor(req, now) {
-  const free = slots.filter((x) => !x.busy && !x.gone && (x.target === 'local' || (req.remote && hasModel(x.target, req.model))));
+function freeSlotFor(req, now, localOk = true) {
+  const free = slots.filter((x) => !x.busy && !x.gone && (x.target === 'local' ? localOk : req.remote && hasModel(x.target, req.model)));
   // the place this task used last: its text is still known there
   const mine = free.find((x) => x.owner === req.owner);
   if (mine) return mine;
@@ -285,6 +286,229 @@ function freeSlotFor(req, now) {
   // or any, once this task has waited its fair time
   return now - req.since >= SLOT_FAIR_MS ? best(free) : null;
 }
+
+// ---------- one model in memory ----------
+//
+// On this PC's Ollama (the host's address) one model is in memory at a time:
+// the model of the work at hand. Two would share the graphics card's memory,
+// and then each runs partly on the processor, at a fraction of its speed.
+// The local AI has a "turn" for one model: its requests go (as many at once
+// as there are places), requests for another model wait. Tasks that want the
+// same model stay together: while another model waits, no new task joins the
+// turn, and the tasks in it (its members) work on to their end. The turn goes
+// to the other model once nothing of the current one runs and its members are
+// finished or away (waiting for the user or for teammates, or quiet longer
+// than a tool takes). Then the other models leave memory, and the waiting one
+// is loaded with its own options (runOptions); already there, nothing is
+// unloaded or loaded again. A model that can't be loaded: the one before is
+// loaded back, the host says why, and the requests for it fail with the
+// reason. Only requests that may run elsewhere (on a helper PC) don't wait.
+// Nothing of this for an address on another computer, another local AI app
+// or a helper PC: it's this PC's Ollama only.
+const MEMBER_MS = SLOT_FAIR_MS; // a task that didn't ask for this long isn't waited for
+const FAILED_MS = 60_000; // a model that couldn't be loaded isn't tried again at once
+let engine = { base: '', keepAlive: () => '30m', optionsFor: null, onError: null, onSwitch: null, onTurn: null };
+const turn = { model: '', inflight: 0, members: new Map(), switching: '', holds: 0, holdWhy: [], failed: null, since: 0 };
+
+// The host says where this PC's Ollama is and how a model is loaded there.
+//   base: its address; keepAlive(); optionsFor(model) -> runOptions;
+//   onError(model, error): a model couldn't be loaded; onSwitch(model, unloaded)
+//   onTurn(view): what the screens show of the turn changed (turnView)
+export function setEngine(e) {
+  const moved = 'base' in e && e.base !== engine.base;
+  engine = { ...engine, ...e };
+  if (moved) {
+    turn.model = '';
+    turn.members.clear();
+    noteTurn();
+  }
+}
+
+// What the screens show of the turn: { model (whose turn it is, '' = none yet),
+// since (when it got it), switching (a model being brought into memory),
+// held (why the engine is held: 'restart', 'tune', 'takeover'), waiting:
+// [{ model, n, since }] (other models' requests waiting for their turn) }.
+// Only what a person reads: not every request that starts or ends.
+export function turnView() {
+  const waiting = new Map();
+  for (const r of localQueue) {
+    if (!r.gated || same(r.model, turn.model)) continue;
+    const w = waiting.get(r.model) || { model: r.model, n: 0, since: r.since };
+    w.n++;
+    w.since = Math.min(w.since, r.since);
+    waiting.set(r.model, w);
+  }
+  return {
+    model: turn.model,
+    since: turn.model ? turn.since : 0,
+    switching: turn.switching,
+    held: turn.holds ? turn.holdWhy[turn.holdWhy.length - 1] || 'hold' : '',
+    waiting: [...waiting.values()].sort((a, b) => a.since - b.since),
+  };
+}
+let turnShown = '';
+function noteTurn() {
+  if (!engine.onTurn) return;
+  const view = turnView();
+  const key = JSON.stringify(view);
+  if (key === turnShown) return;
+  turnShown = key;
+  try {
+    engine.onTurn(view);
+  } catch {
+    // (a screen's trouble isn't the turn's)
+  }
+}
+const gatedBase = (base) => Boolean(engine.base) && localBase(base || '') === engine.base && isLocalHost(engine.base);
+const same = (a, b) => Boolean(a && b) && (a === b || `${a}:latest` === b || a === `${b}:latest`);
+const freshMember = (owner, now) => turn.members.has(owner) && now - turn.members.get(owner) < MEMBER_MS;
+const anyMember = (now) => [...turn.members.values()].some((at) => now - at < MEMBER_MS);
+const otherWaits = () => localQueue.some((r) => r.gated && !same(r.model, turn.model));
+
+// May this request use this PC's Ollama now? 'go' | 'wait' | 'switch' (its
+// model gets the turn: start that) | 'fail' (its model just failed to load)
+function turnFor(req, now) {
+  if (!req.gated) return 'go';
+  if (turn.holds || turn.switching) return 'wait';
+  if (turn.model && same(req.model, turn.model)) return !otherWaits() || freshMember(req.owner, now) ? 'go' : 'wait';
+  if (turn.inflight || anyMember(now)) return 'wait';
+  // a request that may not load a model (reading ahead, our own AI's tutor): when no model has the
+  // turn yet, its model gets it only if it's in memory already (switchTo: adopt)
+  if (req.noSwitch) return turn.model ? 'fail' : 'adopt';
+  if (turn.failed && same(turn.failed.model, req.model) && now - turn.failed.at < FAILED_MS) return 'fail';
+  return 'switch';
+}
+
+function grantTurn(req, now) {
+  turn.inflight++;
+  turn.members.set(req.owner, now);
+}
+
+function endTurn(owner, keep) {
+  turn.inflight = Math.max(0, turn.inflight - 1);
+  if (!keep) turn.members.delete(owner);
+  else if (turn.members.has(owner)) turn.members.set(owner, Date.now());
+}
+
+function loadError(model, error) {
+  const detail = String(error || `${model} couldn't be loaded`).slice(0, 400);
+  return isMemoryError(detail) ? new ProviderError('err.localMemory', { detail }) : new ProviderError('err.overloaded', { transient: true, detail });
+}
+
+// The turn goes to this model: the others leave memory, it's loaded (a
+// moment later, by its first request, when nothing had to make room).
+//   adopt: only when it's in memory already (nothing is loaded for it)
+function switchTo(model, { adopt = false } = {}) {
+  turn.switching = model;
+  noteTurn();
+  (async () => {
+    const base = engine.base;
+    const loaded = await loadedModels(base);
+    const others = loaded.filter((m) => !same(m.id, model));
+    const there = loaded.some((m) => same(m.id, model));
+    if (adopt && !there) {
+      for (const r of localQueue.filter((x) => x.gated && x.noSwitch && same(x.model, model))) {
+        localQueue.splice(localQueue.indexOf(r), 1);
+        r.fail(new Error('another model has the turn'));
+      }
+      return;
+    }
+    for (const m of others) await unloadModel(base, m.id);
+    // (Ollama lets go of the memory a moment after it says so)
+    for (let i = 0; others.length && i < 40; i++) {
+      const left = await loadedModels(base);
+      if (!left.some((m) => others.some((o) => same(o.id, m.id)))) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (others.length && !there) {
+      const res = await warmUp(base, model, engine.keepAlive(), { options: await engine.optionsFor?.(model).catch(() => null) });
+      if (!res.ok) {
+        // not left without a model: the one that was there comes back
+        const back = others[0].id;
+        await warmUp(base, back, engine.keepAlive(), { options: await engine.optionsFor?.(back).catch(() => null) });
+        turn.model = back;
+        turn.since = Date.now();
+        turn.failed = { model, error: res.error, at: Date.now() };
+        engine.onError?.(model, res.error);
+        for (const r of localQueue.filter((x) => x.gated && same(x.model, model))) {
+          localQueue.splice(localQueue.indexOf(r), 1);
+          r.fail(loadError(model, res.error));
+        }
+        return;
+      }
+    }
+    if (!same(turn.model, model)) turn.since = Date.now();
+    turn.model = model;
+    turn.failed = null;
+    if (others.length) engine.onSwitch?.(model, others.map((m) => m.id));
+  })()
+    .catch(() => {
+      turn.model = ''; // (looked at again with the next request)
+    })
+    .finally(() => {
+      turn.switching = '';
+      turn.members.clear();
+      // the tasks that waited for this model are its turn now
+      const now = Date.now();
+      for (const r of localQueue) if (r.gated && same(r.model, turn.model)) turn.members.set(r.owner, now);
+      nextLocal();
+    });
+}
+
+// This PC's Ollama to one caller alone (a restart, the speed tuning): new
+// requests wait, and it resolves once nothing runs there; release() lets them
+// go on (whatever is in memory then is looked at again first).
+//   why: what holds it, for the screens ('restart', 'tune', 'takeover')
+export function holdEngine({ signal, why = 'hold' } = {}) {
+  turn.holds++;
+  turn.holdWhy.push(why);
+  noteTurn();
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    turn.holds = Math.max(0, turn.holds - 1);
+    const i = turn.holdWhy.lastIndexOf(why);
+    if (i >= 0) turn.holdWhy.splice(i, 1);
+    turn.model = '';
+    turn.members.clear();
+    nextLocal();
+  };
+  return new Promise((resolve, reject) => {
+    const look = () => {
+      if (signal?.aborted) {
+        release();
+        return reject(signal.reason || new Error('aborted'));
+      }
+      if (!turn.inflight && !turn.switching) return resolve(release);
+      setTimeout(look, 200);
+    };
+    look();
+  });
+}
+
+// What this PC's Ollama is doing: { model (its turn, '' = not known), busy (requests
+// running, a model being swapped in, or tasks in the middle of their work), held
+// (a restart or the speed tuning has it), waiting (models asked for) }
+export function engineState(now = Date.now()) {
+  return {
+    model: turn.model,
+    busy: Boolean(turn.inflight || turn.switching || anyMember(now)),
+    held: turn.holds > 0,
+    waiting: [...new Set(localQueue.filter((r) => r.gated).map((r) => r.model))],
+  };
+}
+
+// A turn on this PC's Ollama for one request from outside the agents' places
+// (the Chat page, the "Try it" box, the model API, loading a model): it waits
+// while another model's work runs, and its model is loaded first, as for a
+// task. keep: the caller comes back for more (yieldSlot(owner) when it's done).
+// Resolves to release(); an address that isn't this PC's Ollama goes at once.
+export function modelTurn(model, { signal, owner = null, label = '', base = engine.base, keep = false } = {}) {
+  if (!model || !gatedBase(base)) return Promise.resolve(Object.assign(() => {}, { target: 'local', pc: '', forget: () => {} }));
+  return localSlot(signal, owner, { model, label, base, lane: false, keep });
+}
+
 function nextLocal() {
   clearTimeout(slotTimer);
   slotTimer = null;
@@ -292,7 +516,25 @@ function nextLocal() {
   const now = Date.now();
   for (let i = 0; i < localQueue.length;) {
     const req = localQueue[i];
-    const slot = freeSlotFor(req, now);
+    const step = turnFor(req, now);
+    if (step === 'fail') {
+      localQueue.splice(i, 1);
+      req.fail(req.noSwitch ? new Error('another model has the turn') : loadError(req.model, turn.failed?.error));
+      continue;
+    }
+    if (step === 'switch' || step === 'adopt') switchTo(req.model, { adopt: step === 'adopt' });
+    const localOk = step === 'go';
+    if (!req.lane) {
+      if (!localOk) {
+        i++;
+        continue;
+      }
+      localQueue.splice(i, 1);
+      if (req.gated) grantTurn(req, now);
+      req.go(null);
+      continue;
+    }
+    const slot = freeSlotFor(req, now, localOk);
     if (!slot) {
       // a helper without this model: it downloads it (when its owner allows that)
       if (req.remote && req.ask && req.model && helpers.size && ![...helpers.keys()].every((id) => hasModel(id, req.model))) pool?.ask(req.model);
@@ -302,41 +544,61 @@ function nextLocal() {
     localQueue.splice(i, 1);
     slot.busy = true;
     slot.owner = req.owner;
+    slot.gated = slot.target === 'local' && req.gated;
+    if (slot.gated) grantTurn(req, now);
     Object.assign(slot, { label: req.label, model: req.model, since: now });
     req.go(slot);
   }
-  // someone still waits for a place that is kept for its task: look again when the keeping ends
   if (localQueue.length) {
+    const waits = [];
+    // someone still waits for a place that is kept for its task: look again when the keeping ends
     const kept = slots.filter((x) => !x.busy && x.owner && !x.gone);
-    if (kept.length) {
-      const wait = Math.max(50, Math.min(...kept.map((x) => x.freedAt + SLOT_GRACE_MS - now), ...localQueue.map((r) => r.since + SLOT_FAIR_MS - now)));
-      slotTimer = setTimeout(nextLocal, wait);
+    if (kept.length) waits.push(...kept.map((x) => x.freedAt + SLOT_GRACE_MS - now), ...localQueue.map((r) => r.since + SLOT_FAIR_MS - now));
+    // another model waits for tasks of this one that are away: look again when they count as gone
+    if (!turn.switching && !turn.holds && !turn.inflight && localQueue.some((r) => r.gated && !same(r.model, turn.model))) {
+      waits.push(...[...turn.members.values()].map((at) => at + MEMBER_MS - now).filter((ms) => ms > 0));
+    }
+    if (waits.length) {
+      slotTimer = setTimeout(nextLocal, Math.max(50, Math.min(...waits)));
       slotTimer.unref?.();
     }
   }
+  noteTurn();
 }
 // A turn for one request of a task (owner: anything that is the same for all
 // steps of the task). Resolves to release(), with release.target ('local' or
 // a helper's id) and release.pc. opts.remote: it may run on a helper (an
-// Ollama request), opts.model: the model it needs there.
-function localSlot(signal, owner = null, { model = '', remote = false, label = '', ask = true } = {}) {
+// Ollama request), opts.model: the model it needs there. opts.base: the
+// address it's for (this PC's Ollama: one model in memory, see above);
+// opts.lane: false for a request that doesn't take one of the agents' places
+// (modelTurn); opts.noSwitch: it fails instead of bringing its model in.
+function localSlot(signal, owner = null, { model = '', remote = false, label = '', ask = true, base = '', lane = true, keep = true, noSwitch = false } = {}) {
   return new Promise((resolve, reject) => {
     let released = false;
-    const req = { owner: owner || {}, since: Date.now(), model, remote: remote && Boolean(pool), label, ask };
+    const req = { owner: owner || {}, since: Date.now(), model, remote: remote && Boolean(pool), label, ask, gated: gatedBase(base) && Boolean(model), lane, noSwitch };
+    const done = () => signal?.removeEventListener('abort', onAbort);
+    req.fail = (err) => {
+      done();
+      reject(err);
+    };
     req.go = (slot) => {
-      signal?.removeEventListener('abort', onAbort);
+      done();
+      const gated = slot ? slot.gated : req.gated;
       const release = () => {
         if (released) return;
         released = true;
-        slot.busy = false;
-        slot.freedAt = Date.now();
+        if (slot) {
+          slot.busy = false;
+          slot.freedAt = Date.now();
+        }
+        if (gated) endTurn(req.owner, keep);
         nextLocal();
       };
-      release.target = slot.target;
-      release.pc = slot.target === 'local' ? '' : helpers.get(slot.target)?.name || 'another PC';
+      release.target = slot ? slot.target : 'local';
+      release.pc = !slot || slot.target === 'local' ? '' : helpers.get(slot.target)?.name || 'another PC';
       // (that place didn't work out: the task doesn't come back to it)
       release.forget = () => {
-        if (slot.owner === req.owner) slot.owner = null;
+        if (slot && slot.owner === req.owner) slot.owner = null;
       };
       resolve(release);
     };
@@ -344,6 +606,7 @@ function localSlot(signal, owner = null, { model = '', remote = false, label = '
       const i = localQueue.indexOf(req);
       if (i >= 0) localQueue.splice(i, 1);
       reject(signal.reason || new Error('aborted'));
+      nextLocal(); // (a model that waited may have been all that held another one back)
     };
     localQueue.push(req);
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -351,9 +614,10 @@ function localSlot(signal, owner = null, { model = '', remote = false, label = '
   });
 }
 // The task doesn't come back soon (it's finished, or waits for the user or
-// for teammates): its place is free for the others at once.
-function yieldSlot(owner) {
-  let any = false;
+// for teammates): its place is free for the others at once, and it no longer
+// keeps its model's turn.
+export function yieldSlot(owner) {
+  let any = turn.members.delete(owner);
   for (const slot of slots) {
     if (slot.owner === owner && !slot.busy) {
       slot.owner = null;
@@ -398,6 +662,7 @@ function withoutRepeats(text, p) {
   return out;
 }
 const NO_TOOLS = new Set(); // local models that turned out not to support tools
+const NO_THINK = new Set(); // local models (or an old Ollama) that won't take "think": asked without it
 
 // The local AI isn't running: wait and retry (and try to start Ollama).
 function localError(err) {
@@ -575,6 +840,8 @@ async function ollamaChat(base, body, ctx, target = 'local') {
   if (!res.ok) {
     const text = await res.text().catch(() => '');
     if (/does not support tools/i.test(text)) throw Object.assign(new Error(text), { noTools: true });
+    // (an Ollama or a model that won't take "think": asked again without it, not an error)
+    if (res.status === 400 && 'think' in body && thinkRefused(text)) throw Object.assign(new Error(text), { noThink: true });
     if (res.status === 404 || /model .*not found|try pulling/i.test(text)) throw new ProviderError('err.localModel', { detail: text.slice(0, 300) });
     throw httpError(res.status, text);
   }
@@ -670,11 +937,16 @@ export async function readAhead(ctx) {
     const info = await modelInfo(base, model);
     const can = info.capabilities;
     const useTools = ctx.tools.length > 0 && (!can || can.includes('tools')) && !NO_TOOLS.has(model);
+    // never a second model in memory: only for the model that's there, alone
+    if (gatedBase(base)) {
+      const loaded = await loadedModels(base);
+      if (!loaded.some((m) => same(m.id, model)) || loaded.some((m) => !same(m.id, model))) return null;
+    }
     // (asked the way the first step of a task is asked, so the same text is read)
-    const think = !can?.includes('thinking') ? undefined : ctx.effort === 'low' || ctx.thinkHelps === 'worse' ? false : true;
-    const load = await runOptions(base, model, { context: Number(ctx.local?.context) || 16384, speed: ctx.local?.speed?.(model) || null });
+    const think = NO_THINK.has(model) ? undefined : thinkFor({ effort: ctx.effort, capabilities: can, plan: true, helps: ctx.thinkHelps });
+    const load = await runOptions(base, model, ctx.local?.load?.(model) || { context: Number(ctx.local?.context) || 16384, speed: ctx.local?.speed?.(model) || null });
     const tools = ctx.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } }));
-    const release = await localSlot(ctx.signal, ctx, { label: ctx.agentName || '' });
+    const release = await localSlot(ctx.signal, ctx, { model, base, label: ctx.agentName || '', noSwitch: true });
     try {
       const res = await fetch(`${base}/api/chat`, {
         method: 'POST',
@@ -704,11 +976,11 @@ export async function readAhead(ctx) {
 // search query, the HQ searches and reads the top pages, and the findings go
 // into the task.
 const QUERY_PROMPT = 'Write one web search query (at most 10 words) that would find the most useful current information for the task below. Answer with the query only, nothing else.';
-async function researchFirst(base, model, options, thinks, ctx) {
+async function researchFirst(base, model, options, think, ctx) {
   let query = '';
-  const release = await localSlot(ctx.signal, ctx.owner || ctx, { model, remote: !ctx.localOnly, label: ctx.agentName || '' });
+  const release = await localSlot(ctx.signal, ctx.owner || ctx, { model, base, remote: !ctx.localOnly, label: ctx.agentName || '' });
   try {
-    const reply = await ollamaChat(base, { model, messages: [{ role: 'user', content: `${QUERY_PROMPT}\n\nTask:\n${String(ctx.taskText || '').slice(0, 2000)}` }], options, ...(thinks ? { think: false } : {}) }, { ...ctx, onDraft: null }, release.target);
+    const reply = await ollamaChat(base, { model, messages: [{ role: 'user', content: `${QUERY_PROMPT}\n\nTask:\n${String(ctx.taskText || '').slice(0, 2000)}` }], options, ...(think === undefined ? {} : { think }) }, { ...ctx, onDraft: null }, release.target);
     ctx.addUsage(model, reply.usage);
     query = visible(reply.content).split('\n').map((l) => l.replace(/^[\s"'`*#\-\d.)]+|["'`*]+$/g, '').trim()).find((l) => l.length > 2) || '';
   } catch (err) {
@@ -764,14 +1036,8 @@ async function runOllama(ctx, base) {
   // (ctx.quick: our own AI, own/index.js, is sure this is a quick task and has earned
   // the say, so the model doesn't think out a plan first)
   const skipsPlan = canThink && Boolean(ctx.quick) && ctx.effort !== 'low' && ctx.effort !== 'medium' && ctx.thinkHelps !== 'yes' && ctx.thinkHelps !== 'worse';
-  const thinkAt = (step) => {
-    if (!canThink) return undefined;
-    if (thinkOff || ctx.effort === 'low') return false;
-    if (ctx.effort === 'medium') return true;
-    if (ctx.thinkHelps === 'yes') return true;
-    if (ctx.thinkHelps === 'worse') return false;
-    return step === 0 && !skipsPlan;
-  };
+  // (local.js: thinkFor; the user's 'low' sends "think": false with every request, the plan step's too)
+  const thinkAt = (step) => (NO_THINK.has(model) ? undefined : thinkFor({ effort: ctx.effort, capabilities: can, plan: step === 0 && !skipsPlan, helps: ctx.thinkHelps, off: thinkOff }));
   if (skipsPlan) ctx.log('info', `Our own AI is sure this is a quick one, so ${model} answers straight away (no plan first)`);
   const noToolsNote = () => ctx.log('info', `${model} can't use tools, so it works without files or teammates${ctx.webTools ? ' (Agent HQ searches the web for it before it starts)' : ' or web search'}. Pick a model with tool support (for example qwen3), or run ⚡ Upgrade, for the full agent.`);
   if (ctx.tools.length && !useTools) noToolsNote();
@@ -786,12 +1052,12 @@ async function runOllama(ctx, base) {
   // (and the same for every request, with what the speed tuning chose for
   // this PC: a model asked for in another way is loaded again)
   const wanted = Number(ctx.local?.context) || 16384;
-  const load = await runOptions(base, model, { context: wanted, speed: ctx.local?.speed?.(model) || null });
+  const load = await runOptions(base, model, ctx.local?.load?.(model) || { context: wanted, speed: ctx.local?.speed?.(model) || null });
   const numCtx = load.num_ctx;
   if (info.contextLength && info.contextLength < wanted) ctx.log('info', `${model} reads at most ${info.contextLength.toLocaleString('en-US')} tokens at once, so that's its memory for this task`);
   // the model's own settings, found by the exam (improve.js), or the ones asked for
   const options = { ...load, num_predict: ctx.maxTokens || STEP_TOKENS, ...(Number.isFinite(ctx.temperature) ? { temperature: ctx.temperature } : {}) };
-  const research = ctx.webTools && ctx.research && (!useTools || ctx.local?.webBoost) ? await researchFirst(base, model, options, canThink, ctx) : '';
+  const research = ctx.webTools && ctx.research && (!useTools || ctx.local?.webBoost) ? await researchFirst(base, model, options, NO_THINK.has(model) ? undefined : thinkFor({ effort: ctx.effort, capabilities: can, helps: ctx.thinkHelps }), ctx) : '';
   const messages = [
     { role: 'system', content: ctx.system },
     { role: 'user', content: text + research, ...(images.length ? { images: images.map((f) => f.base64) } : {}) },
@@ -812,7 +1078,8 @@ async function runOllama(ctx, base) {
     }
     const shortened = fitContext(messages, numCtx);
     if (shortened) ctx.log('info', `Made room in the AI's memory: shortened ${shortened} older part${shortened === 1 ? '' : 's'} of the work so the instructions and the task stay in view`);
-    const release = await localSlot(ctx.signal, ctx, { model, remote: !ctx.localOnly, label: ctx.agentName || '' });
+    // (ctx.noSwitch: only with the model in memory now, nothing loaded for it: our own AI's tutor)
+    const release = await localSlot(ctx.signal, ctx, { model, base, remote: !ctx.localOnly, label: ctx.agentName || '', noSwitch: Boolean(ctx.noSwitch) });
     const ranOn = release.target;
     ctx.onPlace?.(release.pc || '');
     let reply;
@@ -830,6 +1097,11 @@ async function runOllama(ctx, base) {
         ctx.remoteFails = (ctx.remoteFails || 0) + 1;
         if (ctx.remoteFails >= 3) ctx.localOnly = true;
         ctx.log('info', `${release.pc} didn't answer (${String(err.message).slice(0, 120)}), so this step runs again ${ctx.localOnly ? 'on this PC' : 'elsewhere'}`);
+        step--;
+        continue;
+      }
+      if (err.noThink) {
+        NO_THINK.add(model);
         step--;
         continue;
       }

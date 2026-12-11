@@ -21,7 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { capabilities, kindOf, keepAliveValue, localBase, runOptions } from './local.js';
-import { conversationTokens, fitContext, takeHelper, textToolCalls } from './providers.js';
+import { conversationTokens, fitContext, modelTurn, takeHelper, textToolCalls, yieldSlot } from './providers.js';
 import { Terminal, homeDir, risky, screenText, shell, stopRun } from './terminal.js';
 import { CC_DEFAULT_MODE, CC_MODES, CLAUDE_CODE } from './claudecode.js';
 
@@ -437,6 +437,7 @@ export class Chats extends EventEmitter {
         reply.detail = err.detail || err.message || '';
       })
       .finally(() => {
+        yieldSlot(turn); // (stopped or failed too: the model's turn isn't held for this reply any more)
         for (const p of reply.parts) {
           if (p.type === 'thinking') p.done = true;
           if (p.type === 'tool' && (p.status === 'asking' || p.status === 'running')) p.status = 'stopped';
@@ -537,6 +538,8 @@ export class Chats extends EventEmitter {
     let useTools = tools && !this.noTools.has(key) && (!caps || caps.includes('tools'));
     const thinks = caps ? caps.includes('thinking') : true;
     let think = kind === 'ollama' ? (thinks ? chat.think : null) : chat.think ? null : false;
+    // the team's thinking set to "low": no thinking on this PC's AI, whatever the chat's own switch says
+    if (kind === 'ollama' && this.config.data.effort === 'low') think = false;
     if (this.noThink.has(key)) think = null;
     reply.terminal = termWanted ? (useTools ? 'on' : 'unsupported') : 'off';
     reply.tools = tools ? (useTools ? 'on' : 'unsupported') : 'off';
@@ -591,7 +594,7 @@ export class Chats extends EventEmitter {
       }
       let got;
       try {
-        got = await (kind === 'ollama' ? ollamaStep(ask) : openaiStep(ask));
+        got = await (kind === 'ollama' ? this.localStep(ask, helper, turn) : openaiStep(ask));
         if (helper) reply.pc = helper.pc;
       } catch (err) {
         if (signal.aborted) throw err;
@@ -664,9 +667,24 @@ export class Chats extends EventEmitter {
       }
       this.emitNow(chat.id, reply);
     }
+    yieldSlot(turn); // (the model's turn is the next one's: this reply holds it no more)
     const ms = Date.now() - started;
     const writing = usage.evalMs || ms; // (apps other than Ollama don't say how long the writing took)
     reply.stats = { ms, input: usage.input, output: usage.output, tps: writing > 200 && usage.output ? Math.round((usage.output / (writing / 1000)) * 10) / 10 : 0 };
+  }
+
+  // One step on Ollama. On this PC's Ollama one model is in memory at a
+  // time (providers.js: modelTurn): the step waits for this model's turn
+  // (the other models leave memory first), and the reply keeps the turn
+  // between its steps. A helper PC's answer doesn't need it.
+  async localStep(ask, helper, owner) {
+    if (helper) return ollamaStep(ask);
+    const release = await modelTurn(ask.model, { base: ask.base, signal: ask.signal, owner, label: '💬 Chat', keep: true });
+    try {
+      return await ollamaStep(ask);
+    } finally {
+      release();
+    }
   }
 
   // A search or a page in Local Web for the AI (it only reads: nothing is asked).

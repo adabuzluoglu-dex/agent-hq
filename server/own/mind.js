@@ -667,6 +667,8 @@ async function learn(ms) {
         n.tokens += r.tokens;
         learned += r.tokens;
         n.loss = Math.round((n.loss === null || n.loss === undefined ? r.loss : n.loss * 0.95 + r.loss * 0.05) * 1000) / 1000;
+        // paused (the team needs the PC): the step in hand is done, no new one (nor a look at itself) starts
+        if (mind.stop) break;
         if (Date.now() - lastVal > VAL_EVERY_MS[n.stage]) {
           measure();
           meta.sample = sample(); // what it writes now

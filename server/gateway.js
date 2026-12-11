@@ -2,7 +2,7 @@ import path from 'node:path';
 import { readJsonFile, writeJsonFile } from './safefile.js';
 import { OWN_MODEL, serveOwn } from './own/serve.js';
 import { rank } from './access.js';
-import { takeHelper } from './providers.js';
+import { modelTurn, takeHelper } from './providers.js';
 import { POOL_PATHS } from './pool.js';
 
 // The model gateway: every model on this server, for programs on other
@@ -24,6 +24,10 @@ const DAYS_KEPT = 90;
 const RECENT = 100;
 const WAIT_MS = 10 * 60_000; // longest wait in line
 const MAX_BODY = 64 * 1024 * 1024; // (images in a chat)
+// The requests that write with a model: on this PC's Ollama they wait for
+// their model's turn (one model in memory, providers.js: modelTurn).
+// Embeddings and the lists don't.
+const WRITES = new Set(['chat', 'generate', 'chat/completions', 'completions']);
 
 // Ollama's endpoints, and who may use them.
 const OLLAMA_ROUTES = {
@@ -242,6 +246,7 @@ export class Gateway {
     let status = 0;
     let usage = { input: 0, output: 0 };
     let helper = null; // ⚡ the helper PC's place, when one answers this
+    let turn = null; // this model's turn on this PC's Ollama
     try {
       // ⚡ Power: a helper PC with this model answers, when one is free and
       // faster than this PC (or this PC's places are all taken). The answer
@@ -285,6 +290,16 @@ export class Gateway {
         init.body = JSON.stringify(body);
         init.headers['Content-Type'] = 'application/json';
       }
+      // (a request that only takes a model out of memory doesn't need its turn)
+      if (!up && WRITES.has(route) && !(body?.keep_alive === 0 || body?.keep_alive === '0')) {
+        try {
+          turn = await modelTurn(model, { signal: ctrl.signal, label: `🔑 ${who.name}` });
+        } catch (err) {
+          if (ctrl.signal.aborted) return;
+          status = 503;
+          return oops(503, `The model ${model} couldn't be loaded on this server: ${String(err.detail || err.message).slice(0, 200)}`, 'model_load_failed', { 'Retry-After': '30' });
+        }
+      }
       try {
         up ||= await fetch(target, init);
       } catch (err) {
@@ -310,6 +325,7 @@ export class Gateway {
       if (!ctrl.signal.aborted && !res.headersSent) oops(500, err.message, 'server_error');
       else res.end();
     } finally {
+      turn?.();
       done?.();
       helper?.();
       this.note(who, req, { route: openai ? `/v1/${route}` : `/ollama/api/${route}`, model, status: status || res.statusCode, ms: Date.now() - started, ...usage, aborted: ctrl.signal.aborted, pc: helper?.pc || '' });

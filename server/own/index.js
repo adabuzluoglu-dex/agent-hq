@@ -126,6 +126,9 @@ export class OwnAI extends EventEmitter {
     this.idleSince = 0;
     this.restUntil = 0; // the mind said there's nothing new to learn: asked again then
     this.holdUntil = 0; // something measures the PC's speed: no learning meanwhile
+    this.teamBusy = false; // the team works or has work waiting (tick): it doesn't learn, read or feed meanwhile
+    this.teachPending = 0; // "Teach it now" minutes (ms) kept for when the team is idle again
+    this.feedAbort = null; // the library feeding going on (stopped when the team needs the PC)
     this.lastUsed = 0;
     this.pending = new Map(); // task key -> what the instincts said before the task
     this.records = { tasks: [], checks: [], scores: new Map() };
@@ -181,9 +184,12 @@ export class OwnAI extends EventEmitter {
     this.feeding = true;
     this.fedAt = now;
     const from = walk.articles === articles && walk.size ? walk.pos : 0;
-    this.bunker.walk(from, 40)
-      .then(({ docs, next, size }) => {
-        if (!size) return;
+    const abort = new AbortController();
+    this.feedAbort = abort;
+    this.bunker.walk(from, 40, { signal: abort.signal })
+      .then(({ docs, next, size, stopped }) => {
+        // (stopped for the team: the walk stays where it was, and it's read again later)
+        if (!size || stopped || abort.signal.aborted) return;
         if (walk.articles !== articles || walk.size !== size) {
           Object.assign(walk, { articles, size, pos: 0, done: false });
           if (from !== 0) return; // (those were places of the old walk)
@@ -209,6 +215,7 @@ export class OwnAI extends EventEmitter {
       .catch(() => {})
       .finally(() => {
         this.feeding = false;
+        if (this.feedAbort === abort) this.feedAbort = null;
       });
   }
 
@@ -774,6 +781,7 @@ export class OwnAI extends EventEmitter {
 
   // Learn now, for up to ms (the "Teach it now" button: outside the day's budget).
   learn(ms = SESSION_MS) {
+    if (this.busyNow() || Date.now() < this.holdUntil) return false; // the team needs the PC (or its speed is measured)
     const child = this.mind();
     if (!child || this.learning) return false;
     this.learning = true;
@@ -788,6 +796,9 @@ export class OwnAI extends EventEmitter {
     return true;
   }
 
+  // Stops learning: the mind ends the step in hand (and its cores' share of
+  // it) and starts no new one; "learning" goes false when it says it stopped.
+  // The rest of a "Teach it now" is kept for when the team is idle again.
   pause() {
     if (this.learning && this.child) {
       try {
@@ -796,7 +807,16 @@ export class OwnAI extends EventEmitter {
         // gone already
       }
     }
+    const left = (this.teachUntil || 0) - Date.now();
+    if (left > 1000) this.teachPending = Math.max(this.teachPending || 0, left);
     this.teachUntil = 0;
+  }
+
+  // Does the team need the PC now? (tick says it every second; a task that
+  // was just added or started counts before the next tick)
+  busyNow() {
+    const r = this.runtime;
+    return this.teamBusy || Boolean(r && (r.running?.size || r.improving));
   }
 
   // Something is measuring the PC's speed: it keeps still for a while.
@@ -806,23 +826,41 @@ export class OwnAI extends EventEmitter {
   }
 
   // "Teach it now": it learns for these minutes, as long as the team stays idle.
+  // While the team works (or the PC's speed is measured) it's kept: it
+  // starts once the team has been idle for QUIET_MS (tick). → true | 'queued' | false
   teach(minutes = 5) {
     if (!this.enabled) return false;
-    this.teachUntil = Date.now() + Math.min(60, Math.max(1, minutes)) * 60_000;
+    const ms = Math.min(60, Math.max(1, minutes)) * 60_000;
     this.restUntil = 0;
-    return this.learn(Math.min(SESSION_MS, this.teachUntil - Date.now())) || this.learning;
+    if (this.busyNow() || Date.now() < this.holdUntil) {
+      this.teachPending = ms;
+      this.teachUntil = 0;
+      this.emit('own', {});
+      return 'queued';
+    }
+    this.teachPending = 0;
+    this.teachUntil = Date.now() + ms;
+    return this.learn(Math.min(SESSION_MS, ms)) || this.learning;
   }
 
   // Every second, from the runtime: idle = nothing of the team runs or waits.
+  // When the team needs the PC (a task runs or waits, an improvement, the
+  // speed measured), this alone stops all of its own work at once: learning
+  // (pause), its reading on the web, the library feeding, and the tutor's
+  // question to the local AI (tutor.tick). It starts again after QUIET_MS idle.
   tick(idle) {
     const now = Date.now();
     if (!this.enabled) {
+      this.teachPending = 0;
       if (this.child) this.stop();
       return;
     }
+    this.teamBusy = !idle;
     this.tutor?.tick(idle, now, this.idleSince);
     if (!idle) {
-      if (this.learning) this.pause();
+      if (this.learning || now < (this.teachUntil || 0)) this.pause();
+      this.webReading?.abort(); // (its own reading and the tutor's; a page the user gave it is read anyway)
+      this.feedAbort?.abort(); // before the next article is read
       this.idleSince = 0;
       this.live.guessedIdle = false;
       return;
@@ -835,6 +873,12 @@ export class OwnAI extends EventEmitter {
     if (now - this.idleSince >= QUIET_MS) this.maybeReadWeb(now);
     if (now - this.idleSince >= QUIET_MS) this.maybeFeedLibrary(now);
     if (this.learning || now < this.holdUntil || this.swapping || this.tutor?.busy?.who === 'local') return;
+    // "Teach it now" pressed while the team worked (or cut short by it): now that it's been idle a while
+    if (this.teachPending && now - this.idleSince >= QUIET_MS) {
+      this.teachUntil = now + this.teachPending;
+      this.teachPending = 0;
+      this.restUntil = 0;
+    }
     const teaching = now < (this.teachUntil || 0);
     if (teaching) return void this.learn(Math.min(SESSION_MS, this.teachUntil - now));
     if (now - this.idleSince >= QUIET_MS && now >= this.restUntil && this.budgetLeft() > 1000) return void this.learn(Math.min(SESSION_MS, this.budgetLeft()));
@@ -1235,6 +1279,7 @@ export class OwnAI extends EventEmitter {
       mind: this.mindView,
       learning: this.learning,
       teaching: Date.now() < (this.teachUntil || 0),
+      teachQueued: this.teachPending ? Math.round(this.teachPending / 60_000) : 0, // minutes kept for when the team is idle
       learnedTodayMs: this.learnedToday(),
       tasks: this.records.tasks.length,
       checks: this.records.checks.length,

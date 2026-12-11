@@ -1064,8 +1064,10 @@ export class Bunker extends EventEmitter {
   // prime to the size: every article comes once, and each handful mixes
   // packs and topics). Our own AI reads the library this way.
   //   from: where the walk is; n: about how many places to go
+  //   signal: stopped (the team needs the PC): no next article is read, and
+  //           nothing of this walk counts ({ stopped: true }, next stays from)
   //   -> { docs: [{ key, title, text }], next, size }
-  async walk(from, n = 25) {
+  async walk(from, n = 25, { signal } = {}) {
     try {
       if (!this.db || !this.ready) return { docs: [], next: from, size: 0 };
       const size = this.db.prepare('SELECT MAX(id) AS m FROM docs').get().m || 0;
@@ -1077,9 +1079,11 @@ export class Bunker extends EventEmitter {
         : [];
       const docs = [];
       for (const row of rows) {
+        if (signal?.aborted) return { docs: [], next: from, size, stopped: true };
         const a = await this.read(`bunker://${row.name}/${row.path}`).catch(() => null);
         if (a && a.text.length > 400) docs.push({ key: `lib:${row.name}:${row.id}`, title: a.title, text: a.text.slice(0, 20_000) });
       }
+      if (signal?.aborted) return { docs: [], next: from, size, stopped: true };
       return { docs, next: from + ids.length, size };
     } catch {
       return { docs: [], next: from, size: 0 };

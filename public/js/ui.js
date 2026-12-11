@@ -3027,6 +3027,15 @@ function renderGrowth() {
   </div>`);
 }
 
+// Flash attention as the tuning measured it (off and on: how fast each read the prompt)
+function flashFact(p, sp) {
+  const f = p.flashTried;
+  if (!f) return '';
+  if (p.flashError) return t('speed.flashFailed');
+  const on = sp.flash !== false;
+  return t(on ? 'speed.flashOn' : 'speed.flashOff', { on: f.on?.promptTps || 0, off: f.off?.promptTps || 0 });
+}
+
 // The speed of the team's model on this PC, and the tuning that keeps it fast
 // (server/speed.js): what it is now, what it was, how it changed over the days.
 function speedBox(g) {
@@ -3043,8 +3052,10 @@ function speedBox(g) {
       : run.step === 'threads' ? t('speed.step.threads', { threads: run.threads })
         : run.step === 'server' ? t('speed.step.server')
           : run.step === 'lanes' ? t('speed.step.lanes')
+          : run.step === 'flash' ? t('speed.step.flash', { mode: t(`speed.flash.${run.flash === 'off' ? 'off' : 'on'}`), n: run.n || 1, of: run.of || 2 })
+          : run.step === 'batch' ? t('speed.step.batch', { size: run.batch, n: run.n || 1, of: run.of || 1 })
           : run.step === 'load' ? t('speed.step.load', { model: modelName(run.model) })
-            : t('speed.step.start', { model: modelName(run.model) }))}${run.tps ? ` · ${esc(t('speed.tps', { tps: run.tps }))}` : ''}<small>${esc(t('speed.wait'))}</small></div>` : '';
+            : t('speed.step.start', { model: modelName(run.model) }))}${run.tps ? ` · ${esc(t('speed.tps', { tps: run.tps }))}` : ''}${run.promptTps ? ` · ${esc(t('speed.promptTps', { tps: run.promptTps }))}` : ''}<small>${esc(t('speed.wait'))}</small></div>` : '';
   // the model's real speed in the agents' work, day by day
   const days = (sp.days || []).slice(-14);
   const top = Math.max(1, p?.tps || 0, ...days.map((d) => d.tps || 0));
@@ -3055,6 +3066,8 @@ function speedBox(g) {
     p.threads ? t('speed.threads', { n: p.threads }) : '',
     p.kv ? t('speed.kv') : '',
     p.lanes === 1 || (p.parallel === 1 && sp.ours) ? t('speed.oneAtOnce') : p.lanes > 1 && p.lanesTried ? t('speed.lanes', { n: p.lanes }) : '',
+    flashFact(p, sp),
+    p.batch ? (p.batch.ok ? t('speed.batchOn', { size: p.batch.size }) : t('speed.batchOff', { size: p.batch.size })) : '',
   ].filter(Boolean) : [];
   const think = sp.thinking ? `<p class="note sp-think">💭 ${esc(t(`speed.think.${sp.thinking.helps}`, { score: sp.thinking.score, of: sp.thinking.of, x: sp.thinking.plainMs ? (sp.thinking.ms / sp.thinking.plainMs).toFixed(1) : '?' }))} ${esc(t(`speed.effort.${sp.effort || 'auto'}`))}</p>` : '';
   const fitted = sp.profile?.provisional ? `<p class="note">⚠️ ${esc(t('speed.fitted', { ctx: sp.profile.ctx.toLocaleString(), from: (sp.profile.fittedFrom || sp.context).toLocaleString() }))}</p>` : '';
@@ -3263,7 +3276,7 @@ function ownBox(g) {
     <div class="own-jobs">${v.jobs.map(ownJobLine).join('')}</div>
     <label class="own-minutes">${esc(t('own.learnTime'))} <select data-own="minutes">${LEARN_MINUTES.map((n) => `<option value="${n}" ${n === v.learnMinutes ? 'selected' : ''}>${esc(t(`own.minutes.${n}`))}</option>`).join('')}</select></label>
     <div class="row gx-actions own-actions">
-      <button type="button" class="primary" data-growth="own-teach" ${v.learning || g.running ? 'disabled' : ''}>🎓 ${esc(v.learning ? t('own.learning') : t('own.teach'))}</button>
+      <button type="button" class="primary" data-growth="own-teach" ${v.learning || g.running ? 'disabled' : ''}>${v.teachQueued && !v.learning ? `⏳ ${esc(t('own.teachWaiting', { min: v.teachQueued }))}` : `🎓 ${esc(v.learning ? t('own.learning') : t('own.teach'))}`}</button>
       <span class="spacer"></span>
       <button type="button" class="ghost" data-growth="own-off">${esc(t('own.switchOff'))}</button>
     </div>
@@ -3395,8 +3408,9 @@ async function ownAction(what, el = null) {
     }
     if (what === 'own-teach') {
       const res = await api('/api/own/teach', { method: 'POST', body: { minutes: 5 } });
+      // (the team works: it's kept for when the team is idle, and the button says so)
       state.own = res.view;
-      toast(t('own.teaching'));
+      toast(t(res?.queued ? 'own.teachQueued' : 'own.teaching'));
     }
     if (what === 'own-say') {
       const res = await api('/api/own/say', { method: 'POST', body: { start: '' } });
@@ -4790,7 +4804,7 @@ function renderLocalAi() {
     try {
       state.settings = await api('/api/settings', {
         method: 'PUT',
-        body: { localAutoStart: f.localAutoStart.checked, localPreload: f.localPreload.checked, localKeepAlive: f.localKeepAlive.value, localContext: f.localContext.value, localParallel: f.localParallel.value },
+        body: { localAutoStart: f.localAutoStart.checked, localPreload: f.localPreload.checked, localKeepAlive: f.localKeepAlive.value, localContext: f.localContext.value, localParallel: f.localParallel.value, localBatchOn: f.localBatchOn.checked, localBatch: f.localBatch.value },
       });
       toast(t('settings.saved'));
     } catch (err) {
@@ -4846,6 +4860,22 @@ function laiHostChanged() {
   }
 }
 
+// One model in memory on this PC's Ollama (server/providers.js): whose turn it
+// is, a model being swapped in, other models' work waiting, or the engine held
+// for a moment (a restart, the speed test, taking Ollama over). Nothing shows
+// while only the team's model works and nothing waits.
+function laiTurnBox(h) {
+  const tv = h.kind === 'ollama' && h.here !== false ? h.turn : null;
+  if (!tv) return '';
+  const lines = [];
+  if (tv.held) lines.push(`<li class="lt-held">⏸️ ${esc(t(`localai.turn.held.${['restart', 'tune', 'takeover'].includes(tv.held) ? tv.held : 'hold'}`))}</li>`);
+  else if (tv.switching) lines.push(`<li class="lt-switch">🔄 ${esc(t('localai.turn.switching', { model: modelName(tv.switching) }))}</li>`);
+  else if (tv.model && h.model && !sameModel(tv.model, h.model)) lines.push(`<li>🔁 ${esc(t('localai.turn.other', { model: modelName(tv.model), team: modelName(h.model) }))}</li>`);
+  for (const w of tv.waiting || []) lines.push(`<li class="lt-wait">⏳ ${esc(t('localai.turn.waiting', { model: modelName(w.model), n: w.n, time: duration(Math.max(0, Date.now() - w.since)) }))}</li>`);
+  if (!lines.length) return '';
+  return `<div class="le-turn" role="status" aria-live="polite"><b>${esc(t('localai.turn.title'))}</b><ul>${lines.join('')}</ul><small>${esc(t('localai.turn.why'))}</small></div>`;
+}
+
 const PHASE_ICON = { ready: '🟢', checking: '⏳', starting: '⏳', loading: '⏳', notInstalled: '⚪', down: '🔴', needsKey: '🔑', noModel: '🟡', modelMissing: '🟡', loadFailed: '🔴' };
 function renderLaiEngine() {
   const box = $('#lai-engine');
@@ -4874,6 +4904,10 @@ function renderLaiEngine() {
     </div>
     ${h.model ? `<div class="le-model"><span>⭐ ${esc(t('localai.teamModel'))}: <b>${esc(modelName(h.model))}</b></span>${mem ? `<span>🧠 ${esc(where)}</span>` : asleep ? `<span>💤 ${esc(t('localai.resting'))}</span>` : ''}${h.loadMs ? `<span>⏱️ ${esc(t('localai.loadedIn', { sec: (h.loadMs / 1000).toFixed(1) }))}</span>` : ''}</div>` : ''}
     ${h.error && h.phase !== 'ready' ? `<pre class="app-output le-error">${esc(h.error.slice(-600))}</pre>` : ''}
+    ${laiTurnBox(h)}
+    ${h.takeover?.ok && h.takeover.took && h.ours ? `<p class="note le-took">🔁 ${esc(t('localai.takenOver', { name: h.takeover.took.app || h.takeover.took.name || 'Ollama' }))}</p>` : ''}
+    ${h.takeover && !h.takeover.ok && h.takeover.error && !h.ours ? `<p class="note">⚠️ ${esc(t('localai.takeoverFailed'))}</p><pre class="app-output le-error">${esc(h.takeover.error.slice(-400))}</pre>` : ''}
+    ${h.switchError && h.phase === 'ready' && Date.now() - (h.switchError.at || 0) < 30 * 60_000 ? `<p class="note">⚠️ ${esc(t(h.switchError.memory ? 'localai.switchNoMemory' : 'localai.switchFailed', { model: modelName(h.switchError.model) }))}</p>` : ''}
     ${su?.detail ? `<pre class="app-output le-error">${esc(su.detail)}</pre>` : ''}
     <div class="row le-actions">${buttons.join('')}</div>
   </div>`);
@@ -7323,8 +7357,20 @@ function perfFields(s) {
           <div style="flex:1 1 100px"><label for="set-local-par">${esc(t('local.parallel'))}</label>
             <select id="set-local-par" name="localParallel">${[1, 2, 3, 4].map((n) => `<option value="${n}" ${Number(s.localParallel) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
         </div>
+        <label class="ability" style="margin-top:6px"><input type="checkbox" name="localBatchOn" data-batch-toggle ${s.localBatchOn ? 'checked' : ''} /><span>📦 ${esc(t('localai.batch'))}<small>${esc(t('localai.batchHint'))}</small></span></label>
+        <div class="row" data-batch-size style="flex-wrap:wrap" ${s.localBatchOn ? '' : 'hidden'}>
+          <div style="flex:1 1 140px"><label for="set-local-batch">${esc(t('localai.batchSize'))}</label>
+            <select id="set-local-batch" name="localBatch">${[256, 512, 1024, 2048].map((n) => `<option value="${n}" ${Number(s.localBatch || 512) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+        </div>
         <p class="note" style="margin-top:4px">${esc(t('localai.perfHint'))}</p>`;
 }
+
+// (the size of num_batch shows while its switch is on, in Settings and on the local AI page)
+document.addEventListener('change', (e) => {
+  if (!e.target.matches?.('[data-batch-toggle]')) return;
+  const box = e.target.closest('form')?.querySelector('[data-batch-size]');
+  if (box) box.hidden = !e.target.checked;
+});
 
 function bindSettingsForm(dlg) {
   const form = $('#settings-form');
@@ -7447,7 +7493,7 @@ function bindSettingsForm(dlg) {
       delete body.workFrom;
       delete body.workTo;
     }
-    for (const name of ['offline', 'localWebBoost', 'autoUpgrade', 'localAutoStart', 'localPreload']) if (form[name]) body[name] = form[name].checked;
+    for (const name of ['offline', 'localWebBoost', 'autoUpgrade', 'localAutoStart', 'localPreload', 'localBatchOn']) if (form[name]) body[name] = form[name].checked;
     try {
       state.settings = await api('/api/settings', { method: 'PUT', body });
       dlg.close();

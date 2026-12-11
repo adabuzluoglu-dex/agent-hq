@@ -1,7 +1,7 @@
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { cleanBusiness } from '../public/js/sectors.js';
-import { DEFAULT_LOCAL_URL, KEEP_ALIVE, localBase } from './local.js';
+import { DEFAULT_LOCAL_URL, KEEP_ALIVE, cleanBatch, localBase } from './local.js';
 import { LOCAL_TYPES } from '../public/js/localtypes.js';
 import { readJsonFile, writeJsonFile } from './safefile.js';
 import { DEFAULT_HOURS, cleanHours } from '../public/js/hours.js';
@@ -37,6 +37,10 @@ const DEFAULTS = {
   // context ('' = Ollama's own, 'q8_0' = half the memory; the speed tuning sets it)
   localFlash: true,
   localKvCache: '',
+  // how many tokens of a prompt a model reads in one go (num_batch, sent with every request):
+  // off = the engine's own; the size is kept while it's off (256 | 512 | 1024 | 2048)
+  localBatchOn: false,
+  localBatch: 512,
   // each model's speed profile on this PC, measured by the speed tuning (speed.js)
   modelSpeed: {},
   // other local AI apps the user added (Local AIs window): [{ id, name, type, url, apiKey }]
@@ -248,6 +252,8 @@ export class Config {
     if (!this.data.modelSpeed || typeof this.data.modelSpeed !== 'object' || Array.isArray(this.data.modelSpeed)) this.data.modelSpeed = {};
     if (!['', 'q8_0', 'q4_0', 'f16'].includes(this.data.localKvCache)) this.data.localKvCache = '';
     if (!KEEP_ALIVE.includes(this.data.localKeepAlive)) this.data.localKeepAlive = DEFAULTS.localKeepAlive;
+    this.data.localBatchOn = this.data.localBatchOn === true;
+    this.data.localBatch = cleanBatch(this.data.localBatch);
     this.data.incomeGoal = cleanGoal(this.data.incomeGoal);
     // the looks were colour schemes before they were kinds of games: the
     // nearest new one, or none (the picker opens again)
@@ -321,12 +327,14 @@ export class Config {
         if (THEME_IDS.includes(value)) this.data.theme = value;
       } else if (key === 'workFolder') {
         if (typeof value === 'string') this.data.workFolder = value.trim().replace(/^"(.*)"$/, '$1');
-      } else if (key === 'offline' || key === 'localWebBoost' || key === 'autoUpgrade' || key === 'localAutoStart' || key === 'localPreload' || key === 'localFlash' || key === 'autoSetup') {
+      } else if (key === 'offline' || key === 'localWebBoost' || key === 'autoUpgrade' || key === 'localAutoStart' || key === 'localPreload' || key === 'localFlash' || key === 'autoSetup' || key === 'localBatchOn') {
         this.data[key] = value === true || value === 'true' || value === 'on';
       } else if (key === 'localKeepAlive') {
         if (KEEP_ALIVE.includes(value)) this.data.localKeepAlive = value;
       } else if (key === 'upgradeOptions') {
         if (value && typeof value === 'object') for (const k of Object.keys(DEFAULTS.upgradeOptions)) if (k in value) this.data.upgradeOptions[k] = Boolean(value[k]);
+      } else if (key === 'localBatch') {
+        this.data.localBatch = cleanBatch(parseInt(value, 10));
       } else if (key === 'localKvCache') {
         if (['', 'q8_0', 'q4_0', 'f16'].includes(value)) this.data.localKvCache = value;
       } else if (key === 'lastUpgrade' || key === 'lastDaily' || key === 'modelBench' || key === 'modelSpeed' || key === 'effortChoice') {
@@ -433,7 +441,17 @@ export class Config {
 
   // How a model is loaded (local.js: runOptions): the settings and its speed profile.
   loadSettings(model) {
-    return { context: this.data.localContext, speed: this.speedOf(model) };
+    const speed = this.speedOf(model);
+    return { context: this.data.localContext, speed, batch: this.batchFor(model, speed) };
+  }
+
+  // num_batch for this model's requests, or 0 (the engine's own): the setting when it's
+  // on, unless the speed tuning found that size slower or too big for this model here
+  // (that's for this model only; the switch stays the user's).
+  batchFor(model, speed = this.speedOf(model)) {
+    if (!this.data.localBatchOn) return 0;
+    const size = this.data.localBatch;
+    return speed?.batch && speed.batch.size === size && speed.batch.ok === false ? 0 : size;
   }
 
   // ---------- local AI apps the user added ----------

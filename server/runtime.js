@@ -65,6 +65,8 @@ export class Runtime extends EventEmitter {
     this.coachCheckAt = 0;
     this.coachMissed = {}; // background jobs Brain 1 couldn't do: key -> when (tried again later)
     this.host = host; // the local AI's host (host.js)
+    // what the weekly exam found about thinking for a model (the host's own questions use it too; the user's "low" still wins)
+    if (host) host.thinkHelps = (model) => growthOf(this.store).tuning[model]?.thinking?.helps || '';
     this.speed = speed; // the speed tuner (speed.js)
     this.recentSpeed = {}; // model -> the tokens a second of its latest answers in real work
     this.store = store;
@@ -235,10 +237,12 @@ export class Runtime extends EventEmitter {
   }
 
   // One answer from a model, outside of any task (reviews, playbooks, exams).
-  async think({ agentId = '', model, prompt, system = '', tools = [], maxSteps = 2, temperature, signal, effort = 'low', maxTokens = 1536 }) {
+  //   noLoad: only with the model that's in memory now on this PC (no model is loaded for it)
+  async think({ agentId = '', model, prompt, system = '', tools = [], maxSteps = 2, temperature, signal, effort = 'low', maxTokens = 1536, noLoad = false }) {
     const brain = { ...this.config.resolveBrain(agentId), ...(model ? { model } : {}) };
     const ctx = {
       brain,
+      noSwitch: noLoad,
       effort, // 'low': a short, direct answer
       maxTokens,
       local: this.localSettings(),
@@ -615,7 +619,14 @@ export class Runtime extends EventEmitter {
     const before = this.speed.profile(model);
     this.setImproving({ kind: 'speed', model, why, step: 'start' });
     try {
-      const profile = await this.speed.tune(model, { onStep: (s) => this.setImproving({ kind: 'speed', model, why, ...s }) });
+      const profile = await this.speed.tune(model, {
+        why,
+        only: why === 'batch' ? 'batch' : '', // num_batch switched on or its size changed: only that is measured
+        onStep: (s) => {
+          this.own?.hold(10 * 60_000); // (a tuning with Ollama started again twice takes longer than the first hold)
+          this.setImproving({ kind: 'speed', model, why, ...s });
+        },
+      });
       const g = growthOf(this.store);
       const entry = {
         at: profile.at, model, why, ctx: profile.ctx, threads: profile.threads, tps: profile.tps, gpuPct: profile.gpuPct, kv: profile.kv, parallel: profile.parallel,
@@ -828,6 +839,7 @@ export class Runtime extends EventEmitter {
         context: this.config.data.localContext,
         keepAlive: this.config.data.localKeepAlive,
         effort: this.config.data.effort,
+        flash: this.config.data.localFlash !== false, // (the speed tuning chose it: speed.js flashTest)
         thinking: g.tuning[model]?.thinking || null,
       },
     };
@@ -1229,6 +1241,7 @@ export class Runtime extends EventEmitter {
     return {
       context: this.config.data.localContext,
       speed: (model) => this.config.speedOf(model), // how the model is loaded on this PC (speed.js)
+      load: (model) => this.config.loadSettings(model), // all of it: context, speed profile, num_batch (local.js: runOptions)
       // how many requests at once: the setting, or one when the speed tuning found that two only take turns
       parallel: Math.min(this.config.data.localParallel, this.config.speedOf(this.config.generalBrain().model)?.lanes || this.config.data.localParallel),
       webBoost: Boolean(this.config.data.localWebBoost),

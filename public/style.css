@@ -1401,6 +1401,12 @@ button.rx-angle:hover { background: var(--surface-2); }
 @keyframes corebreath { 50% { transform: scale(1.08); filter: brightness(1.15); } }
 .le-model { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--ink-soft); }
 .le-model b { color: var(--ink); }
+.le-turn { border: 1px dashed var(--line, rgba(127,127,127,.35)); border-radius: 10px; padding: 8px 10px; font-size: 12.5px; display: grid; gap: 4px; min-width: 0; }
+.le-turn b { font-size: 12px; letter-spacing: .02em; }
+.le-turn ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.le-turn li { overflow-wrap: anywhere; }
+.le-turn small { color: var(--ink-soft); }
+.le-took { font-size: 12.5px; }
 .le-error { max-height: 120px; overflow: auto; margin: 0; font-size: 11px; }
 .le-actions { justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
 .lp-doctor { margin-top: 10px; display: grid; gap: 6px; }

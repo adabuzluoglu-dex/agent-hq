@@ -68,7 +68,7 @@ import { addresses, installService, removeService, serviceStatus, tailscale } fr
 import { Pool, PoolError, instanceId } from './pool.js';
 import { Lender } from './lend.js';
 import { bareFingerprint } from './httpc.js';
-import { activity as placeActivity, poolChanged, setPool } from './providers.js';
+import { modelTurn, activity as placeActivity, poolChanged, setPool } from './providers.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -186,7 +186,7 @@ const monitor = new Monitor({
   dataDir: DATA_DIR,
   modelsDir: process.env.OLLAMA_MODELS || path.join(os.homedir(), '.ollama', 'models'),
   extra: () => ({
-    localAi: { phase: host.state.phase, model: host.teamModel(), kind: host.state.kind, version: host.state.version || '', loaded: host.state.loaded || [] },
+    localAi: { phase: host.state.phase, model: host.teamModel(), kind: host.state.kind, version: host.state.version || '', loaded: host.state.loaded || [], turn: host.state.turn || null },
     tasks: { running: [...store.tasks.values()].filter((t) => t.status === 'running').length, queued: [...store.tasks.values()].filter((t) => t.status === 'queued').length },
     devices: devices().length,
     gateway: { active: gateway.active, waiting: gateway.line.length, lastMinute: gateway.recent.filter((r) => Date.now() - r.at < 60_000).length },
@@ -966,6 +966,9 @@ async function api(req, res, url) {
     }
     // another local AI address or model, or the host's switches: it follows
     if (before !== `${config.data.localUrl} ${host.teamModel()} ${config.data.localPreload} ${config.data.localAutoStart} ${config.data.localContext}`) host.ensure();
+    // Ollama's start settings (flash attention, the memory type of the text read, agents at once):
+    // an Ollama Agent HQ started starts again with them, after the answers being written now
+    if ('localFlash' in body || 'localKvCache' in body || 'localParallel' in body) host.applyEngineSettings().catch((err) => console.warn(`Ollama didn't start again with its new settings: ${err.message}`));
     if (body.incomeGoal) {
       runtime.checkGoal();
       broadcast('earnings', {});
@@ -1304,12 +1307,21 @@ async function api(req, res, url) {
       own.hold(3 * 60_000); // a speed test: our own AI doesn't learn meanwhile
       broadcast('local', { phase: 'bench', model, running: true });
       const benchBase = localBase(body.url || config.data.localUrl);
-      runOptions(benchBase, model, config.loadSettings(model))
-        .then((options) => benchModel(benchBase, model, { options }))
+      // (one model in memory on this PC: it waits for its turn, the others leave memory first)
+      modelTurn(model, { base: benchBase, label: '⏱' })
+        .then(async (release) => {
+          try {
+            return await benchModel(benchBase, model, { options: await runOptions(benchBase, model, config.loadSettings(model)) });
+          } finally {
+            release();
+          }
+        })
         .then((result) => {
           config.setBench(model, result);
           broadcast('local', { phase: 'bench', model, result });
         })
+        // (its turn didn't come: the model couldn't be loaded in place of the one before)
+        .catch((err) => broadcast('local', { phase: 'bench', model, result: { ok: false, error: String(err.detail || err.message || err).slice(0, 300) } }))
         .finally(() => localJobs.delete(`bench ${model}`));
       return send(res, 202, { started: true });
     }
@@ -1761,9 +1773,9 @@ async function api(req, res, url) {
     if (b === 'teach' && method === 'POST') {
       const body = await readJson(req);
       if (!own.enabled) return send(res, 409, { error: 'own.off' });
-      if (runtime.running.size || runtime.improving) return send(res, 409, { error: 'own.busy' });
-      own.teach(Number(body.minutes) || 5);
-      return send(res, 202, { started: true, view: own.view() });
+      // while the team works it's kept for later: it starts once the team has been idle a while (own/index.js: teach)
+      const started = own.teach(Number(body.minutes) || 5);
+      return send(res, 202, { started: started !== 'queued', queued: started === 'queued', view: own.view() });
     }
     // something for it to read: a page (url) or a topic it looks up (the top pages)
     if (b === 'read' && method === 'POST') {

@@ -773,11 +773,26 @@ async function list() {
   return 0;
 }
 
+// One model in memory on this PC's Ollama (providers.js): whose turn it is and who waits.
+const HELD = { restart: 'Ollama is starting again', tune: 'the speed test has it to itself', takeover: 'Agent HQ is taking over Ollama' };
+function turnLines(h) {
+  const tv = h.kind === 'ollama' && h.here !== false ? h.turn : null;
+  if (!tv) return [];
+  const lines = [];
+  if (tv.held) lines.push(`⏸  held: ${HELD[tv.held] || 'for a moment'} (answers wait)`);
+  else if (tv.switching) lines.push(`🔄 swapping ${tv.switching} into memory…`);
+  else if (tv.model && h.model && !sameModel(tv.model, h.model)) lines.push(`🔁 ${tv.model} has the turn for other work; ${h.model} comes back after it`);
+  for (const w of tv.waiting || []) lines.push(`⏳ ${w.model}: ${w.n} waiting for its turn (${duration(Math.max(0, Date.now() - w.since))})`);
+  return lines;
+}
+
 async function ps() {
-  await localAi({ quiet: true });
+  const h = await localAi({ quiet: true });
   const loaded = await api('/api/local/loaded');
+  const turn = turnLines(h);
   if (!loaded.length) {
     out('No model is in memory now.');
+    for (const line of turn) out(line);
     return 0;
   }
   table(loaded.map((m) => [
@@ -787,6 +802,10 @@ async function ps() {
     m.ctx ? m.ctx.toLocaleString('en-US') : '',
     m.until ? (m.until - Date.now() > 365 * 86400_000 ? 'Forever' : `${duration(Math.max(0, m.until - Date.now()))} from now`) : '',
   ]), ['NAME', 'SIZE', 'PROCESSOR', 'CONTEXT', 'UNTIL']);
+  if (turn.length) {
+    out();
+    for (const line of turn) out(line);
+  }
   return 0;
 }
 
@@ -1489,6 +1508,7 @@ async function top(opts) {
     lines.push('');
     const ai = m.localAi || {};
     lines.push(`Local AI   ${ai.phase || '?'}${ai.model ? ` · team's model ${ai.model}` : ''}${(ai.loaded || []).length ? ` · in memory: ${ai.loaded.map((x) => x.id || x).join(', ')}` : ''}`);
+    for (const line of turnLines({ ...ai, here: true })) lines.push(`           ${line}`);
     lines.push(`Agent HQ   ${gb(n.proc.rss)} · ${n.proc.cpu}% CPU · delay ${n.proc.lagMs} ms · tasks ${m.tasks?.running || 0} running, ${m.tasks?.queued || 0} waiting · ${m.devices || 0} device(s) open`);
     lines.push(`Model API  ${m.gateway?.active || 0} answering, ${m.gateway?.waiting || 0} waiting, ${m.gateway?.lastMinute || 0} in the last minute`);
     if (n.cores?.length > 1) {

@@ -3,9 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { AGENTS } from './agents.js';
 import {
-  OLLAMA_DOWNLOAD, RECOMMENDED, detect, hasModel, installOllama, isLocalHost, isMemoryError, keepAliveValue, lastStartError, latestOllamaVersion, listModels, loadedModels, localBase, modelInfo,
-  noteGpus, olderVersion, ollamaBinary, ollamaMessage, ownEngine, pullModel, runOptions, setStartDefaults, startOllama, stopOllama, suggestedModel, unloadModel, warmUp,
+  OLLAMA_DOWNLOAD, RECOMMENDED, detect, engineSignature, hasModel, installOllama, isLocalHost, isMemoryError, keepAliveValue, lastStartError, latestOllamaVersion, listModels, loadedModels, localBase, modelInfo,
+  noteGpus, olderVersion, ollamaBinary, ollamaMessage, ownEngine, pullModel, runOptions, setStartDefaults, startOllama, startSettings, stopOllama, suggestedModel, takeOverOllama, thinkFor, thinkRefused, unloadModel, warmUp,
 } from './local.js';
+import { engineState, holdEngine, modelTurn, setEngine } from './providers.js';
 import { contextSteps } from './speed.js';
 import { freeDiskGB, gpuInfo, memoryInfo } from './system.js';
 import { typesAt } from '../public/js/localtypes.js';
@@ -40,6 +41,7 @@ import { typesAt } from '../public/js/localtypes.js';
 const WATCH_MS = 15_000;
 const START_WAIT_MS = 90_000;
 const RELOAD_AFTER_FAIL_MS = 5 * 60_000;
+const TAKEOVER_RETRY_MS = 30 * 60_000; // a takeover that didn't work is tried again after this (or by hand)
 // the engine answers in these phases
 const UP = new Set(['needsKey', 'noModel', 'modelMissing', 'loading', 'loadFailed', 'ready']);
 
@@ -58,6 +60,21 @@ export class LocalHost extends EventEmitter {
     this.warmed = ''; // the model that was loaded into memory at least once
     // whoever starts Ollama (the host, the setup, the upgrade) starts it the same way
     setStartDefaults(() => ({ logFile: this.logFile, parallel: Number(config.data.localParallel) || 0, waitMs: START_WAIT_MS, flash: config.data.localFlash !== false, kvCache: config.data.localKvCache || '' }));
+    // one model in memory on this PC's Ollama (providers.js): where it is, how a model is loaded there
+    setEngine({
+      base: this.url,
+      keepAlive: () => keepAliveValue(this.config.data.localKeepAlive),
+      optionsFor: (model) => this.optionsFor(model),
+      // a model that couldn't be loaded when it was its turn (the one before was loaded back)
+      onError: (model, error) => {
+        this.set({ error: `${model}: ${String(error || '').slice(0, 280)}`, switchError: { model, error: String(error || '').slice(0, 300), memory: isMemoryError(error), at: Date.now() } });
+        this.emit('switchFailed', { model, error });
+        this.refreshLoaded();
+      },
+      onSwitch: () => this.refreshLoaded(),
+    });
+    this.takeover = null; // the last try to take over an Ollama another program started: { ok, error, at, took }
+    this.tuning = false; // the speed tuning runs (it starts Ollama again itself)
     this.state = {
       phase: 'checking',
       url: this.url,
@@ -77,7 +94,12 @@ export class LocalHost extends EventEmitter {
       pulls: [], // downloads in progress: [{ model, status, completed, total }]
       pullError: null, // the last download that failed: { model, error, at }
       setup: null, // the one-click setup: { step: 'install' | 'start' | 'download' | 'load' | 'done' | 'failed', detail, model, error, at }
+      takeover: null, // taking over an Ollama another program started: { ok, error, at, took: { pid, name, app } }
+      switchError: null, // the last model that couldn't be loaded in its turn: { model, error, memory, at }
+      turn: null, // whose turn it is on this PC's Ollama, and who waits (providers.js: turnView)
     };
+    // (the screens follow the turn: a model swapped in, models waiting, a restart or the speed tuning holding it)
+    setEngine({ onTurn: (turn) => this.set({ turn }) });
     this.pulls = new Map(); // model -> { model, status, completed, total, ctrl }
     this.setupRun = null;
   }
@@ -167,8 +189,18 @@ export class LocalHost extends EventEmitter {
     const d = this.config.data;
     const base = this.url;
     const apiKey = this.config.localAiAt(base)?.apiKey || '';
-    if (base !== this.state.url) this.set({ url: base, phase: 'checking', kind: null, models: [], loaded: [], error: '', ours: false });
+    if (base !== this.state.url) {
+      this.set({ url: base, phase: 'checking', kind: null, models: [], loaded: [], error: '', ours: false, takeover: null });
+      setEngine({ base });
+      this.takeover = null;
+    }
     let found = await detect(base, { apiKey });
+    // an Ollama on this PC that another program started: taken over (stopped and started
+    // again by Agent HQ), so flash attention, the memory type and agents at once work
+    if (found?.kind === 'ollama' && this.wantsTakeover(base, { force })) {
+      await this.takeOver(base);
+      found = await detect(base, { apiKey });
+    }
     const installed = Boolean(ollamaBinary());
     if (!found) {
       const gone = { kind: null, version: '', models: [], loaded: [], ours: false, installed, memory: false };
@@ -178,13 +210,14 @@ export class LocalHost extends EventEmitter {
       this.set({ ...gone, phase: 'starting', waited: 0, error: '' });
       const ok = await startOllama(base, { force, onWait: (sec) => this.set({ waited: sec }) });
       found = ok ? await detect(base, { apiKey }) : null;
-      if (!found) return this.set({ ...gone, phase: 'down', error: lastStartError() });
+      if (!found) return this.set({ ...gone, phase: 'down', error: lastStartError() || (this.takeover && !this.takeover.ok ? this.takeover.error : '') });
     }
     const common = {
       kind: found.kind,
       version: found.version || '',
       app: appName(found.kind, base),
       ours: ownEngine()?.url === base,
+      takeover: this.takeover,
       installed: installed || found.kind === 'ollama',
       error: '',
       memory: false,
@@ -214,13 +247,20 @@ export class LocalHost extends EventEmitter {
     const mine = loaded.find((m) => sameModel(m.id, model));
     const ours = wanted && mine?.ctx ? await this.optionsFor(model, base) : null;
     const refit = ours && mine.ctx !== ours.num_ctx && this.refitted !== `${model} ${mine.ctx}` ? `${model} ${mine.ctx}` : '';
-    if (refit) this.refitted = refit;
-    if (wanted && (!mine || refit)) {
+    // one model in memory: the team's isn't loaded next to another one, nor while another
+    // model's work runs or waits (that work loads its own model, in its turn)
+    const engine = engineState();
+    const elsewhere = isLocalHost(base) && (loaded.some((m) => !sameModel(m.id, model)) || engine.busy || engine.held || engine.waiting.some((m) => !sameModel(m, model)));
+    if (refit && !elsewhere) this.refitted = refit;
+    if (wanted && (!mine || refit) && !elsewhere) {
       if (failedLately) return this.set({ ...common, phase: 'loadFailed', model, models: ids, loaded, error: this.failed.error, memory: this.failed.memory });
       // (a model that was loaded and left memory by itself after a quiet spell loads again with its next task)
       if (!refit && this.state.phase === 'ready' && this.warmed === model && !force) return this.set({ ...common, phase: 'ready', model, models: ids, loaded });
       this.set({ ...common, phase: 'loading', model, models: ids, loaded });
-      const res = await this.loadFitting(base, model);
+      // (in the model's turn: if other work came in meanwhile, it goes first and loads its own)
+      const turnOf = await modelTurn(model, { signal: AbortSignal.timeout(3000), label: '🧠' }).catch(() => null);
+      if (!turnOf) return this.set({ ...common, phase: 'ready', model, models: ids, loaded: await loadedModels(base) });
+      const res = await this.loadFitting(base, model).finally(() => turnOf());
       if (!res.ok) {
         // gone while loading? then it's down, and the next look starts it again
         if (!(await detect(base, { apiKey }))) return this.set({ ...common, phase: 'down', kind: null, models: [], loaded: [], error: res.error });
@@ -242,6 +282,74 @@ export class LocalHost extends EventEmitter {
   // The options every request to a model is made with (local.js: runOptions).
   optionsFor(model, base = this.url) {
     return runOptions(base, model, this.config.loadSettings(model));
+  }
+
+  // ---------- an Ollama of our own ----------
+
+  // Should the Ollama at this address be taken over now? Only Ollama on this
+  // PC that Agent HQ didn't start, with "start the local AI with Agent HQ" on,
+  // while nothing runs on it, and not again soon after a try that didn't work
+  // (force: the user asked, or the doctor's "Start").
+  wantsTakeover(base = this.url, { force = false } = {}) {
+    if (!isLocalHost(base) || ownEngine()?.url === base || this.config.data.localAutoStart === false || this.tuning || this.closing) return false;
+    if (!ollamaBinary()) return false;
+    if (engineState().busy) return false;
+    const last = this.takeover;
+    return force || !last || last.ok || Date.now() - last.at > TAKEOVER_RETRY_MS;
+  }
+
+  // Takes over the Ollama another program started (the Ollama app, a command
+  // window): it's stopped and started again by Agent HQ (local.js:
+  // takeOverOllama), with the user's own Ollama settings and Agent HQ's. What
+  // didn't work is said (state.takeover, the doctor), never passed over.
+  async takeOver(base = this.url) {
+    const release = await holdEngine({ why: 'takeover' }); // (answers in the middle finish first)
+    try {
+      this.set({ phase: 'starting', waited: 0, loaded: [], error: '' });
+      const res = await takeOverOllama(base, { onWait: (sec) => this.set({ waited: sec }) });
+      this.takeover = { ok: Boolean(res.ok), error: res.ok ? '' : String(res.error || '').slice(0, 400), at: Date.now(), took: res.took || null };
+      this.warmed = '';
+      this.refitted = '';
+      this.set({ takeover: this.takeover, ours: ownEngine()?.url === base });
+      if (res.ok) this.emit('takenOver', res.took);
+      else console.warn(`Agent HQ couldn't take over the Ollama that was running: ${this.takeover.error}`);
+      return this.takeover;
+    } finally {
+      release();
+    }
+  }
+
+  // Do Ollama's start settings (flash attention, the memory type of the text a
+  // model reads, agents at once) still match the ones it runs with?
+  engineCurrent() {
+    const mine = ownEngine();
+    return !mine || mine.url !== this.url || mine.sig === engineSignature(startSettings());
+  }
+
+  // Those settings changed: Ollama starts again with them (they only take
+  // effect at a start). Answers that are being written finish first, and no
+  // new one starts meanwhile; tasks carry on afterwards. While the speed
+  // tuning runs (it starts Ollama again itself) it waits for the next look.
+  // Not for an Ollama Agent HQ didn't start, nor one on another computer.
+  applyEngineSettings() {
+    if (this.engineCurrent() || this.tuning || this.closing) return Promise.resolve(false);
+    this.applying ||= (async () => {
+      try {
+        if (this.busy) await this.busy.catch(() => {});
+        if (this.engineCurrent()) return false;
+        await this.restart();
+        return true;
+      } finally {
+        this.applying = null;
+      }
+    })();
+    return this.applying;
+  }
+
+  // What's in memory now, for the screens.
+  async refreshLoaded() {
+    if (this.state.kind !== 'ollama') return;
+    this.set({ loaded: await loadedModels(this.url) });
   }
 
   // Loads a model into memory the way it's used. When it doesn't fit with
@@ -282,6 +390,10 @@ export class LocalHost extends EventEmitter {
       return void this.ensure(); // starts it again (startOllama paces itself)
     }
     if (phase !== 'ready' || this.teamModel() !== this.state.model) return void this.ensure();
+    // another program started Ollama again meanwhile (or it was busy at the last look): taken over now
+    if (found.kind === 'ollama' && this.wantsTakeover(base)) return void this.ensure();
+    // its start settings changed and it couldn't start again then: now, if nothing runs
+    if (!this.engineCurrent() && !engineState().busy) return void this.applyEngineSettings();
     // ready: models in memory, and models downloaded or removed meanwhile
     const [loaded, models] = await Promise.all([
       found.kind === 'ollama' ? loadedModels(base) : [],
@@ -482,13 +594,25 @@ export class LocalHost extends EventEmitter {
     try {
       if (s.kind === 'ollama') {
         const caps = (await modelInfo(s.url, model)).capabilities;
-        const res = await fetch(`${s.url}/api/chat`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ model, stream: false, keep_alive: keepAliveValue(this.config.data.localKeepAlive), ...(caps?.includes('thinking') ? { think: false } : {}), options: { ...(await this.optionsFor(model, s.url)), num_predict: 600 }, messages: [{ role: 'user', content: prompt }] }),
-          signal: AbortSignal.timeout(300_000),
-        });
-        const text = await res.text();
+        // thinking as the user chose it (the team's), for one answer: 'auto' plans no task here
+        const think = this.thinkOf(model, caps);
+        const body = { model, stream: false, keep_alive: keepAliveValue(this.config.data.localKeepAlive), options: { ...(await this.optionsFor(model, s.url)), num_predict: 600 }, messages: [{ role: 'user', content: prompt }] };
+        const signal = AbortSignal.timeout(300_000);
+        // (one model in memory: in its turn)
+        const release = await modelTurn(model, { signal, label: '💬' });
+        let res;
+        let text;
+        try {
+          res = await fetch(`${s.url}/api/chat`, { method: 'POST', headers, body: JSON.stringify({ ...body, ...(think === undefined ? {} : { think }) }), signal });
+          text = await res.text();
+          // (an Ollama that won't take "think": asked without it)
+          if (!res.ok && think !== undefined && res.status === 400 && thinkRefused(text)) {
+            res = await fetch(`${s.url}/api/chat`, { method: 'POST', headers, body: JSON.stringify(body), signal });
+            text = await res.text();
+          }
+        } finally {
+          release();
+        }
         if (!res.ok) return { ok: false, error: isMemoryError(text) ? 'host.noMemory' : 'host.failed', detail: ollamaMessage(new Error(text)), ms: Date.now() - started };
         const data = JSON.parse(text);
         const sec = (Number(data.eval_duration) || 0) / 1e9;
@@ -506,8 +630,17 @@ export class LocalHost extends EventEmitter {
       if (!res.ok) return { ok: false, error: 'host.failed', detail: ollamaMessage(new Error(text)), ms: Date.now() - started };
       return { ok: true, text: String(JSON.parse(text).choices?.[0]?.message?.content || '').trim(), tps: 0, loadMs: 0, ms: Date.now() - started };
     } catch (err) {
+      // (its turn came, but it couldn't be loaded: the model before it is back in memory)
+      if (err.key === 'err.localMemory' || err.key === 'err.overloaded') return { ok: false, error: err.key === 'err.localMemory' ? 'host.noMemory' : 'host.loadFailed', detail: String(err.detail || '').slice(0, 300), ms: Date.now() - started };
       return { ok: false, error: err.name === 'TimeoutError' ? 'err.localSlow' : 'err.localDown', detail: String(err.cause?.code || err.message).slice(0, 200), ms: Date.now() - started };
     }
+  }
+
+  // Whether a single answer of a model thinks: by the team's thinking setting
+  // (local.js: thinkFor), as one step that isn't the plan of a task.
+  thinkOf(model, capabilities) {
+    const brain = this.config.generalBrain();
+    return thinkFor({ effort: brain.effort, capabilities, helps: this.thinkHelps?.(model) || '' });
   }
 
   // Makes a model the team's; it's downloaded first when it isn't on this PC.
@@ -523,14 +656,25 @@ export class LocalHost extends EventEmitter {
 
   // Stops and starts the local AI (only one Agent HQ started itself).
   //   load: false leaves the model out of memory (the speed tuning loads it its own way)
+  // An Ollama on this PC that another program started is taken over (local.js).
+  // Answers that are being written finish first; none starts meanwhile.
   async restart({ load = true } = {}) {
     if (this.busy) await this.busy.catch(() => {});
-    if (ownEngine()) {
-      this.set({ phase: 'starting', loaded: [], waited: 0, error: '' });
-      await stopOllama();
+    const release = await holdEngine({ why: 'restart' });
+    try {
+      if (ownEngine()) {
+        this.set({ phase: 'starting', loaded: [], waited: 0, error: '' });
+        await stopOllama();
+      } else this.takeover = null; // (tried again now)
+      this.failed = null;
+      this.warmed = '';
+      await this.ensure({ force: true, load: false });
+      await this.settle();
+    } finally {
+      release();
     }
-    this.failed = null;
-    await this.ensure({ force: true, load });
+    // the model goes into memory in its turn (the work waiting now first)
+    if (load) await this.ensure({ force: true });
     return this.settle();
   }
 
@@ -544,10 +688,17 @@ export class LocalHost extends EventEmitter {
   }
 
   // Loads a model into memory now, or takes it out.
+  // (one model in memory: it waits for its turn, and the others leave memory first)
   async load(model) {
-    const res = sameModel(model, this.state.model)
-      ? await this.loadFitting(this.url, model)
-      : await warmUp(this.url, model, this.config.data.localKeepAlive, { options: await this.optionsFor(model) });
+    const release = await modelTurn(model, { label: '🧠' });
+    let res;
+    try {
+      res = sameModel(model, this.state.model)
+        ? await this.loadFitting(this.url, model)
+        : await warmUp(this.url, model, this.config.data.localKeepAlive, { options: await this.optionsFor(model) });
+    } finally {
+      release();
+    }
     if (sameModel(model, this.state.model)) this.failed = res.ok ? null : { model, at: Date.now(), error: res.error, memory: isMemoryError(res.error) };
     if (res.ok && sameModel(model, this.state.model)) this.warmed = this.state.model;
     this.set({ loaded: await loadedModels(this.url) });
@@ -665,6 +816,9 @@ export class LocalHost extends EventEmitter {
     else if (s.phase === 'down' || s.phase === 'starting' || s.phase === 'checking') add('engine', 'bad', 'doctor.notRunning', {}, { fix: 'start', detail: s.error });
     else if (s.phase === 'needsKey') add('engine', 'bad', 'doctor.needsKey', { url: s.url }, { fix: 'key' });
     else add('engine', 'ok', s.ours ? 'doctor.runningOurs' : 'doctor.running', { app: s.app, version: s.version || '' });
+    // an Ollama another program started, that Agent HQ couldn't take over: said, with why
+    if (s.takeover && !s.takeover.ok && !s.ours && isLocalHost(s.url)) add('takeover', 'warn', 'doctor.takeoverFailed', {}, { fix: 'start', detail: s.takeover.error });
+    if (s.switchError && Date.now() - s.switchError.at < 3600_000) add('switch', 'warn', 'doctor.switchFailed', { model: s.switchError.model }, { detail: s.switchError.error });
     const up = UP.has(s.phase) && s.phase !== 'needsKey';
 
     // 2. its version
@@ -707,7 +861,16 @@ export class LocalHost extends EventEmitter {
 
     // 6. does it answer, and how fast?
     if (test && (s.phase === 'ready' || s.phase === 'loading')) {
-      const res = await quickAnswer(s.url, s.kind, s.model, this.config.localAiAt(s.url)?.apiKey || '', s.kind === 'ollama' ? await this.optionsFor(s.model, s.url) : {});
+      let res;
+      if (s.kind === 'ollama') {
+        // (one model in memory: in its turn; the team's thinking setting, as for any answer)
+        const release = await modelTurn(s.model, { signal: AbortSignal.timeout(240_000), label: '🩺' }).catch(() => null);
+        try {
+          res = release ? await quickAnswer(s.url, s.kind, s.model, this.config.localAiAt(s.url)?.apiKey || '', await this.optionsFor(s.model, s.url), this.thinkOf(s.model, (await modelInfo(s.url, s.model)).capabilities)) : { ok: false, error: 'No answer within 4 minutes: other work had the local AI all that time.', ms: 240_000 };
+        } finally {
+          release?.();
+        }
+      } else res = await quickAnswer(s.url, s.kind, s.model, this.config.localAiAt(s.url)?.apiKey || '', {});
       const alt = smaller(s.model, hw);
       if (!res.ok && isMemoryError(res.error)) add('answer', 'bad', alt ? 'doctor.noMemory' : 'doctor.noMemorySmallest', { model: s.model, need: '', ram: hw.ramGB, better: alt }, { fix: alt ? `pull:${alt}` : 'settings', detail: res.error });
       else if (!res.ok) add('answer', 'bad', 'doctor.noAnswer', { model: s.model }, { fix: 'start', detail: res.error });
@@ -791,7 +954,8 @@ async function pickModel(base, kind, models) {
 }
 
 // One very short answer from the model: { ok, tps, ms, error }.
-async function quickAnswer(base, kind, model, apiKey, options = {}) {
+// think: as the user's thinking setting says for one answer (host.thinkOf), undefined = left out.
+async function quickAnswer(base, kind, model, apiKey, options = {}, think = false) {
   const started = Date.now();
   const headers = { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) };
   try {
@@ -799,13 +963,13 @@ async function quickAnswer(base, kind, model, apiKey, options = {}) {
       const res = await fetch(`${base}/api/generate`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ model, prompt: 'Answer with the single word: ready', stream: false, think: false, options: { ...options, num_predict: 24, temperature: 0 } }),
+        body: JSON.stringify({ model, prompt: 'Answer with the single word: ready', stream: false, ...(think === undefined ? {} : { think }), options: { ...options, num_predict: 24, temperature: 0 } }),
         signal: AbortSignal.timeout(240_000),
       });
       const text = await res.text();
       if (!res.ok) {
         // an older Ollama doesn't know "think": once more without it
-        if (/think/i.test(text) && !isMemoryError(text)) return quickAnswerPlain(base, model, headers, started, options);
+        if (think !== undefined && thinkRefused(text)) return quickAnswerPlain(base, model, headers, started, options);
         return { ok: false, error: ollamaMessage(new Error(text)), ms: Date.now() - started };
       }
       const data = JSON.parse(text);
