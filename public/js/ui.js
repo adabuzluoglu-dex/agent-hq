@@ -3553,7 +3553,8 @@ function applyTheme(id) {
 // corner of the hall (floor, wall, a torch) on its island if it has one,
 // three agents in its style, what floats in its air.
 function drawLookPreview(canvas, th) {
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  // (sharp in a window a look scales too: CSS zoom)
+  const dpr = Math.min(2, window.devicePixelRatio || 1) * (canvas.currentCSSZoom || 1);
   const w = canvas.clientWidth || 220;
   const h = canvas.clientHeight || 120;
   canvas.width = Math.round(w * dpr);
@@ -5568,8 +5569,10 @@ function bindChartTips(root) {
       const host = wrap.getBoundingClientRect();
       tip.textContent = target.dataset.tip;
       tip.hidden = false;
+      // (the screen's pixels into the panel's own: a look can scale the panel, CSS zoom)
+      const k = wrap.currentCSSZoom || 1;
       const half = tip.offsetWidth / 2;
-      tip.style.left = `${Math.max(half, Math.min(host.width - half, box.left + box.width / 2 - host.left))}px`;
+      tip.style.left = `${Math.max(half, Math.min(host.width / k - half, (box.left + box.width / 2 - host.left) / k))}px`;
     };
     const hide = () => (tip.hidden = true);
     wrap.addEventListener('pointermove', show);

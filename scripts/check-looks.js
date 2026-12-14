@@ -25,6 +25,39 @@ for (const code of ['en', 'tr']) {
 }
 for (const t of THEMES.slice(1)) ok(css.includes(`[data-skin="${t.id}"]`), `the interface colours of "${t.id}"`);
 
+// every look sets the interface's shape and sizes too, not only its colours:
+// the custom properties its own `:root[data-skin="id"] { ... }` blocks give
+const tokensOf = (selector) => {
+  const found = {};
+  let at = css.indexOf(`${selector} {`);
+  while (at !== -1) {
+    const body = css.slice(css.indexOf('{', at) + 1, css.indexOf('}', at));
+    for (const m of body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) found[m[1]] = m[2].trim();
+    at = css.indexOf(`${selector} {`, at + 1);
+  }
+  return found;
+};
+const SHAPE = ['--k-text', '--k-panel', '--panel-base', '--rail-base', '--rail-btn', '--rail-icon', '--rail-label', '--bar-h', '--pad', '--bw', '--blur', '--ctl-r', '--pill', '--radius', '--radius-sm', '--radius-xs', '--h2', '--h3', '--h3-case', '--h3-track', '--h3-weight', '--h3-font', '--frame-deco'];
+const base = tokensOf(':root');
+for (const k of SHAPE) ok(k in base, `:root gives every look's starting ${k}`);
+ok(/--panel-w:\s*calc\(var\(--panel-base\) \* var\(--k-panel\)\)/.test(css), 'the panel is as wide as the screen allows times the look\'s --k-panel');
+ok(/#panel, \.dialog-body, \.dialog-foot \{ zoom: var\(--k-text\); \}/.test(css), 'the panel and the windows are sized by the look\'s --k-text');
+ok(!/@media[^{]*\{\s*:root\s*\{[^}]*--panel-w:\s*[1-9]/.test(css), 'a screen size sets --panel-base, never a --panel-w of its own (the look\'s scale would be lost)');
+ok(/--rail-w:\s*var\(--rail-base\)/.test(css) && !/\[data-skin="[\w-]+"\]\s*\{[^}]*--(rail|panel)-w:/.test(css), 'a look sets --rail-base and --k-panel, never --rail-w or --panel-w (a phone sets those to 0)');
+const shapes = new Set();
+for (const t of THEMES.slice(1)) {
+  const own = tokensOf(`:root[data-skin="${t.id}"]`);
+  for (const k of ['--k-panel', '--rail-base', '--rail-btn', '--pad', '--radius', '--h2', '--h3']) ok(k in own, `"${t.id}" sets its own ${k}`);
+  const kText = Number(own['--k-text'] ?? 1);
+  const kPanel = Number(own['--k-panel']);
+  const rail = parseFloat(own['--rail-base']);
+  ok(kText >= 0.95 && kText <= 1.15, `"${t.id}": text scale ${kText} within 0.95..1.15`);
+  ok(kPanel >= 0.9 && kPanel <= 1.1, `"${t.id}": panel scale ${kPanel} within 0.9..1.1`);
+  ok(rail >= 64 && rail <= 96, `"${t.id}": rail ${rail}px within 64..96`);
+  shapes.add(JSON.stringify(SHAPE.map((k) => own[k] ?? base[k])));
+}
+ok(shapes.size === THEMES.length - 1, 'no two looks share one shape');
+
 const lightness = (c) => {
   const [r, g, b] = c.match(/[\d.]+/g).map(Number);
   return (Math.max(r, g, b) + Math.min(r, g, b)) / 2 / 255;
@@ -106,5 +139,5 @@ for (const [old, want] of [['pastel', 'cozy'], ['neon', 'cyber'], ['forest', '']
 }
 fs.rmSync(dir, { recursive: true, force: true });
 
-console.log(failures ? `${failures} checks of the looks failed` : `OK: looks (${THEMES.length} kinds of game: their worlds, names, interface colours and colour rules)`);
+console.log(failures ? `${failures} checks of the looks failed` : `OK: looks (${THEMES.length} kinds of game: their worlds, names, interface colours and shapes, colour rules)`);
 process.exit(failures ? 1 : 0);

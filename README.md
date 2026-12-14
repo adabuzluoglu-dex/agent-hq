@@ -41,6 +41,8 @@ When Agent HQ first opens, you pick its look; **Settings** › *Look* (or `V`) c
 
 The picker shows each one drawn in its own style with your agents; a click tries it on the whole app behind the window. Retro Pixel is the lightest on the PC (it draws a smaller picture).
 
+A look changes the interface's **shape and sizes** too, not only its colours: how wide the panel and the rail are, how big the text and buttons are, how corners, borders and headings are drawn, and what decorates every frame. Cozy Island is roomy with round pill buttons and a stitched seam; Retro Pixel square with stepped pixel borders and chunky buttons; Space Station compact with corner brackets and instrument-style headings; Sketchbook large handwriting with hand-drawn edges and a red margin line; Cartoon Town big, with ink-outlined buttons that press in; Hologram thin glowing lines and scan lines; Neon City cut corners and a neon line. When you change the look, the panel and the rail slide to their new sizes and the map makes room.
+
 ### 🏙️ The 3D headquarters
 
 With **Graphics: High** (the default on a PC with a graphics card) the agents work in a realistic 3D building drawn with WebGL ([three.js](https://threejs.org), included). It is the same floor plan as the 2.5D hall, and everything in it works the same way:
@@ -78,7 +80,7 @@ The light does the realism: reflections of an environment, soft sun shadows, amb
 | **Low** | the 2.5D hall at 12 frames a second, one pixel per pixel, without the coloured glow, sparks, rain and the blur behind the panels | a server, a virtual machine or remote desktop, an old laptop |
 | **Off** | no map at all: the panels take its place, the live feed runs along the bottom | the lightest; the agents work the same |
 
-The looks (🎨) change the 2.5D hall and the colours of the panels; the 3D headquarters keeps its own look.
+The looks (🎨) change the 2.5D hall and the colours, shape and sizes of the panels; the 3D headquarters keeps its own look.
 
 Without a graphics card the browser draws everything with the processor. On such a machine, with six agents at work, the 2.5D hall at Medium kept almost two processor cores busy and still managed only about 19 frames a second. Low used about a quarter of that, and Off about a sixteenth. When even Low is slow, Auto offers to turn the map off. The choice (and the 3D detail) is kept per device, so a phone can show the map while the server's own screen doesn't; `?graphics=off` (or `3d`, `high`, `low`, `auto`) in the address sets it too (`high` is Medium). Choosing Auto again looks at the device afresh.
 
