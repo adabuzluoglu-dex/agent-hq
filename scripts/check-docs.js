@@ -9,7 +9,8 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { zipSync, strToU8 } from 'fflate';
 import { pdfText, readPdf } from '../server/pdf.js';
-import { saveUpload, loadAttachments } from '../server/uploads.js';
+import { MAX_GIVEN, STAGED_BOX, attachmentText, filesForAi, loadAttachments, moveUploads, pruneBoxes, pruneStaged, readUpload, saveUpload } from '../server/uploads.js';
+import { Runtime } from '../server/runtime.js';
 import { Documents, splitParts, snippetOf } from '../server/documents.js';
 
 let failures = 0;
@@ -364,6 +365,67 @@ await docs.stop();
   const texts = files.filter((f) => f.kind === 'text');
   ok(texts.some((f) => f.name === 'kira.pdf' && f.text.includes('Şişli Ağaç')), `an attached PDF is given as its text (${JSON.stringify(files.map((f) => [f.name, f.kind]))})`);
   ok(texts.some((f) => f.name.endsWith('icinde/kira2.pdf') && f.text.includes('Şişli Ağaç')) && texts.some((f) => f.text === 'zip notu'), 'a PDF inside an attached zip too');
+
+  // ---- files given with one task or one chat message (staged, then moved into a box)
+  const staged = path.join(tmp, 'uploads-staged');
+  const boxes = path.join(tmp, 'task-files');
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const note = await saveUpload(staged, STAGED_BOX, 'not.txt', Buffer.from('gizli kod MUZ-42'), { staged: true });
+  const pic = await saveUpload(staged, STAGED_BOX, 'ekran', PNG, { staged: true });
+  const extra = await saveUpload(staged, STAGED_BOX, 'fazla.md', Buffer.from('# fazla'), { staged: true });
+  ok(pic.name === 'ekran.png' && pic.kind === 'image', `a staged picture is named by what it is (${pic.name})`);
+  let emptyErr = '';
+  await saveUpload(staged, STAGED_BOX, 'bos.txt', Buffer.alloc(0), { staged: true }).catch((err) => (emptyErr = err.message));
+  ok(/empty/.test(emptyErr), `an empty file is refused (${emptyErr})`);
+  const moved = await moveUploads(staged, [pic.id, note.id, 'no-such-id', pic.id], boxes, 'kutu1');
+  ok(moved.map((m) => m.name).join() === 'ekran.png,not.txt' && moved.every((m) => m.size > 0), `moving keeps the order, skips the missing and the repeated (${JSON.stringify(moved)})`);
+  ok(fs.readdirSync(path.join(staged, STAGED_BOX)).length === 1, 'the moved files left the staging box');
+  ok(!(await moveUploads(staged, [pic.id], boxes, 'kutu2')).length, "a file can't be taken twice");
+  const many = Array.from({ length: MAX_GIVEN + 5 }, (_, i) => `id${i}`);
+  ok((await moveUploads(staged, many, boxes, 'kutu3')).length === 0, 'unknown ids move nothing');
+  // the AI gets them, the box's first, within one budget
+  const forAi = await filesForAi([{ dir: boxes, box: 'kutu1' }]);
+  ok(forAi.length === 2 && forAi[0].text.includes('MUZ-42') && forAi[1].kind === 'image' && forAi[1].base64, `a box's files as the AI reads them, in the order they were sent (${JSON.stringify(forAi.map((f) => [f.name, f.kind]))})`);
+  ok(attachmentText(forAi).includes('<file name="not.txt">') && attachmentText(forAi).includes('ekran.png (image, attached)'), 'and in the prompt');
+  const onlyNote = await filesForAi([{ dir: boxes, box: 'kutu1', ids: [note.id] }]);
+  ok(onlyNote.length === 1 && onlyNote[0].name === 'not.txt', 'only the ids asked for (a chat message)');
+  const big = await saveUpload(staged, STAGED_BOX, 'uzun.txt', Buffer.from('a'.repeat(9000)), { staged: true });
+  await moveUploads(staged, [big.id], boxes, 'kutu4');
+  const cut = await filesForAi([{ dir: boxes, box: 'kutu1' }, { dir: boxes, box: 'kutu4' }], { maxText: 5000 });
+  const long = cut.find((f) => f.name === 'uzun.txt');
+  ok(long?.kind === 'text' && long.text.length < 5200 && long.text.includes('cut off'), `a long text that doesn't fit comes in part (${long?.kind}, ${long?.text?.length})`);
+  const none = await filesForAi([{ dir: boxes, box: 'kutu1' }, { dir: boxes, box: 'kutu4' }], { maxText: 1000 });
+  ok(none.find((f) => f.name === 'uzun.txt')?.kind === 'listed', 'with no room left it is only named');
+  // a task's files come before the agent's own
+  const withOwn = await loadAttachments(up, 'nova', { given: [{ dir: boxes, box: 'kutu1' }] });
+  ok(withOwn.slice(0, 2).map((f) => f.name).join() === 'not.txt,ekran.png' && withOwn.some((f) => f.name === 'kira.pdf'), `given first, then the agent's own (${withOwn.map((f) => f.name).join()})`);
+  const notOwn = await loadAttachments(up, 'nova', { given: [{ dir: boxes, box: 'kutu1' }], own: false });
+  ok(notOwn.length === 2, 'without the agent files ability only the given ones');
+  const shown = await readUpload(boxes, 'kutu1', pic.id);
+  ok(shown?.kind === 'image' && shown.dataUrl.startsWith('data:image/png;base64,'), 'a given picture for the viewer');
+  // staged files nobody sent go after a day; boxes nothing uses go
+  const old = path.join(staged, STAGED_BOX, fs.readdirSync(path.join(staged, STAGED_BOX))[0]);
+  fs.utimesSync(old, new Date(Date.now() - 25 * 3600_000), new Date(Date.now() - 25 * 3600_000));
+  await pruneStaged(staged);
+  ok(!fs.existsSync(old), 'a staged file a day old goes');
+  ok((await pruneBoxes(boxes, new Set(['kutu1']))) === 1 && fs.existsSync(path.join(boxes, 'kutu1')) && !fs.existsSync(path.join(boxes, 'kutu4')), 'only the boxes still used stay');
+  ok(extra.id && !fs.existsSync(path.join(staged, STAGED_BOX, `${extra.id}--fazla.md`)), 'the unsent extra was the old one');
+
+  // sub-tasks, follow-ups and chain steps get the files of the task they grew out of
+  const tasks = new Map();
+  const add = (t) => (tasks.set(t.id, t), t);
+  const root = add({ id: 'r', box: 'kutu1', attached: [{ id: pic.id }] });
+  const sub = add({ id: 's', parentId: 'r' });
+  const fu = add({ id: 'f', followUpOf: 's', box: 'kutu9', attached: [{ id: 'x' }] });
+  const step = add({ id: 'h', handoffFrom: 'f' });
+  const loop1 = add({ id: 'l1', parentId: 'l2' });
+  add({ id: 'l2', parentId: 'l1', box: 'kutu7', attached: [{ id: 'y' }] });
+  const boxesOf = (t) => Runtime.prototype.givenBoxes.call({ store: { tasks } }, t);
+  ok(boxesOf(root).join() === 'kutu1' && boxesOf(sub).join() === 'kutu1', 'a sub-task gets its project\'s files');
+  ok(boxesOf(step).join() === 'kutu9,kutu1', `a chain step gets every box up the line, its nearest first (${boxesOf(step)})`);
+  ok(boxesOf(fu).join() === 'kutu9,kutu1', 'a follow-up too');
+  ok(boxesOf(loop1).join() === 'kutu7', 'a loop of parents ends');
+  ok(!boxesOf({ id: 'z', box: 'b', attached: [] }).length, 'a box with no files is no box');
 }
 fs.rmSync(tmp, { recursive: true, force: true });
 

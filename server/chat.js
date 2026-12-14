@@ -6,7 +6,10 @@
 //
 // A chat: { id, title, createdAt, updatedAt, url, model, think, terminal, cwd, messages }
 //   terminal: 'off' (no terminal), 'ask' (each command asks), 'auto' (runs them)
-// A message: { id, role: 'user', text, at }
+// A message: { id, role: 'user', text, at, files? }
+//   files: [{ id, name, kind, size }] the user sent with it, in data/chat-files/<chat>/
+//   (uploads.js: text and documents go into the message, pictures to a model
+//   that sees, and Claude Code gets the files' paths and reads them itself)
 //         or { id, role: 'assistant', at, url, model, status, error, parts, stats }
 //   status: 'streaming' | 'done' | 'stopped' | 'error'
 //   parts, in order: { type: 'thinking', text, ms, done, step }
@@ -24,6 +27,7 @@ import { capabilities, kindOf, keepAliveValue, localBase, runOptions } from './l
 import { conversationTokens, fitContext, modelTurn, takeHelper, textToolCalls, yieldSlot } from './providers.js';
 import { Terminal, homeDir, risky, screenText, shell, stopRun } from './terminal.js';
 import { CC_DEFAULT_MODE, CC_MODES, CLAUDE_CODE } from './claudecode.js';
+import { MAX_GIVEN, attachmentText, filesForAi } from './uploads.js';
 
 const MAX_CHATS = 300;
 const MAX_MESSAGES = 400;
@@ -35,6 +39,7 @@ const ASK_MS = 30 * 60_000; // how long a question waits for the user's answer
 const TOOL_CHARS = 12_000; // of a command's output, what the AI reads
 const SHOWN_OUTPUT = 200_000; // of a command's output, what the chat keeps
 const EMIT_MS = 120;
+const IMAGE_TURNS = 3; // the user's latest messages whose pictures the AI is shown again
 
 const id = () => crypto.randomUUID().replace(/-/g, '').slice(0, 12);
 const clip = (s, n) => (typeof s === 'string' ? s.slice(0, n) : '');
@@ -275,12 +280,14 @@ async function openaiStep({ base, model, messages, tools, think, apiKey, signal,
 
 const toolsUnsupported = (err) => /tool|function|jinja/i.test(err.detail || '') && (err.status === 400 || err.status === 500 || /does not support tools/i.test(err.detail || ''));
 const thinkUnsupported = (err) => /think/i.test(err.detail || '') && err.status === 400;
+const visionUnsupported = (err) => /image|vision|multimodal|multi-modal/i.test(err.detail || '') && [400, 422, 500].includes(err.status);
 
 // ---------- the chats ----------
 
 export class Chats extends EventEmitter {
-  constructor({ dataDir, config, teamModel = () => '', terminal = null, localWeb = null, claudeCode = null }) {
+  constructor({ dataDir, config, filesDir = '', teamModel = () => '', terminal = null, localWeb = null, claudeCode = null }) {
     super();
+    this.filesDir = filesDir || path.join(dataDir, 'chat-files'); // the files sent in the chats, a folder per chat
     this.claudeCode = claudeCode; // (Claude Code, the chat's other kind of AI: claudecode.js)
     this.pool = null; // (⚡ Power: helper PCs that can write answers too; set by index.js)
     this.localWeb = localWeb; // (Local Web, for the AI's search and reading)
@@ -292,6 +299,7 @@ export class Chats extends EventEmitter {
     this.turns = new Map(); // chat id -> { controller, waiting: Map(toolId -> resolve), run }
     this.noTools = new Set(); // "url model" of models that turned out not to take tools
     this.noThink = new Set(); // …and not to take the thinking switch
+    this.noVision = new Set(); // …and not to take pictures
   }
 
   async open() {
@@ -381,6 +389,7 @@ export class Chats extends EventEmitter {
     const had = this.chats.delete(chatId);
     try {
       fs.rmSync(path.join(this.dir, `${chatId}.json`), { force: true });
+      fs.rmSync(path.join(this.filesDir, chatId), { recursive: true, force: true });
     } catch {
       // (gone already, or locked: it isn't listed any more either way)
     }
@@ -403,16 +412,27 @@ export class Chats extends EventEmitter {
 
   // fromThisPc: the message was sent on the PC itself (only then may the AI
   // use the terminal: never because someone wrote from another device).
-  send(chatId, { text, fromThisPc = false } = {}) {
+  // Whether a message can be sent now (before its files are taken: index.js).
+  check(chatId, { text, files = 0 } = {}) {
     const chat = this.chats.get(chatId);
     if (!chat) throw new ChatError('chat.err.notFound');
     if (this.turns.has(chatId)) throw new ChatError('chat.err.busy');
-    const said = clip(text, MAX_TEXT).trim();
-    if (!said) throw new ChatError('chat.err.empty');
+    if (!clip(text, MAX_TEXT).trim() && !files) throw new ChatError('chat.err.empty');
     if (!chat.model) throw new ChatError('chat.err.noModel');
+    return chat;
+  }
+
+  // files: what the message brings, already in this chat's folder ([{ id, name, kind, size }]).
+  send(chatId, { text, files = [], fromThisPc = false } = {}) {
+    const given = (Array.isArray(files) ? files : [])
+      .filter((f) => f?.id && f?.name)
+      .slice(0, MAX_GIVEN)
+      .map((f) => ({ id: String(f.id), name: String(f.name), kind: String(f.kind || ''), size: Number(f.size) || 0 }));
+    const chat = this.check(chatId, { text, files: given.length });
+    const said = clip(text, MAX_TEXT).trim();
     const now = Date.now();
-    chat.messages.push({ id: id(), role: 'user', text: said, at: now, fromThisPc });
-    if (!chat.title) chat.title = said.replace(/\s+/g, ' ').slice(0, 60);
+    chat.messages.push({ id: id(), role: 'user', text: said, at: now, fromThisPc, ...(given.length ? { files: given } : {}) });
+    if (!chat.title) chat.title = (said || `📎 ${given.map((f) => f.name).join(', ')}`).replace(/\s+/g, ' ').slice(0, 60);
     const reply = { id: id(), role: 'assistant', at: now, url: chat.url, model: chat.model, status: 'streaming', error: '', parts: [], stats: null };
     chat.messages.push(reply);
     if (chat.messages.length > MAX_MESSAGES) chat.messages.splice(0, chat.messages.length - MAX_MESSAGES);
@@ -424,7 +444,7 @@ export class Chats extends EventEmitter {
     const turn = { controller: new AbortController(), waiting: new Map(), run: '' };
     this.turns.set(chatId, turn);
     const answered = chat.url === CLAUDE_CODE
-      ? this.claudeCode.answer(chat, reply, turn, { emit: () => this.emitNow(chatId, reply), emitSoon: () => this.emitSoon(chatId, reply), fromThisPc })
+      ? this.claudeCode.answer(chat, reply, turn, { emit: () => this.emitNow(chatId, reply), emitSoon: () => this.emitSoon(chatId, reply), fromThisPc, files: this.filePaths(chat, given), filesDir: given.length ? path.join(this.filesDir, chat.id) : '' })
       : this.answer(chat, reply, turn, { terminal: fromThisPc && chat.terminal !== 'off', web: chat.web !== false && this.hasWeb() });
     answered
       .catch((err) => {
@@ -460,7 +480,7 @@ export class Chats extends EventEmitter {
     const lastUser = chat.messages.findLastIndex((m) => m.role === 'user');
     if (lastUser < 0) throw new ChatError('chat.err.empty');
     const [said] = chat.messages.splice(lastUser);
-    return this.send(chatId, { text: said.text, fromThisPc });
+    return this.send(chatId, { text: said.text, files: said.files || [], fromThisPc });
   }
 
   stopTurn(chatId) {
@@ -543,10 +563,14 @@ export class Chats extends EventEmitter {
     if (this.noThink.has(key)) think = null;
     reply.terminal = termWanted ? (useTools ? 'on' : 'unsupported') : 'off';
     reply.tools = tools ? (useTools ? 'on' : 'unsupported') : 'off';
+    // the files sent in the chat, as the AI reads them; pictures for a model that sees
+    // (Ollama says which do; another app is tried and remembered)
+    let vision = caps ? caps.includes('vision') : !this.noVision.has(key);
+    const given = await this.givenFiles(chat);
     const started = Date.now();
     const usage = { input: 0, output: 0, evalMs: 0 };
     for (let step = 0; step < MAX_STEPS; step++) {
-      const messages = this.conversation(chat, reply, { tools: useTools && termWanted, web: useTools && webWanted, kind });
+      const messages = this.conversation(chat, reply, { tools: useTools && termWanted, web: useTools && webWanted, kind, given, vision });
       const split = new ThinkSplitter();
       let thinkPart = null;
       let textPart = null;
@@ -618,6 +642,13 @@ export class Chats extends EventEmitter {
           continue;
         }
         // (or, for the other apps, a server that refuses the "don't think" field, however it says so)
+        // (or an app whose model can't take the pictures: they're named instead)
+        if (nothingYet && vision && !caps && err instanceof ChatError && visionUnsupported(err) && messages.some((m) => m.images?.length || Array.isArray(m.content))) {
+          this.noVision.add(key);
+          vision = false;
+          step--;
+          continue;
+        }
         if (nothingYet && think !== null && err instanceof ChatError && (thinkUnsupported(err) || (kind !== 'ollama' && think === false && err.status === 400))) {
           this.noThink.add(key);
           think = null;
@@ -764,15 +795,53 @@ export class Chats extends EventEmitter {
     }
   }
 
+  // Where a message's files are, for Claude Code (it reads them itself).
+  filePaths(chat, files) {
+    return (files || []).map((f) => path.join(this.filesDir, chat.id, `${f.id}--${f.name}`));
+  }
+
+  // The files of the chat's messages as the AI reads them: message id ->
+  // [{ name, kind: 'text'|'image'|'listed', ... }] (uploads.js; each
+  // message's text within about half of what the AI reads at once).
+  async givenFiles(chat) {
+    const out = new Map();
+    const limit = Math.max(4096, Number(this.config.data.localContext) || 16384);
+    const maxText = Math.min(150_000, Math.floor(limit * 3.2 * 0.5));
+    for (const m of chat.messages) {
+      if (m.role !== 'user' || !m.files?.length) continue;
+      try {
+        out.set(m.id, await filesForAi([{ dir: this.filesDir, box: chat.id, ids: m.files.map((f) => f.id) }], { maxText }));
+      } catch {
+        out.set(m.id, m.files.map((f) => ({ name: f.name, kind: 'listed', note: "couldn't be read" })));
+      }
+    }
+    return out;
+  }
+
   // The conversation as the AI reads it: the instructions, then every
   // message (the replies with their commands and results; earlier thinking
   // is left out), shortened from the start when it's longer than the AI reads.
-  conversation(chat, current, { tools, web = false, kind = 'ollama' }) {
+  conversation(chat, current, { tools, web = false, kind = 'ollama', given = null, vision = false }) {
     const openai = kind !== 'ollama';
     const out = [{ role: 'system', content: systemPrompt(chat, { tools, web, terminal: tools ? this.terminal : null }) }];
+    // (the pictures of the user's latest few messages with pictures: older ones are only named)
+    const withPictures = chat.messages.filter((m) => m.role === 'user' && given?.get(m.id)?.some((p) => p.kind === 'image')).slice(-IMAGE_TURNS);
     for (const m of chat.messages) {
       if (m.role === 'user') {
-        out.push({ role: 'user', content: m.text });
+        const parts = given?.get(m.id) || [];
+        if (!parts.length) {
+          out.push({ role: 'user', content: m.text });
+          continue;
+        }
+        const pictures = parts.filter((p) => p.kind === 'image');
+        const shown = vision && withPictures.includes(m) ? pictures : [];
+        const unseen = pictures.filter((p) => !shown.includes(p)).map((p) => p.name);
+        const note = unseen.length
+          ? `\n\n(${vision ? 'Pictures shown earlier in the chat' : "Pictures the user sent that this model can't see"}: ${unseen.join(', ')}.${vision ? '' : ' Say so if they matter.'})`
+          : '';
+        const text = `${m.text || '(The user sent only files.)'}${attachmentText(parts.filter((p) => p.kind === 'text' || p.kind === 'listed'))}${shown.length ? `\n\n(Pictures attached: ${shown.map((p) => p.name).join(', ')})` : ''}${note}`;
+        // (the pictures go as Ollama's "images" here; the OpenAI way, after the fitting below)
+        out.push({ role: 'user', content: text, ...(shown.length ? { images: shown.map((p) => p.base64), mimes: shown.map((p) => p.mime) } : {}) });
         continue;
       }
       if (m !== current && m.status === 'error' && !m.parts.length) continue;
@@ -809,6 +878,16 @@ export class Chats extends EventEmitter {
       out.splice(1, next - 1);
     }
     fitContext(out, limit);
+    // pictures: Ollama takes them as "images"; the OpenAI protocol as parts of the message
+    for (const m of out) {
+      if (!m.images) continue;
+      const { images, mimes } = m;
+      delete m.mimes;
+      if (openai) {
+        delete m.images;
+        m.content = [{ type: 'text', text: m.content }, ...images.map((b64, i) => ({ type: 'image_url', image_url: { url: `data:${mimes[i] || 'image/png'};base64,${b64}` } }))];
+      }
+    }
     return out;
   }
 }

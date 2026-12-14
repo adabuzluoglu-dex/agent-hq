@@ -152,7 +152,7 @@ if (args.includes('--permission-prompt-tool')) {
   mcp.kill();
 }
 out({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu1', content: answer.behavior === 'allow' ? 'a.txt' : 'Permission denied: ' + answer.message, is_error: answer.behavior !== 'allow' }] } });
-out({ type: 'assistant', parent_tool_use_id: null, message: { id: 'm2', content: [{ type: 'text', text: 'prompt=' + prompt.trim() + ' mode=' + get('--permission-mode') + ' resume=' + (get('--resume') || '-') + ' manifesto=' + (told ? 'yes' : 'no') + ' key=' + (process.env.ANTHROPIC_API_KEY ? 'set' : 'none') }] } });
+out({ type: 'assistant', parent_tool_use_id: null, message: { id: 'm2', content: [{ type: 'text', text: 'prompt=' + prompt.trim() + ' mode=' + get('--permission-mode') + ' resume=' + (get('--resume') || '-') + ' manifesto=' + (told ? 'yes' : 'no') + ' key=' + (process.env.ANTHROPIC_API_KEY ? 'set' : 'none') + ' adddir=' + (get('--add-dir') || '-') }] } });
 out({ type: 'result', subtype: 'success', is_error: false, num_turns: 2, duration_ms: 900, total_cost_usd: 0.002, usage: { input_tokens: 5, output_tokens: 7 } });
 `;
 {
@@ -220,6 +220,15 @@ out({ type: 'result', subtype: 'success', is_error: false, num_turns: 2, duratio
   const r3 = await done(c2.id);
   const said3 = r3.parts.filter((p) => p.type === 'text').map((p) => p.text).join(' ');
   ok(r3.parts.some((p) => p.type === 'tool' && p.status === 'denied') && said3.includes('mode=default') && said3.includes('manifesto=no'), 'a "no" goes back to it (and no manifesto when it\'s off)');
+  // files sent with the message: their paths in the prompt, their folder readable
+  const filesDir = path.join(tmp, 'data2', 'chat-files', c1.id);
+  fs.mkdirSync(filesDir, { recursive: true });
+  fs.writeFileSync(path.join(filesDir, 'ab12--plan.md'), '# plan');
+  chats.send(c1.id, { text: '', files: [{ id: 'ab12', name: 'plan.md', kind: 'text', size: 6 }], fromThisPc: true });
+  const r5 = await done(c1.id);
+  const said5 = r5.parts.filter((p) => p.type === 'text').map((p) => p.text).join(' ');
+  ok(said5.includes('Look at the attached files') && said5.includes(path.join(filesDir, 'ab12--plan.md')) && said5.includes(`adddir=${filesDir}`), `Claude Code gets the file's path and may read its folder (${said5.slice(0, 200)})`);
+  ok(said3.includes('adddir=-'), 'no folder added without files');
   // from another device: no
   chats.send(c1.id, { text: 'hi', fromThisPc: false });
   const r4 = await done(c1.id);

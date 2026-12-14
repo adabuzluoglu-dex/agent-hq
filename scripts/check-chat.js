@@ -80,10 +80,10 @@ function ollamaServer() {
     req.on('end', async () => {
       const send = (o) => res.end(JSON.stringify(o));
       if (req.url === '/api/version') return send({ version: '0.30.0' });
-      if (req.url === '/api/tags') return send({ models: [{ name: 'thinker:8b', size: 1 }, { name: 'plain:3b', size: 1 }] });
+      if (req.url === '/api/tags') return send({ models: [{ name: 'thinker:8b', size: 1 }, { name: 'plain:3b', size: 1 }, { name: 'seer:7b', size: 1 }] });
       if (req.url === '/api/show') {
         const { model } = JSON.parse(body);
-        return send({ capabilities: model === 'plain:3b' ? ['completion'] : ['completion', 'tools', 'thinking'], model_info: { 'x.context_length': 32768 } });
+        return send({ capabilities: model === 'plain:3b' ? ['completion'] : model === 'seer:7b' ? ['completion', 'vision'] : ['completion', 'tools', 'thinking'], model_info: { 'x.context_length': 32768 } });
       }
       if (req.url === '/api/chat') {
         const q = JSON.parse(body);
@@ -140,10 +140,15 @@ function openaiServer() {
         res.writeHead(404);
         return res.end('not here');
       }
-      if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'qwen-local' }, { id: 'no-tools' }] }));
+      if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'qwen-local' }, { id: 'no-tools' }, { id: 'blind' }] }));
       if (req.url === '/v1/chat/completions') {
         const q = JSON.parse(body);
         seen.openai.push(q);
+        // (a model that can't take pictures, as llama.cpp says it)
+        if (q.model === 'blind' && q.messages.some((m) => Array.isArray(m.content))) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ error: { message: 'image input is not supported by this model' } }));
+        }
         if (q.model === 'no-tools' && q.tools) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({ error: { message: 'tools param requires --jinja flag' } }));
@@ -382,6 +387,79 @@ const waitFor = async (fn, ms = 10_000) => {
   ok(at(OPENAI)?.kind === 'openai' && at(OPENAI).models.includes('qwen-local'), 'and the OpenAI-protocol one');
   ok(Array.isArray(found.installed) && Array.isArray(found.files), 'it lists the installed apps and the model files too');
   ok(guessApp({ process: 'LM Studio.exe', port: 1234 }) === 'lmstudio' && guessApp({ process: 'llama-server.exe', port: 9999 }) === 'llamacpp' && guessApp({ owner: 'koboldcpp', port: 5001, kind: 'openai' }) === 'koboldcpp' && guessApp({ port: 4891, kind: 'openai' }) === 'gpt4all' && guessApp({ port: 12345, kind: 'ollama' }) === 'ollama', 'the app is told by its program, what it says, or its port');
+}
+
+// 8) files sent with a message: text read into it, pictures shown to a model that sees
+{
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  // (as index.js leaves them: moved from the staging box into the chat's folder)
+  const give = (chat, files) =>
+    files.map(([id, name, data]) => {
+      const dir = path.join(dataDir, 'chat-files', chat.id);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, `${id}--${name}`), data);
+      return { id, name, kind: /\.png$/.test(name) ? 'image' : 'text', size: data.length };
+    });
+  const userOf = (q) => q.messages.filter((m) => m.role === 'user');
+
+  // a model that sees (Ollama says so): the picture as "images", the text in the message
+  const chat = chats.create({});
+  chats.update(chat.id, { model: 'seer:7b' });
+  const files = give(chat, [['f1', 'not.txt', Buffer.from('the code is MUZ-42')], ['f2', 'ekran.png', Buffer.from(PNG, 'base64')]]);
+  let why = '';
+  try {
+    chats.check(chat.id, { text: '', files: 0 });
+  } catch (err) {
+    why = err.message;
+  }
+  ok(why === 'chat.err.empty' && chats.check(chat.id, { text: '', files: 2 }), 'a message of only files may be sent, an empty one may not');
+  chats.send(chat.id, { text: '', files, fromThisPc: true });
+  let done = await finished(chat.id);
+  ok(done.messages[0].files?.length === 2 && done.title.includes('not.txt'), `the message keeps its files, and the chat is named after them (${done.title})`);
+  let q = seen.ollama.at(-1);
+  let u = userOf(q).at(-1);
+  ok(u.content.includes('<file name="not.txt">') && u.content.includes('MUZ-42') && u.content.includes('only files'), 'the text file is read into the message');
+  ok(u.images?.length === 1 && u.images[0] === PNG && !('mimes' in u), 'the picture goes to the model that sees it');
+  // older pictures: only the latest few messages with pictures carry them
+  for (let i = 0; i < 3; i++) {
+    chats.send(chat.id, { text: `picture ${i}`, files: give(chat, [[`p${i}`, `p${i}.png`, Buffer.from(PNG, 'base64')]]), fromThisPc: true });
+    await finished(chat.id);
+  }
+  q = seen.ollama.at(-1);
+  const users = userOf(q);
+  ok(!users[0].images && /Pictures shown earlier in the chat: ekran\.png/.test(users[0].content) && users.slice(1).every((m) => m.images?.length === 1), `the pictures of the last ${3} messages with pictures go again, older ones are named`);
+  ok(fs.existsSync(path.join(dataDir, 'chat-files', chat.id)), 'the files are kept with the chat');
+  chats.remove(chat.id);
+  ok(!fs.existsSync(path.join(dataDir, 'chat-files', chat.id)), 'and go with it');
+
+  // a model that doesn't see: the picture is named, the text still read
+  const plainChat = chats.create({});
+  chats.update(plainChat.id, { model: 'plain:3b' });
+  chats.send(plainChat.id, { text: 'What is in these?', files: give(plainChat, [['g1', 'ekran.png', Buffer.from(PNG, 'base64')], ['g2', 'b.txt', Buffer.from('hello there')]]), fromThisPc: true });
+  await finished(plainChat.id);
+  u = userOf(seen.ollama.at(-1)).at(-1);
+  ok(!u.images && /can't see: ekran\.png/.test(u.content) && u.content.includes('hello there'), "a model that can't see is told the picture's name");
+  chats.remove(plainChat.id);
+
+  // the OpenAI protocol: the picture as a part of the message
+  const oaChat = chats.create({ url: OPENAI, model: 'qwen-local' });
+  chats.send(oaChat.id, { text: 'Look', files: give(oaChat, [['h1', 'ekran.png', Buffer.from(PNG, 'base64')]]), fromThisPc: true });
+  done = await finished(oaChat.id);
+  u = userOf(seen.openai.at(-1)).at(-1);
+  ok(Array.isArray(u.content) && u.content[0].type === 'text' && u.content[1]?.image_url?.url === `data:image/png;base64,${PNG}` && !u.images, 'over the OpenAI protocol the picture is an image part');
+  ok(done.messages.at(-1).status === 'done', 'and the answer comes');
+  chats.remove(oaChat.id);
+  // an app whose model refuses pictures: asked again with them named, and remembered
+  const blind = chats.create({ url: OPENAI, model: 'blind' });
+  chats.send(blind.id, { text: 'Look', files: give(blind, [['k1', 'ekran.png', Buffer.from(PNG, 'base64')]]), fromThisPc: true });
+  done = await finished(blind.id);
+  u = userOf(seen.openai.at(-1)).at(-1);
+  ok(done.messages.at(-1).status === 'done' && typeof u.content === 'string' && /can't see: ekran\.png/.test(u.content), `a model that refuses pictures is asked again without them (${done.messages.at(-1).status} ${done.messages.at(-1).error || ''})`);
+  const before = seen.openai.length;
+  chats.send(blind.id, { text: 'Again', fromThisPc: true });
+  await finished(blind.id);
+  ok(seen.openai.length === before + 1, 'and next time it is not tried with pictures first');
+  chats.remove(blind.id);
 }
 
 o.close();

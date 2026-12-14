@@ -693,6 +693,10 @@ Open an agent, go to the **Files** tab and tap **Add files**. Any file can be ad
 
 Zips are unpacked in memory only: nothing inside them is saved or run on your PC. Old Office formats (.doc, .xls, .ppt) and RAR/7-Zip archives can't be read: save them as .docx/.xlsx/.pptx or .zip.
 
+### Files for one task
+
+A file that only matters for one task goes with the task instead: **📎 Add files** under the task box (on the Team page and in an agent's view), or drop the files on the box, or paste a screenshot into it. Each file is sent as soon as you pick it and shows as a chip (a small picture or an icon, its name and size, ✕ to take it back); up to 10 files of up to 100 MB each, read the same way as in the table above. The agent reads them before its own files, and they stay with that task only: its sub-tasks (a whole-team project), follow-ups and the next steps of a hand-off chain get them too, and a repeating task has them every time. The task shows them under its text (📎 in the list); click one to look at it. Stored in `data/task-files/<box>/`; they go within the hour after the task is deleted. A file picked but never sent is deleted after a day.
+
 ### Choosing each agent's model
 
 In ⚙️ **Settings** (or the **🖥️ Local AI** page) pick the team's model. To give one agent another model, or another local AI app, use that agent's **AI brain** tab: for example a bigger model for Sage's plans and a small, fast one for Scout's daily radar. The models list shows only what's downloaded on this PC, with its size; the Local AI page says which ones fit your memory.
@@ -762,6 +766,7 @@ Agent HQ finds it by itself (checking again every few minutes) and uses the mode
 - Only the PC itself can let the AI use the terminal: a message sent from the iPad gets no terminal, and commands can't be allowed from another device.
 - **⌨️ Terminal** at the top opens the PC's terminal under the conversation: the same one as the Terminal page (below), so you see the AI's commands run there and can type your own.
 - **🌐 Local Web** (on by default): the AI can search the articles downloaded to this PC, your documents and the team library, and read a page. Its searches show as cards with their results, and the pages it names in its answer are links that open them in Local Web.
+- **📎 Files**: the 📎 button (or a drop, or a pasted screenshot) sends files with a message, up to 10 at a time; a message can be only files. Text, PDFs, Office files and zips are read into the message, as for the agents; pictures go to a model that can see them (the pictures of the latest 3 messages with pictures go with every answer, older ones are named), and a model that can't see is told their names. An app whose model refuses pictures is asked again without them, and remembered. Claude Code gets the files' paths and reads them itself. The files show above the message (click to open), are kept in `data/chat-files/<chat>/`, and go when the chat is deleted.
 
 ### ✳️ Claude Code in the Chat
 

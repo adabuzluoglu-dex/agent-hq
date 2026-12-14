@@ -10,6 +10,7 @@ import { drawSkyLife, paintSky } from './atmosphere.js';
 import { play, setSound, soundOn, resumeIfOn } from './sound.js';
 import { SECTORS, ENGINE_JOBS, BUSINESS_FIELDS, runsPerDay } from './sectors.js';
 import { LOCAL_TYPES, localType, localTypeUrl } from './localtypes.js';
+import { Attachments, draggedFiles, fileIcon, sizeText } from './attach.js';
 import { CURRENCIES, EARNING_SOURCES, earningsCsv } from './earnings.js';
 import { MISSIONS, MISSION_CATS, missionById, missionSteps } from './missions.js';
 import { canListen, canSpeak, listen, onSpeaking, parseCommand, saveVoicePrefs, speak, speakingId, stopSpeaking, voicePrefs, voices } from './voice.js';
@@ -754,6 +755,7 @@ function composer(id, { agentId = null, team = false } = {}) {
         ${state.agents.map((x) => `<option value="${x.id}">${esc(x.emoji)} ${esc(x.name)} — ${esc(t(`roles.${x.role}`))}</option>`).join('')}
       </select>` : `<label for="${id}-prompt" style="margin-top:0">${esc(t('agent.giveTask', { name: a.name }))}</label>`}
       <textarea id="${id}-prompt" name="prompt" required placeholder="${esc(t(team ? 'team.broadcastPlaceholder' : 'agent.placeholder'))}"></textarea>
+      ${features.uploads ? `<div class="att-list" data-att-list hidden></div>` : ''}
       ${a?.files ? `<p class="note" style="margin:0">📎 ${esc(t('files.attachedHint', { n: a.files, name: a.name }))}</p>` : ''}
       ${a ? `<div class="ideas" aria-label="${esc(t('ideas.label'))}">${ideasFor(a).map((idea) => `<button type="button" class="idea" data-idea="${esc(idea)}">💡 ${esc(idea)}</button>`).join('')}</div>` : ''}
       ${hasOptions ? `<details class="more" id="${id}-more"><summary>${esc(t('compose.more'))}</summary>
@@ -769,13 +771,111 @@ function composer(id, { agentId = null, team = false } = {}) {
             <button type="button" data-template-save>${esc(t('templates.save'))}</button></div></div>` : ''}
         </div>
       </details>` : ''}
-      <div class="row"><span class="note" style="margin:0" data-compose-note></span><button class="primary" type="submit">${esc(t(team ? 'team.send' : 'agent.assign'))}</button></div>
+      <div class="row">${features.uploads ? `<span class="att-pick"><button type="button" class="ghost small att-btn" data-att-pick title="${esc(t(team ? 'attach.tipTeam' : 'attach.tip', { name: a?.name || '' }))}">📎 <span>${esc(t('attach.add'))}</span></button><input type="file" multiple hidden data-att-input aria-label="${esc(t('attach.add'))}" /></span>` : ''}<span class="note" style="margin:0" data-compose-note></span><button class="primary" type="submit">${esc(t(team ? 'team.send' : 'agent.assign'))}</button></div>
     </form>`;
+}
+
+// ---------- files with a task or a chat message (attach.js) ----------
+
+// Each box keeps its picked files while the page is drawn again.
+const attachBoxes = new Map();
+function attachmentsFor(key) {
+  if (!attachBoxes.has(key)) attachBoxes.set(key, new Attachments({ say: (k, vars) => toast(t(k, vars)) }));
+  return attachBoxes.get(key);
+}
+
+// 📎, the files dropped on `zone` and the ones pasted into `input`, drawn into `list`.
+function bindAttach(att, { zone, list, input }) {
+  const draw = () => {
+    if (!list?.isConnected) return;
+    list.innerHTML = att.html(t);
+    list.hidden = !att.items.length;
+  };
+  att.onChange = draw;
+  draw();
+  zone.addEventListener('click', (e) => {
+    if (e.target.closest('[data-att-pick]')) zone.querySelector('[data-att-input]')?.click();
+    const rm = e.target.closest('[data-att-remove]');
+    if (rm) att.remove(rm.dataset.attRemove);
+  });
+  zone.addEventListener('change', (e) => {
+    if (!e.target.matches('[data-att-input]')) return;
+    att.add(e.target.files);
+    e.target.value = '';
+  });
+  let depth = 0;
+  const leave = () => {
+    depth = 0;
+    zone.classList.remove('att-drop');
+  };
+  zone.addEventListener('dragenter', (e) => {
+    if (!draggedFiles(e)) return;
+    e.preventDefault();
+    depth++;
+    zone.classList.add('att-drop');
+  });
+  zone.addEventListener('dragover', (e) => {
+    if (!draggedFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  zone.addEventListener('dragleave', (e) => {
+    if (!draggedFiles(e)) return;
+    depth = Math.max(0, depth - 1);
+    if (!depth) zone.classList.remove('att-drop');
+  });
+  zone.addEventListener('drop', (e) => {
+    if (!draggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    leave();
+    att.add(e.dataTransfer.files);
+  });
+  // a pasted screenshot or copied file (pasted text stays text)
+  input?.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.files || [])];
+    if (!files.length || e.clipboardData.getData('text/plain')) return;
+    e.preventDefault();
+    att.add(files);
+  });
+}
+
+// A file dropped anywhere else isn't opened by the browser in place of the app.
+for (const type of ['dragover', 'drop']) {
+  window.addEventListener(type, (e) => {
+    // (a file box of its own still takes it)
+    if (draggedFiles(e) && !e.defaultPrevented && !e.target.closest?.('input[type=file]')) {
+      e.preventDefault();
+      if (type === 'drop') toast(t('attach.dropHere'));
+    }
+  });
+}
+
+// The files given with a task or sent in the chat, as chips that open them.
+// path(f): where the server shows one (GET).
+function givenChips(files, path) {
+  if (!files?.length) return '';
+  return `<div class="given">${files.map((f) => `<button type="button" class="file-chip given-chip${f.kind === 'image' ? ' pic' : ''}" data-given="${esc(path(f))}" title="${esc(`${f.name} · ${sizeText(f.size || 0)}`)}">${f.kind === 'image' ? `<img alt="" data-thumb-src="${esc(path(f))}" />` : `<span aria-hidden="true">${fileIcon(f.kind)}</span> `}<span class="given-name">${esc(f.name)}</span></button>`).join('')}</div>`;
+}
+
+async function openGiven(path) {
+  try {
+    const f = await api(path);
+    let html;
+    if (f.kind === 'image') html = `<img src="${esc(f.dataUrl)}" alt="${esc(f.name)}" style="max-width:100%;border-radius:8px" />`;
+    else if (f.kind === 'text') html = (/\.(md|markdown|txt)$/i.test(f.name) ? markdown(f.text) : `<pre>${esc(f.text)}</pre>`) + (f.truncated ? `<p class="note">${esc(t('files.truncated'))}</p>` : '');
+    else html = `<p class="hint">${esc(f.note || t('attach.noPreview'))}</p>`;
+    showViewer(f.name, html);
+  } catch (err) {
+    toast(t(err.message));
+  }
 }
 
 function bindComposer(id, { agentId = null, team = false } = {}) {
   const form = $(`#${id}-form`);
   if (!form) return;
+  const att = features.uploads ? attachmentsFor(`${id}:${agentId || 'team'}`) : null;
+  if (att) bindAttach(att, { zone: form, list: form.querySelector('[data-att-list]'), input: form.prompt });
   const chain = form.querySelector('[data-chain]');
   const syncSchedule = () => {
     const v = form.repeat?.value;
@@ -817,7 +917,8 @@ function bindComposer(id, { agentId = null, team = false } = {}) {
     e.preventDefault();
     const prompt = form.prompt.value.trim();
     if (!prompt) return;
-    const body = { prompt, priority: form.priority?.value || 'normal' };
+    if (att?.busy) return toast(t('attach.wait'));
+    const body = { prompt, priority: form.priority?.value || 'normal', ...(att?.count ? { files: att.ids() } : {}) };
     const repeat = form.repeat?.value || '0';
     if (CLOCK_SCHEDULES.includes(repeat)) body.schedule = { kind: repeat, time: form.time.value || '09:00', ...(repeat === 'weekly' ? { day: Number(form.day.value) } : {}) };
     else body.repeatMinutes = Number(repeat) || 0;
@@ -831,6 +932,7 @@ function bindComposer(id, { agentId = null, team = false } = {}) {
     const ok = target === 'team' ? await assignTeamTask(body) : await assignTask(target, body);
     if (ok) {
       doneTyping();
+      att?.clear();
       // the next task starts from the defaults again
       form.prompt.value = '';
       if (chain) chain.innerHTML = '';
@@ -1332,7 +1434,7 @@ function taskRow(task, { who = false } = {}) {
     ${who && a ? `<div class="who"><img src="${portraitOf(a)}" alt="" />${esc(a.name)}</div>` : ''}
     <div class="prompt">${delivered ? `<b>${esc(task.digest.title)}</b>` : esc(task.prompt)}</div>
     ${task.snippet ? `<div class="snippet">…${esc(task.snippet.replace(/[#*`>|_~]+/g, ' ').replace(/\s+/g, ' ').trim())}…</div>` : delivered && task.digest.summary ? `<div class="snippet">${esc(task.digest.summary)}</div>` : ''}
-    <div class="meta">${task.unread ? `<span class="badge new">✨ ${esc(t('results.new'))}</span>` : ''}${taskBadge(task)}${priorityBadge(task)}${kind}${sched ? `<span>🔁 ${esc(sched)}</span>` : ''}${from}<span>${esc(when)}</span></div>
+    <div class="meta">${task.unread ? `<span class="badge new">✨ ${esc(t('results.new'))}</span>` : ''}${taskBadge(task)}${priorityBadge(task)}${kind}${sched ? `<span>🔁 ${esc(sched)}</span>` : ''}${task.attached?.length ? `<span title="${esc(task.attached.map((f) => f.name).join(', '))}">📎 ${task.attached.length}</span>` : ''}${from}<span>${esc(when)}</span></div>
   </button>`;
 }
 
@@ -1701,7 +1803,7 @@ function renderTask() {
   panel.innerHTML = `
     <div class="topnav"><button class="ghost" data-action="back-agent">${esc(t('task.back'))}</button></div>
     <div class="agent-head">${avatar(a)}<div class="meta"><h2>${esc(a.name)}</h2><div class="activity">${esc(classTitle(a))}</div></div></div>
-    <div class="box prompt-box">${esc(task.prompt)}</div>
+    <div class="box prompt-box">${esc(task.prompt)}${task.attached?.length ? `<div class="given-head">📎 ${esc(t('attach.withTask', { n: task.attached.length }))}</div>${givenChips(task.attached, (f) => `/api/tasks/${task.id}/given/${f.id}`)}` : ''}</div>
     <div id="task-details"></div>
     <form id="followup-form" class="box composer" style="margin-top:14px">
       <label for="followup-text" style="margin-top:0">${esc(t('followup.label', { name: a.name }))}</label>
@@ -5814,6 +5916,8 @@ panel.addEventListener('click', async (e) => {
   if (doc) return openDoc(doc);
   const dl = e.target.closest('[data-download-note]')?.dataset.downloadNote;
   if (dl) return downloadFile(`/api/agents/${state.view.id}/notes/${encodeURIComponent(dl)}?download=1`, dl).catch((err) => toast(t(err.message)));
+  const given = e.target.closest('[data-given]')?.dataset.given;
+  if (given) return openGiven(given);
   const target = e.target.closest('[data-agent],[data-task],[data-tab],[data-file],[data-upload],[data-remove-upload],[data-action]');
   if (!target) return;
   if (target.dataset.agent) return openAgent(target.dataset.agent);
@@ -6234,6 +6338,22 @@ new MutationObserver(() => {
 // result redrawn every second while the team works doesn't ask again).
 const thumbs = new Map(); // agent|file -> data URL (or a promise of one)
 function loadThumbs(root) {
+  // (and the pictures given with a task or sent in the chat: by the path that shows them)
+  for (const img of root.querySelectorAll('img[data-thumb-src]:not([src])')) {
+    const key = img.dataset.thumbSrc;
+    if (typeof thumbs.get(key) === 'string') {
+      if (thumbs.get(key)) img.src = thumbs.get(key);
+      continue;
+    }
+    if (!thumbs.has(key)) {
+      thumbs.set(key, api(key)
+        .then((f) => {
+          thumbs.set(key, f.dataUrl || '');
+          for (const el of panel.querySelectorAll('img[data-thumb-src]:not([src])')) if (el.dataset.thumbSrc === key && f.dataUrl) el.src = f.dataUrl;
+        })
+        .catch(() => thumbs.delete(key)));
+    }
+  }
   for (const img of root.querySelectorAll('img[data-thumb]:not([src])')) {
     const key = `${img.dataset.thumbAgent}|${img.dataset.thumb}`;
     if (typeof thumbs.get(key) === 'string') {
@@ -7907,12 +8027,14 @@ function renderChat() {
         <div class="chat-log" id="chat-log" role="log" aria-live="polite"></div>
         <section class="chat-term term" id="chat-term" aria-label="${esc(t('term.title'))}" ${chat.termShown ? '' : 'hidden'}></section>
         <form class="composer chat-composer" id="chat-form" autocomplete="off">
+          ${features.uploads ? `<div class="att-list" id="chat-att" data-att-list hidden></div><span class="att-pick"><button type="button" class="ghost chat-attach" data-att-pick aria-label="${esc(t('attach.add'))}" title="${esc(t('attach.tipChat'))}">📎</button><input type="file" multiple hidden data-att-input aria-label="${esc(t('attach.add'))}" /></span>` : ''}
           <textarea id="chat-input" name="prompt" rows="1" aria-label="${esc(t('chat.inputLabel'))}"></textarea>
           <div class="chat-send"><button type="submit" class="primary" id="chat-go" aria-label="${esc(t('chat.send'))}" title="${esc(t('chat.sendTip'))}">↑</button><button type="button" class="danger" id="chat-stop" data-chat="stop" aria-label="${esc(t('chat.stop'))}" title="${esc(t('chat.stop'))}" hidden>■</button></div>
         </form>
         <p class="chat-foot" id="chat-foot"></p>
       </section>
     </div>`;
+  if (features.uploads) bindAttach(attachmentsFor('chat'), { zone: $('#chat-form'), list: $('#chat-att'), input: $('#chat-input') });
   renderChatParts({ scroll: true });
   renderChatTerm();
   if (!chat.list) loadChats();
@@ -8117,7 +8239,8 @@ const secondsOf = (ms) => (ms < 1000 ? t('chat.lessThanSecond') : t('chat.second
 
 function chatMessageHtml(m) {
   if (m.role === 'user') {
-    return `<div class="cm user" id="cm-${esc(m.id)}"><div class="cm-bubble">${esc(m.text)}</div></div>`;
+    const files = m.files?.length ? givenChips(m.files, (f) => `/api/chat/${encodeURIComponent(chat.current)}/files/${f.id}`).replace('class="given"', 'class="given cm-files"') : '';
+    return `<div class="cm user" id="cm-${esc(m.id)}">${files}${m.text ? `<div class="cm-bubble">${esc(m.text)}</div>` : ''}</div>`;
   }
   const live = m.status === 'streaming';
   const parts = m.parts.map((p, i) => chatPartHtml(m, p, i, live)).join('');
@@ -8248,9 +8371,13 @@ function renderChatBadge() {
 
 async function sendChat(text) {
   const said = String(text || '').trim();
-  if (!said) return;
+  const att = features.uploads ? attachmentsFor('chat') : null;
+  if (!said && !att?.count) return;
   const s = chatSettings();
-  if (!s.model) return toast(t('chat.err.noModel'));
+  if (!s.model) {
+    if (said) $('#chat-input').value = said;
+    return toast(t('chat.err.noModel'));
+  }
   try {
     let id = chat.current;
     if (!id) {
@@ -8258,7 +8385,8 @@ async function sendChat(text) {
       chat.chats.set(created.id, created);
       chat.current = id = created.id;
     }
-    const updated = await api(`/api/chat/${encodeURIComponent(id)}/send`, { method: 'POST', body: { text: said } });
+    const updated = await api(`/api/chat/${encodeURIComponent(id)}/send`, { method: 'POST', body: { text: said, ...(att?.count ? { files: att.ids() } : {}) } });
+    att?.clear(); // (the chat has them now)
     chat.chats.set(id, updated);
     chat.listShown = false;
     renderChatParts({ scroll: true });
@@ -8325,7 +8453,10 @@ panel.addEventListener('submit', (e) => {
   e.preventDefault();
   const box = $('#chat-input');
   const text = box.value;
-  if (!text.trim() || chatSettings().busy) return;
+  const att = features.uploads ? attachmentsFor('chat') : null;
+  if ((!text.trim() && !att?.items.length) || chatSettings().busy) return;
+  if (att?.busy) return toast(t('attach.wait'));
+  if (!text.trim() && !att?.count) return toast(t('attach.failedAll'));
   box.value = '';
   box.style.height = '';
   sendChat(text);

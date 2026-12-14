@@ -14,7 +14,7 @@ import { Store, PRIORITIES } from './store.js';
 import { Runtime } from './runtime.js';
 import { agentDir, listNotes, noteFile, noteForViewer } from './tools.js';
 import { lanUrls, loadAccessToken, printQr, qrSvg } from './connect.js';
-import { MAX_FILE_BYTES, deleteUpload, listUploads, readUpload, saveUpload } from './uploads.js';
+import { MAX_FILE_BYTES, MAX_GIVEN, STAGED_BOX, deleteUpload, listUploads, moveUploads, pruneBoxes, pruneStaged, readUpload, saveUpload } from './uploads.js';
 import { openBrowser, systemInfo } from './system.js';
 import { Memory } from './memory.js';
 import { Library } from './library.js';
@@ -95,6 +95,11 @@ const PUBLIC_DIR = path.join(ROOT, 'public');
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data'));
 const WORKSPACE_DIR = path.join(DATA_DIR, 'workspace');
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
+// Files given with one task, or with one chat message (uploads.js): the
+// browser sends each ahead into the staging box, the task or message takes them.
+const TASK_FILES_DIR = path.join(DATA_DIR, 'task-files');
+const CHAT_FILES_DIR = path.join(DATA_DIR, 'chat-files');
+const STAGED_DIR = path.join(DATA_DIR, 'uploads-staged');
 const PORT = Number(process.env.PORT) || 3000;
 const config = new Config(DATA_DIR);
 // --lan (`npm run ipad`), or the iPad window's choice (config.lan), makes the
@@ -144,9 +149,9 @@ const terminal = new Terminal();
 const localWeb = new LocalWeb({ bunker, documents, library });
 // Claude Code in the Chat, on the user's Claude key (Brain 1's): it writes code and runs commands on this PC (claudecode.js).
 const claudeCode = new ClaudeCode({ config, dataDir: DATA_DIR, port: PORT, token: () => ACCESS_TOKEN, manifesto: ({ chat }) => manifesto(manifestoFacts(chat)) });
-const chats = new Chats({ config, dataDir: DATA_DIR, teamModel: () => host.teamModel(), terminal, localWeb, claudeCode });
+const chats = new Chats({ config, dataDir: DATA_DIR, filesDir: CHAT_FILES_DIR, teamModel: () => host.teamModel(), terminal, localWeb, claudeCode });
 const runtime = new Runtime({
-  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own, bunker, documents, images,
+  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, taskFilesDir: TASK_FILES_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own, bunker, documents, images,
 });
 // Our own AI's tutor: Brain 1 or Brain 2 develops it while it runs (own/tutor.js).
 const tutor = new Tutor({ own, coach, runtime, config });
@@ -745,6 +750,27 @@ function taskOptions(body) {
   return opts;
 }
 
+// The files the browser sent ahead (POST /api/files) for a task or a chat
+// message: moved into its box, what it keeps [{ id, name, kind, size }].
+const givenIds = (ids) => (Array.isArray(ids) ? ids.map(String).filter((x) => /^[\w-]{1,40}$/.test(x)).slice(0, MAX_GIVEN) : []);
+async function takeGiven(ids, dir, box) {
+  const wanted = givenIds(ids);
+  return wanted.length ? moveUploads(STAGED_DIR, wanted, dir, box) : [];
+}
+// A task with files keeps them in a box of its own.
+async function taskWithFiles(body) {
+  const box = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
+  const attached = await takeGiven(body.files, TASK_FILES_DIR, box);
+  return attached.length ? { attached, box } : {};
+}
+// The boxes nothing uses any more (a task deleted or pruned, a chat removed)
+// and the staged files nobody sent go, at the start and every hour.
+async function tidyGiven() {
+  await pruneBoxes(TASK_FILES_DIR, new Set([...store.tasks.values()].map((t) => t.box).filter(Boolean))).catch(() => {});
+  await pruneBoxes(CHAT_FILES_DIR, new Set(chats.list().map((c) => c.id))).catch(() => {});
+  await pruneStaged(STAGED_DIR).catch(() => {});
+}
+
 // The AI usage page: every model the team used on this PC (answers, tokens,
 // time, writing speed, and what the same tokens would have cost with an
 // online AI service), 30 days of tokens, each agent's model, the models in
@@ -952,7 +978,7 @@ async function api(req, res, url) {
     const prompt = clip(body.prompt, 20000);
     if (!prompt) return send(res, 400, { error: 'Task text is required' });
     const { priority, startAt } = taskOptions(body);
-    const task = runtime.addTask({ agentId: 'sage', prompt, team: true, priority, startAt });
+    const task = runtime.addTask({ agentId: 'sage', prompt, team: true, priority, startAt, ...(await taskWithFiles(body)) });
     return send(res, 201, store.summary(task));
   }
 
@@ -1570,7 +1596,17 @@ async function api(req, res, url) {
       if (!c && method === 'GET') return send(res, 200, chat);
       if (!c && method === 'PUT') return send(res, 200, chats.update(b, await settings()));
       if (!c && method === 'DELETE') return send(res, 200, { deleted: chats.remove(b) });
-      if (c === 'send' && method === 'POST') return send(res, 202, chats.send(b, { text: (await readJson(req)).text, fromThisPc: here }));
+      if (c === 'send' && method === 'POST') {
+        const body = await readJson(req);
+        chats.check(b, { text: body.text, files: givenIds(body.files).length });
+        const files = await takeGiven(body.files, CHAT_FILES_DIR, b);
+        return send(res, 202, chats.send(b, { text: body.text, files, fromThisPc: here }));
+      }
+      // a file sent in the chat, for the viewer
+      if (c === 'files' && d && method === 'GET') {
+        const file = await readUpload(CHAT_FILES_DIR, b, d);
+        return file ? send(res, 200, file) : send(res, 404, { error: 'File not found' });
+      }
       if (c === 'retry' && method === 'POST') return send(res, 202, chats.retry(b, { fromThisPc: here }));
       if (c === 'stop' && method === 'POST') return send(res, 200, { stopped: chats.stopTurn(b) });
       // Claude Code asks (through cc-approve.js) whether a tool may run: it waits for the user's answer
@@ -2009,7 +2045,7 @@ async function api(req, res, url) {
       const body = await readJson(req);
       const prompt = clip(body.prompt, 20000);
       if (!prompt) return send(res, 400, { error: 'Task text is required' });
-      const task = runtime.addTask({ agentId: agent.id, prompt, ...taskOptions(body) });
+      const task = runtime.addTask({ agentId: agent.id, prompt, ...taskOptions(body), ...(await taskWithFiles(body)) });
       return send(res, 201, store.summary(task));
     }
     if (c === 'config' && method === 'PUT') {
@@ -2153,6 +2189,22 @@ async function api(req, res, url) {
     return send(res, 200, { removed: runtime.clearFinished(AGENT_IDS.has(body.agentId) ? body.agentId : null) });
   }
 
+  // A file for a task or a chat message, sent before the task or the message
+  // exists: it waits in the staging box until that takes it (uploads.js).
+  if (a === 'files' && !b && method === 'POST') {
+    const name = url.searchParams.get('name') || 'file';
+    if (Number(req.headers['content-length']) > MAX_FILE_BYTES) {
+      res.setHeader('Connection', 'close');
+      return send(res, 413, { error: `${name} is too big (max ${MAX_FILE_BYTES / 1024 / 1024} MB).` });
+    }
+    try {
+      return send(res, 201, await saveUpload(STAGED_DIR, STAGED_BOX, name, await readBody(req, MAX_FILE_BYTES), { staged: true }));
+    } catch (err) {
+      return send(res, 400, { error: err.message });
+    }
+  }
+  if (a === 'files' && b && !c && method === 'DELETE') return send(res, 200, { deleted: await deleteUpload(STAGED_DIR, STAGED_BOX, b) });
+
   // "Try all again" for the failed tasks (of one agent, or everyone's).
   if (a === 'tasks' && b === 'retry-failed' && method === 'POST') {
     const body = await readJson(req);
@@ -2175,6 +2227,14 @@ async function api(req, res, url) {
       return send(res, 201, store.summary(runtime.followUp(task, prompt)));
     }
     if (c === 'seen' && method === 'POST') return send(res, 200, { changed: runtime.markSeen([task.id]) });
+    // a file given with the task (or with the task it grew out of), for the viewer
+    if (c === 'given' && d && method === 'GET') {
+      for (const box of runtime.givenBoxes(task)) {
+        const file = await readUpload(TASK_FILES_DIR, box, d);
+        if (file) return send(res, 200, file);
+      }
+      return send(res, 404, { error: 'File not found' });
+    }
     if (c === 'star' && method === 'POST') return send(res, 200, store.summary(runtime.star(task.id, (await readJson(req)).starred)));
     if (c === 'checks' && method === 'POST') return send(res, 200, store.summary(runtime.setChecks(task.id, (await readJson(req)).checked)));
     if (c === 'rate' && method === 'POST') {
@@ -2836,7 +2896,8 @@ server.listen(PORT, HOST, async () => {
   bunker.start().catch((err) => console.warn(`Bunker: ${err.message}`));
   documents.open().then(() => documents.start()).catch((err) => console.warn(`Documents: ${err.message}`));
   images.start();
-  chats.open().catch((err) => console.warn(`Chat: ${err.message}`));
+  chats.open().catch((err) => console.warn(`Chat: ${err.message}`)).then(() => tidyGiven());
+  setInterval(() => tidyGiven(), 3600_000).unref();
   // the local AI comes up now: started if it isn't running, the team's model loaded into memory
   host.start();
   setInterval(() => upgrader.maybeRunWeekly(), 15 * 60_000);

@@ -95,7 +95,7 @@ export class Store {
   createTask({
     agentId, prompt, repeatMinutes = 0, schedule = null, startAt = 0, from = 'you', parentId = null, team = false,
     followUpOf = null, priority = 'normal', then = [], handoffFrom = null, chainStep = 0, chainLength = 0, engine = '', study = false,
-    training = false, research = null, after = [], maxSteps = 0, mission = null,
+    training = false, research = null, after = [], maxSteps = 0, mission = null, attached = [], box = '',
   }) {
     const now = Date.now();
     const task = {
@@ -122,6 +122,10 @@ export class Store {
       after: Array.isArray(after) ? after : [], // starts only once these tasks have finished
       maxSteps: Number(maxSteps) || 0, // its own step limit (0: the one in Settings)
       mission, // the ready-made mission it belongs to: { id, run }
+      // files the user gave with this task: [{ id, name, kind, size }] in data/task-files/<box>/
+      // (the agent gets them, and so do the tasks that grow out of it: uploads.js)
+      attached: Array.isArray(attached) ? attached : [],
+      box: attached?.length ? String(box) : '',
       nextRunAt: Math.max(now, Number(startAt) || 0),
       createdAt: now,
       startedAt: null,

@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import path from 'node:path';
 import { AGENTS, getAgent } from './agents.js';
 import { fetchUrl, runTool, toolStatus, toolsFor, webSearch } from './tools.js';
 import { readAhead, runTask } from './providers.js';
@@ -46,7 +47,7 @@ function libraryArticle(url) {
 // 'notes' (an agent's workspace changed),
 // 'draft' (the answer being written), 'achievement' (unlocked), 'library'.
 export class Runtime extends EventEmitter {
-  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, watchDir, host = null, speed = null, coach = null, own = null, bunker = null, documents = null, images = null }) {
+  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, taskFilesDir = '', watchDir, host = null, speed = null, coach = null, own = null, bunker = null, documents = null, images = null }) {
     super();
     // bunker mode (bunker/index.js): the offline library the agents use when the internet is down
     this.bunker = bunker;
@@ -76,6 +77,7 @@ export class Runtime extends EventEmitter {
     this.dataDir = dataDir;
     this.workspaceDir = workspaceDir;
     this.uploadsDir = uploadsDir;
+    this.taskFilesDir = taskFilesDir || path.join(dataDir, 'task-files'); // the files given with one task (uploads.js)
     this.watchDir = watchDir;
     this.running = new Map(); // agentId -> { task, controller }
     this.debugging = new Set(); // task ids the AI debugger is looking at
@@ -1211,6 +1213,21 @@ export class Runtime extends EventEmitter {
     return task;
   }
 
+  // The boxes of files a task gets: its own, then those of the task it is a
+  // part, a follow-up or the next step of (the team project's files reach the
+  // teammates Sage hands parts to; "make it shorter" still has the files).
+  givenBoxes(task) {
+    const out = [];
+    const seen = new Set();
+    for (let t = task; t && !seen.has(t.id) && seen.size < 8; ) {
+      seen.add(t.id);
+      if (t.box && t.attached?.length && !out.includes(t.box)) out.push(t.box);
+      const up = t.parentId || t.followUpOf || t.handoffFrom;
+      t = up ? this.store.tasks.get(up) : null;
+    }
+    return out;
+  }
+
   // A follow-up ("make it shorter") to a finished task, for the same agent.
   followUp(task, prompt) {
     return this.addTask({ agentId: task.agentId, prompt, followUpOf: task.id, team: task.team, priority: task.priority });
@@ -1768,7 +1785,9 @@ export class Runtime extends EventEmitter {
     this.log(task, 'info', `Run #${task.runs} started with ${brain.model} on this PC${task.team ? ' (team project)' : ''}${task.chainLength ? ` (step ${task.chainStep} of ${task.chainLength})` : ''}`);
     this.emit('task', this.store.summary(task));
     this.setLive(agent.id, 'thinking', task.prompt);
-    const attachments = abilities.files ? await loadAttachments(this.uploadsDir, agent.id).catch(() => []) : [];
+    // the files given with this task (and with the tasks it grew out of), then the agent's own
+    const given = this.givenBoxes(task).map((box) => ({ dir: this.taskFilesDir, box }));
+    const attachments = abilities.files || given.length ? await loadAttachments(this.uploadsDir, agent.id, { given, own: abilities.files }).catch(() => []) : [];
     if (attachments.length) {
       const names = [...new Set(attachments.map((f) => f.name.split('/')[0]))];
       this.log(task, 'info', `Reading attached files: ${names.slice(0, 8).join(', ')}${names.length > 8 ? ` and ${names.length - 8} more` : ''}`);

@@ -9,6 +9,8 @@ import { makeDirSync } from './safedir.js';
 const MANIFEST = 'agent-hq-backup.json';
 // (own: our own AI, what it has learned and its model)
 const FOLDERS = ['memory', 'library', 'workspace', 'watch', 'own'];
+// (with "files": the agents' files and the files given with tasks)
+const FILE_FOLDERS = ['uploads', 'task-files'];
 const MAX_TOTAL = 1024 * 1024 * 1024; // 1 GB unpacked
 
 function addFolder(out, root, rel) {
@@ -37,7 +39,7 @@ export function createBackup({ dataDir, store, config, withKeys = false, withFil
   } catch {
     // nothing saved yet
   }
-  for (const folder of [...FOLDERS, ...(withFiles ? ['uploads'] : [])]) addFolder(files, dataDir, folder);
+  for (const folder of [...FOLDERS, ...(withFiles ? FILE_FOLDERS : [])]) addFolder(files, dataDir, folder);
   const total = Object.values(files).reduce((s, f) => s + f.length, 0);
   if (total > MAX_TOTAL) throw new Error('backup.tooBig');
   return Buffer.from(zipSync(files, { level: 6 }));
@@ -71,7 +73,7 @@ export function readBackup(buffer) {
     if (name === MANIFEST || name.endsWith('/')) continue;
     const parts = name.split('/');
     if (parts.some((p) => !p || p === '.' || p === '..') || path.isAbsolute(name)) throw new Error('backup.badPath');
-    const ok = name === 'state.json' || name === 'config.json' || (parts.length > 1 && [...FOLDERS, 'uploads'].includes(parts[0]));
+    const ok = name === 'state.json' || name === 'config.json' || (parts.length > 1 && [...FOLDERS, ...FILE_FOLDERS].includes(parts[0]));
     if (ok) out[name] = data;
   }
   return { manifest, files: out };

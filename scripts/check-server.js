@@ -499,6 +499,23 @@ try {
   ok(r.status === 200, 'a viewer sees the HQ');
   r = await call('/api/team/tasks', { method: 'POST', body: { prompt: 'hi' }, ip, cookie: vic.cookie });
   ok(r.status === 403 && r.json?.error === 'auth.readOnly', 'a viewer changes nothing');
+
+  // ---- files given with a task (sent ahead, then named by the task) ----
+  const upload = (name, data, cookie) => fetch(`${BASE}/api/files?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'X-Forwarded-For': ip, Cookie: cookie, 'Content-Type': 'application/octet-stream' }, body: data }).then(async (x) => ({ status: x.status, json: await x.json().catch(() => null) }));
+  r = await upload('notes.txt', 'the code is MUZ-42', vic.cookie);
+  ok(r.status === 403, 'a viewer sends no files');
+  const sent = await upload('notes.txt', 'the code is MUZ-42', ada.cookie);
+  const spare = await upload('spare.txt', 'not wanted', ada.cookie);
+  ok(sent.status === 201 && sent.json?.id && sent.json.kind === 'text', `a file sent ahead waits for its task (${sent.status} ${JSON.stringify(sent.json)})`);
+  r = await call(`/api/files/${spare.json?.id}`, { method: 'DELETE', ip, cookie: ada.cookie });
+  ok(r.json?.deleted === true, 'a file taken back before sending goes');
+  r = await call('/api/agents/nova/tasks', { method: 'POST', body: { prompt: 'What is the code?', files: [sent.json?.id, '../../x', spare.json?.id] }, ip, cookie: ada.cookie });
+  const given = r.json?.attached;
+  ok(r.status === 201 && given?.length === 1 && given[0].name === 'notes.txt' && r.json.box, `the task takes it, and only it (${r.status} ${JSON.stringify(given)})`);
+  r = await call(`/api/tasks/${r.json?.id}/given/${sent.json?.id}`, { ip, cookie: vic.cookie });
+  ok(r.status === 200 && r.json?.text === 'the code is MUZ-42', 'anyone who sees the task sees its file');
+  r = await call('/api/agents/nova/tasks', { method: 'POST', body: { prompt: 'Again?', files: [sent.json?.id] }, ip, cookie: ada.cookie });
+  ok(r.status === 201 && !r.json?.attached?.length, 'a file goes with one task only');
   r = await call('/api/server', { ip, cookie: ada.cookie });
   ok(r.status === 403 && r.json?.error === 'auth.adminOnly', 'the Server page is for admins');
   r = await call('/api/me', { ip, cookie: vic.cookie });

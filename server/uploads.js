@@ -8,9 +8,19 @@ import { readPdf } from './pdf.js';
 
 // Files the user gives an agent: any type, zips included. The agent gets all
 // of them with every task. Stored as data/uploads/<agent>/<id>--<name>.
+//
+// The same "boxes" (a folder of <id>--<name> files) hold the files given with
+// one task (data/task-files/<box>/, the task and the tasks that grow out of it
+// get them) and with one chat message (data/chat-files/<chat>/). The browser
+// sends such a file before the task or message exists: it waits in
+// data/uploads-staged/inbox/ until it is taken (moveUploads), a day at most.
 
 export const MAX_FILE_BYTES = 100 * 1024 * 1024;
 export const MAX_FILES = 20;
+export const MAX_GIVEN = 10; // files with one task or one chat message
+export const STAGED_BOX = 'inbox';
+const STAGED_MAX = 200;
+const STAGED_HOURS = 24;
 // What one task can carry to the AI. Claude reads images up to 5 MB and
 // requests up to 32 MB, so binaries are budgeted below that.
 const MAX_TEXT_CHARS = 150_000; // per file
@@ -61,11 +71,15 @@ async function findFile(dir, agentId, id) {
 }
 
 // Saves an uploaded file (raw bytes). Throws an Error with a message for the user.
-export async function saveUpload(dir, agentId, rawName, data) {
+// (staged: a file for a task or a chat message, waiting in the staging box)
+export async function saveUpload(dir, agentId, rawName, data, { staged = false } = {}) {
   let name = safeName(rawName);
   if (!data.length) throw new Error(`${name} is empty.`);
   if (data.length > MAX_FILE_BYTES) throw new Error(`${name} is too big (max ${sizeLabel(MAX_FILE_BYTES)}).`);
-  if ((await listUploads(dir, agentId)).length >= MAX_FILES) throw new Error(`An agent can have at most ${MAX_FILES} files. Remove one first.`);
+  if (staged) await pruneStaged(dir);
+  if ((await listUploads(dir, agentId)).length >= (staged ? STAGED_MAX : MAX_FILES)) {
+    throw new Error(staged ? `Too many files are waiting to be sent (${STAGED_MAX}). Send or remove some first.` : `An agent can have at most ${MAX_FILES} files. Remove one first.`);
+  }
   // A photo's name can lie about its format; name it by what it really is.
   const type = imageType(data);
   if (type) {
@@ -83,6 +97,50 @@ export async function deleteUpload(dir, agentId, id) {
   const found = await findFile(dir, agentId, id);
   if (found) await fs.unlink(found.file);
   return Boolean(found);
+}
+
+// The staged files `ids` (in that order, at most MAX_GIVEN; ones gone are
+// left out) move into the box `to` of the folder `toDir`: what the task or
+// the message keeps, [{ id, name, kind, size }].
+export async function moveUploads(stagedDir, ids, toDir, to) {
+  const out = [];
+  const wanted = [...new Set((Array.isArray(ids) ? ids : []).map(String))].slice(0, MAX_GIVEN);
+  for (const id of wanted) {
+    const found = await findFile(stagedDir, STAGED_BOX, id);
+    if (!found) continue;
+    const box = path.join(toDir, to);
+    await fs.mkdir(box, { recursive: true });
+    const target = path.join(box, path.basename(found.file));
+    await fs.rename(found.file, target).catch(async () => {
+      // (another drive: copied, then the staged one removed)
+      await fs.copyFile(found.file, target);
+      await fs.unlink(found.file).catch(() => {});
+    });
+    const st = await fs.stat(target);
+    out.push({ id: found.id, name: found.name, kind: found.kind, size: st.size });
+  }
+  return out;
+}
+
+// Staged files nobody sent (the page closed, the task never given) go after a day.
+export async function pruneStaged(stagedDir, { now = Date.now(), hours = STAGED_HOURS } = {}) {
+  const box = path.join(stagedDir, STAGED_BOX);
+  for (const name of await fs.readdir(box).catch(() => [])) {
+    const file = path.join(box, name);
+    const st = await fs.stat(file).catch(() => null);
+    if (st && now - st.mtimeMs > hours * 3600_000) await fs.unlink(file).catch(() => {});
+  }
+}
+
+// The boxes of `dir` that nothing uses any more (a task deleted, a chat removed) go.
+export async function pruneBoxes(dir, keep) {
+  let removed = 0;
+  for (const name of await fs.readdir(dir).catch(() => [])) {
+    if (keep.has(name)) continue;
+    await fs.rm(path.join(dir, name), { recursive: true, force: true }).catch(() => {});
+    removed++;
+  }
+  return removed;
 }
 
 // ---------- reading files for the agent ----------
@@ -149,18 +207,42 @@ export async function readUpload(dir, agentId, id) {
   return { name: found.name, kind: 'text', text: text.slice(0, 200_000), truncated: text.length > 200_000 };
 }
 
-// Everything an agent gets with a task, within the per-task budget.
+// Everything an agent gets with a task, within the per-task budget: the
+// files given with the task first (`given`: [{ dir, box }], the task's own
+// and those of the tasks it grew out of), then the agent's own (unless
+// `own` is false).
 // Returns [{ name, kind: 'text'|'image'|'pdf'|'listed', text?, mime?, base64?, note? }].
-export async function loadAttachments(dir, agentId) {
+export async function loadAttachments(dir, agentId, { given = [], own = true } = {}) {
+  return filesForAi([...given.map((g) => ({ dir: g.dir, box: g.box })), ...(own ? [{ dir, box: agentId }] : [])]);
+}
+
+// The files of some boxes as the pieces an AI reads, within one budget.
+// sources: [{ dir, box, ids? }] (ids: only these files of the box, in that
+// order); maxText: the characters of text they may bring together.
+export async function filesForAi(sources, { maxText = MAX_TOTAL_TEXT } = {}) {
   const out = [];
   let textChars = 0;
   let binaryBytes = 0;
   let images = 0;
-  for (const meta of await listUploads(dir, agentId)) {
-    const found = await findFile(dir, agentId, meta.id);
+  const metas = [];
+  for (const s of sources) {
+    const all = await listUploads(s.dir, s.box);
+    const pick = s.ids ? s.ids.map((id) => all.find((m) => m.id === id)).filter(Boolean) : all;
+    for (const m of pick) metas.push({ ...m, dir: s.dir, box: s.box });
+  }
+  for (const meta of metas) {
+    const found = await findFile(meta.dir, meta.box, meta.id);
+    if (!found) continue;
     for (const part of await digest(found.file, found.name)) {
       if (part.kind === 'text') {
-        if (textChars + part.text.length > MAX_TOTAL_TEXT) {
+        if (textChars + part.text.length > maxText) {
+          // (a little of a long file is better than none, when it's the first to not fit)
+          const room = maxText - textChars;
+          if (room > 2000) {
+            textChars = maxText;
+            out.push({ ...part, text: `${part.text.slice(0, room)}\n…[the rest is cut off: the files together have more text than the AI reads at once]` });
+            continue;
+          }
           out.push({ name: part.name, kind: 'listed', note: 'text not included this time: the files together have too much text' });
           continue;
         }

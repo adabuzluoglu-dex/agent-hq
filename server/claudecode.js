@@ -464,23 +464,29 @@ export class ClaudeCode {
   }
 
   // The command line of one run.
-  args(chat, { mcpConfig = '', manifestoFile = '' } = {}) {
+  args(chat, { mcpConfig = '', manifestoFile = '', filesDir = '' } = {}) {
     const mode = this.modeOf(chat);
     const out = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--model', chat.model || this.model(), '--permission-mode', PERMISSION[mode]];
     if (chat.cc?.session) out.push('--resume', chat.cc.session);
     if (manifestoFile) out.push('--append-system-prompt-file', manifestoFile);
     if (mcpConfig && (mode === 'ask' || mode === 'edits')) out.push('--mcp-config', mcpConfig, '--permission-prompt-tool', 'mcp__agenthq__approve');
+    // the folder of the files sent in the chat: it may read them there
+    if (filesDir) out.push('--add-dir', filesDir);
     return out;
   }
 
   // One message to Claude Code, its reply into `reply` (the chat's parts).
-  async answer(chat, reply, turn, { emit, emitSoon, fromThisPc }) {
+  // files: the paths of the files sent with the message (it reads them with its own tools).
+  async answer(chat, reply, turn, { emit, emitSoon, fromThisPc, files = [], filesDir = '' }) {
     if (!fromThisPc) throw new CcError('cc.err.onlyHere');
     const key = this.key();
     if (!key) throw new CcError('cc.err.noKey');
     const bin = this.binary();
     if (!bin) throw new CcError('cc.err.notInstalled');
-    const text = chat.messages.findLast((m) => m.role === 'user')?.text || '';
+    const said = chat.messages.findLast((m) => m.role === 'user')?.text || '';
+    const text = files.length
+      ? `${said || 'Look at the attached files.'}\n\n${files.length === 1 ? 'The user attached a file' : 'The user attached files'} (read ${files.length === 1 ? 'it' : 'them'} with your Read tool):\n${files.map((f) => `- ${f}`).join('\n')}`
+      : said;
     const turnId = id();
     const turnDir = path.join(this.dir, 'turns');
     fs.mkdirSync(turnDir, { recursive: true });
@@ -506,7 +512,7 @@ export class ClaudeCode {
     this.turns.set(chat.id, { reply, s, chat, emit, turnId, turn });
     // (a .js program, as the checks use, runs with this Node.js)
     const [cmd, pre] = /\.[cm]?js$/i.test(bin) ? [process.execPath, [bin]] : [bin, []];
-    const child = spawn(cmd, [...pre, ...this.args(chat, { mcpConfig, manifestoFile })], {
+    const child = spawn(cmd, [...pre, ...this.args(chat, { mcpConfig, manifestoFile, filesDir })], {
       cwd: chat.cwd && fs.existsSync(chat.cwd) ? chat.cwd : os.homedir(),
       env: { ...process.env, ANTHROPIC_API_KEY: key, AGENT_HQ_URL: `http://127.0.0.1:${this.port}` },
       stdio: ['pipe', 'pipe', 'pipe'],
