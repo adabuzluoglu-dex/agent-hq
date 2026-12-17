@@ -634,6 +634,10 @@ if (!bin) {
     // only this PC: from "another device" the page shows, but nothing opens or signs in
     const remote = await fetch(`${HQ}/api/browser/start`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '192.0.2.7' }, body: '{}' });
     ok([401, 403].includes(remote.status), `another device can't start the browser (${remote.status})`);
+    // an admin elsewhere (here: through a proxy on this PC, with the access code) sees the settings, not the tabs
+    const seen = await fetch(`${HQ}/api/browser`, { headers: { 'X-Forwarded-For': '192.0.2.7', 'X-Access-Token': fs.readFileSync(path.join(data, 'access-token'), 'utf8').trim() } });
+    const sv = await seen.json().catch(() => ({}));
+    ok(seen.status === 200 && sv.here === false && Array.isArray(sv.tabs) && sv.tabs.length === 0 && sv.profile === '' && sv.settings?.policy, `…and sees no tabs from there (${seen.status})`);
   } catch (err) {
     failures++;
     console.error(`FAILED: the whole server: ${err.stack || err.message}`);

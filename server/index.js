@@ -795,7 +795,11 @@ function taskOptions(body) {
 async function accountsRoute(req, res, parts, here) {
   const [a, b, c, d] = parts;
   const method = req.method;
-  if (a === 'browser' && !b && method === 'GET') return send(res, 200, { ...browser.view(), claude: runtime.claudeView(), teamCommands: config.data.teamCommands, anyFeature: config.data.anyFeature !== false, here });
+  if (a === 'browser' && !b && method === 'GET') {
+    // (the tabs show what's open in the user's accounts: only this PC sees them)
+    const v = browser.view();
+    return send(res, 200, { ...v, ...(here ? {} : { tabs: [], profile: '', detail: '' }), claude: runtime.claudeView(), teamCommands: config.data.teamCommands, anyFeature: config.data.anyFeature !== false, here });
+  }
   if (a === 'accounts' && !b && method === 'GET') {
     if (here && browser.connected) await accounts.check().catch(() => {});
     return send(res, 200, { ...accounts.view(), here });
