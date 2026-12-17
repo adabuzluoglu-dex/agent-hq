@@ -114,7 +114,8 @@ async function browserCheck() {
   }
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-3d-'));
   const port = 3900 + Math.floor(Math.random() * 90);
-  const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js'), '--no-open'], { env: { ...process.env, PORT: String(port), DATA_DIR: data, OLLAMA_HOST: '127.0.0.1:9', HQ_OLLAMA_SETUP_URL: 'http://127.0.0.1:9/none' }, stdio: 'ignore' });
+  // (no first-start setup: on a developer's PC, where CI isn't set, it would install Ollama or pull a model)
+  const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js'), '--no-open'], { env: { ...process.env, PORT: String(port), DATA_DIR: data, AGENTHQ_NO_AUTOSETUP: '1', OLLAMA_HOST: '127.0.0.1:9', HQ_OLLAMA_SETUP_URL: 'http://127.0.0.1:9/none' }, stdio: 'ignore' });
   const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
   try {
     for (let i = 0; i < 60; i++) {

@@ -566,6 +566,14 @@ curl localhost:3941/own/v1/models
 - Use `X-Forwarded-For: <ip>` from 127.0.0.1 to play another device (the server trusts a proxy on this PC). For the `agent` command, which can't add headers, use another address of this computer (127.0.0.2 on Linux/Windows, a LAN address) with the server on `HOST=0.0.0.0`.
 - A Host header that isn't localhost makes even a loopback request "remote" (e.g. http://192.0.2.2:4211 from the same machine).
 
+### Checks on the user's PC (found when the work moved to a Windows laptop with Node 24)
+
+- GitHub's Windows machines give `TEMP` as a short 8.3 path (`C:\Users\RUNNER~1\…`) while `LOCALAPPDATA` is the long one. A check that keeps files under `os.tmpdir()` slips past the documents folder's system-folder rule there, but not on an ordinary PC, where TEMP is inside `%LOCALAPPDATA%`. Make such test folders in the home folder on Windows and macOS, as check-docs.js does.
+- On a laptop's CPU our own AI's `measure()` takes seconds (about 3.6 s on a Ryzen 5 5500U), and a learning session right after an import or a fresh start begins with one. A check that gives the mind one short session should allow a few.
+- A PC without `CI` set runs the first-start setup: a hand-started Agent HQ with a new `DATA_DIR` installs Ollama or pulls a model by itself. Set `AGENTHQ_NO_AUTOSETUP=1` for anything but real use; every check that starts a server does.
+- A stand-in server that ends a streamed response a beat after its last byte lets the next request come on the same kept-alive connection first. Node 24's fetch then missed that next response being cut short until undici's 5-minute body timeout, and Node 22's failed before any of it came. End such responses with their last piece (check-setup.js).
+- `npm run check` chains the suites with `&&`: one failure hides every later suite. To see them all, run the `check-*.js` files one by one.
+
 ### Other
 
 - `serve.js` imports `BRAIN3_TOKENS` from `own/index.js`. Don't make `own/index.js` import `serve.js` (that would be a cycle).

@@ -243,9 +243,12 @@ function encryptedPdf({ userPassword = '' } = {}) {
 
 // ---------- the documents folder ----------
 
-// (macOS keeps its temporary files under /var, which isn't offered as a
-// documents folder: there the test folder is in the home folder)
-const tmp = fs.mkdtempSync(path.join(process.platform === 'darwin' ? os.homedir() : os.tmpdir(), 'hq-docs-'));
+// (macOS keeps its temporary files under /var and Windows under AppData,
+// neither offered as a documents folder: there the test folder is in the home
+// folder. GitHub's Windows machines hid this: their TEMP is a short 8.3 path.
+// It goes at the end even when a check throws.)
+const tmp = fs.mkdtempSync(path.join(process.platform === 'linux' ? os.tmpdir() : os.homedir(), 'hq-docs-'));
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 const folder = path.join(tmp, 'Belgeler');
 fs.mkdirSync(path.join(folder, 'Faturalar'), { recursive: true });
 fs.mkdirSync(path.join(folder, '.gizli'));
@@ -427,7 +430,6 @@ await docs.stop();
   ok(boxesOf(loop1).join() === 'kutu7', 'a loop of parents ends');
   ok(!boxesOf({ id: 'z', box: 'b', attached: [] }).length, 'a box with no files is no box');
 }
-fs.rmSync(tmp, { recursive: true, force: true });
 
 console.log(failures ? `${failures} checks of documents failed` : 'OK: reading PDFs and the documents folder');
 process.exit(failures ? 1 : 0);

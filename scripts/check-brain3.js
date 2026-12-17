@@ -148,7 +148,9 @@ try {
   ok(b.versions().every((v) => v.why !== 'beforeImport'), 'nothing to keep before the first import on a PC where it never learned');
   const there = await b.answer('What does the team do today?', { count: 20 });
   ok(there && there.tokens > 0, 'and it answers there');
-  await learnFor(b, 3000);
+  // (a session right after an import first measures where it stands; on a slow
+  // CPU that can take the whole session, so it gets a few)
+  for (let i = 0; i < 3 && (b.mindView?.tokens || 0) <= manifest.tokens; i++) await learnFor(b, 3000);
   ok((b.mindView?.tokens || 0) > manifest.tokens, `and goes on learning there (${manifest.tokens} -> ${b.mindView?.tokens}, ${b.mindView?.resting || 'learning'})`);
 
   // a second import there: the one it replaces is kept first (it learned meanwhile, in its mind)

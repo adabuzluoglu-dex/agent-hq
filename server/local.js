@@ -924,11 +924,12 @@ export async function downloadOllamaSetup(onProgress, { dir = os.tmpdir(), timeo
     await new Promise((resolve, reject) => out.end((err) => (err ? reject(err) : resolve())));
   } catch (err) {
     out.destroy();
-    fs.rm(part, { force: true }, () => {});
+    // (gone before it fails: nothing is left, and a try again at once keeps its own file)
+    fs.rmSync(part, { force: true });
     throw err;
   }
   if ((total && done !== total) || done < 1024) {
-    fs.rm(part, { force: true }, () => {});
+    fs.rmSync(part, { force: true });
     throw new Error('local.downloadFailed');
   }
   fs.renameSync(part, file);

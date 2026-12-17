@@ -44,12 +44,16 @@ const server = http.createServer((req, res) => {
     res.write(body.subarray(0, SIZE / 3));
     return setTimeout(() => res.destroy(), 30);
   }
-  // (in pieces, so the progress is seen)
+  // (in pieces, so the progress is seen. The last piece ends it: ended a beat
+  // later, the next download came on the same connection before this one was
+  // over, Node 24's fetch then missed that one being cut short for 5 minutes,
+  // and Node 22's failed before any of it came, so the cut was never tested.)
   let at = 0;
   const next = () => {
-    if (at >= SIZE) return res.end();
-    res.write(body.subarray(at, at + 512 * 1024));
-    at += 512 * 1024;
+    const piece = body.subarray(at, at + 512 * 1024);
+    at += piece.length;
+    if (at >= SIZE) return res.end(piece);
+    res.write(piece);
     setTimeout(next, 120);
   };
   next();

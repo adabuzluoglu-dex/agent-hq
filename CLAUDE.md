@@ -102,6 +102,7 @@ git push origin main
 - `check-browser.js` drives a real Chrome, Edge or Chromium if it finds one; without one it skips those parts with a note. `HQ_CHROME_BIN` points it at a browser.
 - `check-3d.js --browser` and the screenshot scripts need Playwright: `npm i -g playwright` and `npx playwright install chromium`, or run them from a folder where Playwright is installed.
 - On Windows, the packages are built and checked by CI on real Windows machines. Locally, `npm run check` works on Windows, macOS and Linux.
+- The user's PC has Node 24; CI and the packages use Node 22. The checks pass on both (HANDOFF.md §8 has what that took).
 - **GitHub from here:** `git push` with the user's own login. For CI, read the runs at `https://github.com/adabuzluoglu-dex/agent-hq/actions`, or use `gh run list` / `gh run view` if `gh` is installed and signed in.
 - **To make a release:** run the **Packages** workflow by hand with `release=vX.Y.Z` (Actions tab → Packages → Run workflow), or `gh workflow run packages.yml -f release=vX.Y.Z`, or push the tag `vX.Y.Z`.
 
