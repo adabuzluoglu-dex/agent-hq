@@ -71,7 +71,7 @@ import { bareFingerprint } from './httpc.js';
 import { modelTurn, activity as placeActivity, poolChanged, setPool } from './providers.js';
 import { Browser, BrowserError } from './browser.js';
 import { AccountError, Accounts } from './accounts.js';
-import { BROWSER_TOOLS } from './chat.js';
+import { BROWSER_TOOLS, TEAM_TOOLS } from './chat.js';
 import { runTool, toolSpecs } from './tools.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
@@ -157,7 +157,12 @@ const claudeCode = new ClaudeCode({ config, dataDir: DATA_DIR, port: PORT, token
 // and Claude Code use them, each in a tab of its own (the Accounts page).
 const browser = new Browser({ config, dataDir: DATA_DIR, hqPort: PORT, onChange: () => broadcastSoon('browser') });
 const accounts = new Accounts({ dataDir: DATA_DIR, browser, onChange: () => broadcastSoon('accounts') });
-const chats = new Chats({ config, dataDir: DATA_DIR, filesDir: CHAT_FILES_DIR, teamModel: () => host.teamModel(), terminal, localWeb, claudeCode, browser, accounts });
+// the chat's AI gives the team tasks with the same tools as Claude Code (mcpTools, mcpCall)
+const chatTeam = {
+  tools: () => mcpTools().filter((t) => TEAM_TOOLS.includes(t.name)).map((t) => ({ name: t.name, description: t.description, parameters: t.inputSchema })),
+  call: (name, args) => mcpCall({ tool: name, input: args }),
+};
+const chats = new Chats({ config, dataDir: DATA_DIR, filesDir: CHAT_FILES_DIR, teamModel: () => host.teamModel(), terminal, localWeb, claudeCode, browser, accounts, team: chatTeam });
 const runtime = new Runtime({
   store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, taskFilesDir: TASK_FILES_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own, bunker, documents, images,
   browser, accounts, localWeb, terminal,

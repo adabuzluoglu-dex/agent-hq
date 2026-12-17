@@ -88,6 +88,8 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 {
   const a = parseArgs(['qwen3:8b', 'what', 'is', 'this', '--verbose', '--system', 'Be brief.', '--keepalive=5m', '-f', 'Modelfile']);
   ok(same(a.words, ['qwen3:8b', 'what', 'is', 'this']) && a.opts.verbose === true && a.opts.system === 'Be brief.' && a.opts.keepalive === '5m' && a.opts.f === 'Modelfile', `the words and the options (${JSON.stringify(a)})`);
+  const t = parseArgs(['nova', 'read', 'these', '--claude', '--browser', '--file', 'a.pdf', '--file=b.txt']);
+  ok(same(t.words, ['nova', 'read', 'these']) && t.opts.claude === true && t.opts.browser === true && same(t.opts.files, ['a.pdf', 'b.txt']), `agent task: who does it, Chrome, and every --file (${JSON.stringify(t)})`);
   const spec = parseModelfile(['# a helper', 'FROM qwen3:8b', 'PARAMETER temperature 0.2', 'PARAMETER num_ctx 8192', 'PARAMETER stop "<|im_end|>"', 'PARAMETER stop </s>', 'SYSTEM """You are short.', 'Very short."""', 'MESSAGE user Hi', 'MESSAGE assistant Hello.', 'TEMPLATE "{{ .Prompt }}"'].join('\r\n'));
   ok(spec.from === 'qwen3:8b' && spec.parameters.temperature === 0.2 && spec.parameters.num_ctx === 8192 && same(spec.parameters.stop, ['<|im_end|>', '</s>']), `FROM and PARAMETER, numbers as numbers, stop as a list (${JSON.stringify(spec.parameters)})`);
   ok(spec.system === 'You are short.\nVery short.' && spec.template === '{{ .Prompt }}' && same(spec.messages, [{ role: 'user', content: 'Hi' }, { role: 'assistant', content: 'Hello.' }]), `SYSTEM over two lines, TEMPLATE, MESSAGE (${JSON.stringify(spec)})`);

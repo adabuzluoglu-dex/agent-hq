@@ -125,7 +125,7 @@ On macOS the two launchers end in `.command`; on Linux there's one script for ev
 **One window: the Agent HQ console.** *Start Agent HQ* opens one window that stays open (Agent HQ itself, and the Ollama it starts, run without windows of their own). Type there to talk to the local AI, as in 💬 Chat: the reply streams in, the model's thinking shows on one line, and a command it wants to run in the terminal asks first (`y` once, `a` always in this chat, `n` no). Finished tasks show up there too.
 
 ```
-/task <agent> <what>   give an agent a task, e.g. /task nova find the best planners
+/task <agent> <what>   give an agent a task, e.g. /task nova find the best planners (--claude or --local: who does it; --browser: in your Chrome)
 /agents                what every agent is doing        /status   Agent HQ and the local AI
 /new                   a new chat                       /open     open it in the browser
 /check                 check the local AI               /log      the last lines of its log
@@ -232,6 +232,9 @@ agent list | ps | show | stop | rm | cp | create NAME -f Modelfile | use MODEL
 agent own                                  # our own AI: how far it is, learn, read, ask, export…
 agent run our-own-ai                       # talk to it once it's Brain 3
 agent task nova "find the best planners" --wait
+agent task hermes "sum up this invoice" --claude --browser --file invoice.pdf
+agent chrome | chrome start | chrome stop   # 🧭 the Chrome the team uses, and its tabs
+agent accounts                             # 🔑 the sites signed in there, the API keys
 agent status | start | stop | serve | logs | doctor | setup
 ```
 
@@ -803,6 +806,7 @@ Agent HQ finds it by itself (checking again every few minutes) and uses the mode
 - The answer is written in as it comes, with Markdown, tables and code blocks (each with a copy button).
 - **💭 Thinking**: models that can think first (Qwen 3, DeepSeek R1, Gemma…) show their thinking as they think; it folds into *Thought for 6 s* once the answer begins, and opens with a click. Switch it off for quicker answers. Thinking sent in its own field (Ollama, LM Studio, llama.cpp) and inside `<think>` tags both work.
 - **🧭 Chrome** (on by default, only on this PC): the AI uses your Chrome and accounts in the chat's own tab. Each step is a card (*Opened…*, *Clicked [5]*, *Typed into [3]…*) with the page's title and what the AI saw; a click that sends, posts, buys or deletes asks you first (**Allow** / **Don't**). 👁 opens the tab's picture on the Accounts page.
+- **👥 Team** (on by default): the chat's AI gives your agents tasks (`team_task`: an agent, the task, the local AI or Claude, in your Chrome or not), sees what the team does (`team_tasks`) and reads a task's result (`team_result`), the same tools Claude Code has. Each one is a card in the chat (*Gave Quill a task…*). Ask it *"have Nova research this and tell me when it's done"*.
 - **⌨️ The terminal**: with *Terminal: ask me* (the default), the AI can ask to run a command on the PC. You see the command and why, and choose **Allow**, **Always allow in this chat** or **Don't run**; its output is shown, the AI reads it and carries on. *Terminal: just run* runs them without asking, except risky ones (deleting many files, formatting, shutting down, piping a download into a shell), which always ask. *No terminal* switches it off. Models that can't use tools answer in words.
 - Copy, read aloud, **Again** (a new answer), **Stop**; chats are kept in `data/chats/`, named after their first message, and can be renamed or deleted.
 - Only the PC itself can let the AI use the terminal: a message sent from the iPad gets no terminal, and commands can't be allowed from another device.

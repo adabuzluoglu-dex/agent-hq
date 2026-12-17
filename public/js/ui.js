@@ -7971,7 +7971,7 @@ const chat = {
   chats: new Map(), // id -> the whole chat
   ais: null, // the local AIs and their models: [{ url, name, type, kind, running, models, main }]
   aisAt: 0,
-  draft: { url: '', model: '', think: true, terminal: 'ask', web: true, browser: true }, // for a new chat
+  draft: { url: '', model: '', think: true, terminal: 'ask', web: true, browser: true, team: true }, // for a new chat
   open: new Set(), // thinking and command parts the user opened (message id:part index)
   closed: new Set(), // …and the ones they closed while they were still live
   listShown: false, // the chat list over the conversation (narrow panels)
@@ -8249,6 +8249,7 @@ function chatPickersHtml() {
     <button type="button" class="chip-toggle" data-chat="think" aria-pressed="${s.think ? 'true' : 'false'}" title="${esc(t('chat.thinkTip'))}" aria-label="${esc(t('chat.think'))}">💭<span class="ct-label"> ${esc(t('chat.think'))}</span></button>
     ${features.web ? `<button type="button" class="chip-toggle" data-chat="web" aria-pressed="${s.web !== false ? 'true' : 'false'}" title="${esc(t('chat.webTip'))}" aria-label="${esc(t('web.name'))}">🌐<span class="ct-label"> ${esc(t('web.name'))}</span></button>` : ''}
     ${features.accounts ? `<button type="button" class="chip-toggle" data-chat="browser" aria-pressed="${s.browser !== false ? 'true' : 'false'}" title="${esc(t('chat.browserTip'))}" aria-label="Chrome" ${chat.here ? '' : 'disabled'}>🧭<span class="ct-label"> Chrome</span></button>` : ''}
+    <button type="button" class="chip-toggle" data-chat="team" aria-pressed="${s.team !== false ? 'true' : 'false'}" title="${esc(t('chat.teamTip'))}" aria-label="${esc(t('chat.team'))}">👥<span class="ct-label"> ${esc(t('chat.team'))}</span></button>
     <label class="chat-ai-term" title="${esc(t('chat.terminalTip'))}"><span aria-hidden="true">🤖</span><select id="chat-terminal" data-chat-set="terminal" aria-label="${esc(t('chat.terminal'))}" ${chat.here ? '' : 'disabled'}>
       ${['off', 'ask', 'auto'].map((v) => `<option value="${v}" ${s.terminal === v ? 'selected' : ''}>${esc(t(`chat.terminal.${v}`))}</option>`).join('')}
     </select></label>`;
@@ -8345,7 +8346,7 @@ function chatPartHtml(m, p, i, live) {
 
 // A step in the user's Chrome (or with their accounts): what it does, where
 // it is, the question when it asks first, the page as the AI read it.
-const BROWSER_ICONS = { browser_open: '🧭', browser_read: '📖', browser_click: '👆', browser_type: '⌨️', browser_press: '⌨️', browser_scroll: '🖱️', browser_back: '↩️', accounts_list: '🔑', account_api: '🔌' };
+const BROWSER_ICONS = { browser_open: '🧭', browser_read: '📖', browser_click: '👆', browser_type: '⌨️', browser_press: '⌨️', browser_scroll: '🖱️', browser_back: '↩️', accounts_list: '🔑', account_api: '🔌', team_task: '📝', team_tasks: '👥', team_result: '📬' };
 function browserPartHtml(p, key) {
   const a = p.args || {};
   const what = {
@@ -8358,6 +8359,9 @@ function browserPartHtml(p, key) {
     browser_back: () => t('chat.br.back'),
     accounts_list: () => t('chat.br.accounts'),
     account_api: () => t('chat.br.api', { method: a.method || 'GET', path: a.path || '', name: a.account || '' }),
+    team_task: () => t('chat.br.teamTask', { name: agentById(a.agent_id)?.name || a.agent_id || '', text: String(a.task || '').slice(0, 90) }),
+    team_tasks: () => t('chat.br.teamTasks'),
+    team_result: () => t('chat.br.teamResult', { id: a.task_id || '' }),
   }[p.name]?.() || p.name;
   const status = {
     asking: `<span class="cm-tool-st ask">⏸ ${esc(t('chat.tool.asking'))}</span>`,
@@ -8659,6 +8663,7 @@ panel.addEventListener('click', async (e) => {
     if (what === 'cc-key') openCoach();
     if (what === 'web') await changeChat({ web: chatSettings().web === false });
     if (what === 'browser') await changeChat({ browser: chatSettings().browser === false });
+    if (what === 'team') await changeChat({ team: chatSettings().team === false });
     if (what === 'br-look') openAccounts('chrome');
     if (what === 'web-open') openWeb(b.dataset.ref);
     if (what === 'term') {

@@ -121,6 +121,8 @@ export function parseArgs(list) {
     let [, key, value] = m;
     key = key.toLowerCase();
     if (value === undefined && TAKES_VALUE.has(key) && i + 1 < list.length) value = list[++i];
+    // (--file more than once: all of them, in opts.files)
+    if (key === 'file' && typeof value === 'string') opts.files = [...(opts.files || []), value];
     opts[key] = value === undefined ? true : value;
   }
   return { words: positional, opts };
@@ -1153,7 +1155,7 @@ async function agents() {
 }
 
 async function task(who, text, opts) {
-  if (!who || !text) throw new CliError('agent task AGENT "what to do" [--wait]');
+  if (!who || !text) throw new CliError('agent task AGENT "what to do" [--wait] [--claude|--local] [--browser] [--file PATH]...');
   await ensureRunning();
   const st = await api('/api/state');
   const agent = st.agents.find((a) => a.id === who.toLowerCase() || a.name.toLowerCase() === who.toLowerCase());
@@ -1165,9 +1167,24 @@ async function task(who, text, opts) {
     if (event === 'task' && data.id === id && ['done', 'failed', 'cancelled'].includes(data.status)) finish(data);
   }) : null;
   if (events) await events.ready.catch(() => {});
-  const t = await api(`/api/agents/${agent.id}/tasks`, { method: 'POST', body: { prompt: text } });
+  // who does it (Claude or the local AI), the user's Chrome, and files that go with it
+  const body = { prompt: text };
+  if (opts.claude) body.brain = 'claude';
+  else if (opts.local) body.brain = 'local';
+  if (opts.browser) body.browser = true;
+  const files = opts.files || [];
+  if (files.length) {
+    body.files = [];
+    for (const file of files) {
+      if (!fs.existsSync(file) || !fs.statSync(file).isFile()) throw new CliError(`There is no file ${file}.`);
+      const up = await api(`/api/files?name=${encodeURIComponent(path.basename(file))}`, { method: 'POST', raw: fs.readFileSync(file) });
+      body.files.push(up.id);
+    }
+  }
+  const t = await api(`/api/agents/${agent.id}/tasks`, { method: 'POST', body });
   id = t.id;
-  info(`📝 Given to ${bold(agent.name)} (task ${id}).`);
+  const extras = [body.brain === 'claude' ? '✳️ Claude' : body.brain === 'local' ? 'the local AI' : '', body.browser ? '🧭 Chrome' : '', files.length ? `📎 ${files.length} file${files.length > 1 ? 's' : ''}` : ''].filter(Boolean);
+  info(`📝 Given to ${bold(agent.name)} (task ${id})${extras.length ? `: ${extras.join(', ')}` : ''}.`);
   if (!events) return 0;
   info(edim('Waiting for it to be done (Ctrl+C stops waiting; the task goes on)…'));
   const end = await done;
@@ -1178,6 +1195,46 @@ async function task(who, text, opts) {
     return 1;
   }
   out(full.result || end.result || '');
+  return 0;
+}
+
+// ---------- 🧭 the user's Chrome and accounts ----------
+
+async function chrome(sub) {
+  await ensureRunning();
+  if (sub === 'start' || sub === 'stop') {
+    await api(`/api/browser/${sub}`, { method: 'POST', body: {} });
+    if (sub === 'stop') {
+      info('🧭 Chrome is closed (it starts again when the team needs it).');
+      return 0;
+    }
+  } else if (sub) throw new CliError('agent chrome [start|stop]');
+  const b = await api('/api/browser');
+  const name = b.using?.name || b.found?.[0]?.name || 'Chrome';
+  out(b.connected ? `🧭 ${bold(name)} is connected${b.version ? dim(` (${b.version})`) : ''}${b.headless ? dim(', hidden') : ''}.` : b.found?.length || b.settings?.mode === 'attach' ? `🧭 ${name} is not running now; it starts when the team needs it (agent chrome start).` : '🧭 No Chrome, Edge, Brave or Chromium found on this PC.');
+  if (b.error) out(ered(`   ${words(b.error)}`));
+  out(dim(`   Asking first: ${b.settings?.policy || 'ask'} · who does the browser work: ${b.settings?.worker || 'auto'}`));
+  const tabs = b.tabs || [];
+  if (tabs.length) {
+    out('');
+    out(bold('Tabs in use'));
+    for (const tab of tabs) out(`  ${tab.label || tab.owner}  ${dim(tab.title || '')} ${dim(tab.url || '')}`);
+  } else if (b.here === false) out(dim('   (The tabs show only on the PC itself.)'));
+  return 0;
+}
+
+async function accountsList() {
+  await ensureRunning();
+  const a = await api('/api/accounts');
+  const signed = a.sites.filter((s) => s.on);
+  out(bold(`🔑 Signed in (${signed.length} of ${a.sites.length} sites)`));
+  for (const s of signed) out(`  ${s.icon} ${s.name.padEnd(16)} ${s.allowed ? 'the team may use it' : dim('not for the team')}`);
+  if (!signed.length) out(dim('  None yet: sign in on the 🧭 Accounts page, in the Chrome Agent HQ uses.'));
+  const keys = a.apis.filter((k) => k.set);
+  out('');
+  out(bold(`🗝️ API keys (${keys.length})`));
+  for (const k of keys) out(`  ${k.icon} ${k.name.padEnd(16)} ${dim(k.hint)} ${k.allowed ? 'the team may use it' : dim('not for the team')}`);
+  if (!keys.length) out(dim('  None yet.'));
   return 0;
 }
 
@@ -2155,7 +2212,11 @@ Our own AI (it learns on this PC, and becomes Brain 3: agent run ${OWN_MODEL}):
 
 The team:
   agents                  the agents and what they're doing
-  task AGENT TEXT         give an agent a task (--wait: wait, and print the result)
+  task AGENT TEXT         give an agent a task (--wait: wait, and print the result;
+                          --claude or --local: who does it; --browser: in your Chrome
+                          and accounts; --file PATH, more than once: files with it)
+  chrome [start|stop]     🧭 the Chrome the team uses: connected, the tabs in use
+  accounts                🔑 the sites you're signed in to there, and the API keys
 
 Agent HQ:
   serve [--lan]           run Agent HQ here, in this window (Ctrl+C stops it)
@@ -2302,6 +2363,11 @@ export async function main(argv = process.argv.slice(2)) {
       return agents();
     case 'task':
       return task(args[0], args.slice(1).join(' ').trim(), opts);
+    case 'chrome':
+    case 'browser':
+      return chrome(args[0]);
+    case 'accounts':
+      return accountsList();
     case 'serve':
       return serve(opts);
     case 'start': {

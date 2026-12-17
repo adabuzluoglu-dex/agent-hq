@@ -3572,5 +3572,10 @@
   "err.claudeBusy": "Claude is busy right now; the task tries again by itself.",
   "err.claudeOffline": "Couldn't reach Claude (the internet?); the task tries again by itself.",
   "err.claude": "Claude refused the request. The activity log has the details.",
-  "err.claudeRefused": "Claude wouldn't do this task."
+  "err.claudeRefused": "Claude wouldn't do this task.",
+  "chat.team": "Team",
+  "chat.teamTip": "The AI may give your agents tasks and read their results",
+  "chat.br.teamTask": "Gave {name} a task: {text}",
+  "chat.br.teamTasks": "Looked at what the team does",
+  "chat.br.teamResult": "Read the result of task {id}"
 }

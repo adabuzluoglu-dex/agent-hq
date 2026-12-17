@@ -93,6 +93,14 @@ function ollamaServer() {
         const last = q.messages.at(-1);
         const lastUser = [...q.messages].reverse().find((m) => m.role === 'user')?.content || '';
         const webTools = (q.tools || []).some((t) => t.function?.name === 'search_local_web');
+        const teamTools = (q.tools || []).some((t) => t.function?.name === 'team_task');
+        if (teamTools && /the team/i.test(lastUser)) {
+          // a task for Quill, then the answer with what came back
+          if (last.role === 'user') line({ tool_calls: [{ function: { name: 'team_task', arguments: { agent_id: 'quill', task: 'Write a haiku about tea' } } }] });
+          else line({ content: `Done: ${last.content}` });
+          res.end(`${JSON.stringify({ message: { role: 'assistant', content: '' }, done: true, prompt_eval_count: 50, eval_count: 20, eval_duration: 400e6 })}\n`);
+          return;
+        }
         if (webTools && /local web/i.test(lastUser)) {
           // search, then read the first result, then answer from it
           if (last.role === 'user') line({ tool_calls: [{ function: { name: 'search_local_web', arguments: { query: 'water purification' } } }] });
@@ -338,6 +346,35 @@ const waitFor = async (fn, ms = 10_000) => {
   ok(again.list().length === chats.list().length && again.get(chat.id).title === 'My chat', 'the chats are kept, with their names');
   chats.remove(chat.id);
   ok(!chats.get(chat.id) && !fs.existsSync(path.join(dataDir, 'chats', `${chat.id}.json`)), 'a chat can be deleted');
+}
+
+// 6b) The team: the chat's AI gives an agent a task (the same tools as Claude Code's)
+{
+  const given = [];
+  const team = {
+    tools: () => [{ name: 'team_task', description: 'Give an agent a task', parameters: { type: 'object', properties: { agent_id: { type: 'string' }, task: { type: 'string' } }, required: ['agent_id', 'task'] } }, { name: 'team_tasks', description: 'What the team does', parameters: { type: 'object', properties: {} } }],
+    call: async (name, args) => (name === 'team_task' ? (given.push(args), { content: `Queued task t123 for Quill. team_result gives its result when it's done.` }) : { content: 'The team: idle' }),
+  };
+  const withTeam = new Chats({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'hq-chat-team-')), config, teamModel: () => 'thinker:8b', team });
+  await withTeam.open();
+  const chat = withTeam.create({});
+  ok(chat.team === true, 'a new chat may use the team');
+  withTeam.send(chat.id, { text: 'Ask the team for a haiku', fromThisPc: true });
+  let done = null;
+  for (let t = 0; t < 600 && withTeam.get(chat.id).busy; t++) await pause(50);
+  done = withTeam.get(chat.id).messages.at(-1);
+  const card = done.parts.find((p) => p.type === 'browser' && p.name === 'team_task');
+  ok(given.length === 1 && given[0].agent_id === 'quill' && /haiku/.test(given[0].task), `the task reached the team (${JSON.stringify(given)})`);
+  ok(card?.status === 'done' && /Queued task t123/.test(card.title) && done.parts.some((p) => p.type === 'text' && /Done: Queued task t123/.test(p.text)), `the step shows in the chat and the AI read what came back (${done.status} ${JSON.stringify(done.parts.map((p) => [p.type, p.name, p.status]))})`);
+  ok(seen.ollama.at(-1).messages[0].content.includes('team_task'), 'the AI is told it can work with the team');
+  withTeam.update(chat.id, { team: false });
+  withTeam.send(chat.id, { text: 'Ask the team again', fromThisPc: true });
+  for (let t = 0; t < 600 && withTeam.get(chat.id).busy; t++) await pause(50);
+  ok(given.length === 1 && !(seen.ollama.at(-1).tools || []).some((x) => x.function?.name === 'team_task'), 'the Team switch off: no team tools');
+  const plain = chats.create({});
+  chats.send(plain.id, { text: 'Ask the team for a poem', fromThisPc: true });
+  await finished(plain.id);
+  ok(!(seen.ollama.at(-1).tools || []).some((x) => x.function?.name === 'team_task'), 'without the team hook the chat offers no team tools');
 }
 
 // 7) Local Web: the AI searches the downloaded articles, reads a page, and answers from it

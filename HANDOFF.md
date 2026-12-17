@@ -8,7 +8,7 @@ This file is for an AI picking up work on **Agent HQ**. It covers:
 - where things stand right now
 - what comes next
 
-It was written on 2026-12-01 and last updated on 2026-12-17, after the 0.14.0 release (see §4 and §5).
+It was written on 2026-12-01 and last updated on 2026-12-17, after the 0.14.0 release and the polish round after it, when the work moved from a cloud session to the user's own computer (see §5). `CLAUDE.md` has the short version; Claude Code reads it by itself.
 
 ---
 
@@ -49,6 +49,7 @@ It was written on 2026-12-01 and last updated on 2026-12-17, after the 0.14.0 re
   - **Do not publish a GitHub release, and do not bump the version, unless the user says so.**
   - The user said: *"don't release every version with every command, in 5–6 commands I will tell you"*.
   - Pushing code to `main` is fine and expected.
+- **A zip after every update (the user's standing request, 2026-12-17):** at the end of every round of Agent HQ changes, once it's pushed, build the Windows package and send it (as below) without being asked.
 - **"Give me the zip file"** means:
   1. Build the Windows package: `node scripts/build-package.js --os windows --arch x64`.
   2. Send `dist/AgentHQ-Windows-x64.zip` to the user as a file. It is about 33 MB.
@@ -66,12 +67,12 @@ It was written on 2026-12-01 and last updated on 2026-12-17, after the 0.14.0 re
 - **After a push:**
   - CI (`.github/workflows/packages.yml`) builds and smoke-tests real packages on Windows, macOS and Linux. Wait for it to pass.
   - Read the runs from the public API, e.g. `curl -s https://api.github.com/repos/adabuzluoglu-dex/agent-hq/actions/runs/<id>/jobs`.
-  - The GitHub MCP tools were retired in this environment. `gh api` (REST) may work.
+  - On the user's own computer: `git push` with their login, and the Actions tab on GitHub (or `gh run list` / `gh run view` when `gh` is installed). In the old cloud session only `gh api` (REST) worked.
 - **Code style:**
   - Comments explain *why*, in plain English sentences.
   - Interface texts are short and friendly.
   - New features get a test in `scripts/check-*.js` and a section in `README.md`.
-- **The user's messages are terse and sometimes cut off.** The last feature request ended with "…also add". It was never finished; see §6.
+- **The user's messages are terse and sometimes cut off.** Read for intent; ask only when the answer would change what you do.
 
 ---
 
@@ -118,8 +119,9 @@ server/
     serve.js      OpenAI-compatible endpoint /own/v1/models, /own/v1/chat/completions
     instinct.js   small logistic learners + Job (earned/lost by accuracy)
   bunker/         offline library (ZIM files: Wikipedia etc.) + index
-  chat.js         Chat page backend (any local AI, thinking, terminal tool with approval);
-                  a chat whose AI is "claude-code" goes to claudecode.js
+  chat.js         Chat page backend (any local AI, thinking, terminal tool with approval, Local
+                  Web, Chrome and the team's tools); a chat whose AI is "claude-code" goes to
+                  claudecode.js
   claudecode.js   Claude Code in the Chat: finds or downloads the native Claude Code program,
                   runs it per message (-p, stream-json), maps its messages to chat parts
   cc-approve.js   tiny MCP server Claude Code starts for "ask first" modes: its approve tool
@@ -157,7 +159,8 @@ scripts/
   launch.js       start/stop/status/check/restart/uninstall; missingFiles() check of app/files.txt
   console.js      the "Agent HQ window" REPL (talk to the local AI, /task, /stop, /background…)
   agent.js        the `agent` command, like `ollama` (run, pull, list, ps, show, rm, cp, create,
-                  search, sizes, own, agents, task, serve, start, stop, install…); talks to the
+                  search, sizes, own, agents, task, chrome, accounts, serve, start, stop,
+                  install…); talks to the
                   running Agent HQ, starting it when needed; Ollama-style REPL and progress bars
   remote.js       the `agent` command's other computers: ~/.agent-hq/remotes.json (0600,
                   AGENT_HQ_CONFIG), pickTarget(); request()/inspectTls() come from server/httpc.js
@@ -455,11 +458,23 @@ The user wrote (Turkish): *"add connecting Chrome and connecting all internet ac
 
 ---
 
+### The polish round after 0.14 (on main, **not released**)
+
+The user asked (Turkish) to go over every new system, check how it works with the older ones, and make every feature usable from everywhere it makes sense. Found and built:
+
+- **The Chat gives the team tasks** (👥 Team chip, on by default): the local AI's chat gets `team_task`, `team_tasks`, `team_result`, the same tools as Claude Code (index.js `chatTeam` = `mcpTools()`/`mcpCall()` filtered to `TEAM_TOOLS`; chat.js `teamCall`). Each call is a step card (a part of type `browser` with the tool's name, so it is kept in the conversation and stopped on load like the browser's). Test in check-chat.js (6b).
+- **The `agent` command**: `agent task … --claude | --local`, `--browser`, `--file PATH` (more than once: `opts.files`; each uploaded to `/api/files` first); `agent chrome [start|stop]` (connected, the tabs); `agent accounts` (signed-in sites, API keys). Test of the parsing in check-cli.js.
+- **The console window**: `/task <agent> <what> --claude | --local | --browser`.
+- Checked and already joined up: the team's tasks reach every feature (`use_feature`, all abilities on by default), files go with tasks and chats (Claude Code too), Claude or the local AI per agent/task (follow-ups, sub-tasks and chains keep it), Claude Code has Chrome/accounts/Local Web/documents/library/team, missions and research run through the same runtime.
+
 ## 5. Current state (where things stand)
 
-- **0.14.0 is released** (all the work listed in §4). `package.json` is 0.14.0. The working tree is clean.
+- **v0.14.0 is released** (2026-12-17; tag on `4940119`): 5 packages, all the work in §4 up to and including "The Chrome and accounts commit". `package.json` is 0.14.0.
+- **On `main` after it, not released:** the polish round (§4, "The polish round after 0.14"), and `CLAUDE.md`. All 19 suites passed before it was pushed.
 - **The website** (`site/`) shows v0.14 with new sections: 🏙️ the 3D headquarters (`assets/hq3d.jpg`, also `og.jpg`), 🧭 Chrome and accounts (`accounts.jpg`, `who-does-it.jpg`, `chat-chrome.jpg`), 🛰️ Server and Power (`server.jpg`) with the `agent` command, and new FAQ answers (Claude, accounts, other devices). How the pictures were made is in `site/README.md`.
 - The README starts with the website link and the 3D picture.
+- **The repo's "About" text on GitHub** still says "2.5D guild hall": the cloud session wasn't allowed to change repository settings. Suggested text (the user may set it in ⚙️ About): *A local AI host and manager with a 3D headquarters: ten AI agents work on your tasks 24/7 on your own PC, in a real Chrome with your accounts, on the local AI or on Claude.*
+- **The work moved to the user's own computer** on 2026-12-17. Nothing is left in the old cloud session: everything is in this repo.
 - **Leftovers:**
   - The remote branch `claude/v0.12` still exists: deleting it was refused by the git proxy. The user can delete it on GitHub.
   - The old private repo `game-ai` is gone (404); everything lives in `agent-hq`.
@@ -499,7 +514,7 @@ The user wrote (Turkish): *"add connecting Chrome and connecting all internet ac
 ```bash
 npm ci                                   # install (dev deps include esbuild)
 npm start                                # run from source (http://localhost:3000)
-npm run check                            # all 17 test suites
+npm run check                            # all 19 test suites
 node scripts/check-server.js             # just the server: accounts, TLS, gateway, remote CLI (about 20 s)
 node scripts/check-3d.js --browser       # the 3D headquarters in headless Chromium (about 40 s)
 node scripts/check-brain3.js             # just our own AI / Brain 3 (about 25 s)

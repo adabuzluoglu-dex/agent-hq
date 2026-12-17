@@ -3572,5 +3572,10 @@
   "err.claudeBusy": "Claude şu an meşgul; görev kendiliğinden tekrar dener.",
   "err.claudeOffline": "Claude'a ulaşılamadı (internet?); görev kendiliğinden tekrar dener.",
   "err.claude": "Claude isteği reddetti. Ayrıntılar etkinlik kaydında.",
-  "err.claudeRefused": "Claude bu görevi yapmadı."
+  "err.claudeRefused": "Claude bu görevi yapmadı.",
+  "chat.team": "Ekip",
+  "chat.teamTip": "Yapay zekâ ajanlarına görev verebilir ve sonuçlarını okuyabilir",
+  "chat.br.teamTask": "Görev verdi ({name}): {text}",
+  "chat.br.teamTasks": "Ekibin ne yaptığına baktı",
+  "chat.br.teamResult": "{id} görevinin sonucunu okudu"
 }
