@@ -7,6 +7,11 @@ import { readJsonFile, writeJsonFile } from './safefile.js';
 import { DEFAULT_HOURS, cleanHours } from '../public/js/hours.js';
 import { cleanGoal } from '../public/js/earnings.js';
 import { THEME_IDS } from '../public/js/themes.js';
+import { BROWSER_DEFAULTS, cleanBrowser } from './browser.js';
+
+// Claude, when it works for the team (an agent's or a task's choice): the
+// model used unless the user picks another one from their account's list.
+export const CLAUDE_MODEL = 'claude-opus-5-5';
 
 const OLD_THEMES = { pastel: 'cozy', peach: 'cozy', lavender: 'cozy', neon: 'cyber' };
 
@@ -102,8 +107,17 @@ const DEFAULTS = {
   templates: [], // saved tasks: [{ id, name, prompt, agentId, priority }]
   // what the user told the Money engine about themselves (sectors.js BUSINESS_FIELDS)
   business: {},
+  // the user's Chrome for the team (browser.js): how Agent HQ connects to it and what the team may do there
+  browser: { ...BROWSER_DEFAULTS },
+  // commands the team runs in the PC's terminal (run_command): 'ask' = the user says yes to each, 'free'
+  teamCommands: 'ask',
+  // the team may turn on any other feature in the middle of a task (use_feature)
+  anyFeature: true,
+  // Claude doing the team's work (an agent's "worker", or a task's choice) with Brain 1's Claude key:
+  // the model ('' = Brain 1's when it's on Claude, else the recommended one) and the most steps a day
+  claudeWork: { model: '', perDay: 300 },
   // per-agent overrides: { model, baseUrl (another local AI app), effort,
-  // instructions, name, apps, abilities, paused }
+  // instructions, name, apps, abilities, paused, worker ('local' | 'claude'), claudeModel }
   agents: {},
 };
 
@@ -115,7 +129,17 @@ const MAX_TEMPLATES = 60;
 
 // What an agent is allowed to do. Each ability switches a group of tools on
 // or off (see tools.js); all are on unless the user turns one off.
-export const ABILITIES = ['web', 'watch', 'files', 'library', 'team', 'memory', 'calc', 'ask', 'apps', 'publish', 'earnings', 'documents', 'images'];
+export const ABILITIES = ['web', 'watch', 'files', 'library', 'team', 'memory', 'calc', 'ask', 'apps', 'publish', 'earnings', 'documents', 'images', 'browser', 'accounts', 'terminal', 'localweb'];
+export const WORKERS = ['local', 'claude'];
+
+// Claude's work settings: a model name (or '' for the default) and the steps a day.
+export function cleanClaudeWork(raw, before = {}) {
+  const t = raw && typeof raw === 'object' ? raw : {};
+  const was = before && typeof before === 'object' ? before : {};
+  const model = String('model' in t ? t.model ?? '' : was.model || '').trim().slice(0, 120);
+  const perDay = Number('perDay' in t ? t.perDay : was.perDay);
+  return { model: /^[\w.:/-]*$/.test(model) ? model : '', perDay: Number.isFinite(perDay) && perDay > 0 ? Math.round(Math.min(5000, Math.max(10, perDay))) : 300 };
+}
 
 // Self-training settings: on/off and how many a day per agent (1-5).
 function cleanTraining(raw) {
@@ -248,6 +272,10 @@ export class Config {
     this.data.bunker = cleanBunker(this.data.bunker);
     this.data.documents = cleanDocuments(this.data.documents);
     this.data.images = cleanImages(this.data.images);
+    this.data.browser = cleanBrowser(this.data.browser);
+    this.data.claudeWork = cleanClaudeWork(this.data.claudeWork);
+    if (!['ask', 'free'].includes(this.data.teamCommands)) this.data.teamCommands = 'ask';
+    this.data.anyFeature = this.data.anyFeature !== false;
     if (!this.data.modelBench || typeof this.data.modelBench !== 'object' || Array.isArray(this.data.modelBench)) this.data.modelBench = {};
     if (!this.data.modelSpeed || typeof this.data.modelSpeed !== 'object' || Array.isArray(this.data.modelSpeed)) this.data.modelSpeed = {};
     if (!['', 'q8_0', 'q4_0', 'f16'].includes(this.data.localKvCache)) this.data.localKvCache = '';
@@ -327,7 +355,13 @@ export class Config {
         if (THEME_IDS.includes(value)) this.data.theme = value;
       } else if (key === 'workFolder') {
         if (typeof value === 'string') this.data.workFolder = value.trim().replace(/^"(.*)"$/, '$1');
-      } else if (key === 'offline' || key === 'localWebBoost' || key === 'autoUpgrade' || key === 'localAutoStart' || key === 'localPreload' || key === 'localFlash' || key === 'autoSetup' || key === 'localBatchOn') {
+      } else if (key === 'browser') {
+        if (value && typeof value === 'object') this.data.browser = cleanBrowser(value, this.data.browser);
+      } else if (key === 'claudeWork') {
+        if (value && typeof value === 'object') this.data.claudeWork = cleanClaudeWork(value, this.data.claudeWork);
+      } else if (key === 'teamCommands') {
+        if (['ask', 'free'].includes(value)) this.data.teamCommands = value;
+      } else if (key === 'offline' || key === 'localWebBoost' || key === 'autoUpgrade' || key === 'localAutoStart' || key === 'localPreload' || key === 'localFlash' || key === 'autoSetup' || key === 'localBatchOn' || key === 'anyFeature') {
         this.data[key] = value === true || value === 'true' || value === 'on';
       } else if (key === 'localKeepAlive') {
         if (KEEP_ALIVE.includes(value)) this.data.localKeepAlive = value;
@@ -389,6 +423,11 @@ export class Config {
     for (const key of ['model', 'baseUrl']) if (!current[key]) delete current[key];
     if (typeof patch.effort === 'string') current.effort = EFFORTS.includes(patch.effort) ? patch.effort : '';
     if (!current.effort) delete current.effort;
+    // who does its work: the local AI (the team's or its own) or Claude
+    if (typeof patch.worker === 'string') current.worker = WORKERS.includes(patch.worker) ? patch.worker : 'local';
+    if (current.worker !== 'claude') delete current.worker;
+    if (typeof patch.claudeModel === 'string') current.claudeModel = /^[\w.:/-]{0,120}$/.test(patch.claudeModel.trim()) ? patch.claudeModel.trim() : '';
+    if (!current.claudeModel) delete current.claudeModel;
     if (typeof patch.paused === 'boolean') current.paused = patch.paused;
     if (patch.abilities && typeof patch.abilities === 'object') {
       const off = ABILITIES.filter((a) => patch.abilities[a] === false);
@@ -510,6 +549,20 @@ export class Config {
     return this.data.templates.length < before;
   }
 
+  claudeWorkSettings() {
+    return cleanClaudeWork(this.data.claudeWork);
+  }
+
+  // Claude doing an agent's work (with Brain 1's Claude key): the agent's own
+  // Claude model, else the work model, else Brain 1's when it's on Claude.
+  claudeBrain(agentId) {
+    const own = this.data.agents[agentId] || {};
+    const coach = this.data.coach?.provider === 'claude' ? this.data.coach.model : '';
+    const model = own.claudeModel || this.claudeWorkSettings().model || coach || CLAUDE_MODEL;
+    const effort = own.effort || this.data.effort || 'medium';
+    return { provider: 'claude', model, effort, apiKey: this.data.coachClaudeKey || '', baseURL: process.env.HQ_CLAUDE_URL || '', own: true, instructions: own.instructions || '', ready: true, problem: null };
+  }
+
   // The team's AI from Settings, ignoring any agent's own model.
   generalBrain() {
     return this.resolveBrain('');
@@ -561,6 +614,8 @@ export class Config {
       apps: own.apps || [],
       abilities: this.abilities(id),
       paused: Boolean(own.paused),
+      worker: own.worker === 'claude' ? 'claude' : 'local',
+      claudeModel: own.claudeModel || '',
       effective: { provider: 'local', model: brain.model, baseUrl: brain.baseUrl, effort: brain.effort, ready: brain.ready, problem: brain.problem },
     };
   }

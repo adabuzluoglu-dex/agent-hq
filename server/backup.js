@@ -39,6 +39,14 @@ export function createBackup({ dataDir, store, config, withKeys = false, withFil
   } catch {
     // nothing saved yet
   }
+  // the accounts (accounts.js): the sites and what the team may use; their API keys only with the keys
+  try {
+    const acc = JSON.parse(fs.readFileSync(path.join(dataDir, 'accounts.json'), 'utf8'));
+    if (!withKeys) for (const k of Object.values(acc.keys || {})) if (k && typeof k === 'object') k.key = '';
+    files['accounts.json'] = strToU8(JSON.stringify(acc, null, 2));
+  } catch {
+    // none yet
+  }
   for (const folder of [...FOLDERS, ...(withFiles ? FILE_FOLDERS : [])]) addFolder(files, dataDir, folder);
   const total = Object.values(files).reduce((s, f) => s + f.length, 0);
   if (total > MAX_TOTAL) throw new Error('backup.tooBig');
@@ -73,7 +81,7 @@ export function readBackup(buffer) {
     if (name === MANIFEST || name.endsWith('/')) continue;
     const parts = name.split('/');
     if (parts.some((p) => !p || p === '.' || p === '..') || path.isAbsolute(name)) throw new Error('backup.badPath');
-    const ok = name === 'state.json' || name === 'config.json' || (parts.length > 1 && [...FOLDERS, ...FILE_FOLDERS].includes(parts[0]));
+    const ok = name === 'state.json' || name === 'config.json' || name === 'accounts.json' || (parts.length > 1 && [...FOLDERS, ...FILE_FOLDERS].includes(parts[0]));
     if (ok) out[name] = data;
   }
   return { manifest, files: out };
@@ -85,7 +93,7 @@ export function restoreBackup({ dataDir, config }, { files }) {
   const folders = new Set(Object.keys(files).filter((n) => n.includes('/')).map((n) => n.split('/')[0]));
   for (const folder of folders) fs.rmSync(path.join(dataDir, folder), { recursive: true, force: true });
   for (const [name, data] of Object.entries(files)) {
-    if (name === 'config.json') continue;
+    if (name === 'config.json' || name === 'accounts.json') continue;
     // (a name Windows doesn't allow, from a backup made on another system, gets _ for those characters)
     const parts = name.split('/').map((p) => (process.platform === 'win32' ? p.replace(/[<>:"|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '_') : p));
     const dest = path.join(dataDir, ...parts);
@@ -97,11 +105,29 @@ export function restoreBackup({ dataDir, config }, { files }) {
     const incoming = JSON.parse(new TextDecoder().decode(files['config.json']));
     const current = config.exportData(true);
     // keys and links that are already set here stay, when the backup has none
-    for (const key of ['notifyUrl', 'braveApiKey', 'tavilyApiKey', 'publishUrl']) incoming[key] ||= current[key] || '';
+    // (Brain 1's keys too: Claude doing the team's work needs its key)
+    for (const key of ['notifyUrl', 'braveApiKey', 'tavilyApiKey', 'publishUrl', 'coachClaudeKey', 'coachGeminiKey']) incoming[key] ||= current[key] || '';
     incoming.agents ||= {};
     for (const ai of incoming.localAis || []) {
       ai.apiKey ||= (current.localAis || []).find((x) => x.url === ai.url)?.apiKey || '';
     }
     fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify(incoming, null, 2), { mode: 0o600 });
+  }
+  if (files['accounts.json']) {
+    const incoming = JSON.parse(new TextDecoder().decode(files['accounts.json']));
+    let current = {};
+    try {
+      current = JSON.parse(fs.readFileSync(path.join(dataDir, 'accounts.json'), 'utf8'));
+    } catch {
+      // none here yet
+    }
+    // API keys set here stay, when the backup has none
+    incoming.keys ||= {};
+    for (const [id, k] of Object.entries(current.keys || {})) {
+      if (!k?.key) continue;
+      if (!incoming.keys[id]) incoming.keys[id] = k;
+      else if (!incoming.keys[id].key) incoming.keys[id].key = k.key;
+    }
+    fs.writeFileSync(path.join(dataDir, 'accounts.json'), JSON.stringify(incoming, null, 2), { mode: 0o600 });
   }
 }

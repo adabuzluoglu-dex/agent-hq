@@ -32,15 +32,15 @@
 // model's results and numbers (check-up), and what a screen or a task shows
 // (debug). API keys, uploaded files and the agents' memories are not sent.
 
-import { COACH_PROVIDERS, cleanCoach } from './config.js';
+import { CLAUDE_MODEL, COACH_PROVIDERS, cleanCoach } from './config.js';
 
 // The official Claude SDK is loaded the first time Claude is asked (most
 // starts of Agent HQ never need it).
 let sdk = null;
 const anthropicSdk = async () => (sdk ||= (await import('@anthropic-ai/sdk')).default);
 
-// Claude: the model used unless the user picks another one from their account's list
-export const CLAUDE_MODEL = 'claude-opus-5-5';
+// Claude: the model used unless the user picks another one from their account's list (config.js)
+export { CLAUDE_MODEL };
 // models that can hand a declined request to another model inside the same call
 const CLAUDE_FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 const CLAUDE_FALLBACKS = /^claude-(opus-5|sonnet-5-5|fable-5|mythos-5)/;

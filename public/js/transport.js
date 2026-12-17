@@ -46,6 +46,7 @@ export const features = {
   terminal: true, // the terminal: commands on this PC (only from the PC itself)
   server: true, // the Server page: other devices, people, API keys, the model gateway, HTTPS, security, logs
   web: true, // Local Web: the articles downloaded to this PC (the offline library), searched and read like the web
+  accounts: true, // the user's Chrome and internet accounts for the team, and who does the work (the local AI or Claude)
   hintKey: 'team.hint',
 };
 
@@ -97,6 +98,13 @@ export async function api(path, { method = 'GET', body } = {}) {
   });
   if (!res.ok) throw await failed(res);
   return res.json().catch(() => ({}));
+}
+
+// A picture from the server (a browser tab's), as a URL for an <img>.
+export async function apiBlob(path) {
+  const res = await fetch(path, { headers: TOKEN ? { 'X-Access-Token': TOKEN } : {}, cache: 'no-store' });
+  if (!res.ok) throw await failed(res);
+  return URL.createObjectURL(await res.blob());
 }
 
 // A request whose answer comes as lines of JSON while the server works

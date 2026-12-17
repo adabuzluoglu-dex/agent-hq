@@ -642,6 +642,42 @@ For example **Launch a digital product** asks for a topic and who it's for; Scou
 
 Each agent searches the web widely, reads the best sources and writes its findings with links; when every angle is done, Sage writes one report (a short answer, key findings with sources, where sources disagree, next steps, all the sources) and saves it to the 📚 library so the team can use it later. While it runs you see each angle's progress and the searches being made; afterwards, the report and every source.
 
+## 🧭 Chrome and your accounts: the team works in a real browser
+
+**🧭 Accounts** on the rail gives the team, the 💬 Chat's AI and Claude Code a real **Chrome** (or Edge, Brave or Chromium: whichever this PC has). They open sites, read them, click, type, scroll and take pictures of pages, **in the accounts you signed in to there**: your Gmail, Instagram, shop, GitHub, Notion… Agent HQ talks to the browser through Chrome's own DevTools protocol, so there is nothing more to install.
+
+- **Agent HQ's own Chrome profile** (the default): Agent HQ starts the browser with a profile of its own (`data/chrome-profile`), shown, or hidden on a PC without a screen. Sign in there **once** to the accounts the team may use and they stay signed in; your everyday Chrome isn't touched. (Chrome only allows remote control of a profile that isn't the everyday one, so this way always works.) It opens by itself when an AI first needs it, and closes with Agent HQ.
+- **Connect to my open Chrome**: your own Chrome with all your accounts. Switch its remote debugging on in `chrome://inspect/#remote-debugging` (Chrome asks you once to allow it), or start it with `--remote-debugging-port=9222` and a profile folder of its own, and connect; Agent HQ finds it by itself or by the address you give.
+- **Every task, chat and sign-in has a tab of its own**, so agents working at once don't get in each other's way. The Chrome tab of the page lists the tabs in use with a live picture of each (tap it for a fresh one), **Show the window** and **✕**. A task's tab closes when it's done (or stays, if you choose), and tabs nobody used for 45 minutes close by themselves.
+- **How an AI reads a page**: as text, with everything it can click or type into numbered (`[12] button "Sign in"`, `[13] textbox "Email"`); it clicks and types by those numbers. Lists, checkboxes, pop-ups (Escape), endless feeds (scrolling loads more), links that open a new tab (the work goes on there; *back* closes it), frames of the same site and cookie banners all work. A picture of the page goes to an AI that can see it (Claude), and into the agent's files.
+- **What an AI may do there** is your choice: **Ask me before important steps** (the default: it reads, clicks and types by itself, but anything that sends, posts, buys, pays, deletes, books or signs up asks you first, in the task or the chat, with the button's name), **Only read** (open, read, scroll, pictures), or **Everything without asking**.
+- **Never**, whatever you choose: an AI types no password and no card number or security code (you sign in and pay yourself), and it opens no page on this PC or your local network unless you allow that; Agent HQ's own address never. Signing in, the tabs' pictures and everything on the page work only on the PC itself, not from another device.
+
+### 🔑 Accounts
+
+The **Accounts** tab lists 36 sites in groups (Google and mail, social media, work and developer, shopping and selling, music and video, AI, money): Google (Gmail, Drive, Calendar…), YouTube, Microsoft, iCloud, Instagram, Facebook, X, TikTok, LinkedIn, Reddit, Pinterest, Discord, WhatsApp Web, Telegram Web, GitHub, Slack, Notion, Trello, Canva, Dropbox, Amazon, Etsy, eBay, Trendyol, Hepsiburada, Shopify, Spotify, Netflix, Twitch, Steam, ChatGPT, Claude, Hugging Face, PayPal and Stripe; add any other site with its address.
+
+- **Sign in** opens the site's sign-in page in Agent HQ's Chrome, in front; you sign in yourself. Whether a site is signed in is read from the browser's cookies (only their names; nothing is sent anywhere): ✅ *Signed in* / ○ *Not signed in*. For sites whose sign-in can't be told that way, tick **I signed in**. **Sign out** deletes that site's cookies.
+- **Team may use**: switch a site off and no AI can open it, signed in or not. Money sites (PayPal, Stripe) are off until you switch them on.
+- The agents see what's connected with **accounts_list**.
+
+### 🗝️ API keys
+
+Services that give keys: **GitHub**, a **Discord** or **Telegram** bot, **Slack**, **Notion**, **OpenAI**, **Hugging Face**, **Airtable**, **Stripe**, and **any API you add** (its address, the header and what goes before the key; http only inside your local network). The key stays in `data/accounts.json` (readable only by your user account); an AI names the service and the path (`account_api`: `github`, `GET /user/repos`), and **Agent HQ adds the key: the AI never sees it**, and it can't send it to another address or outside the service's API. Anything but GET asks you first (in "Only read" it isn't allowed). **Save** tests the key with a request that only reads and shows whose it is. Money services are the team's only when you say so.
+
+### 🧠 Who does it: the local AI or Claude
+
+Every piece of work can be done by **the local AI** (free, private, on this PC) or by **Claude** (much better on real websites and long jobs, and it sees the pages' pictures; it uses your Claude key, the one Brain 1 uses, and costs money on your Claude account):
+
+- **Each agent**: its **AI brain** tab (or the list on the *Who does it* tab) has **Who does its work**: the local AI, or Claude with the model you pick.
+- **Each task**: every task box has **Who does it** under *More*: the agent's own choice, the local AI or Claude. A follow-up, the parts it hands to teammates and the next steps of a chain go on the same way.
+- **Browser and account work**: the Chrome tab's task box (*What should be done in the browser?*) gives the task to the agent you pick, on the brain the *Who does it* tab chooses.
+- **Claude's limits**: the steps a day (300 by default, 10 to 5,000), today's steps and tokens on the *Who does it* tab, and the model (Brain 1's when it's on Claude, else the recommended one). Without a key, in Offline mode, or past the limit, the work is done by the local AI and the task's log says why; near the limit Claude writes its answer with what it has. Work Claude did isn't checked by Brain 1 again. Claude works with every feature at once, thinks as it needs (adaptive thinking), reads PDFs and pictures you give the task, and its instructions and tools are cached between steps to cost less.
+
+### ✨ Any feature, any time
+
+A task starts with the tools it seems to need (a local model works better with few to choose from). With **The team may use any feature, any time** (on by default), the agent can turn on **any other feature in the middle of the task** with one call (`use_feature`): the browser, your accounts, the terminal, Local Web, your documents, pictures, the team library, teammates, page watching, earnings, publishing, your apps. Its tools are there from the next step on. The new abilities (**🧭 Chrome**, **🔑 Accounts**, **⌨️ Terminal**, **🗺️ Local Web**) are switches in each agent's Abilities like the others. The team's commands in the terminal ask you first (or run by themselves, if you choose; risky ones always ask) and show in the ⌨️ Terminal page with the agent's name.
+
 ## 🔌 Connections: everything the agents can use
 
 Press **🔌 Connect** on the rail (or `K`, or **⚙️ Settings › Connections**) to see everything the agents are connected to, on one screen. It's also the third step of the setup. Only the AI is required; each of the others gives the agents a new way to work for you. Every card shows whether it's connected, and most have a **Test** button that tries it for real.
@@ -716,6 +752,7 @@ In ⚙️ **Settings** (or the **🖥️ Local AI** page) pick the team's model.
 - ⚙️ **Run your own apps** (`.bat`, `.exe`, …) that you added in their **Apps** tab
 - 📂 **Search and read your documents**: the folders you chose in the Library (see *Your documents* below)
 - 🎨 **Make pictures** with the image AI on this PC (see *Pictures* below)
+- 🧭 **Use your Chrome** and the accounts signed in there, 🔑 **call APIs with your keys**, ⌨️ **run commands** in the PC's terminal (asking you first) and 🗺️ **search Local Web** (see *Chrome and your accounts* above); and turn on any of these in the middle of a task when it needs them
 
 Each agent's **AI brain** tab has an **Abilities** list: switch off what you don't want that agent to do, for example the web for an agent that should only work from your files.
 
@@ -761,6 +798,7 @@ Agent HQ finds it by itself (checking again every few minutes) and uses the mode
 
 - The answer is written in as it comes, with Markdown, tables and code blocks (each with a copy button).
 - **💭 Thinking**: models that can think first (Qwen 3, DeepSeek R1, Gemma…) show their thinking as they think; it folds into *Thought for 6 s* once the answer begins, and opens with a click. Switch it off for quicker answers. Thinking sent in its own field (Ollama, LM Studio, llama.cpp) and inside `<think>` tags both work.
+- **🧭 Chrome** (on by default, only on this PC): the AI uses your Chrome and accounts in the chat's own tab. Each step is a card (*Opened…*, *Clicked [5]*, *Typed into [3]…*) with the page's title and what the AI saw; a click that sends, posts, buys or deletes asks you first (**Allow** / **Don't**). 👁 opens the tab's picture on the Accounts page.
 - **⌨️ The terminal**: with *Terminal: ask me* (the default), the AI can ask to run a command on the PC. You see the command and why, and choose **Allow**, **Always allow in this chat** or **Don't run**; its output is shown, the AI reads it and carries on. *Terminal: just run* runs them without asking, except risky ones (deleting many files, formatting, shutting down, piping a download into a shell), which always ask. *No terminal* switches it off. Models that can't use tools answer in words.
 - Copy, read aloud, **Again** (a new answer), **Stop**; chats are kept in `data/chats/`, named after their first message, and can be renamed or deleted.
 - Only the PC itself can let the AI use the terminal: a message sent from the iPad gets no terminal, and commands can't be allowed from another device.
@@ -775,6 +813,7 @@ Pick **Claude Code** at the top of 💬 Chat and you talk to Anthropic's coding 
 - **What it may do** (per chat, at the top): **Full control** (the default: everything without asking, as your user account; ⏹ stops it at once), **Edits freely, asks for commands**, **Asks before commands and edits**, or **Only reads and plans**. When it asks, the card shows **Allow**, **Always** (that tool, in this chat) and **Don't run**; only this PC can answer, and Claude Code only works from this PC. (Run as root, as on some Linux servers, Claude Code allows no full control: there it changes files by itself and asks before commands.)
 - **📜 The manifesto** (on by default, the 👁 button shows it): before Claude Code starts, it's told what Agent HQ is, where everything is on this PC, what runs right now (the local AI and its models, the agents and their tasks, Brain 1, Brain 3), how to drive Agent HQ through its API (in PowerShell on Windows, curl elsewhere), and what it can and can't do here (no screen or mouse control; don't stop Agent HQ, delete its data or touch its app folder unless asked; never reveal the keys). It works faster that way, knowing the system. It's made anew for every message, from the live state, and added to Claude Code's own instructions; switch it off with 📜.
 - **Getting it**: Claude Code's program isn't part of Agent HQ's download (it's about 400 MB, and it's Anthropic's software, under Anthropic's terms). The first time, **Get Claude Code** downloads it from Anthropic's official npm package for this system (`@anthropic-ai/claude-agent-sdk-<system>-<processor>`, about 130 MB), checks it against the SHA-512 the npm registry publishes, and keeps it in `data/claude-code`. A Claude Code already installed on this PC is used instead.
+- **Agent HQ's own tools** (`mcp__hq__…`, in every mode): your **Chrome** in the chat's own tab (`browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_press`, `browser_scroll`, `browser_back`, `browser_screenshot`), your **accounts** (`accounts_list`, `account_api` with your keys, which it never sees), **Local Web**, your **documents** and the **team library**, and **the team** (`team_task` gives an agent a task on the local AI or on Claude, `team_tasks`, `team_result`). A click that sends or buys asks you in the chat first. They come from a small MCP server of Agent HQ's (`server/hq-mcp.js`) that asks Agent HQ for each call.
 - One conversation is one Claude Code session: each message goes on with it (`--resume`), so it remembers what it did. Under the hood it's Claude Code's print mode (`claude -p --output-format stream-json`); asking first goes through a small MCP server of Agent HQ's (`server/cc-approve.js`, `--permission-prompt-tool`).
 
 ### 🌐 Local Web
@@ -964,6 +1003,8 @@ Use **⏸ Pause all** in the top bar to stop all work immediately. Work that's i
 | `TRAIN_IDLE_MINUTES` | `20` | How long an agent has nothing to do before it trains itself |
 | `HQ_CLAUDE_URL`, `HQ_GEMINI_URL` | the services' own | Other addresses for Brain 1's Claude and Gemini (a proxy, or a test server) |
 | `HQ_OWN` | on | `off` switches our own AI off entirely |
+| `HQ_CHROME_BIN` | the first found | The browser Agent HQ starts for the team (Chrome, Edge, Brave or Chromium) |
+| `HQ_CHROME_FLAGS` | | More command-line switches for that browser (e.g. `--no-sandbox` on a test machine) |
 | `HQ_OWN_THREADS` | half the cores: at most 4, or 32 on a PC with 16 cores or more (and a quarter of the memory ÷ 512 MB) | Processor cores our own AI learns on (at most 64) |
 
 ## Languages
@@ -990,6 +1031,11 @@ server/
   claudecode.js Claude Code in the Chat: its program (found or downloaded and checked), each message a run, its lines as the chat's parts
   cc-approve.js The MCP server Claude Code asks "may I?" through, in the chats where it asks first
   manifesto.js  What Claude Code is told first: Agent HQ, this PC, what runs now, its API, what it can and can't do
+  hq-mcp.js     The MCP server that gives Claude Code Agent HQ's tools (Chrome, accounts, Local Web, the team)
+  browser.js    The user's Chrome for the team: found or connected to (DevTools protocol), a tab per task or
+                chat, pages as numbered text, clicks and typing, what asks first, what is never done
+  accounts.js   The user's internet accounts: signed-in sites read from the browser, which ones the team may
+                use, API keys added to requests by Agent HQ (never shown to an AI)
   improve.js    Getting better over time: review and playbook prompts, the exam and its scoring
   speed.js      Speed tuning: measures how a model runs fastest on this PC and keeps its speed profile
   advisor.js    Best AI for this PC: the facts of this PC and its models, Brain 1's or the local AI's pick, checked

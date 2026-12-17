@@ -41,7 +41,8 @@ async function runOpenAI(ctx) {
   const baseUrl = (ctx.brain.baseUrl || '').replace(/\/+$/, '');
   if (!baseUrl) throw new ProviderError('err.noBaseUrl');
   if (!model) throw new ProviderError('err.noModel');
-  const tools = ctx.tools.map((t) => ({
+  // (read at every step: use_feature adds tools in the middle of a task)
+  const toolDefs = () => ctx.tools.map((t) => ({
     type: 'function',
     function: { name: t.name, description: t.description, parameters: t.schema },
   }));
@@ -61,7 +62,7 @@ async function runOpenAI(ctx) {
   ];
   // A server whose model can't use tools: the web is searched for it before
   // it starts, and its tools are left out.
-  let useTools = tools.length > 0 && !NO_TOOLS.has(`${baseUrl} ${model}`);
+  let useTools = ctx.tools.length > 0 && !NO_TOOLS.has(`${baseUrl} ${model}`);
   const addResearch = async () => {
     const notes = ctx.webTools && ctx.research ? await searchForTask(ctx) : '';
     if (!notes) return;
@@ -71,11 +72,11 @@ async function runOpenAI(ctx) {
   };
   if (!useTools || ctx.local?.webBoost) await addResearch();
   let carried = '';
-  const names = new Set(ctx.tools.map((t) => t.name));
   const guard = loopGuard();
   let forceFinal = false;
   for (let step = 0; step < ctx.maxSteps; step++) {
     ctx.setStatus('thinking');
+    const names = new Set(ctx.tools.map((t) => t.name));
     const final = lastStep(ctx, step) || forceFinal;
     if (final && messages.at(-1).role !== 'user') {
       messages.push({ role: 'user', content: forceFinal ? REPEAT_WRAP : WRAP_UP });
@@ -97,7 +98,7 @@ async function runOpenAI(ctx) {
           'Content-Type': 'application/json',
           ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
         },
-        body: JSON.stringify({ model, messages, ...(Number.isFinite(ctx.temperature) ? { temperature: ctx.temperature } : {}), ...(useTools ? { tools, ...(final ? { tool_choice: 'none' } : {}) } : {}) }),
+        body: JSON.stringify({ model, messages, ...(Number.isFinite(ctx.temperature) ? { temperature: ctx.temperature } : {}), ...(useTools ? { tools: toolDefs(), ...(final ? { tool_choice: 'none' } : {}) } : {}) }),
       });
       if (!res.ok) {
         const body = await res.text();
@@ -1059,7 +1060,8 @@ async function runOllama(ctx, base) {
   if (skipsPlan) ctx.log('info', `Our own AI is sure this is a quick one, so ${model} answers straight away (no plan first)`);
   const noToolsNote = () => ctx.log('info', `${model} can't use tools, so it works without files or teammates${ctx.webTools ? ' (Agent HQ searches the web for it before it starts)' : ' or web search'}. Pick a model with tool support (for example qwen3), or run ⚡ Upgrade, for the full agent.`);
   if (ctx.tools.length && !useTools) noToolsNote();
-  const tools = ctx.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } }));
+  // (read at every step: use_feature adds tools in the middle of a task)
+  const toolDefs = () => ctx.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } }));
   const files = ctx.attachments || [];
   const images = vision ? files.filter((f) => f.kind === 'image') : [];
   const unread = files.filter((f) => f.kind === 'pdf' || (f.kind === 'image' && !vision)).map((f) => f.name);
@@ -1080,7 +1082,6 @@ async function runOllama(ctx, base) {
     { role: 'system', content: ctx.system },
     { role: 'user', content: text + research, ...(images.length ? { images: images.map((f) => f.base64) } : {}) },
   ];
-  const names = new Set(ctx.tools.map((t) => t.name));
   const guard = loopGuard();
   let forceFinal = false;
   let carried = ''; // an answer cut off by the length limit, so far
@@ -1088,6 +1089,7 @@ async function runOllama(ctx, base) {
   let firstTold = false;
   for (let step = 0; step < ctx.maxSteps; step++) {
     ctx.setStatus('thinking');
+    const names = new Set(ctx.tools.map((t) => t.name));
     const final = lastStep(ctx, step) || forceFinal;
     if (final && messages.at(-1).role !== 'user') {
       messages.push({ role: 'user', content: forceFinal ? REPEAT_WRAP : WRAP_UP });
@@ -1103,7 +1105,7 @@ async function runOllama(ctx, base) {
     let reply;
     try {
       const think = thinkAt(step);
-      reply = await ollamaChat(base, { model, messages, options, ...(useTools && !final ? { tools } : {}), ...(think === undefined ? {} : { think }) }, ctx, ranOn);
+      reply = await ollamaChat(base, { model, messages, options, ...(useTools && !final ? { tools: toolDefs() } : {}), ...(think === undefined ? {} : { think }) }, ctx, ranOn);
       if (ranOn !== 'local' && !ctx.helpedBy?.has(ranOn)) {
         ctx.helpedBy = new Set([...(ctx.helpedBy || []), ranOn]);
         ctx.log('info', `This step ran on ${release.pc}, a PC that lends its power to this one`);
@@ -1214,9 +1216,165 @@ async function runOllama(ctx, base) {
   throw new ProviderError('err.steps');
 }
 
-// Runs a task on the AI on this PC: Ollama by its own API; LM Studio,
-// llama.cpp, Jan… by the OpenAI protocol.
+// ---------- Claude, when it does the work (an agent's or a task's choice) ----------
+
+let anthropicSdk = null;
+const claudeSdk = async () => (anthropicSdk ||= (await import('@anthropic-ai/sdk')).default);
+const CLAUDE_TOKENS = 16_000;
+// the agent's effort ('low' | 'auto' | 'medium') as Claude's
+const CLAUDE_EFFORT = { low: 'low', auto: 'medium', medium: 'high' };
+const CLAUDE_KEEP_CHARS = 600_000; // what earlier tool results may add up to before the oldest are shortened
+const CLAUDE_KEEP_PICTURES = 3;
+const claudeRefuses = new Map(); // model -> Set of fields it refused ('thinking', 'effort')
+
+export function claudeError(Anthropic, err) {
+  if (err instanceof ProviderError) return err;
+  if (err instanceof Anthropic.APIUserAbortError) return err;
+  if (err instanceof Anthropic.AuthenticationError) return new ProviderError('err.claudeKey', { detail: err.message });
+  if (err instanceof Anthropic.PermissionDeniedError) return new ProviderError('err.claudeAccess', { detail: err.message });
+  if (err instanceof Anthropic.NotFoundError) return new ProviderError('err.claudeModel', { detail: err.message });
+  if (err instanceof Anthropic.RateLimitError) return new ProviderError('err.claudeBusy', { transient: true, detail: err.message });
+  if (err instanceof Anthropic.APIConnectionError) return new ProviderError('err.claudeOffline', { transient: true, detail: err.cause?.message || err.message });
+  if (err instanceof Anthropic.APIError && err.status >= 500) return new ProviderError('err.claudeBusy', { transient: true, detail: err.message });
+  return new ProviderError('err.claude', { detail: err?.message || String(err) });
+}
+
+// Earlier tool results are shortened when they add up to a lot (a long
+// browsing session), and only the newest pictures are kept.
+function shrinkClaude(messages) {
+  let pictures = 0;
+  let chars = 0;
+  for (let i = messages.length - 1; i > 0; i--) {
+    const m = messages[i];
+    if (m.role !== 'user' || !Array.isArray(m.content)) continue;
+    for (const block of m.content) {
+      if (block.type !== 'tool_result' || !Array.isArray(block.content)) {
+        if (block.type === 'tool_result' && typeof block.content === 'string') {
+          chars += block.content.length;
+          if (chars > CLAUDE_KEEP_CHARS && block.content.length > 400) block.content = `${block.content.slice(0, 300)}\n…[shortened: an earlier result]`;
+        }
+        continue;
+      }
+      block.content = block.content.map((c) => {
+        if (c.type === 'image') return ++pictures > CLAUDE_KEEP_PICTURES ? { type: 'text', text: '[a picture you saw earlier]' } : c;
+        if (c.type === 'text') {
+          chars += c.text.length;
+          if (chars > CLAUDE_KEEP_CHARS && c.text.length > 400) return { type: 'text', text: `${c.text.slice(0, 300)}\n…[shortened: an earlier result]` };
+        }
+        return c;
+      });
+    }
+  }
+}
+
+// The newest message is where the cache reads up to (with the system prompt and tools before it).
+function cacheMark(messages) {
+  for (const m of messages) if (Array.isArray(m.content)) for (const b of m.content) delete b.cache_control;
+  const last = messages.at(-1);
+  if (Array.isArray(last?.content) && last.content.length) last.content.at(-1).cache_control = { type: 'ephemeral' };
+}
+
+async function runClaude(ctx) {
+  const Anthropic = await claudeSdk();
+  const { model, apiKey } = ctx.brain;
+  if (!apiKey) throw new ProviderError('err.claudeKey');
+  const client = new Anthropic({ apiKey, ...(ctx.brain.baseURL ? { baseURL: ctx.brain.baseURL } : {}), timeout: 10 * 60_000, maxRetries: 2 });
+  // pictures and PDFs it reads itself; text files go in as text
+  const files = ctx.attachments || [];
+  const first = [];
+  for (const f of files) {
+    if (f.kind === 'image' && f.base64) first.push({ type: 'image', source: { type: 'base64', media_type: f.mime || 'image/png', data: f.base64 } });
+    else if (f.kind === 'pdf' && f.base64) first.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: f.base64 }, title: String(f.name).slice(0, 200) });
+  }
+  first.push({ type: 'text', text: ctx.prompt + attachmentText(files.filter((f) => f.kind !== 'pdf' && f.kind !== 'image')) });
+  const messages = [{ role: 'user', content: first }];
+  const system = [{ type: 'text', text: ctx.system, cache_control: { type: 'ephemeral' } }];
+  const refused = claudeRefuses.get(model) || new Set();
+  claudeRefuses.set(model, refused);
+  const guard = loopGuard();
+  let forceFinal = false;
+  let carried = '';
+  for (let step = 0; step < ctx.maxSteps; step++) {
+    ctx.setStatus('thinking');
+    const left = ctx.claudeLeft ? ctx.claudeLeft() : Infinity;
+    const final = lastStep(ctx, step) || forceFinal || left <= 1;
+    const tail = messages.at(-1);
+    if (final && step > 0 && tail.role === 'user' && Array.isArray(tail.content) && !tail.content.some((b) => b.type === 'text' && [WRAP_UP, REPEAT_WRAP].includes(b.text))) {
+      tail.content.push({ type: 'text', text: forceFinal ? REPEAT_WRAP : WRAP_UP });
+      if (forceFinal) ctx.log('info', 'It kept repeating the same steps, so it writes its answer now with what it has');
+      else if (left <= 1) ctx.log('info', "Today's Claude limit is nearly used up, so it writes its answer now with what it has");
+      else wrapUpNote(ctx);
+    }
+    shrinkClaude(messages);
+    cacheMark(messages);
+    const tools = ctx.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.schema }));
+    const params = {
+      model,
+      max_tokens: CLAUDE_TOKENS,
+      system,
+      messages,
+      ...(tools.length ? { tools, ...(final ? { tool_choice: { type: 'none' } } : {}) } : {}),
+      ...(refused.has('thinking') ? {} : { thinking: { type: 'adaptive' } }),
+      ...(refused.has('effort') ? {} : { output_config: { effort: CLAUDE_EFFORT[ctx.effort] || 'medium' } }),
+    };
+    const started = Date.now();
+    let res;
+    try {
+      res = await client.messages.stream(params, { signal: ctx.signal }).finalMessage();
+    } catch (err) {
+      if (ctx.signal?.aborted) throw err;
+      // an older model that doesn't take one of these: asked again without it
+      if (err instanceof Anthropic.BadRequestError && /thinking|effort|output_config/i.test(err.message) && !(refused.has('thinking') && refused.has('effort'))) {
+        refused.add(/thinking/i.test(err.message) ? 'thinking' : 'effort');
+        step--;
+        continue;
+      }
+      throw claudeError(Anthropic, err);
+    }
+    const ms = Date.now() - started;
+    const u = res.usage || {};
+    const input = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+    ctx.addUsage(res.model || model, { input_tokens: input, output_tokens: u.output_tokens || 0, ms });
+    ctx.onClaudeStep?.({ input, output: u.output_tokens || 0 });
+    ctx.onStep?.({ step: step + 1, max: ctx.maxSteps, tps: speedOf(u.output_tokens, ms) });
+    if (res.stop_reason === 'refusal') throw new ProviderError('err.claudeRefused', { detail: res.stop_details?.category || '' });
+    const blocks = res.content || [];
+    messages.push({ role: 'assistant', content: blocks });
+    const thought = blocks.filter((b) => b.type === 'thinking' && b.thinking).map((b) => b.thinking).join('\n').trim();
+    if (thought) ctx.log('thought', thought.slice(0, 1500));
+    const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('');
+    const calls = blocks.filter((b) => b.type === 'tool_use');
+    if (!calls.length) {
+      if (res.stop_reason === 'max_tokens' && text && canContinue(ctx, step, carried)) {
+        carried += text;
+        messages.push({ role: 'user', content: [{ type: 'text', text: CONTINUE }] });
+        ctx.log('info', 'The answer hit the length limit; it carries on writing');
+        continue;
+      }
+      const whole = `${carried}${text}`.trim();
+      if (!whole) throw new ProviderError('err.empty');
+      ctx.onDraft?.(whole);
+      return whole;
+    }
+    if (text.trim()) ctx.log('thought', text.trim().slice(0, 1500));
+    const results = [];
+    for (const call of calls) {
+      const input = call.input && typeof call.input === 'object' ? call.input : {};
+      const out = guard.check(call.name, input) || (await ctx.callTool(call.name, input));
+      const content = out.image ? [{ type: 'image', source: { type: 'base64', media_type: out.image.mime || 'image/png', data: out.image.base64 } }, { type: 'text', text: out.content }] : [{ type: 'text', text: out.content || '(empty)' }];
+      results.push({ type: 'tool_result', tool_use_id: call.id, content, ...(out.is_error ? { is_error: true } : {}) });
+    }
+    messages.push({ role: 'user', content: results });
+    if (guard.stuck) forceFinal = true;
+  }
+  throw new ProviderError('err.steps');
+}
+
+// Runs a task: on Claude when that's the brain chosen for it, else on the
+// AI on this PC: Ollama by its own API; LM Studio, llama.cpp, Jan… by the
+// OpenAI protocol.
 export async function runTask(ctx) {
+  if (ctx.brain?.provider === 'claude') return runClaude(ctx);
   const base = localBase(ctx.brain.baseUrl || DEFAULT_LOCAL_URL);
   localLimit = Math.max(1, Math.min(10, Number(ctx.local?.parallel) || 2));
   const apiKey = ctx.brain.apiKey || '';

@@ -8,7 +8,7 @@ This file is for an AI picking up work on **Agent HQ**. It covers:
 - where things stand right now
 - what comes next
 
-It was written on 2026-12-01 and last updated on 2026-12-07, after Claude Code in the Chat and the 3D headquarters (see §4).
+It was written on 2026-12-01 and last updated on 2026-12-17, after Chrome and the accounts (see §4).
 
 ---
 
@@ -60,7 +60,7 @@ It was written on 2026-12-01 and last updated on 2026-12-07, after Claude Code i
   - Don't put your model name in code, docs or commits.
 - **Privacy:** never put the user's personal details (email, name) in commits, files or requests to outside services.
 - **Before you push:**
-  - Run `npm run check`. It has 17 suites and all must print `OK`.
+  - Run `npm run check`. It has 19 suites and all must print `OK` (the last one, check-browser.js, drives a real headless Chrome when one is found; about 30 s).
   - For UI changes, take a Playwright screenshot and look at it. Chromium is preinstalled; `require('playwright')` works.
   - Check at 400 px width: no horizontal scroll.
 - **After a push:**
@@ -124,6 +124,16 @@ server/
                   runs it per message (-p, stream-json), maps its messages to chat parts
   cc-approve.js   tiny MCP server Claude Code starts for "ask first" modes: its approve tool
                   asks the user in the chat (POST /api/chat/<id>/cc-approve)
+  hq-mcp.js       MCP server Claude Code starts in every mode ("hq"): Agent HQ's tools from
+                  GET /api/tools/mcp, each call POST /api/tools/call (chat + turn ids)
+  browser.js      🧭 the user's Chrome: findBrowsers(), own profile (data/chrome-profile,
+                  --remote-debugging-port=0 + DevToolsActivePort) or attach; Cdp over Node's
+                  WebSocket; a tab per owner (task:<id>, chat:<id>, login:<site>); pageSnapshot()
+                  (numbered text), click/type/press/scroll/back/screenshot; policy ask|read|free,
+                  importantAction(), urlProblem(), never passwords/cards; session(owner,{approve})
+  accounts.js     🔑 SERVICES (36 sites, sign-in cookies) + APIS (key services); data/accounts.json
+                  (0600); check() from Storage.getCookies; blocked(url) = browser.guard;
+                  teamRequest() adds the key server-side, same origin + path only
   manifesto.js    the manifesto appended to Claude Code's system prompt (this PC, Agent HQ,
                   its API, what it can and can't do, the permission mode)
   terminal.js     shared terminal; stopAllRuns() on shutdown
@@ -422,11 +432,36 @@ The user asked for file upload in both the chat and the team ("hem chat kısmın
 - **UI**: `public/js/attach.js` (`Attachments`: the chips, uploads, ✕, kept per box while the page redraws); `bindAttach()` in ui.js wires 📎, drop (dashed outline), paste; a drop anywhere else is caught (no navigating away). Chips under the task's text (`givenChips`, `openGiven`, thumbnails via `img[data-thumb-src]` in `loadThumbs`), 📎 n in the task row, pictures/chips above a chat message. CSS "files given with a task or a chat message".
 - Checks: check-docs (staging, moving, budget, prune, `givenBoxes`), check-chat (vision/non-vision Ollama, OpenAI parts, refusing app, 3 picture turns, files deleted with the chat), check-claude-code (paths, `--add-dir`), check-server (viewer refused, one task only, odd ids ignored, viewer can open the task's file).
 
+### The Chrome and accounts commit (on main, **not released**)
+
+The user wrote (Turkish): *"add connecting Chrome and connecting all internet accounts, and while doing it add parts to choose Claude or the local AI, and let the team use all the other features of the system whenever it wants"*. Built:
+
+- **🧭 Chrome** (`server/browser.js`, no new dependency: CDP over Node 22's global `WebSocket`).
+  - `findBrowsers()`: Chrome, Edge, Brave, Chromium per OS (`HQ_CHROME_BIN` first; cached a minute). Settings `config.data.browser` (`cleanBrowser`): `mode` own|attach, `kind`, `path`, `address`, `visible`, `policy` ask|read|free, `allowLocal`, `keepTabs`, `worker` auto|local|claude.
+  - **own**: starts the browser with `--remote-debugging-port=0 --user-data-dir=data/chrome-profile` (Chrome 136+ refuses remote debugging of the default profile, so this always works), reads `DevToolsActivePort`; reuses a browser from before when that file still answers; `--headless=new` when hidden or no screen (Linux without DISPLAY); `--no-sandbox` only as root on Linux; `HQ_CHROME_FLAGS` adds more (the checks use it). Closed in `shutdown()`.
+  - **attach**: an address (`http://host:9222` → `/json/version`, or `ws://…`), or found by itself (DevToolsActivePort in the everyday profiles, then 127.0.0.1:9222); a 60 s wait for Chrome's "allow" prompt (chrome://inspect remote debugging).
+  - **Tabs**: `tab(owner)` = `Target.createTarget({background})` + flat session; one action at a time per tab (`run`); a link that opens a new tab is adopted (`watch().done()`, `tab.stack`; `back()` closes it); idle tabs (45 min) closed; a task's tab released at the end (`runtime.run` finally) unless `keepTabs`; a chat's when the chat is deleted.
+  - **Waiting**: load event, or `Page.frameNavigated` + `document.readyState === 'complete'` (pages from the back-forward cache and tabs adopted after loading send no load event: that cost 25 s each before).
+  - **Reading**: `pageSnapshot()` runs in the page (shadow DOM, same-site frames, `checkVisibility`), keeps the elements in `window.__hqRefs`; `formatSnapshot()` gives 12,000 characters, or the lines with `find` words; `fromView` after scrolling.
+  - **Acting**: real mouse events at the element's centre (`elementFromPoint` check; covered → `el.click()`), `Input.insertText` (select-all first), lists by option text, keys by name. `importantAction()`: strong words (buy, pay, delete… / satın al, öde, sil…) ask even on links; other words (send, post, share, submit, follow… / gönder, paylaş…) and form submits ask on buttons; search forms and cookie banners never. Enter in a non-search field and `type(submit)` ask too. Password fields and card fields (`autocomplete=cc-*`, card/cvv names) are always refused. `urlProblem()`: http(s) only, no private/loopback addresses unless `allowLocal`, Agent HQ's own port never; checked after every navigation too (`checkHere`). `guard` = accounts.blocked.
+  - **Pictures**: a hidden browser activates the tab first; a shown one doesn't for the Accounts page's thumbnails (`front: false`: the user may be signing in there; background tabs of a shown window draw fine).
+- **🔑 Accounts** (`server/accounts.js`): 36 sites with sign-in cookies (only names compared, e.g. Google `SID`, GitHub `logged_in=yes`, Amazon `/^(sess-)?at-(main|acb…)$/`); sites with no known cookie get "I signed in". `connect` = `browser.showLogin` in front; `forget` deletes the site's cookies (`Network.deleteCookies`); `allowed` per site (money sites off by default). 9 key services + any API (http only to private addresses); the key is put into the request by `request()` (header or `{key}` in the path, Telegram), redacted from answers; same origin and under the base path only; non-GET asks (`teamRequest`), `read` refuses.
+- **Tools** (`server/tools.js`): abilities `browser` (8 tools), `accounts` (accounts_list, account_api), `terminal` (run_command → `runtime.teamCommand`: asks unless `teamCommands: 'free'`, risky always asks, shown in the Terminal page as `by: 'agent'`), `localweb` (local_web_search/read). `use_feature` (`featureTool(list)`, `FEATURES`): the features allowed but not in the task's focus; `ctx.useFeature` adds `toolsFor({ only })` to `ctx.tools`, and the providers now read `ctx.tools` at every step. `config.anyFeature` (default on). Tool results may carry `{ image }` (browser_screenshot). `validate` checks number fields.
+- **Claude or the local AI**:
+  - `runtime.brainFor(agentId, task)`: `task.brain` ('local'|'claude') or the agent's `worker`; Claude needs `coachClaudeKey`, no Offline mode and steps left today (`claudeToday()`, `growth.claudeWork[day]`, `config.claudeWork.perDay`, default 300), else the local brain with `fellBack` (logged). `config.claudeBrain()`: agent's `claudeModel` > `claudeWork.model` > Brain 1's when on Claude > `CLAUDE_MODEL` (moved to config.js). `hostWait(agentId, task)`: a Claude task doesn't wait for the local AI. Follow-ups, delegated parts and chain steps keep `brain` and `browser`.
+  - `providers.js runClaude()`: the SDK's `messages.stream(...).finalMessage()`, adaptive thinking + `output_config.effort` (dropped per model when refused), cached system + newest message, images/PDFs of the task as blocks, screenshot images in tool results (newest 3 kept; old results shortened past 600k characters), `tool_choice: none` at the last step or one step before the day's limit, refusal → `err.claudeRefused`. Brain 1 doesn't review Claude's own work. Claude gets every allowed tool (no focus, no use_feature).
+- **The Chat** (`chat.js`): `chat.browser` (default on, only from this PC) offers `BROWSER_TOOLS`; each call is a `browser` part (args, title, url, note, `forModel`), asking through `turn.waiting` like a command (Allow / Don't), in the conversation as a tool call.
+- **Claude Code**: `hq-mcp.js` in every mode (`--mcp-config` always; the approve server only for ask/edits). `/api/tools/call` runs MCP_TOOLS in the chat's tab, approvals through `claudeCode.approve`; `team_task`, `team_tasks`, `team_result`. The manifesto lists the tools.
+- **API** (`accountsRoute` in index.js; GET views for anyone who may see settings, the rest only `mayCommand`): `/api/browser` (+ `start`, `stop`, `front`, `settings`, `tabs/:owner/shot`, `DELETE tabs/:owner`), `/api/accounts` (+ `check`, `sites`, `sites/:id` PUT/DELETE, `sites/:id/connect|forget`, `keys/:id` PUT/DELETE, `keys/:id/test`, `apis`), `/api/tools/mcp`, `/api/tools/call`. Live: `browser` and `accounts` events to this PC's pages (`broadcastSoon`). The snapshot has `claude` and `browser`.
+- **UI** (ui.js "🧭 Chrome and accounts"): the rail's 🧭 Accounts (a count of tabs in use), tabs Chrome (status, a task for the browser with agent + brain, tabs with pictures, connection/visible/policy/local network/keep tabs), Accounts (groups, filter, sign in/out, I signed in, team may use, add a site), API keys (save = test, remove, team may use, add an API), Who does it (browser work's brain, Claude's state/day meter/model/limit, each agent's worker, any feature, the team's commands). Agent brain tab: *Who does its work* + Claude model; composer: *Who does it*; task rows ✳️/🧭; chat 🧭 chip and browser step cards; terminal lines by an agent.
+- **Fixed on the way**: the team library tools had been broken since 1.1: `runtime.run`'s ctx had `library` twice (the team Library, then the bunker's offline library or null, which won), so `library_list/search/read/write` failed with "Cannot read properties of null". The offline library is `ctx.offline` now (tools.js `webSearch`/`fetchUrl`, `research()`).
+- **Test**: `scripts/check-browser.js` (in `npm run check`): the pure parts, the accounts with a fake fetch, the tools, the settings, hq-mcp against a pretend Agent HQ, `runClaude` against a pretend Claude API (SSE), then with a real browser (hidden): the page as text, search + Enter, back, password/card refused, list, checkbox, editable, cookie banner, asking before sending/buying, read-only and free, new-tab links, scrolling, pictures, tabs per owner, signed-in sites from cookies, sign-out, a blocked site, starting again; and the whole server with a pretend Ollama: library_list in a task, `use_feature` → browser → a click that asks → answered → sent, the tab gone after, Claude Code's tools (open, picture, a click outside a turn refused, team_task/result), a Claude task without a key done by the local AI, the chat's browser steps with a yes, a deleted chat's tab, another device refused. Skips the browser parts with a note when no browser is found.
+
 ---
 
 ## 5. Current state (where things stand)
 
-- `main` has the Claude Code, the 3D, the graphics-switching, the agent-command, the server, the ⚡ Power commits, the Server commit after them (check-up, invites, alerts), the engine commit (the user's V0.6 changes + the turn on the screens), its bug round, the looks commit (each look's shape and sizes) and the files commit (files with one task and in the chat), pushed. The working tree is clean.
+- `main` has the Claude Code, the 3D, the graphics-switching, the agent-command, the server, the ⚡ Power commits, the Server commit after them (check-up, invites, alerts), the engine commit (the user's V0.6 changes + the turn on the screens), its bug round, the looks commit (each look's shape and sizes), the files commit (files with one task and in the chat) and the Chrome and accounts commit (the team in a real browser and the user's accounts, Claude or the local AI per agent and task, any feature any time), pushed. The working tree is clean.
 - `package.json` version is still **0.13.0**. The tutor, Brain 3, export/import, the .gguf import, Claude Code in the Chat, the 3D headquarters, the new graphics picker, the `agent` command, any-model downloads and the server (accounts, HTTPS, model API, Server page, remote `agent`, the check-up, invite links, alerts) and ⚡ Power (other PCs run the agents too), and the engine work from the user's V0.6 zip (one model in memory, taking Ollama over, flash attention and num_batch measured, thinking off for real) are all **unreleased**.
 - **Out of date** (to update at the next release):
   - The website (`site/`) shows **v0.13** and its "What's new" list, with 2.5D screenshots. It mentions none of the unreleased features; new screenshots of the 3D headquarters would be good.
@@ -478,6 +513,7 @@ npm run check                            # all 17 test suites
 node scripts/check-server.js             # just the server: accounts, TLS, gateway, remote CLI (about 20 s)
 node scripts/check-3d.js --browser       # the 3D headquarters in headless Chromium (about 40 s)
 node scripts/check-brain3.js             # just our own AI / Brain 3 (about 25 s)
+node scripts/check-browser.js            # Chrome, accounts, use_feature, Claude's loop, the chat in the browser (about 30 s)
 node scripts/build-package.js --os windows --arch x64   # -> dist/AgentHQ-Windows-x64.zip
 npm run build:all                        # all 5 packages
 node scripts/launch.js status|stop|uninstall

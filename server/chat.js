@@ -28,6 +28,7 @@ import { conversationTokens, fitContext, modelTurn, takeHelper, textToolCalls, y
 import { Terminal, homeDir, risky, screenText, shell, stopRun } from './terminal.js';
 import { CC_DEFAULT_MODE, CC_MODES, CLAUDE_CODE } from './claudecode.js';
 import { MAX_GIVEN, attachmentText, filesForAi } from './uploads.js';
+import { runTool, toolSpecs } from './tools.js';
 
 const MAX_CHATS = 300;
 const MAX_MESSAGES = 400;
@@ -53,7 +54,7 @@ class ChatError extends Error {
 
 // ---------- what the AI is told ----------
 
-function systemPrompt(chat, { tools, terminal = null, web = false }) {
+function systemPrompt(chat, { tools, terminal = null, web = false, browser = false }) {
   const lines = [
     `You are a helpful, friendly assistant in Agent HQ, running on the user's own PC with a local AI model (${chat.model}). Nothing leaves the PC.`,
     `Today is ${new Date().toLocaleDateString('en-GB', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}. The user's computer: ${os.type()} (${process.platform}), home folder ${homeDir()}.`,
@@ -61,6 +62,12 @@ function systemPrompt(chat, { tools, terminal = null, web = false }) {
   ];
   if (web) {
     lines.push("You can look things up in Local Web, the articles downloaded to this PC (an offline Wikipedia and more) and the user's documents: search_local_web to search, read_local_page to read a page. Use it for facts you aren't sure of, and name the page each fact comes from (its title).");
+  }
+  if (browser) {
+    lines.push(
+      "You can use the user's Chrome, where they are signed in to their accounts: browser_open opens a page and gives it to you as text, with everything you can click or type into marked [n]; browser_click, browser_type, browser_press, browser_scroll and browser_back work with those numbers (always the newest ones). accounts_list shows their connected accounts, account_api calls a service's API with their key (you never see it).",
+      "The user sees each step in the chat. Clicks that send, post, buy or delete something ask the user first. Never type passwords or card numbers: if a site wants a sign-in, ask the user to sign in on the Accounts page.",
+    );
   }
   if (tools) {
     lines.push(
@@ -109,8 +116,12 @@ const WEB_TOOLS = [
     parameters: { type: 'object', properties: { address: { type: 'string', description: 'The page address from the search results' } }, required: ['address'] },
   },
 ];
-const TOOL_NAMES = new Set([TERMINAL_TOOL.name, ...WEB_TOOLS.map((t) => t.name)]);
-const toolList = ({ terminal, web }) => [...(terminal ? [TERMINAL_TOOL] : []), ...(web ? WEB_TOOLS : [])].map((f) => ({ type: 'function', function: f }));
+// The user's Chrome and accounts (browser.js, accounts.js): the chat's own tab.
+export const BROWSER_TOOLS = ['browser_open', 'browser_read', 'browser_click', 'browser_type', 'browser_press', 'browser_scroll', 'browser_back', 'accounts_list', 'account_api'];
+const toolNames = ({ browser = false } = {}) => new Set([TERMINAL_TOOL.name, ...WEB_TOOLS.map((t) => t.name), ...(browser ? BROWSER_TOOLS : [])]);
+const toolList = ({ terminal, web, browser = false }) => [...(terminal ? [TERMINAL_TOOL] : []), ...(web ? WEB_TOOLS : []), ...(browser ? toolSpecs(BROWSER_TOOLS) : [])].map((f) => ({ type: 'function', function: f }));
+// (what is kept of a browser call's arguments, for the screen and the conversation)
+const cleanArgs = (args) => Object.fromEntries(Object.entries(args && typeof args === 'object' ? args : {}).slice(0, 8).map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 2000) : v]));
 // (what a model passes as the address, whatever it calls it)
 const addressOf = (args) => String(args?.address || args?.ref || args?.url || args?.page || '').trim();
 
@@ -285,8 +296,11 @@ const visionUnsupported = (err) => /image|vision|multimodal|multi-modal/i.test(e
 // ---------- the chats ----------
 
 export class Chats extends EventEmitter {
-  constructor({ dataDir, config, filesDir = '', teamModel = () => '', terminal = null, localWeb = null, claudeCode = null }) {
+  constructor({ dataDir, config, filesDir = '', teamModel = () => '', terminal = null, localWeb = null, claudeCode = null, browser = null, accounts = null }) {
     super();
+    // the user's Chrome and accounts: the chat's AI uses them in a tab of its own
+    this.browser = browser;
+    this.accounts = accounts;
     this.filesDir = filesDir || path.join(dataDir, 'chat-files'); // the files sent in the chats, a folder per chat
     this.claudeCode = claudeCode; // (Claude Code, the chat's other kind of AI: claudecode.js)
     this.pool = null; // (⚡ Power: helper PCs that can write answers too; set by index.js)
@@ -312,7 +326,7 @@ export class Chats extends EventEmitter {
         // a reply cut off by a restart is kept as it was, marked stopped
         for (const m of chat.messages) {
           if (m.role === 'assistant' && m.status === 'streaming') m.status = 'stopped';
-          for (const p of m.parts || []) if (p.type === 'tool' && (p.status === 'asking' || p.status === 'running')) p.status = 'stopped';
+          for (const p of m.parts || []) if ((p.type === 'tool' || p.type === 'browser') && (p.status === 'asking' || p.status === 'running')) p.status = 'stopped';
         }
         this.chats.set(chat.id, chat);
       } catch {
@@ -340,7 +354,7 @@ export class Chats extends EventEmitter {
 
   // ---------- changing ----------
 
-  create({ url, model, think, terminal, web, ccMode, ccManifesto } = {}) {
+  create({ url, model, think, terminal, web, browser, ccMode, ccManifesto } = {}) {
     const now = Date.now();
     const cc = url === CLAUDE_CODE;
     const chat = {
@@ -355,6 +369,7 @@ export class Chats extends EventEmitter {
       think: think !== false,
       terminal: ['off', 'ask', 'auto'].includes(terminal) ? terminal : 'ask',
       web: web !== false,
+      browser: browser !== false,
       cwd: homeDir(),
       messages: [],
     };
@@ -378,14 +393,16 @@ export class Chats extends EventEmitter {
     if (typeof patch.think === 'boolean') chat.think = patch.think;
     if (['off', 'ask', 'auto'].includes(patch.terminal)) chat.terminal = patch.terminal;
     if (typeof patch.web === 'boolean') chat.web = patch.web;
+    if (typeof patch.browser === 'boolean') chat.browser = patch.browser;
     this.save(chat);
     this.emit('list');
-    this.emit('chat', { chatId, settings: { title: chat.title, url: chat.url, model: chat.model, think: chat.think, terminal: chat.terminal, web: chat.web !== false, cc: chat.cc } });
+    this.emit('chat', { chatId, settings: { title: chat.title, url: chat.url, model: chat.model, think: chat.think, terminal: chat.terminal, web: chat.web !== false, browser: chat.browser !== false, cc: chat.cc } });
     return this.get(chatId);
   }
 
   remove(chatId) {
     this.stopTurn(chatId);
+    this.browser?.release(`chat:${chatId}`).catch(() => {});
     const had = this.chats.delete(chatId);
     try {
       fs.rmSync(path.join(this.dir, `${chatId}.json`), { force: true });
@@ -445,7 +462,7 @@ export class Chats extends EventEmitter {
     this.turns.set(chatId, turn);
     const answered = chat.url === CLAUDE_CODE
       ? this.claudeCode.answer(chat, reply, turn, { emit: () => this.emitNow(chatId, reply), emitSoon: () => this.emitSoon(chatId, reply), fromThisPc, files: this.filePaths(chat, given), filesDir: given.length ? path.join(this.filesDir, chat.id) : '' })
-      : this.answer(chat, reply, turn, { terminal: fromThisPc && chat.terminal !== 'off', web: chat.web !== false && this.hasWeb() });
+      : this.answer(chat, reply, turn, { terminal: fromThisPc && chat.terminal !== 'off', web: chat.web !== false && this.hasWeb(), browser: fromThisPc && chat.browser !== false && this.hasBrowser() });
     answered
       .catch((err) => {
         if (turn.controller.signal.aborted) {
@@ -460,7 +477,7 @@ export class Chats extends EventEmitter {
         yieldSlot(turn); // (stopped or failed too: the model's turn isn't held for this reply any more)
         for (const p of reply.parts) {
           if (p.type === 'thinking') p.done = true;
-          if (p.type === 'tool' && (p.status === 'asking' || p.status === 'running')) p.status = 'stopped';
+          if ((p.type === 'tool' || p.type === 'browser') && (p.status === 'asking' || p.status === 'running')) p.status = 'stopped';
         }
         if (reply.status === 'streaming') reply.status = 'done';
         this.turns.delete(chatId);
@@ -540,8 +557,14 @@ export class Chats extends EventEmitter {
     }
   }
 
-  async answer(chat, reply, turn, { terminal: termWanted, web: webWanted }) {
-    const tools = termWanted || webWanted;
+  // Chrome is there (open, or one to start or connect to).
+  hasBrowser() {
+    const b = this.browser;
+    return Boolean(b && (b.connected || b.settings.mode === 'attach' || b.found().length));
+  }
+
+  async answer(chat, reply, turn, { terminal: termWanted, web: webWanted, browser: browserWanted = false }) {
+    const tools = termWanted || webWanted || browserWanted;
     const signal = turn.controller.signal;
     const base = localBase(chat.url);
     const apiKey = this.config.localAiAt?.(base)?.apiKey || '';
@@ -563,6 +586,7 @@ export class Chats extends EventEmitter {
     if (this.noThink.has(key)) think = null;
     reply.terminal = termWanted ? (useTools ? 'on' : 'unsupported') : 'off';
     reply.tools = tools ? (useTools ? 'on' : 'unsupported') : 'off';
+    const names = toolNames({ browser: browserWanted });
     // the files sent in the chat, as the AI reads them; pictures for a model that sees
     // (Ollama says which do; another app is tried and remembered)
     let vision = caps ? caps.includes('vision') : !this.noVision.has(key);
@@ -570,7 +594,7 @@ export class Chats extends EventEmitter {
     const started = Date.now();
     const usage = { input: 0, output: 0, evalMs: 0 };
     for (let step = 0; step < MAX_STEPS; step++) {
-      const messages = this.conversation(chat, reply, { tools: useTools && termWanted, web: useTools && webWanted, kind, given, vision });
+      const messages = this.conversation(chat, reply, { tools: useTools && termWanted, web: useTools && webWanted, browser: useTools && browserWanted, kind, given, vision });
       const split = new ThinkSplitter();
       let thinkPart = null;
       let textPart = null;
@@ -607,7 +631,7 @@ export class Chats extends EventEmitter {
         calls.push(...got);
         this.emitSoon(chat.id, reply);
       };
-      const ask = { base, model: chat.model, messages, tools: useTools ? toolList({ terminal: termWanted, web: webWanted }) : null, think, options, apiKey, keepAlive: keepAliveValue(this.config.data.localKeepAlive), signal: AbortSignal.any([signal, AbortSignal.timeout(STEP_MS)]), on };
+      const ask = { base, model: chat.model, messages, tools: useTools ? toolList({ terminal: termWanted, web: webWanted, browser: browserWanted }) : null, think, options, apiKey, keepAlive: keepAliveValue(this.config.data.localKeepAlive), signal: AbortSignal.any([signal, AbortSignal.timeout(STEP_MS)]), on };
       // ⚡ Power: a helper PC answers this step, when one with this model is
       // free and faster than this PC (Server › ⚡ Power). The commands and
       // Local Web still run here: the helper only writes the answer.
@@ -669,7 +693,7 @@ export class Chats extends EventEmitter {
       }
       // a small model that wrote its command as text instead of making the call
       if (useTools && !calls.length && textPart) {
-        const written = textToolCalls(textPart.text, TOOL_NAMES);
+        const written = textToolCalls(textPart.text, names);
         if (written.length) {
           calls.push(...written.map((c) => ({ id: '', name: c.name, args: c.args })));
           textPart.text = '';
@@ -688,12 +712,15 @@ export class Chats extends EventEmitter {
               ? termWanted && typeof c.args?.command === 'string' && c.args.command.trim()
               : c.name === 'search_local_web'
                 ? webWanted && String(c.args?.query || '').trim()
-                : c.name === 'read_local_page' && webWanted && addressOf(c.args),
+                : c.name === 'read_local_page'
+                  ? webWanted && addressOf(c.args)
+                  : browserWanted && BROWSER_TOOLS.includes(c.name),
           );
       if (!usable.length) break;
       for (const c of usable.slice(0, 4)) {
         if (signal.aborted) break;
         if (c.name === TERMINAL_TOOL.name) await this.command(chat, reply, turn, c, step);
+        else if (BROWSER_TOOLS.includes(c.name)) await this.browserCall(chat, reply, turn, c, step);
         else await this.webCall(chat, reply, c, step);
       }
       this.emitNow(chat.id, reply);
@@ -739,6 +766,45 @@ export class Chats extends EventEmitter {
       part.forModel = `Local Web couldn't do that: ${err.message}`;
     }
     part.status = 'done';
+  }
+
+  // A step in the user's Chrome (or with their accounts), in the chat's own
+  // tab: shown as it goes; a click that sends, buys or deletes asks first.
+  async browserCall(chat, reply, turn, call, step) {
+    const part = { type: 'browser', id: id(), callId: call.id || '', step, name: call.name, args: cleanArgs(call.args), status: 'running', title: '', url: '', note: '', question: '', forModel: '' };
+    reply.parts.push(part);
+    this.emitNow(chat.id, reply);
+    const approve = async (question) => {
+      part.status = 'asking';
+      part.question = clip(question, 600);
+      this.emitNow(chat.id, reply);
+      const answer = await new Promise((resolve) => {
+        turn.waiting.set(part.id, resolve);
+        setTimeout(() => resolve('deny'), ASK_MS).unref();
+      });
+      turn.waiting.delete(part.id);
+      part.status = answer === 'stopped' ? 'stopped' : answer === 'deny' ? 'denied' : 'running';
+      this.emitNow(chat.id, reply);
+      return part.status === 'running';
+    };
+    const ctx = {
+      chrome: this.browser ? this.browser.session(`chat:${chat.id}`, { label: `💬 ${chat.title || 'Chat'}`, approve }) : null,
+      accounts: this.accounts,
+      policy: this.browser?.settings.policy || 'ask',
+      approve,
+      signal: turn.controller.signal,
+    };
+    const out = await runTool(call.name, part.args, ctx);
+    part.forModel = out.content;
+    const page = /^Page: (.*)\nURL: (.*)$/m.exec(out.content);
+    if (page) {
+      part.title = clip(page[1], 200);
+      part.url = clip(page[2], 600);
+    }
+    const first = out.content.split('\n')[0];
+    if (/^(Clicked|Typed|Chose|Pressed|Scrolled|Went back|Closed|Back at)/.test(first)) part.note = clip(first, 300);
+    if (part.status === 'running') part.status = out.is_error ? 'error' : 'done';
+    if (out.is_error) part.note = clip(out.content.replace(/^Error: /, ''), 300);
   }
 
   // One command the AI asked for: asked, run, its result kept for the AI.
@@ -821,9 +887,9 @@ export class Chats extends EventEmitter {
   // The conversation as the AI reads it: the instructions, then every
   // message (the replies with their commands and results; earlier thinking
   // is left out), shortened from the start when it's longer than the AI reads.
-  conversation(chat, current, { tools, web = false, kind = 'ollama', given = null, vision = false }) {
+  conversation(chat, current, { tools, web = false, browser = false, kind = 'ollama', given = null, vision = false }) {
     const openai = kind !== 'ollama';
-    const out = [{ role: 'system', content: systemPrompt(chat, { tools, web, terminal: tools ? this.terminal : null }) }];
+    const out = [{ role: 'system', content: systemPrompt(chat, { tools, web, browser, terminal: tools ? this.terminal : null }) }];
     // (the pictures of the user's latest few messages with pictures: older ones are only named)
     const withPictures = chat.messages.filter((m) => m.role === 'user' && given?.get(m.id)?.some((p) => p.kind === 'image')).slice(-IMAGE_TURNS);
     for (const m of chat.messages) {
@@ -851,11 +917,13 @@ export class Chats extends EventEmitter {
         const text = parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n');
         // the calls that were made (a command, a Local Web search or page), each with what it gave
         const calls = parts
-          .filter((p) => (p.type === 'tool' || p.type === 'web') && p.status !== 'asking' && p.status !== 'running')
+          .filter((p) => (p.type === 'tool' || p.type === 'web' || p.type === 'browser') && p.status !== 'asking' && p.status !== 'running')
           .map((p) =>
             p.type === 'tool'
               ? { p, name: TERMINAL_TOOL.name, args: { command: p.command }, result: toolResult(p) }
-              : { p, name: p.name, args: p.name === 'search_local_web' ? { query: p.query } : { address: p.address }, result: p.forModel || '' },
+              : p.type === 'browser'
+                ? { p, name: p.name, args: p.args || {}, result: p.forModel || (p.status === 'denied' ? 'The user did not allow it.' : 'It was stopped.') }
+                : { p, name: p.name, args: p.name === 'search_local_web' ? { query: p.query } : { address: p.address }, result: p.forModel || '' },
           );
         if (!text && !calls.length) continue;
         const msg = { role: 'assistant', content: text };

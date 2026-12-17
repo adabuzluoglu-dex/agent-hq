@@ -95,7 +95,7 @@ export class Store {
   createTask({
     agentId, prompt, repeatMinutes = 0, schedule = null, startAt = 0, from = 'you', parentId = null, team = false,
     followUpOf = null, priority = 'normal', then = [], handoffFrom = null, chainStep = 0, chainLength = 0, engine = '', study = false,
-    training = false, research = null, after = [], maxSteps = 0, mission = null, attached = [], box = '',
+    training = false, research = null, after = [], maxSteps = 0, mission = null, attached = [], box = '', brain = '', browser = false,
   }) {
     const now = Date.now();
     const task = {
@@ -126,6 +126,10 @@ export class Store {
       // (the agent gets them, and so do the tasks that grow out of it: uploads.js)
       attached: Array.isArray(attached) ? attached : [],
       box: attached?.length ? String(box) : '',
+      // who does it: '' = its agent's choice, 'local' (the AI on this PC) or 'claude' (runtime.js brainFor)
+      brain: brain === 'local' || brain === 'claude' ? brain : '',
+      // given for the user's browser and accounts (the Accounts page): their tools come first
+      browser: Boolean(browser),
       nextRunAt: Math.max(now, Number(startAt) || 0),
       createdAt: now,
       startedAt: null,

@@ -2666,3 +2666,70 @@ button.small, .ghost.small { padding: 5px 10px; font-size: 12.5px; min-height: 0
   .srv-check { grid-template-columns: 22px minmax(0, 1fr); }
   .srv-check-do { grid-column: 2; }
 }
+
+/* ---------- 🧭 Chrome and accounts (the Accounts page; browser.js, accounts.js) ----------
+   Built on the looks' tokens (surface, line, radius, accent), so every look
+   dresses it its own way; on a phone everything stacks into one column. */
+.acc-tabs { margin-top: 10px; flex-wrap: wrap; }
+.acc-body { display: grid; gap: 12px; margin-top: 12px; min-width: 0; }
+.acc-body > h3 { margin: 6px 0 0; }
+.acc-status { display: grid; gap: 6px; border-left: 3px solid var(--line-strong); }
+.acc-status.on { border-left-color: var(--ok); }
+.acc-status-line { font-weight: 600; font-size: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.acc-status-line small { color: var(--ink-soft); font-weight: 400; }
+.acc-bad { color: var(--bad); }
+.acc-actions { flex-wrap: wrap; justify-content: flex-end; }
+.acc-task textarea { min-height: 64px; }
+.acc-task-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin-top: 8px; }
+.acc-task-row > label { flex: 1 1 140px; display: grid; gap: 4px; margin: 0; min-width: 0; font-size: 12px; color: var(--ink-soft); }
+.acc-task-row > label > select, .acc-task-row > label > input { width: 100%; }
+.acc-task-row > button { flex: 0 0 auto; }
+.acc-tablist { display: grid; gap: 8px; }
+.acc-tabcard { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
+.acc-tabcard.busy { border-color: color-mix(in srgb, var(--live) 55%, transparent); }
+.acc-shot { width: 96px; aspect-ratio: 16 / 10; padding: 0; border-radius: var(--radius-xs); border: 1px solid var(--line); background: color-mix(in srgb, var(--ink) 6%, transparent); overflow: hidden; display: grid; place-items: center; cursor: pointer; font-size: 20px; max-width: 100%; }
+.acc-shot img { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
+.acc-tabinfo { display: grid; gap: 2px; min-width: 0; }
+.acc-tabinfo b, .acc-tabinfo small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acc-tabinfo small { color: var(--ink-soft); font-size: 11.5px; }
+.acc-url { opacity: 0.8; font-family: var(--font-mono, ui-monospace, monospace); font-size: 10.5px !important; }
+.acc-busy { color: var(--live) !important; }
+.acc-tabbtns { display: flex; gap: 4px; }
+.acc-settings h3 { margin-top: 14px; }
+.acc-path { font-size: 11px; overflow-wrap: anywhere; }
+.acc-sitebar { gap: 8px; flex-wrap: wrap; }
+.acc-sitebar input[type='search'] { flex: 1 1 180px; min-width: 0; }
+.acc-sites, .acc-keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: 8px; }
+.acc-site, .acc-key { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); min-width: 0; margin: 0; }
+.acc-site.on, .acc-key.set { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.acc-site.blocked { opacity: 0.7; }
+.acc-site-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.acc-site-icon { font-size: 20px; line-height: 1; }
+.acc-site-name { display: grid; min-width: 0; }
+.acc-site-name b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acc-site-name small { color: var(--ink-soft); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acc-site-head .badge { white-space: nowrap; }
+.acc-site-btns { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.acc-mini { display: inline-flex; align-items: center; gap: 4px; margin: 0; font-size: 11.5px; color: var(--ink-soft); cursor: pointer; font-weight: 500; }
+.acc-mini.warn { color: var(--warn); }
+.acc-key-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.acc-key-row input { flex: 1 1 140px; min-width: 0; }
+.acc-add h3 { font-size: 14px; }
+.acc-meter { height: 8px; border-radius: var(--pill); background: color-mix(in srgb, var(--ink) 10%, transparent); overflow: hidden; margin-top: 8px; }
+.acc-meter span { display: block; height: 100%; background: linear-gradient(90deg, var(--ok), var(--accent)); border-radius: inherit; }
+.acc-agents { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 6px; }
+.acc-agent { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); font-size: 12.5px; color: var(--ink); }
+.acc-agent span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.acc-agent img { width: 22px; height: 22px; border-radius: 50%; image-rendering: pixelated; }
+.acc-agent small { color: var(--ink-soft); font-size: 10.5px; }
+.acc-agent select { flex: 0 0 auto; max-width: 52%; }
+/* the chat's steps in the browser */
+.cm-br-page { margin: 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.cm-br-page small { color: var(--ink-soft); font-size: 11px; }
+.cm-br-note { margin: 0; font-size: 12px; color: var(--ink-soft); overflow-wrap: anywhere; }
+.cm-tool.cm-br.error { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+@media (max-width: 520px) {
+  .acc-tabcard { grid-template-columns: 72px minmax(0, 1fr); }
+  .acc-shot { width: 72px; }
+  .acc-tabbtns { grid-column: 1 / -1; justify-content: flex-end; }
+}

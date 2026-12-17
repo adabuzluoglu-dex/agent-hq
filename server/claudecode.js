@@ -469,7 +469,10 @@ export class ClaudeCode {
     const out = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--model', chat.model || this.model(), '--permission-mode', PERMISSION[mode]];
     if (chat.cc?.session) out.push('--resume', chat.cc.session);
     if (manifestoFile) out.push('--append-system-prompt-file', manifestoFile);
-    if (mcpConfig && (mode === 'ask' || mode === 'edits')) out.push('--mcp-config', mcpConfig, '--permission-prompt-tool', 'mcp__agenthq__approve');
+    // Agent HQ's features (hq-mcp.js: the user's Chrome and accounts, Local Web, the team…),
+    // and for "ask first" modes the small server that brings its questions to the chat
+    if (mcpConfig) out.push('--mcp-config', mcpConfig);
+    if (mcpConfig && (mode === 'ask' || mode === 'edits')) out.push('--permission-prompt-tool', 'mcp__agenthq__approve');
     // the folder of the files sent in the chat: it may read them there
     if (filesDir) out.push('--add-dir', filesDir);
     return out;
@@ -495,16 +498,13 @@ export class ClaudeCode {
       manifestoFile = path.join(turnDir, `manifesto-${turnId}.md`);
       fs.writeFileSync(manifestoFile, this.manifesto({ chat }));
     }
-    // the small MCP server that brings its questions to the chat
+    // the small MCP servers: Agent HQ's features (hq), and the one that brings its questions to the chat (agenthq)
+    const env = { AGENT_HQ_URL: `http://127.0.0.1:${this.port}`, AGENT_HQ_TOKEN: this.token() || '', AGENT_HQ_CHAT: chat.id, AGENT_HQ_TURN: turnId };
+    const mode = this.modeOf(chat);
     const mcpConfig = JSON.stringify({
       mcpServers: {
-        agenthq: {
-          type: 'stdio',
-          command: process.execPath,
-          args: [path.join(HERE, 'cc-approve.js')],
-          env: { AGENT_HQ_URL: `http://127.0.0.1:${this.port}`, AGENT_HQ_TOKEN: this.token() || '', AGENT_HQ_CHAT: chat.id, AGENT_HQ_TURN: turnId },
-          timeout: ASK_MS,
-        },
+        hq: { type: 'stdio', command: process.execPath, args: [path.join(HERE, 'hq-mcp.js')], env, timeout: ASK_MS },
+        ...(mode === 'ask' || mode === 'edits' ? { agenthq: { type: 'stdio', command: process.execPath, args: [path.join(HERE, 'cc-approve.js')], env, timeout: ASK_MS } } : {}),
       },
     });
     const s = { blocks: new Map(), tools: new Map(), session: chat.cc?.session || '', message: '', result: null };

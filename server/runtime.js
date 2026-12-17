@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { AGENTS, getAgent } from './agents.js';
-import { fetchUrl, runTool, toolStatus, toolsFor, webSearch } from './tools.js';
+import { FEATURES, commandResult, featureTool, fetchUrl, runTool, toolStatus, toolsFor, webSearch } from './tools.js';
+import { risky } from './terminal.js';
 import { readAhead, runTask } from './providers.js';
 import { loadAttachments } from './uploads.js';
 import { ProviderError, explainError } from './errors.js';
@@ -19,6 +20,41 @@ import { CoachError, REDO_BELOW, checkRequest, checkable, checkupRequest, cleanC
 import { AGENT_SKILLS, CHECK_MS, IDLE_MS, XP, addXp, countTraining, record, rememberTraining, skillView, trainedSkill, trainingBrief, trainingTitle, trainingTopic, uncountTraining } from './training.js';
 
 const LANGUAGE_NAMES = { en: 'English', tr: 'Turkish (Türkçe)', es: 'Spanish (Español)', de: 'German (Deutsch)' };
+// Words of a task that may need the user's browser, or their accounts.
+const BROWSER_WORDS = /\b(browser|chrome|web ?site|web page|log ?in|sign ?in|signed in|my account|gmail|inbox|instagram|facebook|twitter|tiktok|youtube|linkedin|pinterest|reddit|discord|whatsapp|telegram|etsy|amazon|ebay|shopify|trendyol|hepsiburada|github|notion|slack|canva|dropbox|outlook|icloud|spotify|netflix|twitch|click|fill (in|out)|form)\b|tarayıcı|web sitesi|sitesinde|siteye|sayfasında|hesab|giriş yap|oturum aç|tıkla|formu|doldur/i;
+const ACCOUNT_WORDS = /\b(account|api|token|api key|bot)\b|hesap|anahtar/i;
+// What the system prompt and use_feature say about each feature.
+const FEATURE_HINTS = {
+  browser: "You can use the user's Chrome (browser_open, browser_read, browser_click, browser_type…), where they are signed in to their accounts: for sites that need their account, and pages that only work in a real browser. Read the page, then click and type by its [n] numbers. Never ask for passwords: if a site wants a sign-in, ask the user to sign in on the Accounts page.",
+  accounts: "accounts_list shows the user's connected accounts; account_api calls a service with their key (you never see it).",
+  terminal: "run_command runs a command on the user's PC (they may have to allow it first).",
+  localweb: "local_web_search and local_web_read search what's downloaded to this PC (works without the internet).",
+};
+
+// The question for the user's yes or no (approve), in their language.
+function approvalQuestion(info, question, tr) {
+  const host = (() => {
+    try {
+      return new URL(info.url).host;
+    } catch {
+      return '';
+    }
+  })();
+  switch (info.action) {
+    case 'click':
+      return tr ? `${host ? `${host} sayfasında ` : ''}"${info.label || 'bu düğme'}" tıklansın mı?` : `Click "${info.label || 'this button'}"${host ? ` on ${host}` : ''}?`;
+    case 'type':
+      return tr ? `${host ? `${host} sayfasında ` : ''}yazılanlar gönderilsin mi?\n${question}` : question;
+    case 'enter':
+      return tr ? `${host ? `${host} sayfasında ` : ''}Enter'a basılsın mı (gönderir)?` : question;
+    case 'api':
+      return tr ? `${info.service} hesabında değişiklik yapılsın mı? ${info.method} ${info.path}` : question;
+    case 'command':
+      return tr ? `Bu komut bilgisayarında çalışsın mı?${info.why ? ` (${info.why})` : ''}\n${info.command}` : `Run this command on your PC?${info.why ? ` (${info.why})` : ''}\n${info.command}`;
+    default:
+      return question;
+  }
+}
 // When the AI is busy or unreachable, try again after 1, 5 and 15 minutes.
 const RETRY_MINUTES = [1, 5, 15];
 const DRAFT_EVERY_MS = 400;
@@ -47,8 +83,14 @@ function libraryArticle(url) {
 // 'notes' (an agent's workspace changed),
 // 'draft' (the answer being written), 'achievement' (unlocked), 'library'.
 export class Runtime extends EventEmitter {
-  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, taskFilesDir = '', watchDir, host = null, speed = null, coach = null, own = null, bunker = null, documents = null, images = null }) {
+  constructor({ store, config, memory, library, dataDir, workspaceDir, uploadsDir, taskFilesDir = '', watchDir, host = null, speed = null, coach = null, own = null, bunker = null, documents = null, images = null, browser = null, accounts = null, localWeb = null, terminal = null }) {
     super();
+    // the user's Chrome (browser.js) and accounts (accounts.js), Local Web
+    // (localweb.js) and the PC's terminal (terminal.js): the team uses them too
+    this.browser = browser;
+    this.accounts = accounts;
+    this.localWeb = localWeb;
+    this.terminal = terminal;
     // bunker mode (bunker/index.js): the offline library the agents use when the internet is down
     this.bunker = bunker;
     // the user's own documents the agents may search (documents.js)
@@ -118,15 +160,53 @@ export class Runtime extends EventEmitter {
   // Why an agent can't start work right now, or null.
   agentProblem(agentId) {
     if (this.config.agent(agentId).paused) return 'resting';
-    if (!this.config.resolveBrain(agentId).ready) return 'no AI model chosen';
+    // (an agent Claude works for needs no local model)
+    if (!this.config.resolveBrain(agentId).ready && this.brainFor(agentId).provider !== 'claude') return 'no AI model chosen';
     return null;
   }
 
   // Why an agent's tasks wait for the local AI right now (the host's phase:
   // 'starting', 'loading', 'down'…), or null. They stay in the queue and
   // start by themselves once it's ready.
-  hostWait(agentId) {
-    return this.host ? this.host.blocks(this.config.resolveBrain(agentId)) : null;
+  hostWait(agentId, task = null) {
+    const brain = this.brainFor(agentId, task);
+    return this.host && brain.provider === 'local' ? this.host.blocks(brain) : null;
+  }
+
+  // ---------- who does the work: the local AI or Claude ----------
+
+  // The brain a task runs on: the task's own choice ('local' | 'claude'),
+  // else its agent's (Settings of the agent: the team's local AI, a model of
+  // its own, or Claude). Claude needs Brain 1's Claude key and has a limit of
+  // steps a day; without them the local AI does the work (fellBack says why).
+  brainFor(agentId, task = null) {
+    const want = task?.brain === 'local' || task?.brain === 'claude' ? task.brain : this.config.agent(agentId).worker === 'claude' ? 'claude' : 'local';
+    if (want !== 'claude') return this.config.resolveBrain(agentId);
+    const why = this.claudeProblem();
+    return why ? { ...this.config.resolveBrain(agentId), fellBack: why } : this.config.claudeBrain(agentId);
+  }
+
+  // Why Claude can't do work now ('' when it can).
+  claudeProblem() {
+    if (!this.config.data.coachClaudeKey) return 'claude.noKey';
+    if (this.config.data.offline) return 'claude.offline';
+    if (this.claudeToday().steps >= this.config.claudeWorkSettings().perDay) return 'claude.limit';
+    return '';
+  }
+
+  // Claude's steps and tokens of today (work only; Brain 1's checks count apart).
+  claudeToday() {
+    const g = growthOf(this.store);
+    const day = new Date().toLocaleDateString('sv');
+    g.claudeWork ||= {};
+    for (const d of Object.keys(g.claudeWork).sort().slice(0, -30)) delete g.claudeWork[d];
+    return (g.claudeWork[day] ||= { steps: 0, input: 0, output: 0, tasks: 0 });
+  }
+
+  claudeView() {
+    const today = this.claudeToday();
+    const s = this.config.claudeWorkSettings();
+    return { ...s, today, left: Math.max(0, s.perDay - today.steps), problem: this.claudeProblem(), keySet: Boolean(this.config.data.coachClaudeKey), model: this.config.claudeBrain('').model };
   }
 
   // The local AI is up again: tasks that were waiting to try again start now.
@@ -162,8 +242,11 @@ export class Runtime extends EventEmitter {
     // while the model's speed is being measured it's loaded in different ways: tasks start right after
     if (this.improving?.kind === 'speed') return;
     for (const agent of AGENTS) {
-      if (this.running.has(agent.id) || this.agentProblem(agent.id) || this.hostWait(agent.id)) continue;
-      const task = this.store.nextDue(agent.id, open ? null : (t) => this.startsAnytime(t));
+      if (this.running.has(agent.id) || this.agentProblem(agent.id)) continue;
+      // (a task Claude does doesn't wait for the local AI)
+      const waits = Boolean(this.hostWait(agent.id));
+      const allowed = !open || waits ? (t) => (open || this.startsAnytime(t)) && (!waits || !this.hostWait(agent.id, t)) : null;
+      const task = this.store.nextDue(agent.id, allowed);
       if (task) this.run(agent, task).catch((err) => console.error(`${agent.id}: unexpected error while running a task:`, err));
     }
     if (open) this.maybeTrain();
@@ -346,7 +429,8 @@ export class Runtime extends EventEmitter {
   // and the first try's score when there was a second.
   async checkWork(task, agent, ctx, result) {
     const answer = String(result || '');
-    if (!this.coach?.can('reviews') || !checkable(task) || answer.trim().length < 20) return { text: result, check: null, first: null };
+    // (work Claude did isn't checked by Claude again)
+    if (ctx.brain?.provider === 'claude' || !this.coach?.can('reviews') || !checkable(task) || answer.trim().length < 20) return { text: result, check: null, first: null };
     const signal = ctx.signal;
     const { provider } = this.coach.settings;
     const label = provider === 'claude' ? 'Claude' : 'Gemini';
@@ -560,8 +644,8 @@ export class Runtime extends EventEmitter {
   async warm(agentId, task = null, signal = undefined) {
     const agent = getAgent(agentId);
     if (!agent || this.agentProblem(agentId) || this.hostWait(agentId)) return null;
-    const brain = this.config.resolveBrain(agentId);
-    if (brain.own) return null; // a model or a local AI app of its own: not the one in memory
+    const brain = this.brainFor(agentId, task);
+    if (brain.own || brain.provider !== 'local') return null; // a model or a local AI app of its own (or Claude): not the one in memory
     const library = this.libraryFor();
     const abilities = this.abilitiesFor(agentId, library);
     const focus = this.focusFor(task || { prompt: '' }, agent, abilities);
@@ -573,7 +657,7 @@ export class Runtime extends EventEmitter {
       temperature: this.tuned(brain.model),
       signal: signal || AbortSignal.timeout(120_000),
       system: this.systemPrompt(agent, brain, focus, library),
-      tools: toolsFor({ delegated: Boolean(task?.parentId), apps: this.apps(agentId), abilities: focus, publishing: Boolean(this.config.data.publishUrl) }),
+      tools: this.taskTools(agent, task, focus, abilities, brain),
     });
   }
 
@@ -969,7 +1053,11 @@ export class Runtime extends EventEmitter {
   // watching (unless it repeats or is about changes), and recording earnings
   // (unless it's about money coming in). Every tool still works when asked for.
   focusFor(task, agent, abilities) {
-    if (this.config.data.localLeanTools === false) return { ...abilities, documents: abilities.documents && (this.documents?.count() || 0) > 0, images: abilities.images && Boolean(this.images?.ready) };
+    if (this.config.data.localLeanTools === false) {
+      const all = { ...abilities, documents: abilities.documents && (this.documents?.count() || 0) > 0, images: abilities.images && Boolean(this.images?.ready) };
+      for (const f of ['browser', 'accounts', 'terminal', 'localweb']) all[f] = abilities[f] && this.featureOk(f, agent.id, task);
+      return all;
+    }
     const earlier = task.followUpOf && this.store.tasks.get(task.followUpOf);
     const text = `${task.prompt}\n${earlier?.prompt || ''}`.slice(0, 6000);
     const has = (re) => re.test(text);
@@ -982,9 +1070,96 @@ export class Runtime extends EventEmitter {
       watch: abilities.watch && (Boolean(task.repeatMinutes || task.schedule) || has(/watch|monitor|track|chang|price|alert|notify me|let me know when|izle|takip|değiş|fiyat|haber ver/i)),
       // the user's documents: when there are some, and the task may be about them
       // pictures: when an image app answers, for the designer, or a task that asks for one
+      // the user's Chrome and accounts: a task given for the browser, or one about a site or an account
+      browser: abilities.browser && this.featureOk('browser', agent.id, task) && (Boolean(task.browser) || has(BROWSER_WORDS) || this.namesAccount(text)),
+      accounts: abilities.accounts && this.featureOk('accounts', agent.id, task) && (Boolean(task.browser) || has(BROWSER_WORDS) || has(ACCOUNT_WORDS) || this.namesAccount(text)),
+      // the PC's terminal: a task about commands, programs, files and folders on this PC
+      terminal: abilities.terminal && this.featureOk('terminal', agent.id, task) && has(/\b(terminal|command|cmd|powershell|bash|shell|script|install|uninstall|folder|directory|disk space|process(es)?|my (pc|computer)|on this (pc|computer))\b|komut|terminal|betik|kurulum|kur\b|klasör|dizin|disk|süreç|bilgisayarım/i),
+      // Local Web: offline, or a task about what's downloaded here
+      localweb: abilities.localweb && this.featureOk('localweb', agent.id, task) && (Boolean(this.config.data.offline) || has(/local web|offline|wikipedia|downloaded|yerel web|çevrimdışı|indirilen/i)),
       images: abilities.images && Boolean(this.images?.ready) && (agent.id === 'pixel' || has(/image|picture|photo|illustrat|drawing|draw |logo|poster|cover|thumbnail|banner|mockup|artwork|wallpaper|icon|görsel|resim|fotoğraf|illüstrasyon|çizim|çiz |afiş|kapak|küçük resim|afiş|banner|maket|ikon|duvar kağıdı/i)),
       documents: abilities.documents && (this.documents?.count() || 0) > 0 && (Boolean(task.research) || has(/document|\bfiles?\b|pdf|contract|invoice|receipt|report|statement|letter|notes|manual|policy|my (cv|resume)|belge|doküman|döküman|dosya|evrak|sözleşme|fatura|makbuz|rapor|ekstre|dekont|mektup|not(lar|um)|kılavuz|poliçe|özgeçmiş/i)),
     };
+  }
+
+  // Can this feature work for this agent and task here? (It's set up on this PC.)
+  featureOk(feature, agentId, task = null) {
+    switch (feature) {
+      case 'browser':
+        return Boolean(this.browser) && (this.browser.connected || this.browser.settings.mode === 'attach' || this.browser.found().length > 0);
+      case 'accounts':
+        return Boolean(this.accounts);
+      case 'terminal':
+        return Boolean(this.terminal);
+      case 'localweb': {
+        if (!this.localWeb) return false;
+        const o = this.localWeb.overview();
+        return o.articles > 0 || o.documents > 0 || o.library > 0;
+      }
+      case 'documents':
+        return (this.documents?.count() || 0) > 0;
+      case 'images':
+        return Boolean(this.images?.ready);
+      case 'publish':
+        return Boolean(this.config.data.publishUrl);
+      case 'apps':
+        return this.apps(agentId).length > 0;
+      case 'team':
+        return !task?.parentId;
+      default:
+        return true; // (web, files, memory… need nothing set up)
+    }
+  }
+
+  // Does the task name a site the user is signed in to (or has a key for)?
+  // (whole words of 3 letters or more: "X (Twitter)" is found by "twitter", not by any x)
+  namesAccount(text) {
+    if (!this.accounts) return false;
+    const low = String(text || '').toLowerCase();
+    const named = (name) =>
+      String(name)
+        .toLowerCase()
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter((w) => w.length >= 3)
+        .some((w) => new RegExp(`(^|[^\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'u').test(low));
+    const v = this.accounts.view();
+    return v.sites.some((x) => (x.on || x.manual) && x.allowed && named(x.name)) || v.apis.some((a) => a.set && a.allowed && named(a.name));
+  }
+
+  // The tools a task is offered: those of its focus, and use_feature for every
+  // other feature the user allows (so the agent can use any of them, any time).
+  taskTools(agent, task, focus, abilities, brain = null) {
+    const delegated = Boolean(task?.parentId);
+    const tools = toolsFor({ delegated, apps: this.apps(agent.id), abilities: focus, publishing: Boolean(this.config.data.publishUrl) });
+    const more = Object.keys(FEATURES).filter((f) => abilities[f] !== false && !focus[f] && this.featureOk(f, agent.id, task));
+    if (more.length && this.config.data.anyFeature !== false && brain?.provider !== 'claude') tools.push(featureTool(more));
+    return tools;
+  }
+
+  // The user's yes or no for something an agent wants to do (a click that
+  // sends or buys, a request that changes something, a command): asked in
+  // the task, in the user's language.
+  async approve(agent, task, controller, question, info = {}) {
+    const tr = this.config.data.language === 'tr';
+    const yes = tr ? 'Evet, yap' : 'Yes, do it';
+    const no = tr ? 'Hayır' : 'No';
+    const answer = await this.askUser(agent, task, controller, approvalQuestion(info, question, tr), [yes, no]);
+    const ok = answer !== null && (answer === yes || /^\s*(yes|evet|ok|okay|tamam|allow|izin ver|do it|yap|run|çalıştır)\b/i.test(answer));
+    this.log(task, 'info', ok ? `You allowed it: ${question}` : `You didn't allow it: ${question}`);
+    return ok;
+  }
+
+  // run_command for an agent: in the shared terminal, after the user's yes
+  // (unless they let the team run commands by itself; a risky one asks always).
+  async teamCommand(agent, task, controller, { command, why = '' }) {
+    const cmd = String(command || '').trim().slice(0, 16_000);
+    if (!cmd) return 'Give the command to run.';
+    if (this.config.data.teamCommands !== 'free' || risky(cmd)) {
+      const ok = await this.approve(agent, task, controller, `Run on your PC: ${cmd}`, { action: 'command', command: cmd, why: String(why || '').slice(0, 300) });
+      if (!ok) return 'The user did not allow this command, so it did not run. Continue without it, or say in your answer what you wanted to run.';
+    }
+    const r = await this.terminal.run(cmd, { by: 'agent', chatId: agent.id, chatTitle: this.nameOf(agent.id), timeoutMs: 10 * 60_000 });
+    return commandResult(r, this.terminal.cwd);
   }
 
   // ---------- the Research Lab (research.js) ----------
@@ -1230,7 +1405,7 @@ export class Runtime extends EventEmitter {
 
   // A follow-up ("make it shorter") to a finished task, for the same agent.
   followUp(task, prompt) {
-    return this.addTask({ agentId: task.agentId, prompt, followUpOf: task.id, team: task.team, priority: task.priority });
+    return this.addTask({ agentId: task.agentId, prompt, followUpOf: task.id, team: task.team, priority: task.priority, brain: task.brain || '', browser: Boolean(task.browser) });
   }
 
   cancelTask(id) {
@@ -1271,9 +1446,9 @@ export class Runtime extends EventEmitter {
   // use tools, or with "search the web before each task" on): a search and
   // the text of the top pages.
   async research(query, { signal, search, library = null }) {
-    const found = await webSearch({ query }, { signal, search, library });
+    const found = await webSearch({ query }, { signal, search, offline: library });
     const urls = [...found.matchAll(/^ {3}((?:https?|bunker):\/\/\S+)$/gm)].map((m) => m[1]).slice(0, 2);
-    const pages = await Promise.all(urls.map((url) => fetchUrl({ url }, { signal, library }).then((text) => {
+    const pages = await Promise.all(urls.map((url) => fetchUrl({ url }, { signal, offline: library }).then((text) => {
       this.own?.readToolPage(text, 'team'); // (our own AI learns from the whole page)
       return text.slice(0, 4000);
     }).catch(() => '')));
@@ -1541,6 +1716,11 @@ export class Runtime extends EventEmitter {
       abilities.team ? '- If part of a big task clearly fits a teammate better, hand it over with delegate_task, then use wait_for_teammates to get their results.' : '',
       abilities.earnings ? '- When the user tells you they were paid (a sale, a paid job), record it with record_earning.' : '',
       abilities.memory ? '- When you learn something about the user that will matter later (preferences, goals, facts), save it with remember. Follow what your memory says the user liked or disliked before.' : '',
+      abilities.browser ? `- ${FEATURE_HINTS.browser}` : '',
+      abilities.accounts ? `- ${FEATURE_HINTS.accounts}` : '',
+      abilities.terminal ? `- ${FEATURE_HINTS.terminal}` : '',
+      abilities.localweb ? `- ${FEATURE_HINTS.localweb}` : '',
+      this.config.data.anyFeature !== false && brain.provider !== 'claude' ? "- More of Agent HQ's features (the browser, the user's accounts, the terminal, Local Web, documents, pictures, the library, teammates…) are one use_feature call away when the task needs them." : '',
       '- Before your final answer, check your work against the task: is every part done, are the facts and numbers right, and is it ready to use as it is (no placeholders like [Your name] left for the user to fill in unless they must)? Fix what is missing first.',
       '',
       'Your final answer (Markdown) — the user sees it as a result card, so use this shape:',
@@ -1771,18 +1951,22 @@ export class Runtime extends EventEmitter {
   async run(agent, task) {
     const controller = new AbortController();
     this.running.set(agent.id, { task, controller });
-    const brain = this.config.resolveBrain(agent.id);
+    const brain = this.brainFor(agent.id, task);
+    const claude = brain.provider === 'claude';
     const library = this.libraryFor();
     const abilities = this.abilitiesFor(agent.id, library);
-    const focus = this.focusFor(task, agent, abilities); // the tools this task is offered
+    // the tools this task is offered (Claude handles many tools well: all it may use)
+    const focus = claude ? Object.fromEntries(Object.entries(abilities).map(([k, v]) => [k, v && this.featureOk(k, agent.id, task)])) : this.focusFor(task, agent, abilities);
     task.status = 'running';
     task.startedAt = Date.now();
     task.error = '';
     task.runs += 1;
     const saved = new Set(); // files the agent saves in this run
-    Object.assign(this.live[agent.id], { taskId: task.id, step: 0, maxSteps: task.maxSteps || this.config.data.maxSteps, tps: 0, model: brain.model, local: true });
-    task.perf = { steps: 0, input: 0, output: 0, ms: 0, tps: 0, model: brain.model, local: true };
-    this.log(task, 'info', `Run #${task.runs} started with ${brain.model} on this PC${task.team ? ' (team project)' : ''}${task.chainLength ? ` (step ${task.chainStep} of ${task.chainLength})` : ''}`);
+    Object.assign(this.live[agent.id], { taskId: task.id, step: 0, maxSteps: task.maxSteps || this.config.data.maxSteps, tps: 0, model: brain.model, local: !claude });
+    task.perf = { steps: 0, input: 0, output: 0, ms: 0, tps: 0, model: brain.model, local: !claude, ...(claude ? { claude: true } : {}) };
+    if (brain.fellBack) this.log(task, 'info', `Claude can't do it now (${{ 'claude.noKey': "there's no Claude key in Brain 1's settings", 'claude.offline': 'Offline mode is on', 'claude.limit': "today's Claude limit is used up" }[brain.fellBack] || brain.fellBack}), so the local AI does it`);
+    if (claude) this.claudeToday().tasks += 1;
+    this.log(task, 'info', `Run #${task.runs} started with ${brain.model}${claude ? ' (Claude)' : ' on this PC'}${task.team ? ' (team project)' : ''}${task.chainLength ? ` (step ${task.chainStep} of ${task.chainLength})` : ''}`);
     this.emit('task', this.store.summary(task));
     this.setLive(agent.id, 'thinking', task.prompt);
     // the files given with this task (and with the tasks it grew out of), then the agent's own
@@ -1825,10 +2009,41 @@ export class Runtime extends EventEmitter {
       webTools: abilities.web,
       askTimeoutHours: Number(this.config.data.askTimeoutHours) || 24,
       system: this.systemPrompt(agent, brain, focus, library),
-      library,
+      // the bunker's offline library for web_search and fetch_url (ctx.library is the team library)
+      offline: library,
       taskText: task.prompt,
       prompt: this.taskPrompt(task),
-      tools: toolsFor({ delegated: Boolean(task.parentId), apps: this.apps(agent.id), abilities: focus, publishing: Boolean(this.config.data.publishUrl) }),
+      tools: this.taskTools(agent, task, focus, abilities, brain),
+      focus,
+      // the user's Chrome: this task's own tab; accounts; Local Web; the terminal
+      chrome: this.browser ? this.browser.session(`task:${task.id}`, { label: `${agent.emoji || '🤖'} ${this.nameOf(agent.id)}: ${String(task.prompt).slice(0, 40)}`, approve: (q, info) => this.approve(agent, task, controller, q, info) }) : null,
+      accounts: this.accounts,
+      localWeb: this.localWeb,
+      policy: this.browser?.settings.policy || 'ask',
+      approve: (q, info) => this.approve(agent, task, controller, q, info),
+      runCommand: this.terminal ? (input) => this.teamCommand(agent, task, controller, input) : null,
+      // Claude's steps of the day (its limit), counted as they go
+      claudeLeft: () => Math.max(0, this.config.claudeWorkSettings().perDay - this.claudeToday().steps),
+      onClaudeStep: ({ input, output }) => {
+        const d = this.claudeToday();
+        d.steps += 1;
+        d.input += input;
+        d.output += output;
+      },
+      // use_feature: another feature's tools from the next step on
+      useFeature: (raw) => {
+        const f = String(raw || '').trim().toLowerCase().replace(/[\s_-]+/g, '').replace(/^localweb$/, 'localweb');
+        const name = Object.keys(FEATURES).find((k) => k === f || k.replace(/[\s_-]+/g, '') === f);
+        if (!name) return `There is no feature "${raw}". Features: ${Object.keys(FEATURES).join(', ')}.`;
+        if (abilities[name] === false) return `The user switched the "${name}" ability off for you, so it can't be used. Do the task without it, or tell the user why you need it.`;
+        if (!this.featureOk(name, agent.id, task)) return { browser: "There's no Chrome (or Edge, Brave, Chromium) on this PC yet: tell the user to connect one on the Accounts page.", localweb: 'Nothing is downloaded for Local Web on this PC.', documents: "The user hasn't chosen a documents folder.", images: "There's no image AI on this PC yet.", publish: "Publishing isn't connected.", apps: "The user hasn't given you any apps.", team: 'Delegated tasks can\'t hand work on.' }[name] || `${name} isn't available here.`;
+        const add = toolsFor({ delegated: Boolean(task.parentId), apps: this.apps(agent.id), only: name, publishing: Boolean(this.config.data.publishUrl) }).filter((t) => !ctx.tools.some((x) => x.name === t.name));
+        focus[name] = true;
+        if (!add.length) return `${name} is on already: use its tools.`;
+        ctx.tools.splice(ctx.tools.findIndex((t) => t.name === 'use_feature') >>> 0, 0, ...add);
+        this.log(task, 'info', `Turned on ${name} for this task`);
+        return `Turned on ${name}. Its tools are yours now: ${add.map((t) => t.name).join(', ')}.${FEATURE_HINTS[name] ? ` ${FEATURE_HINTS[name]}` : ''}`;
+      },
       // the user's connections (Connections step of the setup)
       search: { provider: this.config.data.searchProvider, key: this.config.data.searchProvider === 'brave' ? this.config.data.braveApiKey : this.config.data.tavilyApiKey },
       publishing: this.config.data.publishUrl ? { url: this.config.data.publishUrl, mode: this.config.data.publishMode } : null,
@@ -1878,7 +2093,8 @@ export class Runtime extends EventEmitter {
         Object.assign(this.live[agent.id], { step, maxSteps: max, ...(tps ? { tps } : {}) });
         this.setLive(agent.id, this.live[agent.id].status, this.live[agent.id].activity);
       },
-      delegate: (targetId, prompt) => this.addTask({ agentId: targetId, prompt, from: agent.id, parentId: task.id, priority: 'high' }),
+      // (the parts of a task given to Claude, or for the browser, are done the same way)
+      delegate: (targetId, prompt) => this.addTask({ agentId: targetId, prompt, from: agent.id, parentId: task.id, priority: 'high', brain: task.brain || '', browser: Boolean(task.browser) }),
       teammateProblem: (id) => this.agentProblem(id),
       getTask: (id) => this.store.tasks.get(id),
       remember: (note) => this.memory.add(agent.id, note),
@@ -1895,7 +2111,7 @@ export class Runtime extends EventEmitter {
       callTool: async (name, input) => {
         const detail = input?.app || input?.query || input?.url || input?.filename || (name === 'generate_image' ? input?.prompt : '') || input?.name || input?.agent_id || input?.note || input?.question || input?.expression || input?.document || '';
         // (the offline library: 📚 on the map, and an article's name rather than its bunker:// address)
-        const fromLibrary = ['web_search', 'fetch_url'].includes(name) && ctx.library && (ctx.library.only || ctx.library.downNow() || /^bunker:\/\//i.test(String(input?.url || '')));
+        const fromLibrary = ['web_search', 'fetch_url'].includes(name) && ctx.offline && (ctx.offline.only || ctx.offline.downNow() || /^bunker:\/\//i.test(String(input?.url || '')));
         this.setLive(agent.id, fromLibrary ? 'studying' : toolStatus(name), fromLibrary && input?.url ? libraryArticle(input.url) : detail);
         this.log(task, 'tool', `${name}: ${String(detail).slice(0, 300)}`);
         const out = await runTool(name, input, ctx);
@@ -1994,6 +2210,8 @@ export class Runtime extends EventEmitter {
       }
       this.running.delete(agent.id);
       this.idleSince[agent.id] = Date.now();
+      // its browser tab closes (unless the user keeps them to look at)
+      if (this.browser && !this.browser.settings.keepTabs) this.browser.release(`task:${task.id}`).catch(() => {});
       Object.assign(this.live[agent.id], { taskId: null, step: 0, maxSteps: 0, tps: 0 });
       this.store.save();
       // A task deleted while it ran stays deleted.
@@ -2035,6 +2253,8 @@ export class Runtime extends EventEmitter {
       chainStep: (task.chainStep || 1) + 1,
       chainLength: task.chainLength || 1 + task.then.length,
       mission: task.mission ? { ...task.mission, step: (task.mission.step || 1) + 1 } : null,
+      brain: task.brain || '',
+      browser: Boolean(task.browser),
     });
     task.handedTo = created.id;
     this.log(task, 'info', `Handed the result to ${this.nameOf(next.agentId)} (task ${created.id})`);

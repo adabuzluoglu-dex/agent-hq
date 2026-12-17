@@ -11,6 +11,8 @@ import { comparePage, describeComparison } from './watch.js';
 import { binaryNote, decodeText, imageType, kindOf, officeText } from '../public/js/extract.js';
 import { EARNING_SOURCES, cleanEarning } from '../public/js/earnings.js';
 import { readPdf } from './pdf.js';
+import { KEY_NAMES } from './browser.js';
+import { screenText } from './terminal.js';
 
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36 AgentHQ/1.0';
 const MAX_BODY = 3 * 1024 * 1024;
@@ -246,10 +248,10 @@ async function searchApi(provider, key, query, signal) {
 
 // The search engine the user connected, else DuckDuckGo, and Bing when
 // DuckDuckGo throttles us or finds nothing. With the bunker's offline library
-// (ctx.library, runtime.js): the library instead when there's no internet
-// (Offline mode, or the internet just failed).
+// (ctx.offline, runtime.js): the library instead when there's no internet
+// (Offline mode, or the internet just failed). (ctx.library is the team library.)
 export async function webSearch({ query }, ctx) {
-  const library = ctx?.library;
+  const library = ctx?.offline;
   if (library?.only) return library.search(query);
   if (library?.downNow()) return `(The internet isn't answering, so these come from the offline library on this PC.)\n\n${library.search(query)}`;
   try {
@@ -283,7 +285,7 @@ async function searchTheWeb({ query }, { signal, search }) {
 }
 
 export async function fetchUrl({ url }, ctx) {
-  const library = ctx?.library;
+  const library = ctx?.offline;
   // a page of the offline library
   if (/^bunker:\/\//i.test(String(url))) return library ? library.read(url) : "The offline library isn't on this PC (or its drive isn't connected).";
   if (library && (library.only || library.downNow())) {
@@ -769,6 +771,181 @@ const DEFINITIONS = {
       return 'Saved to your memory.';
     },
   },
+  // ---------- the user's Chrome (browser.js), each task in a tab of its own ----------
+  browser_open: {
+    ability: 'browser',
+    status: 'browsing',
+    description: "Open a web page in the user's Chrome, where they are signed in to their accounts (see accounts_list). You get the page as text; everything you can click or type into is marked [n]. Use it for sites that need the user's account and pages that only work in a real browser (for plain reading fetch_url is faster).",
+    schema: {
+      type: 'object',
+      properties: { url: { type: 'string', description: 'The full address, e.g. https://mail.google.com/' } },
+      required: ['url'],
+    },
+    run: ({ url }, ctx) => browserCall(ctx, (b) => b.open(url)),
+  },
+  browser_read: {
+    ability: 'browser',
+    status: 'browsing',
+    description: 'Read your browser tab again (after the page changed, or to find something on a long page). find: only the lines with these words. wait_seconds: wait first, for a slow page.',
+    schema: {
+      type: 'object',
+      properties: {
+        find: { type: 'string', description: 'Words to look for (optional)' },
+        wait_seconds: { type: 'number', description: 'Seconds to wait before reading, 0-20 (optional)' },
+      },
+    },
+    run: ({ find, wait_seconds: wait }, ctx) => browserCall(ctx, (b) => b.read({ find: find || '', wait: Number(wait) || 0 })),
+  },
+  browser_click: {
+    ability: 'browser',
+    status: 'browsing',
+    description: 'Click something on the page by its number [n] from the last time you read it. You get the page again (the numbers change: always use the newest). Clicking something that sends, posts, buys or deletes may ask the user first.',
+    schema: {
+      type: 'object',
+      properties: { ref: { type: 'number', description: 'The [n] number' } },
+      required: ['ref'],
+    },
+    run: ({ ref }, ctx) => browserCall(ctx, (b) => b.click(Number(ref))),
+  },
+  browser_type: {
+    ability: 'browser',
+    status: 'browsing',
+    description: "Type into a field by its number [n] (it replaces what's there), or choose an option of a list. submit: press Enter after it (searching, or sending: sending asks the user first). Agents never type passwords or card numbers: the user signs in themselves.",
+    schema: {
+      type: 'object',
+      properties: {
+        ref: { type: 'number', description: 'The [n] number of the field' },
+        text: { type: 'string', description: 'What to type (or the option to choose)' },
+        submit: { type: 'boolean', description: 'Press Enter afterwards' },
+      },
+      required: ['ref', 'text'],
+    },
+    run: ({ ref, text, submit }, ctx) => browserCall(ctx, (b) => b.type(Number(ref), String(text), Boolean(submit))),
+  },
+  browser_press: {
+    ability: 'browser',
+    status: 'browsing',
+    description: 'Press a key in your browser tab (e.g. Escape to close a pop-up, Enter, Tab, PageDown).',
+    schema: {
+      type: 'object',
+      properties: { key: { type: 'string', enum: KEY_NAMES } },
+      required: ['key'],
+    },
+    run: ({ key }, ctx) => browserCall(ctx, (b) => b.press(String(key))),
+  },
+  browser_scroll: {
+    ability: 'browser',
+    status: 'browsing',
+    description: 'Scroll your browser tab (down loads more on endless pages: feeds, results). You get what is on the screen from there on.',
+    schema: {
+      type: 'object',
+      properties: { direction: { type: 'string', enum: ['down', 'up', 'top', 'bottom'] } },
+    },
+    run: ({ direction }, ctx) => browserCall(ctx, (b) => b.scroll(direction || 'down')),
+  },
+  browser_back: {
+    ability: 'browser',
+    status: 'browsing',
+    description: 'Go back to the page before (or close a tab a link opened).',
+    schema: { type: 'object', properties: {} },
+    run: (_input, ctx) => browserCall(ctx, (b) => b.back()),
+  },
+  browser_screenshot: {
+    ability: 'browser',
+    status: 'browsing',
+    description: 'Take a picture of what your browser tab shows and save it in your files as PNG (to show the user, or to check how a page looks).',
+    schema: {
+      type: 'object',
+      properties: { name: { type: 'string', description: 'File name without extension (optional)' } },
+    },
+    run: async ({ name }, ctx) => {
+      if (!ctx.chrome) return noBrowser();
+      const shot = await ctx.chrome.screenshot();
+      const dir = agentDir(ctx.workspaceDir, ctx.agent.id);
+      await fs.mkdir(dir, { recursive: true });
+      const base = (noteName(name || `page-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}`).replace(/\.[^.]+$/, '') || 'page').replace(/\s+/g, '-');
+      let file = `${base}.png`;
+      for (let n = 2; await fs.stat(path.join(dir, file)).then(() => true, () => false); n++) file = `${base}-${n}.png`;
+      await fs.writeFile(path.join(dir, file), shot.data);
+      ctx.onFileSaved?.(file);
+      ctx.onNotesChanged?.();
+      return { text: `Saved a picture of ${shot.title || shot.url} (${shot.width}×${shot.height}) as ${file} in your files.`, image: { mime: shot.mime, base64: shot.data.toString('base64') } };
+    },
+  },
+  // ---------- the user's accounts (accounts.js) ----------
+  accounts_list: {
+    ability: 'accounts',
+    status: 'reading',
+    description: "List the user's connected accounts: the sites they are signed in to in the browser (open them with browser_open) and the services you can call with their API key (account_api).",
+    schema: { type: 'object', properties: {} },
+    run: (_input, ctx) => (ctx.accounts ? ctx.accounts.listText() : 'Accounts are not set up on this PC.'),
+  },
+  account_api: {
+    ability: 'accounts',
+    status: 'working',
+    description: "Call the API of a service the user connected with a key (GitHub, a Discord or Telegram bot, Slack, Notion, OpenAI, Hugging Face, Airtable, Stripe, or one they added: see accounts_list). Agent HQ adds the key: give only the path. Anything but GET asks the user first.",
+    schema: {
+      type: 'object',
+      properties: {
+        account: { type: 'string', description: 'The service id from accounts_list, e.g. github' },
+        method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] },
+        path: { type: 'string', description: "The API path, e.g. /user/repos (the service's documented paths)" },
+        query: { type: 'object', description: 'Query parameters (optional)' },
+        body: { type: 'object', description: 'The JSON body for POST, PUT and PATCH (optional)' },
+      },
+      required: ['account', 'path'],
+    },
+    run: async (input, ctx) => {
+      if (!ctx.accounts) return 'Accounts are not set up on this PC.';
+      return ctx.accounts.teamRequest(input, { approve: ctx.approve, policy: ctx.policy || 'ask', signal: ctx.signal });
+    },
+  },
+  // ---------- the terminal of the user's PC (terminal.js) ----------
+  run_command: {
+    ability: 'terminal',
+    status: 'running',
+    description: "Run a command in the terminal of the user's PC (PowerShell on Windows, bash elsewhere) and get its output. The user is asked first unless they let the team run commands by itself. Use it for what only the PC can do: its files and folders, installed programs, scripts.",
+    schema: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'The command line' },
+        why: { type: 'string', description: 'One short sentence for the user: what it does' },
+      },
+      required: ['command'],
+    },
+    run: (input, ctx) => (ctx.runCommand ? ctx.runCommand(input) : 'The terminal is not available here.'),
+  },
+  // ---------- Local Web (localweb.js): what's downloaded to this PC ----------
+  local_web_search: {
+    ability: 'localweb',
+    status: 'studying',
+    description: "Search Local Web: the articles downloaded to this PC (an offline Wikipedia, guides…), the user's documents and the team library. Works without the internet. Gives each page's title, address and a snippet.",
+    schema: {
+      type: 'object',
+      properties: { query: { type: 'string', description: 'A few search words' } },
+      required: ['query'],
+    },
+    run: ({ query }, ctx) => (ctx.localWeb ? ctx.localWeb.searchText(query) : "Local Web isn't on this PC."),
+  },
+  local_web_read: {
+    ability: 'localweb',
+    status: 'studying',
+    description: 'Read a page of Local Web by its address (bunker://…, doc:…, lib:…) from local_web_search.',
+    schema: {
+      type: 'object',
+      properties: { address: { type: 'string', description: 'The page address from the search results' } },
+      required: ['address'],
+    },
+    run: ({ address }, ctx) => (ctx.localWeb ? ctx.localWeb.readText(String(address)) : "Local Web isn't on this PC."),
+  },
+  // ---------- any feature, any time ----------
+  use_feature: {
+    ability: null,
+    status: 'thinking',
+    description: '(built per task by featureTool)',
+    schema: { type: 'object', properties: { feature: { type: 'string' } }, required: ['feature'] },
+    run: ({ feature }, ctx) => (ctx.useFeature ? ctx.useFeature(String(feature)) : 'Not available here.'),
+  },
   run_app: {
     ability: 'apps',
     status: 'running',
@@ -824,18 +1001,53 @@ function appTool(apps) {
 
 const ALL_ON = new Proxy({}, { get: () => true });
 
+// The features an agent can turn on in the middle of a task (use_feature):
+// a task is offered the tools it seems to need (runtime.js focusFor: a local
+// model works better with few), and any other feature the user allows comes
+// when the agent asks for it.
+export const FEATURES = {
+  browser: "the user's Chrome: open any site (their signed-in accounts too), click, type, scroll, take pictures of pages",
+  accounts: "the user's connected accounts: the sites they're signed in to, and services with an API key",
+  terminal: "run commands in the terminal of the user's PC",
+  localweb: 'Local Web: search the articles and documents downloaded to this PC (works offline)',
+  documents: "search and read the user's own documents",
+  images: 'make pictures with the image AI on this PC',
+  library: 'the team library: knowledge the whole team shares',
+  team: 'hand parts of the work to teammates and wait for their results',
+  watch: 'check web pages for changes since your last check',
+  earnings: 'record money the user says they received',
+  publish: "publish finished content through the user's automation",
+  apps: "run the user's own programs",
+};
+
+export function featureTool(available) {
+  return {
+    name: 'use_feature',
+    description: [
+      "Turn on another of Agent HQ's features for this task: its tools are yours from your next step on. Use it whenever the task needs one of these:",
+      ...available.map((f) => `- ${f}: ${FEATURES[f]}`),
+    ].join('\n'),
+    schema: {
+      type: 'object',
+      properties: { feature: { type: 'string', enum: available } },
+      required: ['feature'],
+    },
+  };
+}
+
 // The tools an agent gets for a task:
 // - delegated tasks can't hand work on, so they don't get the team tools;
 // - run_app only for agents the user gave apps to;
-// - abilities the user switched off are left out.
-export function toolsFor({ delegated = false, apps = [], abilities = ALL_ON, publishing = false } = {}) {
+// - abilities the user switched off are left out;
+// - only: the tools of one ability (what use_feature turns on).
+export function toolsFor({ delegated = false, apps = [], abilities = ALL_ON, publishing = false, only = '' } = {}) {
   const tools = Object.entries(DEFINITIONS)
-    .filter(([, d]) => abilities[d.ability] !== false)
+    .filter(([, d]) => d.ability && (only ? d.ability === only : abilities[d.ability] !== false))
     .filter(([name]) => name !== 'publish' || publishing)
     .filter(([name]) => !delegated || !['delegate_task', 'wait_for_teammates'].includes(name))
     .filter(([name]) => name !== 'run_app')
     .map(([name, d]) => ({ name, description: d.description, schema: d.schema }));
-  if (apps.length && abilities.apps !== false) tools.push(appTool(apps));
+  if (apps.length && (only ? only === 'apps' : abilities.apps !== false)) tools.push(appTool(apps));
   return tools;
 }
 
@@ -845,25 +1057,52 @@ export function toolStatus(name) {
   return DEFINITIONS[name]?.status || 'thinking';
 }
 
+// What a browser tool answers when there's no browser, and how its errors read.
+const noBrowser = () => "The browser isn't set up on this PC (the user can connect Chrome on the Accounts page). Use fetch_url to read pages instead.";
+async function browserCall(ctx, fn) {
+  if (!ctx.chrome) return noBrowser();
+  return fn(ctx.chrome);
+}
+
 function validate(def, input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return 'Tool input must be a JSON object';
   for (const key of def.schema.required || []) {
-    if (typeof input[key] !== 'string' || !input[key].trim()) return `Missing required string field "${key}"`;
+    const type = def.schema.properties?.[key]?.type;
+    const v = input[key];
+    if (type === 'number' || type === 'integer') {
+      if (v === '' || v === null || typeof v === 'boolean' || !Number.isFinite(Number(v))) return `Missing required number field "${key}"`;
+    } else if (typeof v !== 'string' || !v.trim()) return `Missing required string field "${key}"`;
   }
   return null;
 }
 
+// A tool's answer: { content } as text, { image } too when it made a picture
+// (an AI that sees pictures gets it), { is_error } when it went wrong.
 export async function runTool(name, input, ctx) {
   const def = DEFINITIONS[name];
   if (!def) return { content: `Unknown tool "${name}"`, is_error: true };
-  if (ctx.abilities && ctx.abilities[def.ability] === false) return { content: `The user switched off the "${def.ability}" ability for you, so ${name} isn't available.`, is_error: true };
+  if (def.ability && ctx.abilities && ctx.abilities[def.ability] === false) return { content: `The user switched off the "${def.ability}" ability for you, so ${name} isn't available.`, is_error: true };
   const problem = validate(def, input);
   if (problem) return { content: problem, is_error: true };
   try {
     const out = await def.run(input, ctx);
+    if (out && typeof out === 'object' && 'text' in out) return { content: String(out.text) || '(empty)', ...(out.image ? { image: out.image } : {}) };
     return { content: String(out) || '(empty)' };
   } catch (err) {
     if (ctx.signal?.aborted) throw err;
     return { content: `Error: ${err.message}`, is_error: true };
   }
+}
+
+// Tools by name, the way the Chat and Claude Code (hq-mcp.js) are offered
+// them: [{ name, description, parameters }].
+export function toolSpecs(names) {
+  return names.filter((n) => DEFINITIONS[n]).map((n) => ({ name: n, description: DEFINITIONS[n].description, parameters: DEFINITIONS[n].schema }));
+}
+
+// A command's result as an AI reads it (run_command).
+export function commandResult(r, cwd) {
+  const text = screenText(String(r.output || ''));
+  const out = text.length > 12_000 ? `${text.slice(0, 4000)}\n[… ${text.length - 12_000} characters left out …]\n${text.slice(-8000)}` : text;
+  return `Exit code: ${r.exitCode}${r.timedOut ? ' (stopped: it took too long)' : r.stopped ? ' (stopped)' : ''}\nFolder: ${r.cwd || cwd}\n${out.trim() ? `Output:\n${out.trim()}` : '(no output)'}`;
 }

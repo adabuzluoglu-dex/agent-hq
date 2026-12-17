@@ -13,7 +13,8 @@ const line = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 // facts: { version, port, root, dataDir, workspaceDir, mode, offline, lan,
 //   host: { phase, url, model, models[] }, agents: [{ id, name, role, status }],
 //   tasks: { queued, running, waiting }, brain1: { provider, model },
-//   brain3: { tokens, is }, documentsDir, workFolder, cwd, platform }
+//   brain3: { tokens, is }, documentsDir, workFolder, cwd, platform,
+//   browser: { name, connected, policy, accounts[], keys[] } }
 export function manifesto(f) {
   const win = (f.platform || process.platform) === 'win32';
   const api = `http://127.0.0.1:${f.port}`;
@@ -55,13 +56,20 @@ A local AI host and manager: 10 AI agents work on the user's tasks around the cl
 - The app's guide (every feature, the folders, configuration): ${f.root}${win ? '\\' : '/'}README.md
 Prefer the API to editing Agent HQ's files: it keeps everything consistent and shows on the user's screen at once.
 
+## Agent HQ's own tools for you (mcp__hq__…)
+- **The user's Chrome**${f.browser ? ` (${line(f.browser.name || 'Chrome')}, ${f.browser.connected ? 'open now' : 'it opens when you first use it'})` : ''}: \`browser_open\` gives you a page as text, with everything you can click or type into marked [n]; \`browser_click\`, \`browser_type\`, \`browser_press\`, \`browser_scroll\`, \`browser_back\` work with those numbers (always the newest), \`browser_screenshot\` shows you the tab. It is the chat's own tab, in the profile where the user signed in to their accounts${f.browser?.accounts?.length ? `: ${f.browser.accounts.slice(0, 20).join(', ')}` : ''}. Use it for anything that needs their account or a real browser.
+- **Their accounts**: \`accounts_list\`; \`account_api\` calls a service's API with their key, which you never see${f.browser?.keys?.length ? ` (keys: ${f.browser.keys.join(', ')})` : ''}.
+- **Local Web, documents, the team library**: \`local_web_search\`, \`local_web_read\`, \`search_documents\`, \`read_document\`, \`library_search\`, \`library_read\`.
+- **The team**: \`team_task\` gives an agent a task (on the local AI or on Claude), \`team_tasks\` shows what the team does, \`team_result\` reads a task's result.
+- ${f.browser?.policy === 'read' ? 'The user lets the AI only READ pages in the browser (no clicks or typing).' : f.browser?.policy === 'free' ? 'The user lets the AI click and type freely in the browser.' : 'A click or key that sends, posts, buys or deletes something asks the user in this chat first.'} Never type passwords or card numbers: if a site wants a sign-in, ask the user to sign in on Agent HQ's Accounts page.
+
 ## What you can do here
 - Run any command the user's account may run, install programs, read, write and edit any file the user's account can; browse and search the web (unless offline mode is on).
 - Write code and projects for the user (put new projects in their own folder, e.g. under ${os.homedir()}, not in Agent HQ's app folder).
 - Drive Agent HQ through the API above: give the agents tasks, read their results, manage the local AI's models.
 
 ## What you can't, or must not, do
-- You can't see the screen, click or type into other programs' windows (no mouse or keyboard control). Work through commands, files and APIs.
+- You can't see the screen or control other programs' windows (no mouse or keyboard), except the user's Chrome through the mcp__hq__browser_* tools. Work through those, commands, files and APIs.
 - You can't reach the user's other devices, and you don't share the agents' memories (read their files in ${f.workspaceDir} if needed).
 - Don't stop or restart Agent HQ (POST /api/quit, /api/restart) unless the user asks: you run inside it, and this chat stops with it.
 - Don't edit files in Agent HQ's app folder (${f.root}) unless the user asks for a change to Agent HQ itself; an update replaces them, and the server must restart to use them.

@@ -69,6 +69,10 @@ import { Pool, PoolError, instanceId } from './pool.js';
 import { Lender } from './lend.js';
 import { bareFingerprint } from './httpc.js';
 import { modelTurn, activity as placeActivity, poolChanged, setPool } from './providers.js';
+import { Browser, BrowserError } from './browser.js';
+import { AccountError, Accounts } from './accounts.js';
+import { BROWSER_TOOLS } from './chat.js';
+import { runTool, toolSpecs } from './tools.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
   console.error(`Agent HQ needs Node.js 20 or newer (this is ${process.version}). Get the LTS version from https://nodejs.org`);
@@ -149,9 +153,14 @@ const terminal = new Terminal();
 const localWeb = new LocalWeb({ bunker, documents, library });
 // Claude Code in the Chat, on the user's Claude key (Brain 1's): it writes code and runs commands on this PC (claudecode.js).
 const claudeCode = new ClaudeCode({ config, dataDir: DATA_DIR, port: PORT, token: () => ACCESS_TOKEN, manifesto: ({ chat }) => manifesto(manifestoFacts(chat)) });
-const chats = new Chats({ config, dataDir: DATA_DIR, filesDir: CHAT_FILES_DIR, teamModel: () => host.teamModel(), terminal, localWeb, claudeCode });
+// The user's Chrome (browser.js) and their internet accounts (accounts.js): the team, the Chat
+// and Claude Code use them, each in a tab of its own (the Accounts page).
+const browser = new Browser({ config, dataDir: DATA_DIR, hqPort: PORT, onChange: () => broadcastSoon('browser') });
+const accounts = new Accounts({ dataDir: DATA_DIR, browser, onChange: () => broadcastSoon('accounts') });
+const chats = new Chats({ config, dataDir: DATA_DIR, filesDir: CHAT_FILES_DIR, teamModel: () => host.teamModel(), terminal, localWeb, claudeCode, browser, accounts });
 const runtime = new Runtime({
   store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, taskFilesDir: TASK_FILES_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own, bunker, documents, images,
+  browser, accounts, localWeb, terminal,
 });
 // Our own AI's tutor: Brain 1 or Brain 2 develops it while it runs (own/tutor.js).
 const tutor = new Tutor({ own, coach, runtime, config });
@@ -331,6 +340,18 @@ function broadcastHere(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of clients) if (res.fromThisPc) res.write(payload);
 }
+// The Accounts page's live state (the browser's tabs, the accounts), at
+// most twice a second, only to the pages on this PC (tabs show what's open).
+const soonTimers = new Map();
+function broadcastSoon(event) {
+  if (soonTimers.has(event)) return;
+  const timer = setTimeout(() => {
+    soonTimers.delete(event);
+    broadcastHere(event, event === 'browser' ? browser.view() : accounts.view());
+  }, 500);
+  timer.unref?.();
+  soonTimers.set(event, timer);
+}
 // The devices with Agent HQ open right now (one per page).
 function devices() {
   return [...clients].map((r) => r.device).filter(Boolean);
@@ -473,6 +494,16 @@ function manifestoFacts(chat) {
     tasks: { running: tasks.filter((t) => t.status === 'running').length, queued: tasks.filter((t) => t.status === 'queued').length, waiting: tasks.filter((t) => t.status === 'waiting').length },
     brain1: c.provider ? { provider: c.provider, model: c.model } : null,
     brain3: own.enabled ? { tokens: own.mindView?.tokens || 0, is: own.isBrain3 } : null,
+    browser: (() => {
+      const v = accounts.view();
+      return {
+        name: browser.using?.name || browser.found()[0]?.name || '',
+        connected: browser.connected,
+        policy: browser.settings.policy,
+        accounts: v.sites.filter((x) => (x.on || x.manual) && x.allowed).map((x) => x.name),
+        keys: v.apis.filter((x) => x.set && x.allowed).map((x) => x.id),
+      };
+    })(),
   };
 }
 
@@ -522,6 +553,10 @@ function snapshot() {
     feed: runtime.feed.slice(-80), // the team's latest steps (live activity feed)
     // true once a model is chosen for the team (or for an agent)
     aiReady: AGENTS.some((a) => config.resolveBrain(a.id).ready),
+    // Claude doing the team's work: its key, today's steps and limit (runtime.js brainFor)
+    claude: runtime.claudeView(),
+    // the user's Chrome: found, connected, the tabs the team uses (browser.js)
+    browser: { connected: browser.connected, found: browser.found().length > 0, tabs: browser.tabs.size, policy: browser.settings.policy, worker: browser.settings.worker },
   };
 }
 
@@ -739,6 +774,9 @@ function taskOptions(body) {
     schedule: normalizeSchedule(body.schedule),
   };
   if (opts.schedule) opts.repeatMinutes = 0;
+  // who does it: the local AI or Claude ('' / 'auto': the agent's own choice)
+  if (body.brain === 'local' || body.brain === 'claude') opts.brain = body.brain;
+  if (body.browser === true) opts.browser = true;
   const startAt = Number(body.startAt) || 0;
   if (startAt > Date.now()) opts.startAt = Math.min(startAt, Date.now() + 366 * 86400_000);
   if (Array.isArray(body.then)) {
@@ -748,6 +786,143 @@ function taskOptions(body) {
       .map((s) => ({ agentId: s.agentId, prompt: clip(s.prompt, 8000) }));
   }
   return opts;
+}
+
+// ---------- the user's Chrome and accounts (browser.js, accounts.js) ----------
+
+// The Accounts page: what's set up is shown to anyone who may see the settings;
+// everything that opens, signs in, reads pages or keys works only from this PC.
+async function accountsRoute(req, res, parts, here) {
+  const [a, b, c, d] = parts;
+  const method = req.method;
+  if (a === 'browser' && !b && method === 'GET') return send(res, 200, { ...browser.view(), claude: runtime.claudeView(), teamCommands: config.data.teamCommands, anyFeature: config.data.anyFeature !== false, here });
+  if (a === 'accounts' && !b && method === 'GET') {
+    if (here && browser.connected) await accounts.check().catch(() => {});
+    return send(res, 200, { ...accounts.view(), here });
+  }
+  if (!here) return send(res, 403, { error: 'term.onlyHere' });
+  if (a === 'browser') {
+    if (b === 'start' && method === 'POST') {
+      await browser.ensure();
+      await accounts.check().catch(() => {});
+      return send(res, 200, browser.view());
+    }
+    if (b === 'stop' && method === 'POST') {
+      await browser.stop();
+      return send(res, 200, browser.view());
+    }
+    if (b === 'front' && method === 'POST') {
+      const body = await readJson(req);
+      return send(res, 200, { ok: await browser.front(String(body.owner || '')) });
+    }
+    if (b === 'settings' && method === 'PUT') {
+      const body = await readJson(req);
+      const before = browser.settings;
+      config.update({ browser: body });
+      const after = browser.settings;
+      // another browser, or another way to it: the next use connects anew
+      if (browser.connected && ['mode', 'kind', 'path', 'address', 'visible'].some((k) => before[k] !== after[k])) await browser.stop();
+      broadcast('settings', { settings: config.publicSettings() });
+      return send(res, 200, browser.view());
+    }
+    if (b === 'tabs' && c && d === 'shot' && method === 'GET') {
+      if (!browser.tabs.has(c)) return send(res, 404, { error: 'browser.err.noTab' });
+      const shot = await browser.screenshot(c, { format: 'jpeg', quality: 60, front: false });
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' });
+      return res.end(shot.data);
+    }
+    if (b === 'tabs' && c && !d && method === 'DELETE') return send(res, 200, { ok: await browser.release(c) });
+  }
+  if (a === 'accounts') {
+    const body = method === 'POST' || method === 'PUT' ? await readJson(req, 64 * 1024) : {};
+    if (b === 'check' && method === 'POST') {
+      await accounts.check({ start: true });
+      return send(res, 200, accounts.view());
+    }
+    if (b === 'sites' && !c && method === 'POST') return send(res, 200, accounts.addSite(body));
+    if (b === 'sites' && c && !d && method === 'PUT') return send(res, 200, accounts.setSite(c, { allowed: typeof body.allowed === 'boolean' ? body.allowed : undefined, manual: typeof body.manual === 'boolean' ? body.manual : undefined }));
+    if (b === 'sites' && c && !d && method === 'DELETE') return send(res, 200, { ok: accounts.removeSite(c) });
+    if (b === 'sites' && c && d === 'connect' && method === 'POST') return send(res, 200, await accounts.connect(c));
+    if (b === 'sites' && c && d === 'forget' && method === 'POST') return send(res, 200, await accounts.forget(c));
+    if (b === 'keys' && c && !d && method === 'PUT') return send(res, 200, accounts.setKey(c, typeof body.key === 'string' ? body.key : '', { allowed: typeof body.allowed === 'boolean' ? body.allowed : undefined }));
+    if (b === 'keys' && c && !d && method === 'DELETE') return send(res, 200, { ok: accounts.removeKey(c) });
+    if (b === 'keys' && c && d === 'test' && method === 'POST') return send(res, 200, await accounts.test(c));
+    if (b === 'apis' && !c && method === 'POST') return send(res, 200, accounts.addApi(body));
+    if (b === 'apis' && c && !d && method === 'DELETE') return send(res, 200, { ok: accounts.removeApi(c) });
+  }
+  if (a === 'tools') {
+    if (b === 'mcp' && method === 'GET') return send(res, 200, { tools: mcpTools() });
+    if (b === 'call' && method === 'POST') return send(res, 200, await mcpCall(await readJson(req, 512 * 1024)));
+  }
+  return send(res, 404, { error: 'Not found' });
+}
+
+// Agent HQ's tools for Claude Code (hq-mcp.js): the user's Chrome and
+// accounts in the chat's own tab, Local Web, documents, the team library,
+// and the team itself.
+const MCP_TOOLS = [...BROWSER_TOOLS, 'browser_screenshot', 'local_web_search', 'local_web_read', 'search_documents', 'read_document', 'library_search', 'library_read'];
+function mcpTools() {
+  const team = AGENTS.map((a) => a.id);
+  return [
+    ...toolSpecs(MCP_TOOLS).map((t) => ({ name: t.name, description: t.description, inputSchema: t.parameters })),
+    {
+      name: 'team_task',
+      description: `Give one of Agent HQ's agents a task: it runs in their queue (on the local AI, or on Claude when you say so) and team_result gives its result. The agents: ${AGENTS.map((a) => `${a.id} (${agentView(a).name}, ${a.role})`).join(', ')}.`,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          agent_id: { type: 'string', enum: team },
+          task: { type: 'string', description: 'Clear, complete instructions' },
+          brain: { type: 'string', enum: ['auto', 'local', 'claude'], description: "Who does it: the agent's own choice (auto), the local AI, or Claude" },
+          browser: { type: 'boolean', description: "It's work in the user's browser and accounts" },
+        },
+        required: ['agent_id', 'task'],
+      },
+    },
+    { name: 'team_tasks', description: 'What the team does now: each agent and what it works on, and the newest tasks with their state.', inputSchema: { type: 'object', properties: {} } },
+    { name: 'team_result', description: "A task's result, or its state while it isn't done.", inputSchema: { type: 'object', properties: { task_id: { type: 'string' } }, required: ['task_id'] } },
+  ];
+}
+
+function teamText() {
+  const name = (id) => agentView(getAgent(id) || { id }).name || id;
+  const agents = AGENTS.map((a) => {
+    const run = runtime.running.get(a.id);
+    return `- ${name(a.id)} (${a.id}, ${a.role}): ${run ? `working on task ${run.task.id}: ${clip(run.task.prompt, 120)}` : runtime.live[a.id]?.status || 'idle'}`;
+  });
+  const recent = [...store.tasks.values()].sort((x, y) => y.createdAt - x.createdAt).slice(0, 12).map((t) => `- ${t.id} · ${name(t.agentId)}: ${t.status}${t.brain ? ` (${t.brain})` : ''} · ${clip(t.prompt, 100)}`);
+  return `The team:\n${agents.join('\n')}\n\nThe newest tasks:\n${recent.join('\n') || '(none)'}`;
+}
+
+async function mcpCall({ tool, input, chat: chatId = '', turn = '' } = {}) {
+  const name = String(tool || '');
+  const args = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  if (name === 'team_task') {
+    const agent = getAgent(String(args.agent_id || ''));
+    const prompt = clip(args.task, 20_000);
+    if (!agent || !prompt) return { content: `Give agent_id (one of ${AGENTS.map((a) => a.id).join(', ')}) and the task.`, isError: true };
+    const t = runtime.addTask({ agentId: agent.id, prompt, ...(args.brain === 'local' || args.brain === 'claude' ? { brain: args.brain } : {}), ...(args.browser === true ? { browser: true } : {}) });
+    return { content: `Queued task ${t.id} for ${agentView(agent).name}. team_result gives its result when it's done.` };
+  }
+  if (name === 'team_tasks') return { content: teamText() };
+  if (name === 'team_result') {
+    const t = store.tasks.get(String(args.task_id || ''));
+    if (!t) return { content: 'There is no such task.', isError: true };
+    if (t.status === 'done') return { content: `Task ${t.id} (${agentView(getAgent(t.agentId) || {}).name}) is done:\n\n${t.result}` };
+    return { content: `Task ${t.id}: ${t.status}${t.error ? ` (${t.error})` : ''}${t.question ? `; it waits for the user's answer to: ${t.question.text}` : ''}${t.status === 'running' && runtime.live[t.agentId] ? `; step ${runtime.live[t.agentId].step || 0}` : ''}` };
+  }
+  if (!MCP_TOOLS.includes(name)) return { content: `Unknown tool "${name}".`, isError: true };
+  const chatTitle = chats.get(chatId)?.title || 'Claude Code';
+  const owner = `chat:${chatId || 'claude-code'}`;
+  // the user's yes or no in the chat (Claude Code's own question card)
+  const approve = async (question, info = {}) => (await claudeCode.approve({ chatId, turnId: turn, toolName: `mcp__hq__${name}`, input: { ...info, question }, toolUseId: '' })).behavior === 'allow';
+  if (name === 'browser_screenshot') {
+    const shot = await browser.screenshot(owner, { label: `✳️ ${chatTitle}` });
+    return { content: `What the chat's tab shows now: ${shot.title || shot.url} (${shot.width}×${shot.height}).`, image: { mime: shot.mime, base64: shot.data.toString('base64') } };
+  }
+  const ctx = { chrome: browser.session(owner, { label: `✳️ ${chatTitle}`, approve }), accounts, policy: browser.settings.policy, approve, localWeb, documents, library };
+  const out = await runTool(name, args, ctx);
+  return { content: out.content, isError: Boolean(out.is_error), ...(out.image ? { image: out.image } : {}) };
 }
 
 // The files the browser sent ahead (POST /api/files) for a task or a chat
@@ -912,6 +1087,15 @@ async function api(req, res, url) {
     return;
   }
   if (a === 'state' && method === 'GET') return send(res, 200, snapshot());
+  // the user's Chrome and accounts (the Accounts page), and Agent HQ's tools for Claude Code
+  if (a === 'browser' || a === 'accounts' || a === 'tools') {
+    try {
+      return await accountsRoute(req, res, parts, mayCommand(req));
+    } catch (err) {
+      if (err instanceof BrowserError || err instanceof AccountError) return send(res, 400, { error: err.key, detail: err.message });
+      throw err;
+    }
+  }
   if (a === 'system' && method === 'GET') return send(res, 200, systemInfo(DATA_DIR));
   if (a === 'stats' && method === 'GET') return send(res, 200, stats());
   if (a === 'search' && method === 'GET') return send(res, 200, store.search(url.searchParams.get('q') || ''));
@@ -1087,6 +1271,7 @@ async function api(req, res, url) {
       config.load();
       store.load();
       own.reload();
+      accounts.load();
       if (wasPaused) store.paused = true;
       store.save();
       broadcast('snapshot', snapshot());
@@ -2936,6 +3121,7 @@ async function shutdown(code = 0) {
   closing = true;
   stopAllRuns(); // the commands still running in the terminal
   stopAllApps(); // and the agents' apps (a "Test" run too)
+  browser.shutdown(); // the Chrome Agent HQ started (one it connected to stays open)
   runtime.stop();
   pool.stop();
   lender.stop();

@@ -1,6 +1,6 @@
 import { Game } from './game.js';
 import { LANGUAGES, applyStatic, loadLanguage, t } from './i18n.js';
-import { api, apiStream, features, subscribe, uploadFile, downloadFile, sendFile, signOut, whoAmI } from './transport.js';
+import { api, apiBlob, apiStream, features, subscribe, uploadFile, downloadFile, sendFile, signOut, whoAmI } from './transport.js';
 import { levelOf, modelName } from './models.js';
 import { markdown, esc } from './markdown.js';
 import { charStyle, drawCharacter, portrait, setCharStyle, skinOf } from './sprites.js';
@@ -23,6 +23,7 @@ const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'readin
 const EFFORTS = ['auto', 'medium', 'low'];
 const ABILITIES = [
   ['web', '🌐'], ['watch', '🔔'], ['files', '📎'], ['library', '📚'], ['team', '🤝'], ['memory', '🧠'], ['calc', '🧮'], ['ask', '❓'], ['apps', '⚒️'], ['publish', '📤'], ['earnings', '💵'], ['documents', '📂'], ['images', '🎨'],
+  ['browser', '🧭'], ['accounts', '🔑'], ['terminal', '⌨️'], ['localweb', '🗺️'],
 ];
 const MAX_CHAIN_STEPS = 3;
 const PAGE = { results: 60, quest: 100, agent: 60 }; // rows a long list shows before "Show more"
@@ -761,6 +762,11 @@ function composer(id, { agentId = null, team = false } = {}) {
       ${hasOptions ? `<details class="more" id="${id}-more"><summary>${esc(t('compose.more'))}</summary>
         <div class="options">
           ${features.priority ? `<div><label for="${id}-priority">${esc(t('compose.priority'))}</label><select id="${id}-priority" name="priority">${PRIORITIES.map((p) => `<option value="${p}">${esc(t(`priority.${p}`))}</option>`).join('')}</select></div>` : ''}
+          ${features.accounts ? `<div><label for="${id}-brain">${esc(t('compose.brain'))}</label><select id="${id}-brain" name="brain">
+            <option value="">🤖 ${esc(t('brain.choice.auto'))}</option>
+            <option value="local">🏠 ${esc(t('brain.choice.local'))}</option>
+            <option value="claude" ${state.claude?.keySet ? '' : 'disabled'}>✳️ ${esc(t(state.claude?.keySet ? 'brain.choice.claude' : 'brain.choice.claudeNoKey'))}</option>
+          </select></div>` : ''}
           ${features.repeat || features.schedule ? `<div><label for="${id}-repeat">${esc(t('agent.repeat'))}</label><select id="${id}-repeat" name="repeat">${repeatOptions.join('')}</select></div>` : ''}
           ${features.schedule ? `<div data-sched hidden><label for="${id}-time">${esc(t('compose.at'))}</label><input type="time" id="${id}-time" name="time" value="09:00" /></div>
           <div data-sched-day hidden><label for="${id}-day">${esc(t('compose.day'))}</label><select id="${id}-day" name="day">${days}</select></div>
@@ -918,7 +924,7 @@ function bindComposer(id, { agentId = null, team = false } = {}) {
     const prompt = form.prompt.value.trim();
     if (!prompt) return;
     if (att?.busy) return toast(t('attach.wait'));
-    const body = { prompt, priority: form.priority?.value || 'normal', ...(att?.count ? { files: att.ids() } : {}) };
+    const body = { prompt, priority: form.priority?.value || 'normal', ...(att?.count ? { files: att.ids() } : {}), ...(form.brain?.value ? { brain: form.brain.value } : {}) };
     const repeat = form.repeat?.value || '0';
     if (CLOCK_SCHEDULES.includes(repeat)) body.schedule = { kind: repeat, time: form.time.value || '09:00', ...(repeat === 'weekly' ? { day: Number(form.day.value) } : {}) };
     else body.repeatMinutes = Number(repeat) || 0;
@@ -1434,13 +1440,13 @@ function taskRow(task, { who = false } = {}) {
     ${who && a ? `<div class="who"><img src="${portraitOf(a)}" alt="" />${esc(a.name)}</div>` : ''}
     <div class="prompt">${delivered ? `<b>${esc(task.digest.title)}</b>` : esc(task.prompt)}</div>
     ${task.snippet ? `<div class="snippet">…${esc(task.snippet.replace(/[#*`>|_~]+/g, ' ').replace(/\s+/g, ' ').trim())}…</div>` : delivered && task.digest.summary ? `<div class="snippet">${esc(task.digest.summary)}</div>` : ''}
-    <div class="meta">${task.unread ? `<span class="badge new">✨ ${esc(t('results.new'))}</span>` : ''}${taskBadge(task)}${priorityBadge(task)}${kind}${sched ? `<span>🔁 ${esc(sched)}</span>` : ''}${task.attached?.length ? `<span title="${esc(task.attached.map((f) => f.name).join(', '))}">📎 ${task.attached.length}</span>` : ''}${from}<span>${esc(when)}</span></div>
+    <div class="meta">${task.unread ? `<span class="badge new">✨ ${esc(t('results.new'))}</span>` : ''}${taskBadge(task)}${priorityBadge(task)}${kind}${task.brain === 'claude' || task.perf?.claude ? '<span title="Claude">✳️</span>' : ''}${task.browser ? `<span title="${esc(t('acc.title'))}">🧭</span>` : ''}${sched ? `<span>🔁 ${esc(sched)}</span>` : ''}${task.attached?.length ? `<span title="${esc(task.attached.map((f) => f.name).join(', '))}">📎 ${task.attached.length}</span>` : ''}${from}<span>${esc(when)}</span></div>
   </button>`;
 }
 
 function renderBrain(a) {
   const b = a.brain;
-  const using = t('brain.using', { model: b.effective.model ? modelName(b.effective.model) : t('model.none') }) +
+  const using = (b.worker === 'claude' ? t('brain.usingClaude', { model: b.claudeModel || state.claude?.model || 'Claude' }) : t('brain.using', { model: b.effective.model ? modelName(b.effective.model) : t('model.none') })) +
     (b.effective.effort && b.effective.effort !== 'auto' ? ` · ${t(`effort.${b.effective.effort}`)}` : '');
   const abilities = features.abilities ? `
       <h3>${esc(t('abilities.title'))}</h3>
@@ -1468,6 +1474,7 @@ function renderBrain(a) {
     const f = e.target;
     // the model, and the local AI app it runs in ('' = the team's)
     const body = { name: f.name.value, instructions: f.instructions.value, model: pickedModel(f, 'model'), effort: f.effort.value, baseUrl: f.localAi?.value || '' };
+    if (f.worker) Object.assign(body, { worker: f.worker.value, claudeModel: f.claudeModel?.value.trim() || '' });
     if (features.abilities) body.abilities = Object.fromEntries(ABILITIES.map(([k]) => [k, f[`ability-${k}`].checked]));
     if (features.memory && !f.memory.disabled && f.memory.value !== f.memory.defaultValue) {
       await api(`/api/agents/${a.id}/memory`, { method: 'PUT', body: { text: f.memory.value } }).catch((err) => toast(t(err.message)));
@@ -1482,6 +1489,11 @@ function renderBrain(a) {
   };
   form.addEventListener('change', (e) => {
     if (e.target.name === 'ability-web' && e.target.checked) form['ability-watch'].checked = true;
+    // Claude or the local AI: the fields that go with the choice
+    if (e.target.name === 'worker') {
+      form.querySelector('[data-brain-claude]').hidden = e.target.value !== 'claude';
+      form.querySelector('[data-brain-local]').hidden = e.target.value === 'claude';
+    }
     syncWatch();
   });
   syncWatch();
@@ -1542,13 +1554,28 @@ function brainFields(a) {
   const b = a.brain;
   const team = state.settings.defaultModel ? modelName(state.settings.defaultModel) : t('model.none');
   const others = (state.settings.localAis || []).filter((x) => x.url !== state.settings.localUrl);
+  const c = state.claude || {};
+  const claude = b.worker === 'claude';
   return `
+      ${features.accounts ? `<label for="brain-worker">${esc(t('brain.who', { name: a.name }))}</label>
+      <select id="brain-worker" name="worker" data-brain-worker>
+        <option value="local" ${claude ? '' : 'selected'}>🏠 ${esc(t('brain.choice.local'))}</option>
+        <option value="claude" ${claude ? 'selected' : ''} ${c.keySet || claude ? '' : 'disabled'}>✳️ ${esc(t(c.keySet ? 'brain.choice.claude' : 'brain.choice.claudeNoKey'))}</option>
+      </select>
+      <div data-brain-claude ${claude ? '' : 'hidden'}>
+        <label for="brain-claude-model">${esc(t('claude.model'))}</label>
+        <input id="brain-claude-model" name="claudeModel" value="${esc(b.claudeModel || '')}" placeholder="${esc(c.model || '')}" list="brain-claude-models" spellcheck="false" />
+        <datalist id="brain-claude-models">${(state.coach?.models || []).map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</datalist>
+        <p class="note" style="margin-top:4px">${esc(t('brain.claudeNote', { n: c.left ?? 0 }))}</p>
+      </div>` : ''}
+      <div data-brain-local ${claude ? 'hidden' : ''}>
       ${modelPicker('model', b.model, t('model.teamDefault', { model: team }))}
       ${others.length || b.baseUrl ? `<label for="brain-localai">${esc(t('localais.forAgent'))}</label>
       <div class="row"><select id="brain-localai" name="localAi">
         <option value="">⭐ ${esc(t('localais.teamOne'))}</option>
         ${others.map((x) => `<option value="${esc(x.url)}" ${b.baseUrl === x.url ? 'selected' : ''}>${esc(localType(x.type).icon)} ${esc(x.name)} · ${esc(x.url)}</option>`).join('')}
       </select><button type="button" data-action="local-ais" title="${esc(t('localais.title'))}">🧩</button></div>` : ''}
+      </div>
       ${effortPicker('effort', b.effort, t('effort.teamDefault', { effort: t(`effort.${state.settings.effort || 'auto'}`) }))}
       <p class="note" style="margin-top:4px">${esc(t('brain.modelNote'))}</p>`;
 }
@@ -6177,6 +6204,7 @@ const TOOLS = {
   terminal: () => openTerminal(),
   chat: () => openChat(),
   web: () => openWeb(),
+  accounts: () => openAccounts(),
   server: () => openServer(),
   live: () => openLive(),
   missions: () => openMissions(),
@@ -6213,7 +6241,7 @@ for (const bar of [$('#toolbar'), $('#mapdock')]) {
 $('#btn-ipad').hidden = !features.ipad;
 $('#chip-done').addEventListener('click', openResults);
 $('#chip-host').addEventListener('click', () => openLocalAi());
-for (const [tool, flag] of [['localai', 'host'], ['engine', 'engine'], ['connections', 'connections'], ['upgrade', 'upgrade'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog'], ['research', 'research'], ['training', 'training'], ['usage', 'usage'], ['bunker', 'bunker'], ['terminal', 'terminal'], ['chat', 'chat'], ['web', 'web']]) {
+for (const [tool, flag] of [['localai', 'host'], ['engine', 'engine'], ['connections', 'connections'], ['upgrade', 'upgrade'], ['library', 'library'], ['records', 'records'], ['trophies', 'records'], ['questlog', 'questlog'], ['research', 'research'], ['training', 'training'], ['usage', 'usage'], ['bunker', 'bunker'], ['terminal', 'terminal'], ['chat', 'chat'], ['web', 'web'], ['accounts', 'accounts']]) {
   $(`#toolbar [data-tool="${tool}"]`).hidden = !features[flag];
 }
 
@@ -7690,8 +7718,9 @@ function termBlock(e) {
     ? `<span class="term-live">⏳ ${esc(t('term.running'))}</span>`
     : `<span class="${e.code ? 'term-bad' : 'term-ok'}">${e.stopped ? `⏹ ${esc(t('term.stopped'))}` : e.code ? `✗ ${esc(t('term.exit', { code: e.code }))}` : '✓'}</span> · ${esc(secondsText(e.ms))}`;
   const out = screenOf(e.output || '');
-  return `<div class="term-block${e.by === 'chat' ? ' by-ai' : ''}" data-entry="${esc(e.id)}">
+  return `<div class="term-block${e.by === 'chat' || e.by === 'agent' ? ' by-ai' : ''}" data-entry="${esc(e.id)}">
     ${e.by === 'chat' ? `<button type="button" class="term-by" data-term="chat" data-chat-id="${esc(e.chatId)}" title="${esc(t('term.fromChatTip'))}">✨ ${esc(t('term.fromChat', { title: e.chatTitle || t('chat.untitled') }))}</button>` : ''}
+    ${e.by === 'agent' ? `<span class="term-by">🤖 ${esc(t('term.fromAgent', { name: e.chatTitle || '' }))}</span>` : ''}
     <div class="term-cmd"><span class="term-prompt">${esc(termPrompt(e.cwd))}</span> <span class="term-typed">${esc(e.command)}</span>
       <span class="term-acts"><button type="button" class="term-act" data-term="again" data-id="${esc(e.id)}" title="${esc(t('term.again'))}" aria-label="${esc(t('term.again'))}">↻</button>${features.chat && !e.running ? `<button type="button" class="term-act" data-term="ask" data-id="${esc(e.id)}" title="${esc(t('term.askTip'))}">💬 ${esc(t('term.ask'))}</button>` : ''}</span></div>
     <pre class="term-text">${esc(out.length > TERM_SHOWN ? `…\n${out.slice(-TERM_SHOWN)}` : out)}</pre>
@@ -7942,7 +7971,7 @@ const chat = {
   chats: new Map(), // id -> the whole chat
   ais: null, // the local AIs and their models: [{ url, name, type, kind, running, models, main }]
   aisAt: 0,
-  draft: { url: '', model: '', think: true, terminal: 'ask', web: true }, // for a new chat
+  draft: { url: '', model: '', think: true, terminal: 'ask', web: true, browser: true }, // for a new chat
   open: new Set(), // thinking and command parts the user opened (message id:part index)
   closed: new Set(), // …and the ones they closed while they were still live
   listShown: false, // the chat list over the conversation (narrow panels)
@@ -8219,6 +8248,7 @@ function chatPickersHtml() {
     <button type="button" class="ghost small" data-chat="ais" title="${esc(t('chat.findAi'))}" aria-label="${esc(t('chat.findAi'))}">🔍</button>
     <button type="button" class="chip-toggle" data-chat="think" aria-pressed="${s.think ? 'true' : 'false'}" title="${esc(t('chat.thinkTip'))}" aria-label="${esc(t('chat.think'))}">💭<span class="ct-label"> ${esc(t('chat.think'))}</span></button>
     ${features.web ? `<button type="button" class="chip-toggle" data-chat="web" aria-pressed="${s.web !== false ? 'true' : 'false'}" title="${esc(t('chat.webTip'))}" aria-label="${esc(t('web.name'))}">🌐<span class="ct-label"> ${esc(t('web.name'))}</span></button>` : ''}
+    ${features.accounts ? `<button type="button" class="chip-toggle" data-chat="browser" aria-pressed="${s.browser !== false ? 'true' : 'false'}" title="${esc(t('chat.browserTip'))}" aria-label="Chrome" ${chat.here ? '' : 'disabled'}>🧭<span class="ct-label"> Chrome</span></button>` : ''}
     <label class="chat-ai-term" title="${esc(t('chat.terminalTip'))}"><span aria-hidden="true">🤖</span><select id="chat-terminal" data-chat-set="terminal" aria-label="${esc(t('chat.terminal'))}" ${chat.here ? '' : 'disabled'}>
       ${['off', 'ask', 'auto'].map((v) => `<option value="${v}" ${s.terminal === v ? 'selected' : ''}>${esc(t(`chat.terminal.${v}`))}</option>`).join('')}
     </select></label>`;
@@ -8286,6 +8316,7 @@ function chatPartHtml(m, p, i, live) {
       ${p.results.length ? `<ol class="cm-web-list">${p.results.map((r) => `<li><button type="button" class="cm-web-link" data-chat="web-open" data-ref="${esc(r.ref)}">${esc(r.title)}</button> <small>${esc(r.source || r.site)}</small></li>`).join('')}</ol>` : ''}
     </details>`;
   }
+  if (p.type === 'browser') return browserPartHtml(p, key);
   if (p.type === 'tool' && p.cc) return ccToolHtml(p, key);
   if (p.type === 'tool') {
     const status = {
@@ -8310,6 +8341,43 @@ function chatPartHtml(m, p, i, live) {
     </div>`;
   }
   return '';
+}
+
+// A step in the user's Chrome (or with their accounts): what it does, where
+// it is, the question when it asks first, the page as the AI read it.
+const BROWSER_ICONS = { browser_open: '🧭', browser_read: '📖', browser_click: '👆', browser_type: '⌨️', browser_press: '⌨️', browser_scroll: '🖱️', browser_back: '↩️', accounts_list: '🔑', account_api: '🔌' };
+function browserPartHtml(p, key) {
+  const a = p.args || {};
+  const what = {
+    browser_open: () => t('chat.br.open', { url: a.url || '' }),
+    browser_read: () => (a.find ? t('chat.br.find', { q: a.find }) : t('chat.br.read')),
+    browser_click: () => t('chat.br.click', { n: a.ref }),
+    browser_type: () => t('chat.br.type', { n: a.ref, text: String(a.text || '').slice(0, 80) }),
+    browser_press: () => t('chat.br.press', { key: a.key || '' }),
+    browser_scroll: () => t('chat.br.scroll'),
+    browser_back: () => t('chat.br.back'),
+    accounts_list: () => t('chat.br.accounts'),
+    account_api: () => t('chat.br.api', { method: a.method || 'GET', path: a.path || '', name: a.account || '' }),
+  }[p.name]?.() || p.name;
+  const status = {
+    asking: `<span class="cm-tool-st ask">⏸ ${esc(t('chat.tool.asking'))}</span>`,
+    running: `<span class="cm-tool-st run">⏳ ${esc(t('chat.tool.running'))}</span>`,
+    done: '<span class="cm-tool-st ok">✓</span>',
+    error: `<span class="cm-tool-st bad">⚠️ ${esc(t('chat.br.error'))}</span>`,
+    denied: `<span class="cm-tool-st bad">🚫 ${esc(t('chat.tool.denied'))}</span>`,
+    stopped: `<span class="cm-tool-st bad">⏹ ${esc(t('term.stopped'))}</span>`,
+  }[p.status] || '';
+  const open = chat.open.has(key);
+  return `<div class="cm-tool cm-br ${esc(p.status)}">
+    <div class="cm-tool-head"><span aria-hidden="true">${BROWSER_ICONS[p.name] || '🧭'}</span> <b>${esc(what)}</b>${status}${p.name.startsWith('browser_') && chat.here ? `<button type="button" class="ghost small" data-chat="br-look" title="${esc(t('chat.br.look'))}" aria-label="${esc(t('chat.br.look'))}">👁</button>` : ''}</div>
+    ${p.title || p.url ? `<p class="cm-br-page">📄 ${esc(p.title || '')}${p.url ? ` <small>${esc(p.url)}</small>` : ''}</p>` : ''}
+    ${p.note && p.status === 'error' ? `<p class="cm-br-note">${esc(p.note)}</p>` : ''}
+    ${p.status === 'asking' ? `<p class="cm-risky">❓ ${esc(p.question)}</p>${chat.here ? `<div class="cm-ask">
+      <button type="button" class="primary small" data-chat="allow" data-tool="${esc(p.id)}">✓ ${esc(t('chat.tool.allow'))}</button>
+      <button type="button" class="ghost small" data-chat="deny" data-tool="${esc(p.id)}">${esc(t('chat.tool.deny'))}</button>
+    </div>` : `<p class="cm-note">🔒 ${esc(t('chat.tool.onlyHere'))}</p>`}` : ''}
+    ${p.forModel && p.status !== 'asking' ? `<details class="cm-tool-out" data-key="${esc(key)}" ${open ? 'open' : ''}><summary>${esc(t('chat.br.seen'))}</summary><pre>${esc(p.forModel.slice(0, 30_000))}</pre></details>` : ''}
+  </div>`;
 }
 
 // A tool Claude Code uses: what it does, its state, the question when it asks, what came back.
@@ -8359,7 +8427,7 @@ const codeCopies = (html) => html.replace(/<pre data-lang="([^"]*)"><code>/g, (m
 
 function renderChatBadge() {
   const busy = (chat.list || []).filter((c) => c.busy).length;
-  const asking = [...chat.chats.values()].some((c) => c.messages.at(-1)?.parts?.some((p) => p.type === 'tool' && p.status === 'asking'));
+  const asking = [...chat.chats.values()].some((c) => c.messages.at(-1)?.parts?.some((p) => (p.type === 'tool' || p.type === 'browser') && p.status === 'asking'));
   const el = $('#count-chat');
   if (!el) return;
   el.hidden = !busy && !asking;
@@ -8381,7 +8449,7 @@ async function sendChat(text) {
   try {
     let id = chat.current;
     if (!id) {
-      const created = await api('/api/chat', { method: 'POST', body: { url: s.url, model: s.model, think: s.think, terminal: s.terminal, web: s.web !== false, ccMode: ccOf(s).mode, ccManifesto: ccOf(s).manifesto } });
+      const created = await api('/api/chat', { method: 'POST', body: { url: s.url, model: s.model, think: s.think, terminal: s.terminal, web: s.web !== false, browser: s.browser !== false, ccMode: ccOf(s).mode, ccManifesto: ccOf(s).manifesto } });
       chat.chats.set(created.id, created);
       chat.current = id = created.id;
     }
@@ -8417,7 +8485,7 @@ function chatEvent(data) {
       else c.messages.push(data.message);
       c.busy = data.message.role === 'assistant' ? data.message.status === 'streaming' : c.busy;
       // a question while the chat isn't on screen: say so
-      const asking = data.message.parts?.some((p) => p.type === 'tool' && p.status === 'asking');
+      const asking = data.message.parts?.some((p) => (p.type === 'tool' || p.type === 'browser') && p.status === 'asking');
       if (asking && (state.view.name !== 'chat' || chat.current !== data.chatId) && !c.toldAsk) {
         c.toldAsk = true;
         toast(t('chat.tool.waiting', { title: c.title || t('chat.untitled') }), { action: { label: t('chat.open'), run: () => openChat(data.chatId) } });
@@ -8590,6 +8658,8 @@ panel.addEventListener('click', async (e) => {
     }
     if (what === 'cc-key') openCoach();
     if (what === 'web') await changeChat({ web: chatSettings().web === false });
+    if (what === 'browser') await changeChat({ browser: chatSettings().browser === false });
+    if (what === 'br-look') openAccounts('chrome');
     if (what === 'web-open') openWeb(b.dataset.ref);
     if (what === 'term') {
       chat.termShown = !chat.termShown;
@@ -9476,6 +9546,488 @@ const viewDrafts = new Map();
 const SRV_TABS = ['overview', 'access', 'power', 'people', 'keys', 'gateway', 'security', 'logs'];
 state.srv = { denied: false, error: '', tab: 'overview', range: '1h', overview: null, metrics: null, users: null, keys: null, sessions: null, devices: null, lockouts: null, audit: null, auditQ: '', gateway: null, logs: null, logFile: 'app', logAuto: true, logFilter: '', newKey: null, twoStep: null, me: null, busy: new Set(), confirm: '' };
 let srvTimer = null;
+
+// ---------- 🧭 Chrome and accounts (browser.js, accounts.js) ----------
+
+// The rail shows how many tabs the AI uses in the browser now.
+function tabsCount(n) {
+  const el = $('#count-tabs');
+  if (!el) return;
+  el.hidden = !n;
+  el.textContent = n ? String(n) : '';
+}
+//
+// The user's Chrome for the team, the Chat and Claude Code: how Agent HQ
+// connects to it, what an AI may do there, the tabs in use (with a picture
+// of each), the internet accounts signed in there and the API keys, and who
+// does the work: the local AI or Claude. Live: the 'browser' and 'accounts'
+// events (only on this PC's pages).
+
+const acc = { tab: 'chrome', browser: null, accounts: null, filter: '', shots: new Map(), shotAt: new Map(), loading: false, saving: false };
+const ACC_TABS = [['chrome', '🧭'], ['sites', '🔑'], ['keys', '🗝️'], ['brain', '🧠']];
+const ACC_GROUPS = ['google', 'social', 'work', 'shop', 'media', 'ai', 'money', 'custom'];
+
+function openAccounts(tab) {
+  if (!features.accounts) return;
+  if (typeof tab === 'string' && ACC_TABS.some(([k]) => k === tab)) acc.tab = tab;
+  openView('accounts');
+  loadAccounts();
+}
+
+async function loadAccounts() {
+  if (acc.loading) return;
+  acc.loading = true;
+  try {
+    const [b, a] = await Promise.all([api('/api/browser'), api('/api/accounts')]);
+    acc.browser = b;
+    acc.accounts = a;
+  } catch (err) {
+    toast(t(err.message));
+  } finally {
+    acc.loading = false;
+  }
+  if (state.view.name === 'accounts') renderPanel();
+}
+
+function renderAccounts() {
+  const head = viewHead('🧭', t('acc.title'), t('acc.hint'));
+  if (!acc.browser || !acc.accounts) {
+    panel.innerHTML = `${head}<p class="empty">${esc(t('local.checking'))}</p>`;
+    if (!acc.loading) loadAccounts();
+    return;
+  }
+  const here = acc.browser.here !== false;
+  const body = { chrome: accChromeHtml, sites: accSitesHtml, keys: accKeysHtml, brain: accBrainHtml }[acc.tab] || accChromeHtml;
+  panel.innerHTML = `${head}
+    <div class="tabs acc-tabs" role="tablist">${ACC_TABS.map(([k, icon]) => `<button role="tab" data-acc-tab="${k}" aria-selected="${acc.tab === k}" class="${acc.tab === k ? 'active' : ''}">${icon} ${esc(t(`acc.tab.${k}`))}</button>`).join('')}</div>
+    ${here ? '' : `<p class="note">🔒 ${esc(t('acc.onlyHere'))}</p>`}
+    <div class="acc-body">${body(here)}</div>`;
+  if (acc.tab === 'chrome') accLoadShots();
+}
+
+// ----- the Chrome tab: the connection, a task for the browser, the tabs, the settings -----
+
+function accChromeHtml(here) {
+  const b = acc.browser;
+  const s = b.settings;
+  const name = b.using?.name || (b.using?.attach ? t('acc.yourChrome') : '') || b.found[0]?.name || 'Chrome';
+  const status = b.connected
+    ? `✅ ${esc(t('acc.connected', { name }))}${b.version ? ` <small>${esc(b.version.replace('/', ' '))}</small>` : ''}${b.headless ? ` <span class="badge">${esc(t('acc.hidden'))}</span>` : ''}`
+    : b.connecting
+      ? `⏳ ${esc(t('acc.connecting'))}`
+      : !b.found.length && s.mode === 'own'
+        ? `⚠️ ${esc(t('acc.notFound'))}`
+        : `○ ${esc(t('acc.off', { name }))}`;
+  const tabs = b.tabs || [];
+  return `
+    <div class="box acc-status${b.connected ? ' on' : ''}">
+      <div class="acc-status-line">${status}</div>
+      ${b.error ? `<p class="note acc-bad">⚠️ ${esc(t(b.error))}${b.detail ? `<br /><small>${esc(b.detail)}</small>` : ''}</p>` : ''}
+      ${!b.found.length && s.mode === 'own' ? `<p class="note">${esc(t('acc.install'))} <a href="https://www.google.com/chrome/" target="_blank" rel="noopener noreferrer">google.com/chrome</a></p>` : ''}
+      <div class="row acc-actions"><span></span>
+        ${b.connected
+          ? `<button type="button" data-acc="front" ${b.headless ? 'disabled' : ''}>🪟 ${esc(t('acc.front'))}</button><button type="button" data-acc="stop">⏹ ${esc(t(b.launched ? 'acc.stop' : 'acc.detach'))}</button>`
+          : `<button type="button" class="primary" data-acc="start" ${here && (b.found.length || s.mode === 'attach') ? '' : 'disabled'}>▶ ${esc(t(s.mode === 'attach' ? 'acc.connect' : 'acc.start'))}</button>`}
+      </div>
+    </div>
+    ${accTaskBox(here)}
+    <h3>${esc(t('acc.tabsTitle'))}</h3>
+    <p class="note" style="margin-top:0">${esc(t('acc.tabsHint'))}</p>
+    ${tabs.length ? `<div class="acc-tablist">${tabs.map(accTabCard).join('')}</div>` : `<p class="empty">${esc(t('acc.noTabs'))}</p>`}
+    <form class="box acc-settings" data-acc-form="browser">
+      <h3 style="margin-top:0">${esc(t('acc.how'))}</h3>
+      <fieldset class="choices">
+        ${['own', 'attach'].map((m) => `<label class="choice"><input type="radio" name="mode" value="${m}" ${s.mode === m ? 'checked' : ''} /><span><strong>${esc(t(`acc.mode.${m}`))}</strong><small>${esc(t(`acc.mode.${m}.note`))}</small></span></label>`).join('')}
+      </fieldset>
+      <div data-acc-show="attach" ${s.mode === 'attach' ? '' : 'hidden'}>
+        <label for="acc-address">${esc(t('acc.address'))}</label>
+        <input id="acc-address" name="address" value="${esc(s.address)}" placeholder="${esc(t('acc.addressAuto'))}" spellcheck="false" />
+        <p class="note">${esc(t('acc.addressHint'))}</p>
+      </div>
+      <div data-acc-show="own" ${s.mode === 'own' ? '' : 'hidden'}>
+        <label for="acc-kind">${esc(t('acc.which'))}</label>
+        <select id="acc-kind" name="kind">
+          <option value="auto" ${s.kind === 'auto' ? 'selected' : ''}>${esc(t('acc.kind.auto', { name: b.found[0]?.name || 'Chrome' }))}</option>
+          ${b.found.map((f) => `<option value="${esc(f.kind)}" ${s.kind === f.kind ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}
+          <option value="path" ${s.kind === 'path' ? 'selected' : ''}>${esc(t('acc.kind.path'))}</option>
+        </select>
+        <div data-acc-path ${s.kind === 'path' ? '' : 'hidden'}><input name="path" value="${esc(s.path)}" placeholder="C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" spellcheck="false" aria-label="${esc(t('acc.kind.path'))}" /></div>
+        <label class="ability"><input type="checkbox" name="visible" ${s.visible && b.canShow ? 'checked' : ''} ${b.canShow ? '' : 'disabled'} /><span>🪟 ${esc(t('acc.visible'))}<small>${esc(t(b.canShow ? 'acc.visibleHint' : 'acc.noScreen'))}</small></span></label>
+        <p class="note">📁 ${esc(t('acc.profile'))}<br /><code class="acc-path">${esc(b.profile)}</code></p>
+      </div>
+      <h3>${esc(t('acc.policy'))}</h3>
+      <fieldset class="choices">
+        ${['ask', 'read', 'free'].map((p) => `<label class="choice"><input type="radio" name="policy" value="${p}" ${s.policy === p ? 'checked' : ''} /><span><strong>${esc(t(`acc.policy.${p}`))}</strong><small>${esc(t(`acc.policy.${p}.note`))}</small></span></label>`).join('')}
+      </fieldset>
+      <p class="note">🔒 ${esc(t('acc.never'))}</p>
+      <label class="ability"><input type="checkbox" name="allowLocal" ${s.allowLocal ? 'checked' : ''} /><span>🏠 ${esc(t('acc.allowLocal'))}<small>${esc(t('acc.allowLocalHint'))}</small></span></label>
+      <label class="ability"><input type="checkbox" name="keepTabs" ${s.keepTabs ? 'checked' : ''} /><span>📑 ${esc(t('acc.keepTabs'))}<small>${esc(t('acc.keepTabsHint'))}</small></span></label>
+      <div class="row"><span></span><button type="submit" class="primary" ${here ? '' : 'disabled'}>${esc(t('settings.save'))}</button></div>
+    </form>`;
+}
+
+// A task for the browser: which agent, and who does it (the local AI or Claude).
+function accTaskBox(here) {
+  const worker = acc.browser.settings.worker || 'auto';
+  const c = acc.browser.claude || state.claude || {};
+  return `<form class="box acc-task" data-acc-form="task">
+    <label for="acc-task-text" style="margin-top:0">🧭 ${esc(t('acc.task'))}</label>
+    <textarea id="acc-task-text" name="prompt" rows="3" required placeholder="${esc(t('acc.taskPlaceholder'))}"></textarea>
+    <div class="acc-task-row">
+      <label><span>${esc(t('acc.taskWho'))}</span><select name="agent">${state.agents.map((a) => `<option value="${a.id}" ${a.id === 'hermes' ? 'selected' : ''}>${esc(a.emoji)} ${esc(a.name)}</option>`).join('')}</select></label>
+      <label><span>${esc(t('acc.taskBrain'))}</span><select name="brain">
+        <option value="" ${worker === 'auto' ? 'selected' : ''}>🤖 ${esc(t('brain.choice.auto'))}</option>
+        <option value="local" ${worker === 'local' ? 'selected' : ''}>🏠 ${esc(t('brain.choice.local'))}</option>
+        <option value="claude" ${worker === 'claude' ? 'selected' : ''} ${c.keySet ? '' : 'disabled'}>✳️ ${esc(t(c.keySet ? 'brain.choice.claude' : 'brain.choice.claudeNoKey'))}</option>
+      </select></label>
+      <button type="submit" class="primary" ${here ? '' : 'disabled'}>${esc(t('agent.assign'))}</button>
+    </div>
+  </form>`;
+}
+
+function accTabCard(x) {
+  const shot = acc.shots.get(x.owner);
+  const kind = x.owner.startsWith('task:') ? '🤖' : x.owner.startsWith('chat:') ? '💬' : x.owner.startsWith('login:') ? '🔑' : '🧭';
+  const url = x.url && x.url !== 'about:blank' ? x.url : '';
+  return `<div class="acc-tabcard${x.busy ? ' busy' : ''}">
+    <button type="button" class="acc-shot" data-acc="shot" data-owner="${esc(x.owner)}" title="${esc(t('acc.look'))}" aria-label="${esc(t('acc.look'))}">${shot ? `<img src="${shot}" alt="" />` : '<span aria-hidden="true">👁</span>'}</button>
+    <div class="acc-tabinfo"><b>${kind} ${esc(x.label)}</b><small>${esc(x.title || url || t('acc.blank'))}</small>${url ? `<small class="acc-url">${esc(url)}</small>` : ''}${x.busy ? `<small class="acc-busy">⏳ ${esc(t('acc.working'))}</small>` : ''}</div>
+    <div class="acc-tabbtns">
+      <button type="button" class="ghost small" data-acc="front" data-owner="${esc(x.owner)}" title="${esc(t('acc.front'))}" aria-label="${esc(t('acc.front'))}" ${acc.browser.headless ? 'disabled' : ''}>🪟</button>
+      <button type="button" class="ghost small" data-acc="close-tab" data-owner="${esc(x.owner)}" title="${esc(t('acc.closeTab'))}" aria-label="${esc(t('acc.closeTab'))}">✕</button>
+    </div>
+  </div>`;
+}
+
+// A picture of each tab (taken again when it changed, at most every 8 seconds).
+async function accLoadShots(force = '') {
+  const b = acc.browser;
+  if (!b?.connected || b.here === false) return;
+  for (const x of (b.tabs || []).slice(0, 8)) {
+    const key = `${x.url}|${x.used}`;
+    const was = acc.shotAt.get(x.owner);
+    if (force !== x.owner && was && (was.key === key || Date.now() - was.at < 8000)) continue;
+    acc.shotAt.set(x.owner, { key, at: Date.now() });
+    try {
+      const url = await apiBlob(`/api/browser/tabs/${encodeURIComponent(x.owner)}/shot`);
+      const old = acc.shots.get(x.owner);
+      if (old) URL.revokeObjectURL(old);
+      acc.shots.set(x.owner, url);
+      const btn = panel.querySelector(`.acc-shot[data-owner="${CSS.escape(x.owner)}"]`);
+      if (btn) btn.innerHTML = `<img src="${url}" alt="" />`;
+    } catch {
+      // (the tab closed meanwhile)
+    }
+  }
+}
+
+// ----- the accounts: signed in, in Agent HQ's Chrome -----
+
+function accSitesHtml(here) {
+  const v = acc.accounts;
+  const f = acc.filter.trim().toLocaleLowerCase();
+  const sites = v.sites.filter((x) => !f || x.name.toLocaleLowerCase().includes(f) || (x.covers || '').toLocaleLowerCase().includes(f));
+  const on = v.sites.filter((x) => x.on || x.manual).length;
+  const off = !acc.browser.connected;
+  const groups = ACC_GROUPS.map((g) => [g, sites.filter((x) => x.group === g)]).filter(([, list]) => list.length);
+  return `
+    <p class="hint" style="margin-top:6px">${esc(t('acc.sitesHint'))}</p>
+    <div class="row acc-sitebar">
+      <input type="search" data-acc-filter value="${esc(acc.filter)}" placeholder="${esc(t('acc.filter'))}" aria-label="${esc(t('acc.filter'))}" />
+      <button type="button" data-acc="check" ${here ? '' : 'disabled'}>🔄 ${esc(t('acc.check'))}</button>
+    </div>
+    <p class="note">${esc(t('acc.signedIn', { n: on }))}${off ? ` · ${esc(t('acc.browserOff'))}` : ''}</p>
+    ${groups.map(([g, list]) => `<h3>${esc(t(`acc.group.${g}`))}</h3><div class="acc-sites">${list.map((x) => accSiteCard(x, here)).join('')}</div>`).join('')}
+    ${sites.length ? '' : `<p class="empty">${esc(t('acc.noMatch'))}</p>`}
+    <form class="box acc-add" data-acc-form="site">
+      <h3 style="margin-top:0">➕ ${esc(t('acc.addSite'))}</h3>
+      <p class="note" style="margin-top:0">${esc(t('acc.addSiteHint'))}</p>
+      <div class="acc-task-row">
+        <label><span>${esc(t('acc.siteName'))}</span><input name="name" maxlength="40" placeholder="${esc(t('acc.siteNamePh'))}" /></label>
+        <label><span>${esc(t('acc.siteUrl'))}</span><input name="url" required placeholder="example.com/login" spellcheck="false" /></label>
+        <button type="submit" ${here ? '' : 'disabled'}>${esc(t('acc.add'))}</button>
+      </div>
+    </form>`;
+}
+
+function accSiteCard(x, here) {
+  const st = x.on ? 'on' : x.on === false ? 'off' : 'unknown';
+  const badge = x.on
+    ? `<span class="badge ok">✅ ${esc(t(x.manual && !x.detect ? 'acc.markedOn' : 'acc.on'))}</span>`
+    : x.on === false
+      ? `<span class="badge">○ ${esc(t('acc.notOn'))}</span>`
+      : `<span class="badge">? ${esc(t(x.detect ? 'acc.notChecked' : 'acc.unknown'))}</span>`;
+  return `<div class="acc-site ${st}${x.allowed ? '' : ' blocked'}" data-site="${esc(x.id)}">
+    <div class="acc-site-head"><span class="acc-site-icon" aria-hidden="true">${esc(x.icon)}</span><span class="acc-site-name"><b>${esc(x.name)}</b>${x.covers ? `<small>${esc(x.covers)}</small>` : ''}</span>${badge}</div>
+    <div class="acc-site-btns">
+      <button type="button" class="${x.on ? 'ghost' : 'primary'} small" data-acc="connect" data-id="${esc(x.id)}" ${here ? '' : 'disabled'}>${esc(t(x.on ? 'acc.open' : 'acc.signIn'))}</button>
+      ${x.on || x.manual ? `<button type="button" class="ghost small" data-acc="forget" data-id="${esc(x.id)}" ${here ? '' : 'disabled'}>${esc(t('acc.signOut'))}</button>` : ''}
+      ${!x.detect ? `<label class="acc-mini"><input type="checkbox" data-acc-site="manual" data-id="${esc(x.id)}" ${x.manual ? 'checked' : ''} ${here ? '' : 'disabled'} /> ${esc(t('acc.iSignedIn'))}</label>` : ''}
+      <label class="acc-mini${x.sensitive ? ' warn' : ''}" title="${esc(t(x.sensitive ? 'acc.sensitive' : 'acc.allowedTip'))}"><input type="checkbox" data-acc-site="allowed" data-id="${esc(x.id)}" ${x.allowed ? 'checked' : ''} ${here ? '' : 'disabled'} /> ${esc(t('acc.teamMay'))}</label>
+      ${x.custom ? `<button type="button" class="ghost small" data-acc="remove-site" data-id="${esc(x.id)}" title="${esc(t('acc.remove'))}" aria-label="${esc(t('acc.remove'))}" ${here ? '' : 'disabled'}>🗑</button>` : ''}
+    </div>
+  </div>`;
+}
+
+// ----- API keys -----
+
+function accKeysHtml(here) {
+  const v = acc.accounts;
+  return `
+    <p class="hint" style="margin-top:6px">${esc(t('acc.keysHint'))}</p>
+    <div class="acc-keys">${v.apis.map((a) => accKeyCard(a, here)).join('')}</div>
+    <form class="box acc-add" data-acc-form="api">
+      <h3 style="margin-top:0">➕ ${esc(t('acc.addApi'))}</h3>
+      <p class="note" style="margin-top:0">${esc(t('acc.addApiHint'))}</p>
+      <label>${esc(t('acc.siteName'))}</label><input name="name" maxlength="40" placeholder="My shop API" />
+      <label>${esc(t('acc.apiBase'))}</label><input name="base" required placeholder="https://api.example.com/v1" spellcheck="false" />
+      <div class="acc-task-row">
+        <label><span>${esc(t('acc.apiHeader'))}</span><input name="header" value="Authorization" spellcheck="false" /></label>
+        <label><span>${esc(t('acc.apiPrefix'))}</span><input name="prefix" value="Bearer " spellcheck="false" /></label>
+        <label><span>${esc(t('acc.apiTest'))}</span><input name="test" placeholder="/me" spellcheck="false" /></label>
+      </div>
+      <div class="row"><span></span><button type="submit" ${here ? '' : 'disabled'}>${esc(t('acc.add'))}</button></div>
+    </form>`;
+}
+
+function accKeyCard(a, here) {
+  const test = a.test ? (a.test.ok ? `<span class="badge ok">✅ ${esc(a.test.who || t('acc.keyOk'))}</span>` : `<span class="badge bad" title="${esc(a.test.error || '')}">⚠️ ${esc(t('acc.keyBad'))}</span>`) : a.set ? `<span class="badge">🔑 ${esc(a.hint)}</span>` : `<span class="badge">${esc(t('conn.notSet'))}</span>`;
+  return `<form class="acc-key${a.set ? ' set' : ''}" data-acc-form="key" data-id="${esc(a.id)}">
+    <div class="acc-site-head"><span class="acc-site-icon" aria-hidden="true">${esc(a.icon)}</span><span class="acc-site-name"><b>${esc(a.name)}</b><small>${a.custom ? esc(a.base) : a.docs ? `<a href="${esc(a.docs)}" target="_blank" rel="noopener noreferrer">${esc(t('acc.getKey'))}</a>` : ''}</small></span>${test}</div>
+    <div class="acc-key-row">
+      <input name="key" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(a.set ? t('settings.keySaved') : t('acc.keyPh'))}" aria-label="${esc(t('acc.key', { name: a.name }))}" ${here ? '' : 'disabled'} />
+      <button type="submit" class="small" ${here ? '' : 'disabled'}>${esc(t('settings.save'))}</button>
+      ${a.set ? `<button type="button" class="ghost small" data-acc="test-key" data-id="${esc(a.id)}" ${here ? '' : 'disabled'}>${esc(t('conn.test'))}</button><button type="button" class="ghost small" data-acc="remove-key" data-id="${esc(a.id)}" title="${esc(t('acc.remove'))}" aria-label="${esc(t('acc.remove'))}" ${here ? '' : 'disabled'}>🗑</button>` : ''}
+      ${a.custom ? `<button type="button" class="ghost small" data-acc="remove-api" data-id="${esc(a.id)}" title="${esc(t('acc.removeApi'))}" aria-label="${esc(t('acc.removeApi'))}" ${here ? '' : 'disabled'}>✕</button>` : ''}
+    </div>
+    <label class="acc-mini${a.sensitive ? ' warn' : ''}" title="${esc(t(a.sensitive ? 'acc.sensitive' : 'acc.allowedTip'))}"><input type="checkbox" data-acc-key="allowed" data-id="${esc(a.id)}" ${a.allowed ? 'checked' : ''} ${here && a.set ? '' : 'disabled'} /> ${esc(t('acc.teamMay'))}</label>
+  </form>`;
+}
+
+// ----- who does the work: the local AI or Claude -----
+
+function accBrainHtml(here) {
+  const b = acc.browser;
+  const c = b.claude || state.claude || {};
+  const worker = b.settings.worker || 'auto';
+  const pct = c.perDay ? Math.min(100, Math.round(((c.today?.steps || 0) / c.perDay) * 100)) : 0;
+  const claudeState = !c.keySet ? t('claude.noKey') : c.problem ? t(c.problem) : t('claude.ready', { model: c.model });
+  return `
+    <form class="box" data-acc-form="worker">
+      <h3 style="margin-top:0">${esc(t('acc.workerTitle'))}</h3>
+      <p class="note" style="margin-top:0">${esc(t('acc.workerHint'))}</p>
+      <fieldset class="choices">
+        ${[['auto', '🤖'], ['local', '🏠'], ['claude', '✳️']].map(([k, icon]) => `<label class="choice"><input type="radio" name="worker" value="${k}" ${worker === k ? 'checked' : ''} ${k === 'claude' && !c.keySet ? 'disabled' : ''} /><span><strong>${icon} ${esc(t(`acc.worker.${k}`))}</strong><small>${esc(t(`acc.worker.${k}.note`))}</small></span></label>`).join('')}
+      </fieldset>
+    </form>
+    <div class="box acc-claude">
+      <h3 style="margin-top:0">✳️ ${esc(t('claude.title'))}</h3>
+      <p class="note" style="margin-top:0">${esc(claudeState)}</p>
+      ${c.keySet ? '' : `<div class="row"><span></span><button type="button" class="primary" data-acc="claude-key">🔑 ${esc(t('claude.addKey'))}</button></div>`}
+      <div class="acc-meter" role="img" aria-label="${esc(t('claude.today', { n: c.today?.steps || 0, of: c.perDay || 0 }))}"><span style="width:${pct}%"></span></div>
+      <p class="note">${esc(t('claude.today', { n: c.today?.steps || 0, of: c.perDay || 0 }))} · ${esc(t('claude.tokens', { input: (c.today?.input || 0).toLocaleString(), output: (c.today?.output || 0).toLocaleString() }))}</p>
+      <form data-acc-form="claude" class="acc-task-row">
+        <label><span>${esc(t('claude.model'))}</span><input name="model" value="${esc(state.settings.claudeWork?.model || '')}" placeholder="${esc(c.model || '')}" list="acc-claude-models" spellcheck="false" /></label>
+        <datalist id="acc-claude-models">${(state.coach?.models || []).map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</datalist>
+        <label><span>${esc(t('claude.perDay'))}</span><input name="perDay" type="number" min="10" max="5000" step="10" value="${esc(c.perDay || 300)}" /></label>
+        <button type="submit" ${here ? '' : 'disabled'}>${esc(t('settings.save'))}</button>
+      </form>
+      <p class="note">${esc(t('claude.costNote'))}</p>
+    </div>
+    <h3>${esc(t('acc.agentsTitle'))}</h3>
+    <p class="note" style="margin-top:0">${esc(t('acc.agentsHint'))}</p>
+    <div class="acc-agents">${state.agents.map((a) => `<label class="acc-agent"><span><img src="${portraitOf(a)}" alt="" /> ${esc(a.name)} <small>${esc(t(`roles.${a.role}`))}</small></span>
+      <select data-acc-agent="${a.id}" aria-label="${esc(t('brain.who', { name: a.name }))}">
+        <option value="local" ${a.brain?.worker !== 'claude' ? 'selected' : ''}>🏠 ${esc(t('brain.choice.local'))}</option>
+        <option value="claude" ${a.brain?.worker === 'claude' ? 'selected' : ''} ${c.keySet || a.brain?.worker === 'claude' ? '' : 'disabled'}>✳️ Claude</option>
+      </select></label>`).join('')}</div>
+    <form class="box" data-acc-form="team">
+      <h3 style="margin-top:0">${esc(t('acc.teamTitle'))}</h3>
+      <label class="ability"><input type="checkbox" name="anyFeature" ${b.anyFeature !== false ? 'checked' : ''} /><span>✨ ${esc(t('acc.anyFeature'))}<small>${esc(t('acc.anyFeatureHint'))}</small></span></label>
+      <label for="acc-commands">⌨️ ${esc(t('acc.commands'))}</label>
+      <select id="acc-commands" name="teamCommands">${['ask', 'free'].map((k) => `<option value="${k}" ${b.teamCommands === k ? 'selected' : ''}>${esc(t(`acc.commands.${k}`))}</option>`).join('')}</select>
+      <p class="note">${esc(t('acc.commandsHint'))}</p>
+      <div class="row"><span></span><button type="submit" ${here ? '' : 'disabled'}>${esc(t('settings.save'))}</button></div>
+    </form>`;
+}
+
+// ----- what the page does -----
+
+async function accRun(fn, okKey = '') {
+  try {
+    const out = await fn();
+    if (okKey) toast(t(okKey));
+    return out;
+  } catch (err) {
+    toast(`${t(err.message)}${err.detail ? ` (${err.detail})` : ''}`);
+    return null;
+  }
+}
+
+panel.addEventListener('click', async (e) => {
+  if (state.view.name !== 'accounts') return;
+  const tab = e.target.closest('[data-acc-tab]');
+  if (tab) {
+    acc.tab = tab.dataset.accTab;
+    renderPanel();
+    return;
+  }
+  const b = e.target.closest('[data-acc]');
+  if (!b || b.disabled) return;
+  const what = b.dataset.acc;
+  const id = b.dataset.id || '';
+  const owner = b.dataset.owner || '';
+  if (what === 'start') {
+    acc.browser = { ...acc.browser, connecting: true };
+    renderPanel();
+    const v = await accRun(() => api('/api/browser/start', { method: 'POST', body: {} }));
+    if (v) acc.browser = { ...acc.browser, ...v };
+    await loadAccounts();
+  }
+  if (what === 'stop') {
+    const v = await accRun(() => api('/api/browser/stop', { method: 'POST', body: {} }));
+    if (v) acc.browser = { ...acc.browser, ...v };
+    renderPanel();
+  }
+  if (what === 'front') await accRun(() => api('/api/browser/front', { method: 'POST', body: { owner } }));
+  if (what === 'refresh') await loadAccounts();
+  if (what === 'shot') accLoadShots(owner);
+  if (what === 'close-tab') {
+    await accRun(() => api(`/api/browser/tabs/${encodeURIComponent(owner)}`, { method: 'DELETE' }));
+    await loadAccounts();
+  }
+  if (what === 'check') {
+    const v = await accRun(() => api('/api/accounts/check', { method: 'POST', body: {} }));
+    if (v) acc.accounts = { ...acc.accounts, ...v };
+    await loadAccounts();
+  }
+  if (what === 'connect') {
+    const ok = await accRun(() => api(`/api/accounts/sites/${encodeURIComponent(id)}/connect`, { method: 'POST', body: {} }));
+    if (ok) toast(t('acc.signInNow'), { gold: true });
+    await loadAccounts();
+  }
+  if (what === 'forget') {
+    if (!armed(`acc-forget-${id}`, b)) return;
+    await accRun(() => api(`/api/accounts/sites/${encodeURIComponent(id)}/forget`, { method: 'POST', body: {} }), 'acc.signedOut');
+    await loadAccounts();
+  }
+  if (what === 'remove-site') {
+    await accRun(() => api(`/api/accounts/sites/${encodeURIComponent(id)}`, { method: 'DELETE' }));
+    await loadAccounts();
+  }
+  if (what === 'test-key') {
+    const r = await accRun(() => api(`/api/accounts/keys/${encodeURIComponent(id)}/test`, { method: 'POST', body: {} }));
+    if (r) toast(r.ok ? t('acc.keyWorks', { who: r.who || '' }) : `${t('acc.keyBad')}: ${r.error || r.status}`);
+    await loadAccounts();
+  }
+  if (what === 'remove-key') {
+    await accRun(() => api(`/api/accounts/keys/${encodeURIComponent(id)}`, { method: 'DELETE' }));
+    await loadAccounts();
+  }
+  if (what === 'remove-api') {
+    await accRun(() => api(`/api/accounts/apis/${encodeURIComponent(id)}`, { method: 'DELETE' }));
+    await loadAccounts();
+  }
+  if (what === 'claude-key') openCoach();
+});
+
+panel.addEventListener('change', async (e) => {
+  if (state.view.name !== 'accounts') return;
+  const el = e.target;
+  // the browser settings form shows what goes with its choices
+  const form = el.closest('[data-acc-form="browser"]');
+  if (form) {
+    form.querySelectorAll('[data-acc-show]').forEach((d) => (d.hidden = d.dataset.accShow !== form.mode.value));
+    const path = form.querySelector('[data-acc-path]');
+    if (path) path.hidden = form.kind.value !== 'path';
+  }
+  if (el.dataset.accSite) {
+    const body = { [el.dataset.accSite]: el.checked };
+    const v = await accRun(() => api(`/api/accounts/sites/${encodeURIComponent(el.dataset.id)}`, { method: 'PUT', body }));
+    if (v) await loadAccounts();
+  }
+  if (el.dataset.accKey === 'allowed') {
+    await accRun(() => api(`/api/accounts/keys/${encodeURIComponent(el.dataset.id)}`, { method: 'PUT', body: { allowed: el.checked } }));
+    await loadAccounts();
+  }
+  if (el.dataset.accAgent) {
+    await saveAgentConfig(el.dataset.accAgent, { worker: el.value }, { quiet: true });
+    toast(t('brain.saved'));
+  }
+  if (el.name === 'worker' && el.closest('[data-acc-form="worker"]')) {
+    const v = await accRun(() => api('/api/browser/settings', { method: 'PUT', body: { worker: el.value } }), 'brain.saved');
+    if (v) acc.browser = { ...acc.browser, ...v };
+  }
+});
+
+panel.addEventListener('input', (e) => {
+  if (state.view.name !== 'accounts' || !e.target.matches('[data-acc-filter]')) return;
+  acc.filter = e.target.value;
+  const box = panel.querySelector('.acc-body');
+  if (!box) return;
+  const at = e.target.selectionStart;
+  box.innerHTML = accSitesHtml(acc.browser.here !== false);
+  const input = box.querySelector('[data-acc-filter]');
+  input?.focus();
+  input?.setSelectionRange(at, at);
+});
+
+panel.addEventListener('submit', async (e) => {
+  if (state.view.name !== 'accounts') return;
+  const form = e.target.closest('[data-acc-form]');
+  if (!form) return;
+  e.preventDefault();
+  const kind = form.dataset.accForm;
+  if (kind === 'browser') {
+    const body = { mode: form.mode.value, kind: form.kind?.value || 'auto', path: form.path?.value || '', address: form.address?.value || '', policy: form.policy.value, allowLocal: form.allowLocal.checked, keepTabs: form.keepTabs.checked };
+    if (form.visible && !form.visible.disabled) body.visible = form.visible.checked;
+    const v = await accRun(() => api('/api/browser/settings', { method: 'PUT', body }), 'brain.saved');
+    if (v) acc.browser = { ...acc.browser, ...v };
+    renderPanel();
+  }
+  if (kind === 'task') {
+    const prompt = form.prompt.value.trim();
+    if (!prompt) return;
+    const t1 = await accRun(() => api(`/api/agents/${form.agent.value}/tasks`, { method: 'POST', body: { prompt, browser: true, ...(form.brain.value ? { brain: form.brain.value } : {}) } }));
+    if (t1) {
+      form.prompt.value = '';
+      toast(t('acc.taskSent', { name: agentById(form.agent.value)?.name || '' }));
+    }
+  }
+  if (kind === 'site') {
+    const v = await accRun(() => api('/api/accounts/sites', { method: 'POST', body: { name: form.name.value, url: form.url.value } }));
+    if (v) {
+      form.reset();
+      await loadAccounts();
+    }
+  }
+  if (kind === 'key') {
+    const key = form.key.value.trim();
+    if (!key) return;
+    const v = await accRun(() => api(`/api/accounts/keys/${encodeURIComponent(form.dataset.id)}`, { method: 'PUT', body: { key } }));
+    if (v) {
+      form.key.value = '';
+      const r = await accRun(() => api(`/api/accounts/keys/${encodeURIComponent(form.dataset.id)}/test`, { method: 'POST', body: {} }));
+      if (r) toast(r.ok ? t('acc.keyWorks', { who: r.who || '' }) : `${t('acc.keySavedBad')}: ${r.error || r.status}`);
+      await loadAccounts();
+    }
+  }
+  if (kind === 'api') {
+    const v = await accRun(() => api('/api/accounts/apis', { method: 'POST', body: { name: form.name.value, base: form.base.value, header: form.header.value, prefix: form.prefix.value, test: form.test.value } }));
+    if (v) {
+      form.reset();
+      await loadAccounts();
+    }
+  }
+  if (kind === 'claude') {
+    await accRun(() => api('/api/settings', { method: 'PUT', body: { claudeWork: { model: form.model.value.trim(), perDay: Number(form.perDay.value) || 300 } } }), 'brain.saved');
+    await loadAccounts();
+  }
+  if (kind === 'team') {
+    await accRun(() => api('/api/settings', { method: 'PUT', body: { anyFeature: form.anyFeature.checked, teamCommands: form.teamCommands.value } }), 'brain.saved');
+    await loadAccounts();
+  }
+});
 
 function openServer() {
   if (!features.server) return;
@@ -10646,6 +11198,7 @@ function renderPanel() {
     else if (state.view.name === 'chat') renderChat();
     else if (state.view.name === 'web') renderWeb();
     else if (state.view.name === 'server') renderServer();
+    else if (state.view.name === 'accounts') renderAccounts();
   };
   const key = `${state.view.name}:${state.view.id || ''}`;
   if (key === shownView) {
@@ -10665,7 +11218,7 @@ function renderPanel() {
   // the Chat and the Terminal get a wider panel
   document.documentElement.toggleAttribute('data-wide-panel', WIDE_VIEWS.has(state.view.name));
 }
-const WIDE_VIEWS = new Set(['chat', 'terminal', 'web', 'server']);
+const WIDE_VIEWS = new Set(['chat', 'terminal', 'web', 'server', 'accounts']);
 
 // Live events come in bursts while the team works (several a second): they
 // redraw at most once per frame.
@@ -10710,6 +11263,9 @@ function applySnapshot(snap) {
   state.improving = snap.improving || null;
   state.coach = snap.coach || null;
   state.bunkerSnap = snap.bunker || null;
+  state.claude = snap.claude || null; // Claude doing the team's work: key, today's steps, limit
+  state.browserSnap = snap.browser || null; // the user's Chrome: connected, tabs
+  tabsCount(snap.browser?.tabs || 0);
   state.hours = snap.hours || null;
   game.setAgents(state.agents);
   for (const a of state.agents) {
@@ -10796,6 +11352,17 @@ function connect() {
         scheduleRefresh();
         break;
       }
+      case 'browser': {
+        // the user's Chrome: connected, its tabs (this PC's pages only)
+        acc.browser = acc.browser ? { ...acc.browser, ...data } : null;
+        tabsCount((data.tabs || []).length);
+        if (state.view.name === 'accounts' && acc.tab === 'chrome') renderPanel();
+        break;
+      }
+      case 'accounts':
+        acc.accounts = acc.accounts ? { ...acc.accounts, ...data } : null;
+        if (state.view.name === 'accounts' && acc.tab !== 'chrome' && acc.tab !== 'brain') renderPanel();
+        break;
       case 'agentConfig':
         replaceAgent(data);
         scheduleRefresh();
