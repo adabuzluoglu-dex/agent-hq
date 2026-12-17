@@ -460,3 +460,15 @@ td:nth-child(2) { font-family: var(--f-mono); font-size: 0.86rem; }
 /* "New" on the newest lines of What's new */
 .new-tag { font: 700 0.68rem/1 var(--f-body); letter-spacing: 0.06em; text-transform: uppercase; padding: 4px 7px; border-radius: 999px; background: var(--gold-btn); color: var(--on-gold); }
 .dl-os .dl-file b { font: 700 1.05rem/1.2 var(--f-display); letter-spacing: -0.01em; }
+
+/* ---------- 0.14: two pictures side by side, the agent command ---------- */
+.shots-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(16px, 2.4vw, 28px); align-items: start; margin-top: clamp(36px, 5vw, 64px); }
+.shots-2 figcaption b { color: var(--ink); }
+@media (max-width: 900px) { .shots-2 { grid-template-columns: minmax(0, 1fr); max-width: 640px; } }
+.cli-row { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: clamp(24px, 4vw, 56px); align-items: center; margin-top: clamp(40px, 6vw, 72px); }
+.cli-row h3 { margin: 0 0 8px; }
+@media (max-width: 900px) { .cli-row { grid-template-columns: minmax(0, 1fr); } }
+.cli { margin: 0; min-width: 0; overflow-x: auto; background: var(--app-code); color: var(--app-ink); border: 1px solid var(--app-line); border-radius: 14px; padding: 18px 20px; font-size: 0.86rem; line-height: 1.7; white-space: pre; }
+.cli .c-p { color: #f4b740; } /* the code panel is dark in both themes */
+.cli .c-c { color: #8a90a6; }
+.ticks + .looks { margin-top: clamp(40px, 6vw, 64px); }

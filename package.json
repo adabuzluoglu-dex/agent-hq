@@ -1,6 +1,6 @@
 {
   "name": "ai-agent-hq",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "A local AI host and manager with a realistic 3D headquarters: ten AI agents live and work on your tasks 24/7, on models that run on your own PC.",
   "type": "module",
   "main": "server/index.js",

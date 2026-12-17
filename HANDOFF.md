@@ -8,7 +8,7 @@ This file is for an AI picking up work on **Agent HQ**. It covers:
 - where things stand right now
 - what comes next
 
-It was written on 2026-12-01 and last updated on 2026-12-17, after Chrome and the accounts (see §4).
+It was written on 2026-12-01 and last updated on 2026-12-17, after the 0.14.0 release (see §4 and §5).
 
 ---
 
@@ -202,12 +202,8 @@ AgentHQ/
 | `8efa8ea` | Graphics: **High / Low / Off**, Auto picks Low on a PC without a GPU; GPU-aware model choice (a small `qwen3:4b` on CPU only) |
 | **0.12.0** (`3bfc843`) | The user asked for "version 0.12", so the numbering went from 1.1 to 0.12. Changes: no visible windows (hidden server and hidden Ollama console); clean folder (only *Start Agent HQ*, *Check the local AI*, *READ ME*, `app/`); **macOS and Linux packages**; CI on 3 OS; release with 5 packages |
 | **0.13.0** (`791dc22`) | See below |
-| `fad5441` (on main, **not released**) | See below |
-| next commit (on main, **not released**) | See below |
-| `df293f4` (on main, **not released**) | ✳️ Claude Code in the Chat, with the manifesto. See below |
-| the 3D commit (on main, **not released**) | 🏙️ The realistic 3D headquarters (Graphics: High). See below |
-
-The newest release is **v0.13.0**, so `releases/latest` serves 0.13.0. There are older tags v1.0.0 and v1.1.0.
+| **0.14.0** (released 2026-12-17) | Everything below that says "on main": the tutor and Brain 3, the .gguf import, Claude Code in the Chat, the 3D headquarters and the graphics picker, the `agent` command and any model, the server and ⚡ Power, the engine work, the looks' shapes, files with tasks and chats, Chrome and the accounts. New website sections and screenshots, release notes. The sections below keep their old "(on main, not released)" titles: all of it is in 0.14.0 |
+The newest release is **v0.14.0**, so `releases/latest` serves 0.14.0. There are older tags v0.13.0, v0.12.0, v1.0.0 and v1.1.0.
 
 ### 0.13.0 (`791dc22`)
 
@@ -461,11 +457,9 @@ The user wrote (Turkish): *"add connecting Chrome and connecting all internet ac
 
 ## 5. Current state (where things stand)
 
-- `main` has the Claude Code, the 3D, the graphics-switching, the agent-command, the server, the ⚡ Power commits, the Server commit after them (check-up, invites, alerts), the engine commit (the user's V0.6 changes + the turn on the screens), its bug round, the looks commit (each look's shape and sizes), the files commit (files with one task and in the chat) and the Chrome and accounts commit (the team in a real browser and the user's accounts, Claude or the local AI per agent and task, any feature any time), pushed. The working tree is clean.
-- `package.json` version is still **0.13.0**. The tutor, Brain 3, export/import, the .gguf import, Claude Code in the Chat, the 3D headquarters, the new graphics picker, the `agent` command, any-model downloads and the server (accounts, HTTPS, model API, Server page, remote `agent`, the check-up, invite links, alerts) and ⚡ Power (other PCs run the agents too), and the engine work from the user's V0.6 zip (one model in memory, taking Ollama over, flash attention and num_batch measured, thinking off for real) are all **unreleased**.
-- **Out of date** (to update at the next release):
-  - The website (`site/`) shows **v0.13** and its "What's new" list, with 2.5D screenshots. It mentions none of the unreleased features; new screenshots of the 3D headquarters would be good.
-  - `.github/release-notes.md` describes 0.13 and needs a new top section.
+- **0.14.0 is released** (all the work listed in §4). `package.json` is 0.14.0. The working tree is clean.
+- **The website** (`site/`) shows v0.14 with new sections: 🏙️ the 3D headquarters (`assets/hq3d.jpg`, also `og.jpg`), 🧭 Chrome and accounts (`accounts.jpg`, `who-does-it.jpg`, `chat-chrome.jpg`), 🛰️ Server and Power (`server.jpg`) with the `agent` command, and new FAQ answers (Claude, accounts, other devices). How the pictures were made is in `site/README.md`.
+- The README starts with the website link and the 3D picture.
 - **Leftovers:**
   - The remote branch `claude/v0.12` still exists: deleting it was refused by the git proxy. The user can delete it on GitHub.
   - The old private repo `game-ai` is gone (404); everything lives in `agent-hq`.
@@ -474,14 +468,10 @@ The user wrote (Turkish): *"add connecting Chrome and connecting all internet ac
 
 ## 6. What comes next
 
-### First: ask the user what the cut-off request was
-
-The last request ended with **"…also add"**. Ask the user what they wanted added.
-
 ### When the user says "release" (they said they'll say so every 5–6 requests)
 
-1. Bump the version in `package.json` and `package-lock.json` with `npm version 0.14.0 --no-git-tag-version`. Use whatever number the user wants; the scheme so far is 0.12 → 0.13 → 0.14.
-2. Add a "New in 0.14" section on top of `.github/release-notes.md` covering the 3D headquarters, Claude Code in the Chat, the `agent` command, any model (Hugging Face), the server (people, keys, HTTPS, the model API, the Server page, `agent login`), the tutor, Brain 3, export/import and the .gguf import.
+1. Bump the version in `package.json` and `package-lock.json` with `npm version 0.15.0 --no-git-tag-version`. Use whatever number the user wants; the scheme so far is 0.12 → 0.13 → 0.14 → 0.15. ("githubı ve siteyi güncelle" meant this whole recipe for 0.14.)
+2. Add a "New in 0.15" section on top of `.github/release-notes.md` for what came after 0.14.
 3. Update `site/index.html` (English) and `site/site.js` (Turkish) in the same places as before:
    - the version (`<span class="ver">`)
    - the release pill
@@ -489,7 +479,7 @@ The last request ended with **"…also add"**. Ask the user what they wanted add
    - the links to the release tag
    - the rows in the "What's new" list
 4. Commit and push, then wait for CI to pass.
-5. Make the release by running the **Packages** workflow by hand with input `release=v0.14.0`, or by pushing tag `v0.14.0`. The `release` job rebuilds all 5 packages and publishes them with the notes.
+5. Make the release by running the **Packages** workflow by hand with input `release=v0.15.0` (`gh api -X POST repos/adabuzluoglu-dex/agent-hq/actions/workflows/packages.yml/dispatches -f ref=main -f "inputs[release]=v0.15.0"`), or by pushing tag `v0.15.0`. The `release` job rebuilds all 5 packages and publishes them with the notes.
 
 ### Ideas discussed but not built (only if the user wants them)
 
