@@ -2,7 +2,7 @@
 
 Claude Code reads this file by itself when it opens this folder. It is the short version. **Read `HANDOFF.md` next**: it has the whole history, a map of the code, every feature's details, the gotchas and the release recipe.
 
-Last updated 2026-12-17, when the work moved from a cloud session to the user's own computer.
+Last updated 2026-12-18: Gemini, Brain 1's chat, the Money engine 2.0 and the 🎬 studio. (The work moved from a cloud session to the user's own computer on 2026-12-17.)
 
 ---
 
@@ -39,7 +39,7 @@ Where things live:
   3. "zip dosyasını ver" means the same.
 - **Privacy:** never put the user's personal details (email, name) in commits, files or requests to outside services.
 - **Before every push:**
-  - Run `npm run check`. All 19 suites must pass.
+  - Run `npm run check`. All 20 suites must pass.
   - For UI changes, take a screenshot and look at it. Check 400 px width too: no horizontal scroll.
 - **After a push:** CI (`.github/workflows/packages.yml`) tests real packages on Windows, macOS and Linux. Wait for it.
   - CI re-run rule: re-run at most once, and only when a job died before any test ran (for example, macOS never got a machine; that happened 3 times on 2026-12-17). Never push empty commits.
@@ -55,7 +55,7 @@ Where things live:
   - Every POST sends `Content-Type: application/json`. The server refuses others: this is the CSRF guard.
   - The terminal, and the Chat's Chrome, work only from this PC (`here`). Other devices see the browser's settings, never its tabs.
 
-## Where things stand (2026-12-17)
+## Where things stand (2026-12-18)
 
 1. **v0.14.0 is released.** It contains:
    - the 3D headquarters
@@ -78,12 +78,17 @@ Where things live:
    - **Console window:** `/task … --claude | --local | --browser`.
    - Tests are in `check-chat.js` (6b) and `check-cli.js`.
    - Details are in `HANDOFF.md` §4, "The polish round after 0.14".
-3. **What could come next in the same spirit** (only if the user wants it):
-   - Claude, through the API, as a model in the Chat (today the Chat has the local AIs and Claude Code).
+3. **Then, also on `main` and not released** (the user's request: a much better Money engine, videos for Instagram/TikTok made and posted on the signed-in accounts by themselves, a Brain 1 chat that analyses everything, the Gemini API):
+   - **✦ Gemini** as a third worker next to the local AI and Claude, everywhere a brain is chosen (`server/gemini.js`, `runGemini`), plus its media: pictures, voices, Veo clips. Its key is added on Accounts › Who does it.
+   - **🧠 Brain 1 in the Chat** (`brain1chat.js`, `hqinfo.js`): Claude or Gemini with Agent HQ's own read tools (`hq_*`) and the team tools; **📊 Full report**.
+   - **💰 Money engine 2.0**: tabs (overview, sectors, studio, earnings, about you); each job on/off, its brain, its schedule and notes (`config.engineJobs`).
+   - **🎬 The studio** (`studio.js`, `media.js`): channels → scripts → pictures, voice, Chrome's words, ffmpeg → a 1080×1920 MP4 → approve → an agent posts it in Chrome (`browser_upload`, `studio_posted`) → its numbers (`studio_stats`) → the next scripts learn from the best. Autopilot per channel. An upload asks first unless the user approved that video.
+   - Details and every rule are in `HANDOFF.md` §4.
+4. **What could come next in the same spirit** (only if the user wants it):
    - A "make a picture" tool in the Chat (the team has image generation; the chat doesn't).
    - Agents running on Brain 3.
    - Split GGUF files.
-4. **Not tested with real accounts:** signing in to real Gmail or Instagram in Agent HQ's Chrome was never tried. The browser parts are tested against pages served by the tests.
+5. **Not tested with real accounts or keys:** signing in to real Gmail or Instagram in Agent HQ's Chrome, posting on the real Instagram/TikTok/YouTube, and real Gemini/Claude keys for the studio were never tried. The browser and studio parts are tested against pages and APIs served by the tests.
 
 ## Running things on this computer
 
@@ -92,14 +97,15 @@ git clone https://github.com/adabuzluoglu-dex/agent-hq.git   # or: git pull, in 
 cd agent-hq
 npm ci                      # install (esbuild included)
 npm start                   # run from source: http://localhost:3000 (DATA_DIR=... for a separate data folder)
-npm run check               # all 19 test suites (several minutes)
+npm run check               # all 20 test suites (several minutes)
 node scripts/check-chat.js  # one suite at a time while working (each check-*.js runs alone)
 node scripts/build-package.js --os windows --arch x64   # -> dist/AgentHQ-Windows-x64.zip
 npm run build:all           # all 5 packages
 git push origin main
 ```
 
-- `check-browser.js` drives a real Chrome, Edge or Chromium if it finds one; without one it skips those parts with a note. `HQ_CHROME_BIN` points it at a browser.
+- `check-browser.js` and `check-studio.js` drive a real Chrome, Edge or Chromium if they find one; without one they skip those parts with a note. `HQ_CHROME_BIN` points them at a browser.
+- `check-studio.js` makes real videos when ffmpeg is on this PC (`HQ_FFMPEG_BIN` names one); without it those parts are skipped with a note. On Windows: `winget install Gyan.FFmpeg`.
 - `check-3d.js --browser` and the screenshot scripts need Playwright: `npm i -g playwright` and `npx playwright install chromium`, or run them from a folder where Playwright is installed.
 - On Windows, the packages are built and checked by CI on real Windows machines. Locally, `npm run check` works on Windows, macOS and Linux.
 - The user's PC has Node 24; CI and the packages use Node 22. The checks pass on both (HANDOFF.md §8 has what that took).
@@ -111,7 +117,9 @@ git push origin main
 - **Where it runs:** `PORT`, `DATA_DIR`, `HOST`, `ACCESS_TOKEN`.
 - **Our own AI:** `HQ_OWN=off`, `HQ_OWN_MAX_STAGE`, `HQ_BRAIN3_TOKENS`.
 - **Fakes for tests:**
-  - `HQ_CLAUDE_URL` and `HQ_GEMINI_URL`: Brain 1 and Claude's work.
+  - `HQ_CLAUDE_URL` and `HQ_GEMINI_URL`: Brain 1, Claude's and Gemini's work, the studio's media.
+  - `HQ_STUDIO_START`: one page the studio's posting opens instead of the real sites.
+  - `HQ_FFMPEG_BIN`: the studio's ffmpeg.
   - `HQ_CHROME_BIN` and `HQ_CHROME_FLAGS`: the browser.
   - `HQ_CLAUDE_BIN`: Claude Code.
 - **The `agent` command and other computers:** `AGENT_HQ_URL`, `AGENT_HQ_KEY`, `AGENT_HQ_CA`.
@@ -120,11 +128,12 @@ git push origin main
 
 - **`server/`:**
   - `index.js` holds every route, SSE, who may do what, and the MCP tools for Claude Code and the chat's team tools.
-  - `runtime.js` is the agents' work loop: tools, `use_feature`, Claude or local via `brainFor`, approvals.
-  - `providers.js` talks to Ollama/OpenAI-style AIs and Claude (`runClaude`), handles the model turns and Power's places.
-  - `chat.js` is the Chat: terminal, Local Web, Chrome and team tools.
+  - `runtime.js` is the agents' work loop: tools, `use_feature`, the local AI, Claude or Gemini via `brainFor`, approvals, the Money engine's jobs.
+  - `providers.js` talks to Ollama/OpenAI-style AIs, Claude (`runClaude`) and Gemini (`runGemini`, with `gemini.js`), handles the model turns and Power's places.
+  - `chat.js` is the Chat: terminal, Local Web, Chrome and team tools. `brain1chat.js` and `hqinfo.js` are Brain 1's chat.
   - `claudecode.js`, `hq-mcp.js` and `manifesto.js` are Claude Code in the Chat.
   - `browser.js` and `accounts.js` are Chrome and the accounts.
+  - `studio.js` and `media.js` are the Money engine's 🎬 studio (videos, posting, the autopilot; ffmpeg).
   - Others: `tools.js` (the team's tools), `config.js`, `store.js`, `access.js`, `tls.js`, `gateway.js`, `pool.js`, `lend.js`, `monitor.js`, `local.js`, `host.js`, `own/` (our own AI), `bunker/`.
 - **`public/`:**
   - `js/ui.js` is all the panels.

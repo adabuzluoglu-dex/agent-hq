@@ -61,7 +61,7 @@ It was written on 2026-12-01 and last updated on 2026-12-17, after the 0.14.0 re
   - Don't put your model name in code, docs or commits.
 - **Privacy:** never put the user's personal details (email, name) in commits, files or requests to outside services.
 - **Before you push:**
-  - Run `npm run check`. It has 19 suites and all must print `OK` (the last one, check-browser.js, drives a real headless Chrome when one is found; about 30 s).
+  - Run `npm run check`. It has 20 suites and all must print `OK` (check-browser.js and check-studio.js drive a real headless Chrome when one is found; check-studio.js makes real videos when ffmpeg is there).
   - For UI changes, take a Playwright screenshot and look at it. Chromium is preinstalled; `require('playwright')` works.
   - Check at 400 px width: no horizontal scroll.
 - **After a push:**
@@ -136,6 +136,15 @@ server/
   accounts.js     🔑 SERVICES (36 sites, sign-in cookies) + APIS (key services); data/accounts.json
                   (0600); check() from Storage.getCookies; blocked(url) = browser.guard;
                   teamRequest() adds the key server-side, same origin + path only
+  gemini.js       ✦ Gemini: geminiStep() (generateContent, tools as functionDeclarations, the
+                  model's turns kept with their thoughtSignature), geminiSchema(), mediaModels(),
+                  geminiImage() (image models / Imagen), geminiSpeech() (TTS → WAV), geminiVideo() (Veo)
+  brain1chat.js   🧠 Brain 1 in the Chat: Claude (stream, thinking) or Gemini with hq_* + team tools
+  hqinfo.js       what Brain 1 reads: hq_overview, hq_tasks, hq_task, hq_activity, hq_screen, hq_studio
+  studio.js       🎬 the Money engine's studio: channels, write → render → approve → post (a browser
+                  task with studio {kind, files, trusted}) → stats; tick() = autopilot; data/studio.json
+  media.js        ffmpeg (found / installed, checked), the PC's voice, composeArgs() (zoompan, xfade,
+                  the words as overlays, voices with adelay), the cover
   manifesto.js    the manifesto appended to Claude Code's system prompt (this PC, Agent HQ,
                   its API, what it can and can't do, the permission mode)
   terminal.js     shared terminal; stopAllRuns() on shutdown
@@ -467,10 +476,35 @@ The user asked (Turkish) to go over every new system, check how it works with th
 - **The console window**: `/task <agent> <what> --claude | --local | --browser`.
 - Checked and already joined up: the team's tasks reach every feature (`use_feature`, all abilities on by default), files go with tasks and chats (Claude Code too), Claude or the local AI per agent/task (follow-ups, sub-tasks and chains keep it), Claude Code has Chrome/accounts/Local Web/documents/library/team, missions and research run through the same runtime.
 
+### `224727e`: ✦ Gemini does the team's work; 🧠 Brain 1 gets a chat (on main, **not released**)
+
+The user asked (Turkish): *"update the money engine and make it very advanced; let it make special videos for Instagram, TikTok and the like, autonomously, and post and manage them on the signed-in accounts; add a Brain 1 chat to the Chat that analyses and reports everything going on; and add the Gemini API"*. This commit is the Gemini and Brain 1 half:
+
+- **✦ Gemini as a third worker** (`server/gemini.js`, `providers.js runGemini`): `WORKERS = ['local','claude','gemini']` (config.js; `CLOUD_WORKERS`); `geminiWork {model:'', perDay:300}`; `config.geminiBrain(agentId)` (model '' = the newest Flash, resolved by `runtime.geminiModelFor` through `coach.models('gemini')` / `geminiDefault`; `HQ_GEMINI_URL`); runtime `isCloud`, `brainFor`, `cloudProblem(provider)` (`${provider}.noKey|offline|limit`), `workToday(provider)` (`growth.geminiWork`), `cloudView`/`geminiView`; `ctx.cloudLeft` / `ctx.onCloudStep` (runClaude uses them too). The model's turns go back as they came (with their `thoughtSignature`), function responses in a user turn, the PDFs and pictures as `inlineData`, `toolConfig NONE` at the last step, a model that refuses thinking asked again without it. `providers.geminiError` maps coach.* keys to `err.gemini*`. Everywhere a brain is chosen: the agent's brain tab, the composer, the task row ✦, Accounts › Who does it (`cloudCard` with an inline key form → `POST /api/coach/key {provider,key}`: tested with `coach.models`, saved, Brain 1 unchanged), `agent task --gemini`, the console's `--gemini`, MCP `team_task` brain enum.
+- **Media from Gemini** (for the studio): `mediaModels(list)` picks image (Gemini image models first, Imagen), speech (TTS) and video (Veo, preferring fast) from the account's model list; `geminiImage` (9:16), `geminiSpeech` (PCM L16 24 kHz → `pcmToWav`), `geminiVideo` (`predictLongRunning`, polls the operation, downloads the file with the key).
+- **🧠 Brain 1 in the Chat** (`server/brain1chat.js`, `server/hqinfo.js`): the chat type `brain1` (url `'brain1'`; model `claude:<id>` or `gemini:<id>`; `/api/chat/ais` lists it with its keys). `Brain1Chat.answer()`: Claude streamed with thinking (retried without adaptive thinking when refused; the system prompt cached) or Gemini via `geminiStep`; 14 steps at most; each step counted in Brain 1's day (`coach.count`). Tools: `hqToolSpecs()` (hq_overview, hq_screen with debugger.js's SECTIONS, hq_tasks, hq_task, hq_activity, hq_studio) answered by `HqInfo.call()`, and the team tools through `mcpCall`. Step cards are parts of type `browser` with the hq_* name. UI: 🧠 in the AI picker, **📊 Full report**, ideas, a 🧠 chip in the local chat's welcome.
+- **Fixed on the way**: new chats ignored the draft's 👥 team switch (now sent in the create body).
+- **Test**: `scripts/check-studio.js` (new, 20th suite): geminiSchema, pcmToWav, runGemini against a pretend Gemini API (tools, the signature back, a picture after a tool, steps counted, the limit → NONE, a model that refuses thinking, a wrong key / no key), mediaModels, geminiImage (Gemini and Imagen), geminiSpeech, geminiVideo. check-chat.js 6c: Brain 1 with a pretend Claude (SSE) and Gemini.
+
+### The Money engine 2.0 and 🎬 studio commit (on main, **not released**)
+
+The other half of the same request:
+
+- **Money engine 2.0** (ui.js `renderEngine`): tabs `ENGINE_TABS` overview / sectors / studio / earnings / profile (remembered in localStorage `hq-engine-tab`). Overview: KPI tiles (this month vs the goal, jobs going, results this week, videos posted this week, online AI today), **Waiting for you** (questions, videos to approve), newest results. Sectors: each job's **⚙️ settings** (`config.engineJobs[jobId] = {on, brain, schedule, notes}`; `cleanEngineJobs` / `engineJobSettings` in sectors.js; `config.update` merges per job). `runtime.startEngine` skips jobs that are off and uses their brain and schedule; `enginePrompt(job)` adds the user's notes; `applyEngineSettings()` (called by `PUT /api/settings` with `engineJobs`) makes going jobs follow: off → cancelled, the prompt/brain/schedule updated (`nextRunAt` again).
+- **🎬 The studio** (`server/studio.js`, `server/media.js`): channels (`cleanChannel`: platform instagram|tiktok|youtube, niche, audience, language, style, tone, seconds 15/30/45/60, voice auto|gemini|system|none + a Gemini voice, visuals auto|gemini|local|veo|cards, brain, agentId, perWeek, times, cta, hashtags, accent, autopilot, autoPost). `make()` queues `build()` (one video at a time): `write()` asks the channel's brain (Claude SDK / geminiStep / `runtime.think`) for a JSON script (`scriptRequest`: recent titles, what did best and worst, the tags; asked again once without JSON; `cleanScript`), then `render()`: pictures (Gemini / the image AI on this PC / a card from Chrome / one colour by ffmpeg), a Veo clip for scene 1 when asked (checked with `mediaSeconds`; `veoPollMs`), a voice per scene (Gemini TTS or `speakLocal`; a scene lasts its voice + 0.45 s), the words over each scene (`overlayHtml` → `browser.renderPng(transparent)`), music from `data/studio/music`, `composeVideo` (zoompan from a 1.25× copy, `tpad` for short clips, xfade 0.35 s, `adelay` + `amix normalize=0`, anullsrc when silent, libx264 + AAC + faststart) and `coverOf`. Statuses: writing → making → ready → approved → posting → posted, failed, rejected.
+  - **Posting**: `post()` adds a browser task for the channel's agent (`priority high`, `studio {kind:'post', videoId, files:[video], trusted:[host] when approved or autoPost}`, `postFrom`, `postTries`); `postPrompt` has the site's steps, the file and the caption. The task has `studio_posted` / `studio_stats` (tools.js ability `studio`, only on studio tasks) and `browser_upload` (`DOM.setFileInputFiles` on the page's file box, hidden ones too; `runtime.uploadable()`: the task's studio files, the agent's own files, uploads, attached boxes; realpath-checked). **An upload asks like a click that sends** (browser.js `upload` with `approve`, `{action:'upload', file}`); `runtime.approve` lets a trusted studio task's upload of its own file and its share click (STUDIO_CLICKS, never STRONG_CLICKS) through on the trusted host only. `posted()` keeps a link only from the platform's host (youtu.be too) and only from the task that posts it, and schedules the numbers' checks (+24 h, 72 h, 168 h). A post task that ends without `studio_posted`, fails or is deleted (`taskGone`) puts the video back as it was (`postFrom`: never "approved" without the user) with `studio.notConfirmed` / `studio.postFailed`; **It's posted** = `markPosted`. `countOf` reads "1.2K", Turkish "1,2 B" / "3,4 Mn", "1,234" and "1.234".
+  - **Autopilot** (`tick()`, every minute from index.js): due number checks; per channel with autopilot keeps 2 waiting (4 made a day at most, one at a time); `postDue()` (its time reached, none posted today, the week's number spread); a channel waits 4 h after a failed post (`RETRY_AFTER`), a video 3 tries at most; a posting video whose task is gone or ended unseen is put back (safety net for a missed event).
+  - **ffmpeg**: `findFfmpeg` (HQ_FFMPEG_BIN, data/tools/ffmpeg, PATH, winget/Homebrew places; needs an H.264 encoder) and `installFfmpeg` (winget Gyan.FFmpeg / brew; else BtbN's latest build checked against `checksums.sha256`, only ffmpeg/ffprobe extracted; macOS without brew: evermeet.cx).
+  - **API** (`studioRoute` in index.js): `GET /api/studio` (+ `videos/:id/video|cover` with HTTP ranges, `sendRanged`), the rest only `mayCommand`: `ffmpeg/install`, `channels` POST / PUT / DELETE / `:id/make`, `videos/:id` PUT / DELETE / `approve` / `reject` / `post` / `posted` / `remake` / `stats`. SSE `studio`. Brain 1's `hq_studio` = `reportText()`; `overviewText()` in hq_overview.
+  - **UI**: the 🎬 Studio tab (tool chips, Install ffmpeg, channels with sign-in state and badges, make with a topic, filters, video cards with covers and actions, a viewer with the player, caption and tags, scenes and log, What works best), the channel form.
+- **Fixed on the way**: the client's SSE `EVENTS` list lacked `browser` and `accounts`, so the Accounts page never got its live updates (transport.js).
+- **Test** (check-studio.js): cleanChannel, countOf (English and Turkish), scoreOf, cleanScript, overlayHtml, composeArgs (inputs, fades, voices, music, a held clip, silence), ffmpegCandidates / ffmpegBuild / h264Of, the engine's job settings, `installFfmpeg` from a pretend host (the Windows zip, a bad checksum, none; a real tar.xz on Linux); with ffmpeg: two real videos (Gemini pictures and voices, a Veo clip, silence), posting (not approved → back as it was; approved → trusted; links), numbers, the next script knowing the best, `hq_studio`, a deleted post task; the autopilot (two at a time, its time, a failed post waits, once a day, four a day, paused). With ffmpeg and Chrome, the whole server: a channel, a video with Chrome's words, the player's ranges, the cover, a post not approved (the upload asks, a no), approved (posted without asking on a pretend site that receives the MP4 and the caption), the numbers read, the engine's notes / off / switched off. CI's Linux job installs ffmpeg for it.
+
 ## 5. Current state (where things stand)
 
 - **v0.14.0 is released** (2026-12-17; tag on `4940119`): 5 packages, all the work in §4 up to and including "The Chrome and accounts commit". `package.json` is 0.14.0.
-- **On `main` after it, not released:** the polish round (§4, "The polish round after 0.14"), and `CLAUDE.md`. All 19 suites passed before it was pushed.
+- **On `main` after it, not released:** the polish round, `CLAUDE.md`, Gemini + Brain 1's chat (`224727e`), and the Money engine 2.0 + 🎬 studio (§4). All 20 suites passed before each push.
+- **Not tried with real accounts or keys:** posting on the real Instagram, TikTok and YouTube (their upload pages change; the steps in `postPrompt` follow them as they were known), and real Gemini/Claude keys for the studio's media. Everything is tested against pretend sites and APIs.
 - **The website** (`site/`) shows v0.14 with new sections: 🏙️ the 3D headquarters (`assets/hq3d.jpg`, also `og.jpg`), 🧭 Chrome and accounts (`accounts.jpg`, `who-does-it.jpg`, `chat-chrome.jpg`), 🛰️ Server and Power (`server.jpg`) with the `agent` command, and new FAQ answers (Claude, accounts, other devices). How the pictures were made is in `site/README.md`.
 - The README starts with the website link and the 3D picture.
 - **The repo's "About" text on GitHub** still says "2.5D guild hall": the cloud session wasn't allowed to change repository settings. Suggested text (the user may set it in ⚙️ About): *A local AI host and manager with a 3D headquarters: ten AI agents work on your tasks 24/7 on your own PC, in a real Chrome with your accounts, on the local AI or on Claude.*
@@ -514,11 +548,12 @@ The user asked (Turkish) to go over every new system, check how it works with th
 ```bash
 npm ci                                   # install (dev deps include esbuild)
 npm start                                # run from source (http://localhost:3000)
-npm run check                            # all 19 test suites
+npm run check                            # all 20 test suites
 node scripts/check-server.js             # just the server: accounts, TLS, gateway, remote CLI (about 20 s)
 node scripts/check-3d.js --browser       # the 3D headquarters in headless Chromium (about 40 s)
 node scripts/check-brain3.js             # just our own AI / Brain 3 (about 25 s)
 node scripts/check-browser.js            # Chrome, accounts, use_feature, Claude's loop, the chat in the browser (about 30 s)
+node scripts/check-studio.js             # Gemini, the studio (videos made with ffmpeg, posted on a pretend site), the engine's job settings (about 30 s)
 node scripts/build-package.js --os windows --arch x64   # -> dist/AgentHQ-Windows-x64.zip
 npm run build:all                        # all 5 packages
 node scripts/launch.js status|stop|uninstall
@@ -536,7 +571,8 @@ curl localhost:3941/own/v1/models
 - `HQ_OWN=off`
 - `HQ_OWN_MAX_STAGE`, `HQ_OWN_THREADS`, `HQ_OWN_QUIET_MS`
 - `HQ_BRAIN3_TOKENS`, `HQ_TUTOR_EVERY_MS`
-- `HQ_CLAUDE_URL`, `HQ_GEMINI_URL` (point Brain 1 at a fake server in tests)
+- `HQ_CLAUDE_URL`, `HQ_GEMINI_URL` (point Claude and Gemini at a fake server in tests: Brain 1, the team's work, the studio's media)
+- `HQ_FFMPEG_BIN` (the studio's ffmpeg), `HQ_STUDIO_START` (one page the studio's posting opens instead of the sites', for tests)
 - `AGENT_HQ_OWNER_PID` (the console window that owns the server)
 - `ACCESS_TOKEN` (the access code), `HOST` (`0.0.0.0` = open to the network)
 - `AGENT_HQ_URL`, `AGENT_HQ_KEY`, `AGENT_HQ_CA`, `AGENT_HQ_CONFIG`, `AGENT_HQ_PASSWORD` (the `agent` command and other computers)

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { cleanBusiness } from '../public/js/sectors.js';
+import { cleanBusiness, cleanEngineJobs } from '../public/js/sectors.js';
 import { DEFAULT_LOCAL_URL, KEEP_ALIVE, cleanBatch, localBase } from './local.js';
 import { LOCAL_TYPES } from '../public/js/localtypes.js';
 import { readJsonFile, writeJsonFile } from './safefile.js';
@@ -107,6 +107,8 @@ const DEFAULTS = {
   templates: [], // saved tasks: [{ id, name, prompt, agentId, priority }]
   // what the user told the Money engine about themselves (sectors.js BUSINESS_FIELDS)
   business: {},
+  // the Money engine's jobs as the user set them (sectors.js cleanEngineJobs): on, who, schedule, notes
+  engineJobs: {},
   // the user's Chrome for the team (browser.js): how Agent HQ connects to it and what the team may do there
   browser: { ...BROWSER_DEFAULTS },
   // commands the team runs in the PC's terminal (run_command): 'ask' = the user says yes to each, 'free'
@@ -279,6 +281,7 @@ export class Config {
     this.data.browser = cleanBrowser(this.data.browser);
     this.data.claudeWork = cleanClaudeWork(this.data.claudeWork);
     this.data.geminiWork = cleanClaudeWork(this.data.geminiWork);
+    this.data.engineJobs = cleanEngineJobs(this.data.engineJobs);
     if (!['ask', 'free'].includes(this.data.teamCommands)) this.data.teamCommands = 'ask';
     this.data.anyFeature = this.data.anyFeature !== false;
     if (!this.data.modelBench || typeof this.data.modelBench !== 'object' || Array.isArray(this.data.modelBench)) this.data.modelBench = {};
@@ -400,6 +403,8 @@ export class Config {
         if (typeof value === 'string' && /^([01]?\d|2[0-3]):[0-5]\d$/.test(value.trim())) this.data.notifyDailyAt = value.trim().padStart(5, '0');
       } else if (key === 'business') {
         this.data.business = cleanBusiness(value);
+      } else if (key === 'engineJobs') {
+        if (value && typeof value === 'object') this.data.engineJobs = cleanEngineJobs({ ...this.data.engineJobs, ...value });
       } else if (key === 'effort') {
         if (EFFORTS.includes(value)) this.data.effort = value;
       } else if (typeof value === 'string') {

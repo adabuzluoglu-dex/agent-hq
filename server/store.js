@@ -95,7 +95,7 @@ export class Store {
   createTask({
     agentId, prompt, repeatMinutes = 0, schedule = null, startAt = 0, from = 'you', parentId = null, team = false,
     followUpOf = null, priority = 'normal', then = [], handoffFrom = null, chainStep = 0, chainLength = 0, engine = '', study = false,
-    training = false, research = null, after = [], maxSteps = 0, mission = null, attached = [], box = '', brain = '', browser = false,
+    training = false, research = null, after = [], maxSteps = 0, mission = null, attached = [], box = '', brain = '', browser = false, studio = null,
   }) {
     const now = Date.now();
     const task = {
@@ -130,6 +130,8 @@ export class Store {
       brain: ['local', 'claude', 'gemini'].includes(brain) ? brain : '',
       // given for the user's browser and accounts (the Accounts page): their tools come first
       browser: Boolean(browser),
+      // the studio's (studio.js): posting a video or reading its numbers: { kind, videoId, channelId, files, trusted }
+      ...(studio && typeof studio === 'object' ? { studio } : {}),
       nextRunAt: Math.max(now, Number(startAt) || 0),
       createdAt: now,
       startedAt: null,

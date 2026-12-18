@@ -167,7 +167,7 @@ export async function sendFile(path, file) {
   return res.json().catch(() => ({}));
 }
 
-const EVENTS = ['closing', 'snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'draft', 'achievement', 'library', 'local', 'upgrade', 'earnings', 'health', 'hours', 'training', 'host', 'growth', 'debug', 'coach', 'own', 'bunker', 'documents', 'images', 'chat', 'terminal', 'claudecode'];
+const EVENTS = ['closing', 'snapshot', 'agent', 'agentConfig', 'task', 'log', 'notes', 'uploads', 'paused', 'draft', 'achievement', 'library', 'local', 'upgrade', 'earnings', 'health', 'hours', 'training', 'host', 'growth', 'debug', 'coach', 'own', 'bunker', 'documents', 'images', 'chat', 'terminal', 'claudecode', 'browser', 'accounts', 'studio'];
 
 // Calls on(name, data) for every live event, plus 'connected'/'disconnected'.
 export function subscribe(on) {

@@ -623,6 +623,35 @@ What to expect:
 - **It's free per task**: the local AI on your PC does the work (see *The local AI* above). The Money engine screen shows the runs per day; if your PC is slow, untick a few sectors or use **🕘 Work hours** so the team works while you don't need the PC.
 - **Honest work only.** The agents are told to stay legal and within platform rules: no spam, fake reviews, copied content or misleading claims, and affiliate links are marked.
 
+### 📊 The Money engine's screen: overview, each job your way
+
+The 💰 Money screen has five tabs:
+
+- **📊 Overview**: whether the engine runs, and tiles for this month's income against the goal, the jobs going, the results this week, the videos posted this week (and their views) and the online AI used today. **Waiting for you** lists what needs you: an agent's question, a video to watch and approve. Below are the newest results.
+- **🧭 Sectors**: every agent's job with its schedule. **⚙️** opens the job's own settings: **on or off** (a job that is off never starts; switched off while it runs, it stops), **who does it** (the agent's own choice, the local AI, Claude or Gemini), **its own schedule** (daily, weekdays or weekly, at the time you choose) and **notes for the agent** (*only Etsy and Gumroad*, *in Turkish*, *my niche is home fitness*), which go into the job's task every time. Jobs already going follow the change at once.
+- **🎬 Studio**: short videos for Instagram, TikTok and YouTube Shorts (below).
+- **💵 Earnings** and **👤 About you**: the tracker and what the agents know about you.
+
+The tab you were on is remembered.
+
+### 🎬 The studio: videos for Instagram, TikTok and YouTube Shorts
+
+The studio makes short vertical videos (1080×1920, H.264 and AAC, the format the three sites want), posts them on your accounts in Agent HQ's Chrome, reads their numbers and makes the next ones like the ones that did best.
+
+**A channel** is one of your accounts: the site (📸 Instagram Reels, 🎵 TikTok, ▶️ YouTube Shorts), its name or @handle, what it's about and who watches, the language, the style (tips, facts, a story, how-to, a product, quotes, news), the tone, the length (15 to 60 seconds), the pictures and the voice, who writes it (the agent and its brain), how many a week and at what times, a call to action and the tags always added.
+
+**A video**, from **🎬 Make a video** (with a topic, or the channel picks one):
+
+1. **Written** by the channel's brain (the local AI, Claude or Gemini): a title, a hook in the first seconds, 4 to 7 scenes (the words on screen with the key words starred, what the voice says, a picture prompt), the caption and the tags. It knows the channel's recent videos (no repeats) and which did best and worst.
+2. **Made**: a picture for each scene (**Gemini**'s image model, **the image AI on this PC**, or a **designed card** drawn by Chrome), a **Veo** clip to open with if you choose it, a **voice** (Gemini's natural voices, or the PC's own: Windows' speech, macOS's *say*, *espeak* on Linux; or none), the words drawn over each scene by Chrome (the starred words highlighted, a progress bar, your @handle), soft cuts between scenes, a slow zoom on each picture, and music if you put songs in `data/studio/music`. **ffmpeg** puts it together; if this PC has none, **Install ffmpeg** gets it once (winget or Homebrew where they are, else a build checked against its SHA-256).
+3. **Watched and approved** by you: ▶ plays it, with its caption and tags to change, its scenes and what happened. **✅ Approve**, **🚀 Post now**, **🚫** to reject, **🔁 Make it again**.
+4. **Posted** by the channel's agent in Chrome, on your account: it opens the site's upload, puts the video in, types the caption and shares it, then tells the studio the post's link. **Only a video you approved** (or any video of a channel set to **Post without asking me**) is uploaded and shared without asking again, and only on that site; anything else on the page (deleting, following, buying) still asks. An upload that isn't approved asks first, like a click that sends. If the post doesn't happen, the video waits as it was, with what went wrong, and **It's posted** records a post you made yourself.
+5. **Followed**: a day, three days and a week later an agent reads its views, likes, comments, shares and saves (*1.2K* and Turkish *1,2 B* both read as 1,200), and **What works best** shows the winners.
+
+**🤖 Autopilot** (per channel): it keeps two videos ready (at most four made a day), and on its days at its times posts the oldest approved one (or any ready one, with **Post without asking me** on), at most once a day per channel and spread over the week. A post that fails makes the channel wait four hours, and a video is tried three times at most.
+
+Sign in to each site on the **🧭 Accounts** page first; the studio shows whether you are. The sites change their pages: posting goes best with Claude or Gemini doing it. Platforms may limit accounts that post a lot or too fast, and everything the team writes must be true and your own. You decide what goes out.
+
 ## 🧩 Missions: ready-made jobs for anything
 
 **🧩 Missions** (`I`) has 35 ready-made jobs in seven groups. Pick one, answer a few questions, and the right agents work through it one after another, each getting the result of the step before (a hand-off chain you can follow in each task). Your missions show below the catalogue with their steps and progress.
@@ -672,13 +701,14 @@ The **Accounts** tab lists 36 sites in groups (Google and mail, social media, wo
 
 Services that give keys: **GitHub**, a **Discord** or **Telegram** bot, **Slack**, **Notion**, **OpenAI**, **Hugging Face**, **Airtable**, **Stripe**, and **any API you add** (its address, the header and what goes before the key; http only inside your local network). The key stays in `data/accounts.json` (readable only by your user account); an AI names the service and the path (`account_api`: `github`, `GET /user/repos`), and **Agent HQ adds the key: the AI never sees it**, and it can't send it to another address or outside the service's API. Anything but GET asks you first (in "Only read" it isn't allowed). **Save** tests the key with a request that only reads and shows whose it is. Money services are the team's only when you say so.
 
-### 🧠 Who does it: the local AI or Claude
+### 🧠 Who does it: the local AI, Claude or Gemini
 
-Every piece of work can be done by **the local AI** (free, private, on this PC) or by **Claude** (much better on real websites and long jobs, and it sees the pages' pictures; it uses your Claude key, the one Brain 1 uses, and costs money on your Claude account):
+Every piece of work can be done by **the local AI** (free, private, on this PC), by **Claude** (much better on real websites and long jobs, and it sees the pages' pictures; it uses your Claude key, the one Brain 1 uses, and costs money on your Claude account) or by **✦ Gemini** (Google's; fast, sees pictures and PDFs too, with your Gemini key):
 
 - **Each agent**: its **AI brain** tab (or the list on the *Who does it* tab) has **Who does its work**: the local AI, or Claude with the model you pick.
 - **Each task**: every task box has **Who does it** under *More*: the agent's own choice, the local AI or Claude. A follow-up, the parts it hands to teammates and the next steps of a chain go on the same way.
 - **Browser and account work**: the Chrome tab's task box (*What should be done in the browser?*) gives the task to the agent you pick, on the brain the *Who does it* tab chooses.
+- **✦ Gemini**: the same choices everywhere (each agent, each task, the browser's work, `agent task --gemini`, the console's `/task … --gemini`). Add its key on the *Who does it* tab (**Check and save**: it's tried first, and Brain 1 stays as it is) and pick a model, or leave it to the newest Flash. Gemini thinks as it needs, uses every tool, gets the pages' pictures and your PDFs, and has its own steps a day (300 by default). Without a key or past its limit, the local AI does the work and the log says why.
 - **Claude's limits**: the steps a day (300 by default, 10 to 5,000), today's steps and tokens on the *Who does it* tab, and the model (Brain 1's when it's on Claude, else the recommended one). Without a key, in Offline mode, or past the limit, the work is done by the local AI and the task's log says why; near the limit Claude writes its answer with what it has. Work Claude did isn't checked by Brain 1 again. Claude works with every feature at once, thinks as it needs (adaptive thinking), reads PDFs and pictures you give the task, and its instructions and tools are cached between steps to cost less.
 
 ### ✨ Any feature, any time
@@ -823,6 +853,14 @@ Pick **Claude Code** at the top of 💬 Chat and you talk to Anthropic's coding 
 - **Getting it**: Claude Code's program isn't part of Agent HQ's download (it's about 400 MB, and it's Anthropic's software, under Anthropic's terms). The first time, **Get Claude Code** downloads it from Anthropic's official npm package for this system (`@anthropic-ai/claude-agent-sdk-<system>-<processor>`, about 130 MB), checks it against the SHA-512 the npm registry publishes, and keeps it in `data/claude-code`. A Claude Code already installed on this PC is used instead.
 - **Agent HQ's own tools** (`mcp__hq__…`, in every mode): your **Chrome** in the chat's own tab (`browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_press`, `browser_scroll`, `browser_back`, `browser_screenshot`), your **accounts** (`accounts_list`, `account_api` with your keys, which it never sees), **Local Web**, your **documents** and the **team library**, and **the team** (`team_task` gives an agent a task on the local AI or on Claude, `team_tasks`, `team_result`). A click that sends or buys asks you in the chat first. They come from a small MCP server of Agent HQ's (`server/hq-mcp.js`) that asks Agent HQ for each call.
 - One conversation is one Claude Code session: each message goes on with it (`--resume`), so it remembers what it did. Under the hood it's Claude Code's print mode (`claude -p --output-format stream-json`); asking first goes through a small MCP server of Agent HQ's (`server/cc-approve.js`, `--permission-prompt-tool`).
+
+### 🧠 Brain 1 in the Chat: what's going on, analysed
+
+Pick **🧠 Brain 1** at the top of 💬 Chat and you talk to Agent HQ's own brain on Claude or Gemini (with your key; pick the model at the top). It sees everything in Agent HQ and reports on it: which agents work on what, what's queued, what failed and why, what waits for you, the local AI and its models, Claude's and Gemini's work today, the Money engine and its income, the studio's channels and videos, Chrome and your accounts. Ask *"what's going on?"*, *"why did Quill's task fail?"* or press **📊 Full report** for the whole picture with problems and next steps.
+
+- It reads with its own tools (`hq_overview`, `hq_tasks`, `hq_task`, `hq_activity`, `hq_screen` for any screen's checks, `hq_studio`), each one a card in the chat, and thinks as it goes (the thinking folds away).
+- It can act through the team: give an agent a task, see the team's tasks and read a result (the same 👥 team tools as the chat).
+- Each step counts in Brain 1's day. Without a key it says where to add one; the local AI's chat offers **🧠 Brain 1** when one is there.
 
 ### 🌐 Local Web
 
@@ -1009,10 +1047,12 @@ Use **⏸ Pause all** in the top bar to stop all work immediately. Work that's i
 | `DATA_DIR` | `./data` | Where tasks, settings and agent files are stored |
 | `OLLAMA_MODELS` | Ollama's default | Where Ollama keeps its models, also used for the free disk space check |
 | `TRAIN_IDLE_MINUTES` | `20` | How long an agent has nothing to do before it trains itself |
-| `HQ_CLAUDE_URL`, `HQ_GEMINI_URL` | the services' own | Other addresses for Brain 1's Claude and Gemini (a proxy, or a test server) |
+| `HQ_CLAUDE_URL`, `HQ_GEMINI_URL` | the services' own | Other addresses for Claude and Gemini: Brain 1, the team's work, the studio's media (a proxy, or a test server) |
 | `HQ_OWN` | on | `off` switches our own AI off entirely |
 | `HQ_CHROME_BIN` | the first found | The browser Agent HQ starts for the team (Chrome, Edge, Brave or Chromium) |
 | `HQ_CHROME_FLAGS` | | More command-line switches for that browser (e.g. `--no-sandbox` on a test machine) |
+| `HQ_FFMPEG_BIN` | the first found | The ffmpeg the studio makes its videos with |
+| `HQ_STUDIO_START` | the sites' own | One page the studio's posting opens instead of the sites' upload pages (for tests) |
 | `HQ_OWN_THREADS` | half the cores: at most 4, or 32 on a PC with 16 cores or more (and a quarter of the memory ÷ 512 MB) | Processor cores our own AI learns on (at most 64) |
 
 ## Languages
@@ -1044,6 +1084,13 @@ server/
                 chat, pages as numbered text, clicks and typing, what asks first, what is never done
   accounts.js   The user's internet accounts: signed-in sites read from the browser, which ones the team may
                 use, API keys added to requests by Agent HQ (never shown to an AI)
+  gemini.js     Gemini for the team: tools as function declarations, a step of work, pictures (Gemini image
+                models and Imagen), voices (text to speech, as WAV) and Veo clips
+  brain1chat.js Brain 1 in the Chat: Claude or Gemini with Agent HQ's own tools, thinking and step cards
+  hqinfo.js     What Brain 1 reads: the overview, tasks, a task, the activity, a screen's checks, the studio
+  studio.js     The Money engine's studio: channels, scripts, making a video, approving, posting in Chrome,
+                the numbers, the autopilot
+  media.js      The studio's workshop: ffmpeg (found or installed, checked), the PC's own voice, the video
   improve.js    Getting better over time: review and playbook prompts, the exam and its scoring
   speed.js      Speed tuning: measures how a model runs fastest on this PC and keeps its speed profile
   advisor.js    Best AI for this PC: the facts of this PC and its models, Brain 1's or the local AI's pick, checked

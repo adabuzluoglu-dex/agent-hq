@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import path from 'node:path';
 import { AGENTS, getAgent } from './agents.js';
-import { FEATURES, commandResult, featureTool, fetchUrl, runTool, toolStatus, toolsFor, webSearch } from './tools.js';
+import { FEATURES, agentDir, commandResult, featureTool, fetchUrl, runTool, toolStatus, toolsFor, webSearch } from './tools.js';
 import { risky } from './terminal.js';
 import { readAhead, runTask } from './providers.js';
 import { loadAttachments } from './uploads.js';
@@ -10,7 +11,7 @@ import { keepAliveValue, localBase, modelInfo, startOllama } from './local.js';
 import { isRecurring, nextOccurrence, nextRun } from './schedule.js';
 import { onTaskDone } from './achievements.js';
 import { dailyMessage, sendNotification, taskMessage } from './notify.js';
-import { ENGINE_JOBS, businessText, engineJob, engineRules } from '../public/js/sectors.js';
+import { ENGINE_JOBS, businessText, engineJob, engineJobSettings, engineRules } from '../public/js/sectors.js';
 import { digest } from '../public/js/digest.js';
 import { EARNING_SOURCES, earningsSummary, earningsText, goalProgress, goalText } from '../public/js/earnings.js';
 import { inHours, nextStart } from '../public/js/hours.js';
@@ -48,6 +49,8 @@ function approvalQuestion(info, question, tr) {
       return tr ? `${host ? `${host} sayfasında ` : ''}yazılanlar gönderilsin mi?\n${question}` : question;
     case 'enter':
       return tr ? `${host ? `${host} sayfasında ` : ''}Enter'a basılsın mı (gönderir)?` : question;
+    case 'upload':
+      return tr ? `${info.label || 'Dosya'}${host ? ` ${host} sayfasına` : ''} yüklensin mi?` : question;
     case 'api':
       return tr ? `${info.service} hesabında değişiklik yapılsın mı? ${info.method} ${info.path}` : question;
     case 'command':
@@ -59,6 +62,9 @@ function approvalQuestion(info, question, tr) {
 // When the AI is busy or unreachable, try again after 1, 5 and 15 minutes.
 // Claude and Gemini: online brains (no local model needed, no use_feature, not checked by Brain 1 again)
 const isCloud = (provider) => CLOUD_WORKERS.includes(provider);
+// the clicks a studio post may make without asking again (posting), and those it never may
+const STUDIO_CLICKS = /\b(share|post|publish|upload|next|continue|done|ok)\b|paylaş|yayınla|gönder|ileri|devam|bitti|tamam|yükle/i;
+const STRONG_CLICKS = /\b(delete|remove|buy|pay|purchase|order|subscribe|unfollow|block|report|archive|log ?out|sign ?out)\b|sil|kaldır|satın|öde|sipariş|abone|engelle|şikayet|arşiv|çıkış/i;
 const RETRY_MINUTES = [1, 5, 15];
 const DRAFT_EVERY_MS = 400;
 const PROGRESS_EVERY_MS = 700;
@@ -1165,6 +1171,8 @@ export class Runtime extends EventEmitter {
     const tools = toolsFor({ delegated, apps: this.apps(agent.id), abilities: focus, publishing: Boolean(this.config.data.publishUrl) });
     const more = Object.keys(FEATURES).filter((f) => abilities[f] !== false && !focus[f] && this.featureOk(f, agent.id, task));
     if (more.length && this.config.data.anyFeature !== false && !isCloud(brain?.provider)) tools.push(featureTool(more));
+    // a studio task (posting a video, reading its numbers) tells the studio with its own tools
+    if (task?.studio) tools.push(...toolsFor({ only: 'studio' }));
     return tools;
   }
 
@@ -1172,6 +1180,30 @@ export class Runtime extends EventEmitter {
   // sends or buys, a request that changes something, a command): asked in
   // the task, in the user's language.
   async approve(agent, task, controller, question, info = {}) {
+    // a studio post the user approved (or a channel set to post by itself):
+    // its video's upload and its share click on that site aren't asked
+    // again; nothing else is let through
+    const trusted = task.studio?.trusted || [];
+    const real = (p) => {
+      try {
+        return fs.realpathSync(p);
+      } catch {
+        return '';
+      }
+    };
+    const studioClick = info.action === 'click' && STUDIO_CLICKS.test(info.label || '') && !STRONG_CLICKS.test(info.label || '');
+    const studioFile = info.action === 'upload' && Boolean(info.file) && (task.studio?.files || []).some((f) => real(f) && real(f) === real(info.file));
+    if (trusted.length && (studioClick || studioFile)) {
+      try {
+        const host = new URL(info.url || '').hostname;
+        if (trusted.some((h) => host === h || host.endsWith(`.${h}`))) {
+          this.log(task, 'info', `Allowed without asking (you approved this post): ${question}`);
+          return true;
+        }
+      } catch {
+        // no address: asked as usual
+      }
+    }
     const tr = this.config.data.language === 'tr';
     const yes = tr ? 'Evet, yap' : 'Yes, do it';
     const no = tr ? 'Hayır' : 'No';
@@ -1420,6 +1452,33 @@ export class Runtime extends EventEmitter {
     return task;
   }
 
+  // A file an agent may put into a web page (browser_upload): one given with
+  // the task (a studio video, a file the user attached) or one in the
+  // agent's own files. '' when it may not.
+  uploadable(agent, task, raw) {
+    const want = String(raw || '').trim().replace(/^["']|["']$/g, '');
+    if (!want) return '';
+    const real = (p) => {
+      try {
+        return fs.realpathSync(p);
+      } catch {
+        return '';
+      }
+    };
+    const roots = [agentDir(this.workspaceDir, agent.id), path.join(this.uploadsDir, agent.id), ...this.givenBoxes(task).map((box) => path.join(this.taskFilesDir, box))].map(real).filter(Boolean);
+    const given = (task.studio?.files || []).map(real).filter(Boolean);
+    const inside = (p) => p && (given.includes(p) || roots.some((r) => p.startsWith(r + path.sep)));
+    if (path.isAbsolute(want)) {
+      const p = real(want);
+      return inside(p) ? p : '';
+    }
+    for (const r of roots) {
+      const p = real(path.join(r, want));
+      if (inside(p) && fs.statSync(p).isFile()) return p;
+    }
+    return '';
+  }
+
   // The boxes of files a task gets: its own, then those of the task it is a
   // part, a follow-up or the next step of (the team project's files reach the
   // teammates Sage hands parts to; "make it shorter" still has the files).
@@ -1538,23 +1597,62 @@ export class Runtime extends EventEmitter {
     return [...this.store.tasks.values()].filter((t) => t.engine && (t.status === 'queued' || t.status === 'running'));
   }
 
-  // One click: every chosen agent starts its sector's jobs on their schedules.
-  // Jobs that are already going aren't added twice.
+  // A job's prompt: its words in the user's language, and the user's notes for it.
+  enginePrompt(job) {
+    const s = engineJobSettings(this.config.data.engineJobs, job);
+    const text = job.prompt[this.config.data.language] || job.prompt.en;
+    return s.notes ? `${text}\n\nThe user's notes for this job: ${s.notes}` : text;
+  }
+
+  // One click: every chosen agent starts its sector's jobs on their schedules
+  // (the jobs the user switched off stay off). Jobs that are already going
+  // aren't added twice.
   startEngine(agentIds = null) {
     const going = new Set(this.engineTasks().map((t) => t.engine));
-    const lang = this.config.data.language;
     const created = [];
     for (const job of ENGINE_JOBS) {
       if ((agentIds && !agentIds.includes(job.agentId)) || going.has(job.id)) continue;
+      const s = engineJobSettings(this.config.data.engineJobs, job);
+      if (!s.on) continue;
       created.push(this.addTask({
         agentId: job.agentId,
-        prompt: job.prompt[lang] || job.prompt.en,
-        schedule: job.schedule,
+        prompt: this.enginePrompt(job),
+        schedule: s.schedule,
         startAt: job.startNow ? Date.now() : 0,
         engine: job.id,
+        brain: s.brain,
       }));
     }
     return created;
+  }
+
+  // The user changed a job's settings: the jobs that are going follow them
+  // (its words and notes, who does it, its schedule; one switched off stops).
+  applyEngineSettings() {
+    let changed = 0;
+    for (const t of this.engineTasks()) {
+      const job = engineJob(t.engine);
+      if (!job) continue;
+      const s = engineJobSettings(this.config.data.engineJobs, job);
+      if (!s.on) {
+        this.cancelTask(t.id);
+        changed++;
+        continue;
+      }
+      const before = JSON.stringify([t.prompt, t.brain, t.schedule]);
+      t.prompt = this.enginePrompt(job);
+      t.brain = s.brain;
+      if (JSON.stringify(t.schedule) !== JSON.stringify(s.schedule)) {
+        t.schedule = s.schedule;
+        if (t.status === 'queued') t.nextRunAt = nextRun(s.schedule);
+      }
+      if (JSON.stringify([t.prompt, t.brain, t.schedule]) !== before) {
+        changed++;
+        this.emit('task', this.store.summary(t));
+      }
+    }
+    if (changed) this.store.save();
+    return changed;
   }
 
   stopEngine() {
@@ -2064,6 +2162,9 @@ export class Runtime extends EventEmitter {
       // the user's Chrome: this task's own tab; accounts; Local Web; the terminal
       chrome: this.browser ? this.browser.session(`task:${task.id}`, { label: `${agent.emoji || '🤖'} ${this.nameOf(agent.id)}: ${String(task.prompt).slice(0, 40)}`, approve: (q, info) => this.approve(agent, task, controller, q, info) }) : null,
       accounts: this.accounts,
+      // the studio (studio.js): its tools on its own tasks; the files a page may get (browser_upload)
+      studio: task.studio ? this.studio : null,
+      uploadable: (file) => this.uploadable(agent, task, file),
       localWeb: this.localWeb,
       policy: this.browser?.settings.policy || 'ask',
       approve: (q, info) => this.approve(agent, task, controller, q, info),

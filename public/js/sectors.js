@@ -145,6 +145,33 @@ export const ENGINE_AGENTS = Object.keys(SECTORS);
 export const ENGINE_JOBS = Object.entries(SECTORS).flatMap(([agentId, s]) => s.jobs.map((job) => ({ ...job, agentId })));
 export const engineJob = (id) => ENGINE_JOBS.find((j) => j.id === id);
 
+// The user's own settings of each Money engine job: on or off, who does it
+// ('' = the agent's choice, 'local', 'claude', 'gemini'), its own schedule
+// (null = the job's), and notes for the agent ("only Etsy", "in Turkish").
+const KINDS = ['daily', 'weekdays', 'weekly'];
+export function cleanEngineJobs(raw) {
+  const out = {};
+  for (const job of ENGINE_JOBS) {
+    const r = raw?.[job.id];
+    if (!r || typeof r !== 'object') continue;
+    const s = {};
+    if (r.on === false) s.on = false;
+    if (['local', 'claude', 'gemini'].includes(r.brain)) s.brain = r.brain;
+    const sc = r.schedule;
+    if (sc && KINDS.includes(sc.kind) && /^([01]\d|2[0-3]):[0-5]\d$/.test(String(sc.time || ''))) s.schedule = { kind: sc.kind, time: sc.time, ...(sc.kind === 'weekly' ? { day: Math.max(0, Math.min(6, Math.round(Number(sc.day) || 0))) } : {}) };
+    const notes = String(r.notes ?? '').trim().slice(0, 600);
+    if (notes) s.notes = notes;
+    if (Object.keys(s).length) out[job.id] = s;
+  }
+  return out;
+}
+
+// A job as the user set it: { on, brain, schedule, notes }.
+export function engineJobSettings(jobs, job) {
+  const s = jobs?.[job.id] || {};
+  return { on: s.on !== false, brain: s.brain || '', schedule: s.schedule || job.schedule, custom: Boolean(s.schedule), notes: s.notes || '' };
+}
+
 // About the user, for every agent: [field, label in the prompt].
 export const BUSINESS_FIELDS = [
   ['offer', 'Skills and what they can offer'],

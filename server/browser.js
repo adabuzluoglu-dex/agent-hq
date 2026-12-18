@@ -642,6 +642,31 @@ export const KEY_NAMES = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'Arro
 const STRONG = /\b(buy|purchase|checkout|check out|pay|payment|place order|delete|unsubscribe|transfer|donate)\b|satın al|ödeme|öde\b|sil\b|silin|bağış/i;
 const IMPORTANT = /\b(send|post|publish|tweet|reply|comment|share|submit|order|confirm|remove|deactivate|cancel (my |the )?(account|subscription|order)|sign up|register|upload|follow|invite|approve|book|reserve|subscribe)\b|gönder|paylaş|yayınla|yayımla|yanıtla|cevapla|yorum|sipariş|onayla|kaldır|aboneliği|iptal et|kaydol|üye ol|yükle|takip et|davet|rezervasyon|abone ol/i;
 
+// (in the page) The file box for an upload: the numbered one, the one a
+// numbered label or button belongs to, else the first that takes the file.
+function pageFileInput(n, mime, ext) {
+  const refs = window.__hqRefs || [];
+  const el = n > 0 ? refs[n - 1] : null;
+  const isBox = (e) => e && e.tagName === 'INPUT' && e.type === 'file';
+  if (isBox(el)) return el;
+  if (el?.control && isBox(el.control)) return el.control;
+  const inside = el?.querySelector?.('input[type=file]');
+  if (isBox(inside)) return inside;
+  const all = [];
+  const walk = (root) => {
+    for (const i of root.querySelectorAll('input[type=file]')) all.push(i);
+    for (const e of root.querySelectorAll('*')) if (e.shadowRoot) walk(e.shadowRoot);
+  };
+  walk(document);
+  const takes = (i) =>
+    !i.accept ||
+    i.accept.split(',').some((a) => {
+      const x = a.trim().toLowerCase();
+      return x === mime || x === `.${ext}` || (x.endsWith('/*') && mime.startsWith(x.slice(0, -1)));
+    });
+  return all.find((i) => !i.disabled && takes(i)) || null;
+}
+
 export function importantAction(target) {
   if (target.consent) return false;
   const label = String(target.label || '');
@@ -1106,6 +1131,7 @@ export class Browser {
       scroll: (direction) => this.scroll(owner, direction, o),
       back: () => this.back(owner, o),
       screenshot: () => this.screenshot(owner, o),
+      upload: (ref, file) => this.upload(owner, ref, file, { ...o, approve }),
       close: () => this.release(owner),
     };
   }
@@ -1293,6 +1319,53 @@ export class Browser {
       const data = Buffer.from(r.data || '', 'base64');
       const size = pngSize(data);
       return { data, mime: format === 'jpeg' ? 'image/jpeg' : 'image/png', ...size, url: tab.url, title: tab.title };
+    });
+  }
+
+  // A file into the page, as if the user picked it: the numbered file box
+  // (or the one a numbered button belongs to), else the page's file box that
+  // takes this kind of file (hidden ones too, as most sites keep theirs).
+  // The caller has checked that the file is one the agent may upload; a file
+  // leaves this PC with it, so it's asked first like a click that sends (a
+  // studio post the user approved isn't asked again: runtime.js approve).
+  async upload(owner, ref, file, { label = '', approve = null } = {}) {
+    if (this.settings.policy === 'read') throw new BrowserError('browser.err.readOnly', 'The user lets the team only read pages in the browser (no clicking, typing or uploading).');
+    if (!fs.existsSync(file)) throw new BrowserError('browser.err.noFile', `There's no file ${path.basename(file)}.`);
+    const ext = path.extname(file).slice(1).toLowerCase();
+    const mime = { mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf' }[ext] || 'application/octet-stream';
+    return this.run(owner, { label }, async (tab) => {
+      const r = await this.cdp.send('Runtime.evaluate', { expression: `(${pageFileInput.toString()})(${Number(ref) || 0}, ${JSON.stringify(mime)}, ${JSON.stringify(ext)})`, returnByValue: false }, tab.sessionId);
+      if (!r.result?.objectId || r.result.subtype === 'null') throw new BrowserError('browser.err.noFileBox', `There's no place to upload a file on this page now. Click the page's own button for it ("Select from computer", "Upload", "Select file") and call browser_upload again.`);
+      if (this.settings.policy === 'ask') {
+        const ok = approve ? await approve(`Upload ${path.basename(file)} to ${hostOf(tab.url)}?`, { action: 'upload', label: path.basename(file), url: tab.url, file }) : false;
+        if (!ok) throw new BrowserError('browser.err.denied', `The user did not allow uploading ${path.basename(file)} here. Don't do it; say in your answer what you would have done.`);
+      }
+      await this.cdp.send('DOM.enable', {}, tab.sessionId).catch(() => {});
+      await this.cdp.send('DOM.setFileInputFiles', { files: [file], objectId: r.result.objectId }, tab.sessionId);
+      await sleep(1500);
+      return this.describe(tab, { note: `Uploaded ${path.basename(file)} into the page. Wait for it to finish uploading (browser_read with wait_seconds) before going on.` });
+    });
+  }
+
+  // A page drawn into a picture, for the studio's videos: HTML in a tab of
+  // its own, at the size asked (1080×1920), with a see-through background
+  // when asked. Nothing is loaded from the internet: pictures come in the
+  // HTML itself.
+  async renderPng(html, { width = 1080, height = 1920, transparent = false } = {}) {
+    return this.run('studio:render', { label: '🎬 Studio' }, async (tab) => {
+      const sid = tab.sessionId;
+      await this.cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, sid);
+      await this.cdp.send('Emulation.setDefaultBackgroundColorOverride', transparent ? { color: { r: 0, g: 0, b: 0, a: 0 } } : {}, sid);
+      const { frameTree } = await this.cdp.send('Page.getFrameTree', {}, sid);
+      await this.cdp.send('Page.setDocumentContent', { frameId: frameTree.frame.id, html }, sid);
+      await this.evaluate(tab, async () => {
+        await Promise.all([...document.images].map((i) => (i.complete ? 0 : new Promise((r) => { i.onload = i.onerror = r; }))));
+        await document.fonts?.ready;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      }).catch(() => {});
+      if (this.headless) await this.cdp.send('Target.activateTarget', { targetId: tab.targetId }).catch(() => {});
+      const shot = await this.cdp.send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width, height, scale: 1 }, captureBeyondViewport: true }, sid, { timeout: 30_000 });
+      return Buffer.from(shot.data || '', 'base64');
     });
   }
 

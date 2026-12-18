@@ -194,7 +194,7 @@ const FLAGS = process.platform === 'linux' ? '--no-sandbox --password-store=basi
 {
   ok(['browser', 'accounts', 'terminal', 'localweb'].every((a) => ABILITIES.includes(a) && FEATURES[a]), 'the new abilities are switches, and features');
   const only = toolsFor({ only: 'browser' }).map((t) => t.name);
-  ok(only.includes('browser_open') && only.includes('browser_click') && !only.includes('web_search') && only.length === 8, `use_feature turns on one ability's tools (${only.join(', ')})`);
+  ok(only.includes('browser_open') && only.includes('browser_click') && !only.includes('web_search') && only.includes('browser_upload') && only.length === 9, `use_feature turns on one ability's tools (${only.join(', ')})`);
   const off = toolsFor({ abilities: { ...Object.fromEntries(ABILITIES.map((a) => [a, true])), browser: false, terminal: false } }).map((t) => t.name);
   ok(!off.includes('browser_open') && !off.includes('run_command') && off.includes('accounts_list') && !off.includes('use_feature'), 'switched-off abilities have no tools; use_feature is built per task');
   const ft = featureTool(['browser', 'terminal']);

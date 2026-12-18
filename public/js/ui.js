@@ -8,7 +8,7 @@ import { THEMES, THEME_IDS, themeById } from './themes.js';
 import { plain, quantizeCanvas, setTheme, themed } from './tint.js';
 import { drawSkyLife, paintSky } from './atmosphere.js';
 import { play, setSound, soundOn, resumeIfOn } from './sound.js';
-import { SECTORS, ENGINE_JOBS, BUSINESS_FIELDS, runsPerDay } from './sectors.js';
+import { SECTORS, ENGINE_JOBS, BUSINESS_FIELDS, engineJobSettings, runsPerDay } from './sectors.js';
 import { LOCAL_TYPES, localType, localTypeUrl } from './localtypes.js';
 import { Attachments, draggedFiles, fileIcon, sizeText } from './attach.js';
 import { CURRENCIES, EARNING_SOURCES, earningsCsv } from './earnings.js';
@@ -1115,41 +1115,437 @@ function jobSchedule(job) {
   return features.schedule ? scheduleLabel({ schedule: job.schedule }) : t('engine.oncePerClick');
 }
 
+// The Money engine's page: an overview, the sectors (each job's settings),
+// the studio (videos for Instagram, TikTok, YouTube Shorts), the earnings
+// and what the agents know about the user.
+const ENGINE_TABS = [['overview', '📊'], ['sectors', '🧭'], ['studio', '🎬'], ['earnings', '💵'], ['profile', '👤']];
+const eng = { tab: stored('hq-engine-tab', ENGINE_TABS.map(([k]) => k)) || 'overview', editJob: '', studio: null, studioLoading: false, filter: 'all', editChannel: '', adding: false };
+
 function renderEngine() {
-  const business = state.settings.business || {};
-  const filled = BUSINESS_FIELDS.some(([key]) => business[key]);
-  const fields = BUSINESS_FIELDS.map(([key]) => `
-        <label for="biz-${key}">${esc(t(`biz.${key}`))}</label>
-        <input id="biz-${key}" name="${key}" maxlength="600" value="${esc(business[key] || '')}" placeholder="${esc(t(`biz.${key}.ph`))}" />`).join('');
   panel.innerHTML = `
     <div class="topnav"><button class="ghost" data-action="team">${esc(t('agent.back'))}</button>${debugBtn('engine')}</div>
     <h2 style="margin-top:8px">💰 ${esc(t('engine.title'))}</h2>
     <p class="hint">${esc(t(features.schedule ? 'engine.hint' : 'engine.hintWeb'))}</p>
-    <div id="engine-live"></div>
-    <h3>💵 ${esc(t('earn.title'))}</h3>
-    <div id="earnings" class="earn"><p class="empty">${esc(t('local.checking'))}</p></div>
-    <details class="more" id="engine-profile"${filled ? '' : ' open'}><summary>${esc(t('engine.profile'))}</summary>
-      <form id="engine-form" class="box composer" style="margin-top:8px">
+    <div class="tabs eng-tabs" role="tablist">${ENGINE_TABS.filter(([k]) => k !== 'studio' || features.accounts).map(([k, icon]) => `<button role="tab" data-eng-tab="${k}" aria-selected="${eng.tab === k}" class="${eng.tab === k ? 'active' : ''}">${icon} ${esc(t(`eng.tab.${k}`))}</button>`).join('')}</div>
+    <div id="eng-body"></div>`;
+  renderEngineTab();
+}
+
+function renderEngineTab() {
+  const body = $('#eng-body');
+  if (!body) return;
+  const tab = eng.tab === 'studio' && !features.accounts ? 'overview' : eng.tab;
+  if (tab === 'overview') {
+    body.innerHTML = '<div id="engine-live"></div><div id="eng-kpis"></div><div id="eng-waiting"></div><div id="eng-latest"></div>';
+    renderEngineLive();
+    if (!state.earnings) fetchEarnings();
+    if (features.accounts && !eng.studio) loadStudio();
+  }
+  if (tab === 'sectors') {
+    body.innerHTML = `<div id="engine-live"></div><h3>${esc(t('engine.sectors'))}</h3><div id="engine-sectors"></div><p class="note">${esc(t(features.files ? 'engine.howto' : 'engine.howtoWeb'))}</p>`;
+    renderEngineLive();
+  }
+  if (tab === 'studio') {
+    body.innerHTML = '<div id="studio"></div>';
+    loadStudio();
+  }
+  if (tab === 'earnings') {
+    body.innerHTML = `<div id="earnings" class="earn"><p class="empty">${esc(t('local.checking'))}</p></div>`;
+    loadEarnings();
+  }
+  if (tab === 'profile') {
+    const business = state.settings.business || {};
+    const fields = BUSINESS_FIELDS.map(([key]) => `
+        <label for="biz-${key}">${esc(t(`biz.${key}`))}</label>
+        <input id="biz-${key}" name="${key}" maxlength="600" value="${esc(business[key] || '')}" placeholder="${esc(t(`biz.${key}.ph`))}" />`).join('');
+    body.innerHTML = `<form id="engine-form" class="box composer" style="margin-top:8px">
+        <h3 style="margin-top:0">${esc(t('engine.profile'))}</h3>
         <p class="note" style="margin:0">${esc(t('engine.profileHint'))}</p>
         ${fields}
         <div class="row" style="margin-top:10px"><span></span><button class="primary" type="submit">${esc(t('engine.saveProfile'))}</button></div>
-      </form>
-    </details>
-    <h3>${esc(t('engine.sectors'))}</h3>
-    <div id="engine-sectors"></div>
-    <p class="note">${esc(t(features.files ? 'engine.howto' : 'engine.howtoWeb'))}</p>`;
-  $('#engine-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      await api('/api/settings', { method: 'PUT', body: { business: businessForm() } });
-      toast(t('engine.profileSaved'));
-    } catch (err) {
-      toast(t(err.message));
-    }
-  });
-  renderEngineLive();
-  loadEarnings();
+      </form>`;
+    $('#engine-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await api('/api/settings', { method: 'PUT', body: { business: businessForm() } });
+        toast(t('engine.profileSaved'));
+      } catch (err) {
+        toast(t(err.message));
+      }
+    });
+  }
 }
+
+// The earnings for the overview's numbers (the Earnings tab draws them in full).
+async function fetchEarnings() {
+  try {
+    state.earnings = await api('/api/earnings');
+  } catch {
+    return;
+  }
+  if (state.view.name === 'engine' && eng.tab === 'overview') renderEngineLive();
+}
+
+// The overview: the money this month, the jobs, the week's results, the
+// studio, the online AIs today; what waits for the user; the newest results.
+function engineOverviewHtml() {
+  const lang = document.documentElement.lang || undefined;
+  const money = (v, c) => `${(Math.round(v * 100) / 100).toLocaleString(lang, { maximumFractionDigits: 2 })} ${c}`;
+  const s = state.earnings?.summary;
+  const main = s?.main;
+  const g = state.earnings?.goal;
+  const going = engineTasks();
+  const week = Date.now() - 7 * 86_400_000;
+  const results = [...state.tasks.values()].filter((x) => x.engine && x.digest && (x.lastDoneAt || x.finishedAt || 0) > week);
+  const st = eng.studio;
+  const vids = st?.videos || [];
+  const views = vids.reduce((n, v) => n + (v.stats?.at(-1)?.views || 0), 0);
+  const cloud = ['claude', 'gemini'].map((p) => state[p]).filter((v) => v?.keySet);
+  const tile = (icon, label, value, sub = '') => `<div class="eng-kpi"><small>${icon} ${esc(label)}</small><b>${esc(value)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}</div>`;
+  const kpis = [
+    tile('💵', t('eng.kpi.month'), main ? money(s.currencies[main].month, main) : '—', g ? t('eng.kpi.goal', { pct: g.pct }) : t('eng.kpi.noGoal')),
+    tile('🧭', t('eng.kpi.jobs'), `${going.length} / ${ENGINE_JOBS.length}`, engineNext() || t('engine.idle')),
+    tile('📜', t('eng.kpi.results'), String(results.length), t('eng.kpi.unread', { n: results.filter((x) => x.unread).length })),
+    ...(features.accounts ? [tile('🎬', t('eng.kpi.videos'), String(vids.filter((v) => v.status === 'posted' && v.postedAt > week).length), t('eng.kpi.videosSub', { ready: vids.filter((v) => v.status === 'ready' || v.status === 'approved').length, views: compactNumber(views) }))] : []),
+    ...(cloud.length ? [tile('☁️', t('eng.kpi.cloud'), cloud.map((v) => `${v.today?.steps || 0}/${v.perDay}`).join(' · '), cloud.map((v) => (v === state.claude ? 'Claude' : 'Gemini')).join(' · '))] : []),
+  ].join('');
+  // what waits for the user: questions of the engine's and studio's tasks first, videos to approve
+  const asking = [...state.tasks.values()].filter((x) => x.question && !x.question.answer && x.status !== 'done').sort((a, b) => Number(Boolean(b.engine || b.studio)) - Number(Boolean(a.engine || a.studio)));
+  const toApprove = vids.filter((v) => v.status === 'ready');
+  const waiting = [
+    ...asking.slice(0, 6).map((x) => `<li><span>❓ <b>${esc(agentById(x.agentId)?.name || x.agentId)}</b>: ${esc(String(x.question.text).slice(0, 160))}</span><button type="button" class="small" data-task="${esc(x.id)}">${esc(t('eng.answer'))}</button></li>`),
+    ...toApprove.slice(0, 6).map((v) => `<li><span>🎬 ${esc(t('eng.toApprove', { title: v.title || v.id }))}</span><button type="button" class="small" data-studio-v="watch" data-id="${esc(v.id)}">▶ ${esc(t('studio.watch'))}</button><button type="button" class="small primary" data-studio-v="approve" data-id="${esc(v.id)}">✅ ${esc(t('studio.approve'))}</button></li>`),
+  ];
+  const latest = [...state.tasks.values()].filter((x) => (x.engine || x.studio) && x.digest).sort((a, b) => (b.lastDoneAt || b.finishedAt || 0) - (a.lastDoneAt || a.finishedAt || 0)).slice(0, 6);
+  return {
+    kpis: `<div class="eng-kpis">${kpis}</div>${g ? `<div class="goal-bar" role="progressbar" aria-label="${esc(t('goal.title'))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${g.pct}"><span style="width:${g.pct}%"></span></div>` : ''}`,
+    waiting: `<h3>⏳ ${esc(t('eng.waiting'))}</h3>${waiting.length ? `<ul class="eng-waiting">${waiting.join('')}</ul>` : `<p class="empty">${esc(t('eng.nothingWaits'))}</p>`}`,
+    latest: latest.length ? `<h3>📜 ${esc(t('eng.latest'))}</h3><div class="eng-latest">${latest.map((x) => `<button type="button" class="last-result${x.unread ? ' new' : ''}" data-task="${esc(x.id)}">${x.studio ? '🎬' : '📜'} <b>${esc(x.digest.title)}</b> <small>${esc(agentById(x.agentId)?.name || '')} · ${esc(relTime(x.lastDoneAt || x.finishedAt))}${x.unread ? ` · ✨ ${esc(t('results.new'))}` : ''}</small></button>`).join('')}</div>` : '',
+  };
+}
+
+// ---------- 🎬 the studio (the Money engine's videos) ----------
+//
+// Channels (the user's Instagram, TikTok and YouTube accounts with what
+// each is about), the videos the team makes for them, and posting: the
+// server's studio.js does the work; this draws it and sends the user's say.
+
+const STUDIO_STYLES = ['tips', 'facts', 'story', 'howto', 'product', 'quotes', 'news'];
+const STUDIO_VISUALS = ['auto', 'gemini', 'local', 'veo', 'cards'];
+const STUDIO_VOICES = ['auto', 'gemini', 'system', 'none'];
+const GEMINI_VOICE_NAMES = ['Kore', 'Puck', 'Charon', 'Zephyr', 'Fenrir', 'Leda', 'Orus', 'Aoede', 'Callirrhoe', 'Autonoe', 'Enceladus', 'Iapetus', 'Umbriel', 'Despina', 'Achernar', 'Sulafat'];
+
+async function loadStudio() {
+  if (eng.studioLoading) return;
+  eng.studioLoading = true;
+  try {
+    eng.studio = await api('/api/studio');
+  } catch (err) {
+    if ($('#studio')) $('#studio').innerHTML = `<p class="note">${esc(t(err.message))}</p>`;
+    return;
+  } finally {
+    eng.studioLoading = false;
+  }
+  if (state.view.name !== 'engine') return;
+  if (eng.tab === 'studio') renderStudio();
+  if (eng.tab === 'overview') renderEngineLive();
+}
+
+const statusIcon = { writing: '✍️', making: '⚙️', ready: '🎞️', approved: '✅', posting: '📤', posted: '🚀', failed: '⚠️', rejected: '🚫' };
+
+function renderStudio() {
+  const box = $('#studio');
+  const st = eng.studio;
+  if (!box || !st) return;
+  const ff = st.ffmpeg;
+  const inst = st.installing;
+  // what the studio has to work with
+  const chip = (ok, icon, text, extra = '') => `<span class="studio-chip ${ok === true ? 'ok' : ok === false ? 'bad' : 'meh'}">${icon} ${esc(text)}${extra}</span>`;
+  const tools = `<div class="box studio-tools">
+    <div class="studio-chips">
+      ${ff.found ? chip(true, '🎞️', t('studio.ffmpegOk', { v: ff.version.slice(0, 18), enc: ff.h264 })) : chip(false, '🎞️', t('studio.ffmpegMissing'))}
+      ${chip(st.browser ? true : false, '🧭', t(st.browser ? 'studio.chromeOk' : 'studio.chromeMissing'))}
+      ${chip(st.pictures.gemini || st.pictures.local ? true : null, '🖼️', st.pictures.gemini ? t('studio.picsGemini') : st.pictures.local ? t('studio.picsLocal') : t('studio.picsCards'))}
+      ${chip(st.voice.gemini || st.voice.system ? true : null, '🗣️', st.voice.gemini ? t('studio.voiceGemini') : st.voice.system ? t('studio.voiceSystem', { how: st.voice.system }) : t('studio.voiceNone'))}
+      ${chip(st.media?.video ? true : null, '🎥', st.media?.video ? t('studio.veoOk', { model: st.media.video }) : t('studio.veoNo'))}
+    </div>
+    ${!ff.found ? `<p class="note">${esc(t('studio.ffmpegWhy'))}</p>
+      ${inst && !inst.error ? `<div class="acc-meter"><span style="width:${inst.progress || 2}%"></span></div><p class="note">⏳ ${esc(t('studio.installing', { pct: inst.progress || 0 }))} <small>${esc(inst.line || '')}</small></p>`
+        : `<div class="row"><span class="note" style="margin:0">${inst?.error ? `⚠️ ${esc(t(inst.error))} ${esc(inst.detail || '')}` : ''}</span><button type="button" class="primary" data-studio="install">⬇️ ${esc(t('studio.install'))}</button></div>`}` : ''}
+    ${!st.pictures.gemini || !st.voice.gemini ? `<p class="note">${esc(t('studio.geminiTip'))} <button type="button" class="link" data-studio="keys">${esc(t('studio.addGemini'))}</button></p>` : ''}
+  </div>`;
+  // the channels
+  const channels = st.channels.map((c) => {
+    const p = st.platforms[c.platform];
+    const acc = c.account || {};
+    const signed = acc.on === true ? `<span class="badge ok">✅ ${esc(t('studio.signedIn'))}</span>` : `<button type="button" class="link" data-studio="signin">🔑 ${esc(t('studio.signIn', { site: p.name }))}</button>`;
+    return `<div class="studio-channel${c.on ? '' : ' off'}" style="--hue:${esc(c.accent)}">
+      <div class="studio-ch-head"><span class="studio-ch-icon" aria-hidden="true">${p.icon}</span>
+        <div style="min-width:0"><b>${esc(c.name)}</b> <small>${esc(p.name)}</small>
+          <p class="note" style="margin:2px 0 0">${esc(c.niche || t('studio.noNiche'))}</p></div></div>
+      <div class="studio-badges">
+        ${signed}
+        ${c.autopilot ? `<span class="badge">🤖 ${esc(t('studio.autopilotOn'))}</span>` : ''}
+        ${c.autoPost ? `<span class="badge warn">🚀 ${esc(t('studio.autoPostOn'))}</span>` : ''}
+        <span class="badge">🗓️ ${esc(t('studio.perWeek', { n: c.perWeek, times: c.times.join(', ') }))}</span>
+        <span class="badge">⏱️ ${c.seconds} s</span>
+        <span class="badge">🎞️ ${c.counts.ready} · 🚀 ${c.counts.posted} · 👁 ${compactNumber(c.counts.views)}</span>
+      </div>
+      <div class="row studio-make">
+        <input type="text" maxlength="300" data-studio-topic="${esc(c.id)}" placeholder="${esc(t('studio.topicPh'))}" aria-label="${esc(t('studio.topic'))}" />
+        <button type="button" class="primary" data-studio="make" data-id="${esc(c.id)}" ${ff.found ? '' : 'disabled'}>🎬 ${esc(t('studio.make'))}</button>
+        <button type="button" class="ghost" data-studio="edit" data-id="${esc(c.id)}" title="${esc(t('studio.edit'))}">⚙️</button>
+        <button type="button" class="ghost danger" data-studio="del" data-id="${esc(c.id)}" title="${esc(t('studio.delete'))}">${state.armed.has(`studio-del-${c.id}`) ? '❓' : '🗑'}</button>
+      </div>
+      ${eng.editChannel === c.id ? studioChannelForm(c) : ''}
+    </div>`;
+  }).join('');
+  // the videos
+  const filters = [['all', t('studio.f.all')], ['ready', t('studio.f.ready')], ['posted', t('studio.f.posted')], ['failed', t('studio.f.failed')]];
+  const shown = st.videos.filter((v) => eng.filter === 'all' || (eng.filter === 'ready' ? ['ready', 'approved'].includes(v.status) : eng.filter === 'failed' ? ['failed', 'rejected'].includes(v.status) : v.status === eng.filter));
+  const videos = shown.map((v) => studioVideoCard(v, st)).join('');
+  const best = st.best?.best?.length ? `<h3>🏆 ${esc(t('studio.best'))}</h3><ol class="studio-best">${st.best.best.map((b) => `<li><b>${esc(b.title)}</b> <small>“${esc(b.hook)}” · 👁 ${compactNumber(b.views)} · ❤️ ${compactNumber(b.likes)} · 💬 ${compactNumber(b.comments)}</small></li>`).join('')}</ol>` : '';
+  box.innerHTML = `
+    <p class="hint" style="margin-top:6px">${esc(t('studio.hint'))}</p>
+    ${tools}
+    <h3>📺 ${esc(t('studio.channels'))}</h3>
+    ${channels || `<p class="empty">${esc(t('studio.noChannels'))}</p>`}
+    ${eng.adding ? studioChannelForm(null) : `<div class="row"><span></span><button type="button" class="primary" data-studio="add">＋ ${esc(t('studio.addChannel'))}</button></div>`}
+    <h3>🎞️ ${esc(t('studio.videos'))}</h3>
+    <div class="studio-filters" role="tablist">${filters.map(([k, label]) => `<button type="button" role="tab" class="chip${eng.filter === k ? ' on' : ''}" aria-selected="${eng.filter === k}" data-studio-filter="${k}">${esc(label)}</button>`).join('')}</div>
+    ${videos ? `<div class="studio-grid">${videos}</div>` : `<p class="empty">${esc(t('studio.noVideos'))}</p>`}
+    ${best}
+    <p class="note">${esc(t('studio.honest'))}</p>`;
+}
+
+function studioVideoCard(v, st) {
+  const c = st.channels.find((x) => x.id === v.channelId);
+  const p = c ? st.platforms[c.platform] : null;
+  const s = v.stats?.at(-1);
+  const b = (what, label, cls = '', title = '') => `<button type="button" class="small ${cls}" data-studio-v="${what}" data-id="${esc(v.id)}"${title ? ` title="${esc(title)}" aria-label="${esc(title)}"` : ''}>${label}</button>`;
+  // (a post that didn't happen: the user can say it did after all)
+  const unsure = v.error === 'studio.notConfirmed' || v.error === 'studio.postFailed' ? [b('posted', `✔️ ${esc(t('studio.markPosted'))}`)] : [];
+  const acts = {
+    // (the caption is changed in the video's window: Watch)
+    ready: [b('watch', `▶ ${esc(t('studio.watch'))}`), b('approve', `✅ ${esc(t('studio.approve'))}`, 'primary'), b('post', `🚀 ${esc(t(unsure.length ? 'studio.postAgain' : 'studio.post'))}`), ...unsure, b('reject', '🚫', 'ghost', t('studio.reject'))],
+    approved: [b('watch', `▶ ${esc(t('studio.watch'))}`), b('post', `🚀 ${esc(t(unsure.length ? 'studio.postAgain' : 'studio.post'))}`, 'primary'), ...unsure],
+    posted: [b('watch', `▶ ${esc(t('studio.watch'))}`), ...(v.postUrl ? [`<a class="button small" href="${esc(v.postUrl)}" target="_blank" rel="noopener noreferrer">🔗 ${esc(t('studio.open'))}</a>`] : []), b('stats', `📊 ${esc(t('studio.stats'))}`)],
+    failed: [...(v.files?.video ? [b('watch', `▶ ${esc(t('studio.watch'))}`), b('post', `🚀 ${esc(t('studio.postAgain'))}`), b('posted', `✔️ ${esc(t('studio.markPosted'))}`)] : []), b('remake', `🔁 ${esc(t('studio.remake'))}`)],
+    rejected: [b('remake', `🔁 ${esc(t('studio.remake'))}`)],
+  }[v.status] || [];
+  const del = !['writing', 'making', 'posting'].includes(v.status) ? `<button type="button" class="small ghost danger" data-studio-v="delete" data-id="${esc(v.id)}" title="${esc(t('studio.delete'))}">${state.armed.has(`studio-vdel-${v.id}`) ? '❓' : '🗑'}</button>` : '';
+  const cover = v.files?.cover ? `<img src="/api/studio/videos/${esc(v.id)}/cover?v=${v.readyAt || 0}" alt="" loading="lazy" />` : `<span class="studio-cover-wait" aria-hidden="true">${statusIcon[v.status] || '🎬'}</span>`;
+  return `<div class="studio-video ${esc(v.status)}">
+    <button type="button" class="studio-cover" data-studio-v="${v.files?.video ? 'watch' : 'log'}" data-id="${esc(v.id)}" aria-label="${esc(v.title || t('studio.untitled'))}">${cover}${v.seconds ? `<span class="studio-dur">${Math.round(v.seconds)} s</span>` : ''}</button>
+    <div class="studio-video-body">
+      <b>${esc(v.title || (v.topic ? v.topic : t('studio.untitled')))}</b>
+      <small>${p ? `${p.icon} ${esc(c.name)} · ` : ''}${statusIcon[v.status] || ''} ${esc(t(`studio.s.${v.status}`))} · ${esc(relTime(v.postedAt || v.readyAt || v.createdAt))}</small>
+      ${s ? `<small class="studio-stats">👁 ${s.views !== undefined ? compactNumber(s.views) : '–'} · ❤️ ${s.likes !== undefined ? compactNumber(s.likes) : '–'} · 💬 ${s.comments !== undefined ? compactNumber(s.comments) : '–'}${s.shares !== undefined ? ` · 🔁 ${compactNumber(s.shares)}` : ''}</small>` : ''}
+      ${v.error && v.status !== 'posted' && v.status !== 'posting' ? `<small class="studio-err">⚠️ ${esc(t(v.error))}${v.detail ? ` — ${esc(String(v.detail).slice(0, 160))}` : ''}</small>` : ''}
+      ${v.status === 'posting' && v.postTask ? `<small>📤 <button type="button" class="link" data-task="${esc(v.postTask)}">${esc(t('studio.postingTask'))}</button></small>` : ''}
+      <div class="studio-acts">${acts.join('')}${del}</div>
+    </div>
+  </div>`;
+}
+
+// A channel's settings (a new one when c is null).
+function studioChannelForm(c) {
+  const st = eng.studio;
+  const v = c || { platform: 'instagram', name: '', niche: '', audience: '', language: '', style: 'tips', tone: '', seconds: 30, voice: 'auto', voiceName: 'Kore', visuals: 'auto', brain: '', agentId: 'echo', perWeek: 3, times: ['18:00'], cta: '', hashtags: '', autopilot: false, autoPost: false, on: true };
+  const sel = (name, list, cur, label = (x) => t(`studio.${name}.${x}`)) => `<select name="${name}">${list.map((x) => `<option value="${esc(x)}" ${String(cur) === String(x) ? 'selected' : ''}>${esc(label(x))}</option>`).join('')}</select>`;
+  return `<form class="box studio-form" data-studio-form="${esc(c?.id || 'new')}" autocomplete="off">
+    <h3 style="margin-top:0">${esc(t(c ? 'studio.editChannel' : 'studio.newChannel'))}</h3>
+    <div class="studio-platforms">${Object.entries(st.platforms).map(([k, p]) => `<label class="choice"><input type="radio" name="platform" value="${k}" ${v.platform === k ? 'checked' : ''} /><span><strong>${p.icon} ${esc(p.name)}</strong></span></label>`).join('')}</div>
+    <div class="acc-task-row">
+      <label><span>${esc(t('studio.name'))}</span><input name="name" maxlength="60" value="${esc(v.name)}" placeholder="@my.channel" /></label>
+      <label><span>${esc(t('studio.language'))}</span><input name="language" maxlength="30" value="${esc(v.language)}" placeholder="${esc(t('studio.languagePh'))}" /></label>
+    </div>
+    <label>${esc(t('studio.niche'))}</label><input name="niche" maxlength="300" value="${esc(v.niche)}" placeholder="${esc(t('studio.nichePh'))}" />
+    <label>${esc(t('studio.audience'))}</label><input name="audience" maxlength="200" value="${esc(v.audience)}" placeholder="${esc(t('studio.audiencePh'))}" />
+    <div class="acc-task-row">
+      <label><span>${esc(t('studio.styleLabel'))}</span>${sel('style', STUDIO_STYLES, v.style)}</label>
+      <label><span>${esc(t('studio.length'))}</span>${sel('seconds', [15, 30, 45, 60], v.seconds, (x) => `${x} s`)}</label>
+      <label><span>${esc(t('studio.tone'))}</span><input name="tone" maxlength="100" value="${esc(v.tone)}" placeholder="${esc(t('studio.tonePh'))}" /></label>
+    </div>
+    <div class="acc-task-row">
+      <label><span>${esc(t('studio.visualsLabel'))}</span>${sel('visuals', STUDIO_VISUALS, v.visuals)}</label>
+      <label><span>${esc(t('studio.voiceLabel'))}</span>${sel('voice', STUDIO_VOICES, v.voice)}</label>
+      <label><span>${esc(t('studio.voiceName'))}</span>${sel('voiceName', GEMINI_VOICE_NAMES, v.voiceName, (x) => x)}</label>
+    </div>
+    <div class="acc-task-row">
+      <label><span>${esc(t('compose.brain'))}</span><select name="brain">
+        <option value="" ${v.brain ? '' : 'selected'}>🤖 ${esc(t('brain.choice.auto'))}</option>
+        <option value="local" ${v.brain === 'local' ? 'selected' : ''}>🏠 ${esc(t('brain.choice.local'))}</option>
+        <option value="claude" ${v.brain === 'claude' ? 'selected' : ''} ${state.claude?.keySet || v.brain === 'claude' ? '' : 'disabled'}>✳️ Claude</option>
+        <option value="gemini" ${v.brain === 'gemini' ? 'selected' : ''} ${state.gemini?.keySet || v.brain === 'gemini' ? '' : 'disabled'}>✦ Gemini</option>
+      </select></label>
+      <label><span>${esc(t('studio.agent'))}</span><select name="agentId">${state.agents.map((a) => `<option value="${a.id}" ${v.agentId === a.id ? 'selected' : ''}>${esc(a.emoji)} ${esc(a.name)}</option>`).join('')}</select></label>
+    </div>
+    <p class="note" style="margin-top:2px">${esc(t('studio.brainTip'))}</p>
+    <div class="acc-task-row">
+      <label><span>${esc(t('studio.perWeekLabel'))}</span><input name="perWeek" type="number" min="0" max="21" value="${esc(v.perWeek)}" /></label>
+      <label><span>${esc(t('studio.times'))}</span><input name="times" value="${esc(v.times.join(', '))}" placeholder="12:30, 19:00" /></label>
+    </div>
+    <div class="acc-task-row">
+      <label><span>${esc(t('studio.cta'))}</span><input name="cta" maxlength="150" value="${esc(v.cta)}" placeholder="${esc(t('studio.ctaPh'))}" /></label>
+      <label><span>${esc(t('studio.hashtags'))}</span><input name="hashtags" maxlength="200" value="${esc(v.hashtags)}" placeholder="#tips #daily" /></label>
+    </div>
+    <label class="ability"><input type="checkbox" name="autopilot" ${v.autopilot ? 'checked' : ''} /><span>🤖 ${esc(t('studio.autopilot'))}<small>${esc(t('studio.autopilotHint'))}</small></span></label>
+    <label class="ability"><input type="checkbox" name="autoPost" ${v.autoPost ? 'checked' : ''} /><span>🚀 ${esc(t('studio.autoPost'))}<small>${esc(t('studio.autoPostHint'))}</small></span></label>
+    <label class="ability"><input type="checkbox" name="on" ${v.on ? 'checked' : ''} /><span>✅ ${esc(t('studio.on'))}</span></label>
+    <div class="row"><button type="button" class="ghost" data-studio="cancel">${esc(t('eng.close'))}</button><button type="submit" class="primary">${esc(t('settings.save'))}</button></div>
+  </form>`;
+}
+
+// A video in the viewer: the player, its caption, its scenes, its log.
+function studioWatch(v) {
+  const st = eng.studio;
+  const c = st?.channels.find((x) => x.id === v.channelId);
+  const tags = (v.hashtags || []).map((x) => `#${x}`).join(' ');
+  const made = v.made ? [v.made.visuals && t(`studio.visuals.${v.made.visuals}`), v.made.veo && '🎥 Veo', v.made.voice !== 'none' && `🗣️ ${t(`studio.voice.${v.made.voice}`)}`, v.made.music && '🎵', v.made.words && '🔤'].filter(Boolean).join(' · ') : '';
+  showViewer(`🎬 ${v.title || t('studio.untitled')}`, `<div class="studio-watch">
+      ${v.files?.video ? `<video src="/api/studio/videos/${esc(v.id)}/video?v=${v.readyAt || 0}" controls playsinline preload="metadata"></video>` : ''}
+      <div class="studio-watch-side">
+        <p class="note" style="margin-top:0">${c ? `${st.platforms[c.platform].icon} ${esc(c.name)} · ` : ''}${esc(t(`studio.s.${v.status}`))}${v.seconds ? ` · ${Math.round(v.seconds)} s` : ''}${made ? ` · ${esc(made)}` : ''}</p>
+        <h4>${esc(t('studio.caption'))}</h4>
+        <form data-studio-caption="${esc(v.id)}"><textarea name="caption" rows="5" maxlength="2200">${esc(v.caption || '')}</textarea>
+          <input name="hashtags" value="${esc(tags)}" aria-label="${esc(t('studio.hashtags'))}" />
+          <div class="row"><span></span><button type="submit" class="small">${esc(t('settings.save'))}</button></div></form>
+        <h4>${esc(t('studio.scenes'))}</h4>
+        <ol class="studio-scenes">${(v.scenes || []).map((s) => `<li><b>${esc(s.text).replace(/\*([^*]+)\*/g, '<mark>$1</mark>')}</b><br /><small>🗣️ ${esc(s.say)}</small></li>`).join('')}</ol>
+        <details><summary>${esc(t('studio.log'))}</summary><ul class="studio-log">${(v.log || []).map((l) => `<li><small>${esc(new Date(l.t).toLocaleTimeString())}</small> ${esc(l.text)}</li>`).join('')}</ul></details>
+      </div>
+    </div>`);
+}
+
+panel.addEventListener('click', async (e) => {
+  const tab = e.target.closest('[data-eng-tab]');
+  if (tab && panel.contains(tab)) {
+    eng.tab = tab.dataset.engTab;
+    store('hq-engine-tab', eng.tab);
+    for (const b of panel.querySelectorAll('[data-eng-tab]')) {
+      b.classList.toggle('active', b === tab);
+      b.setAttribute('aria-selected', String(b === tab));
+    }
+    renderEngineTab();
+    return;
+  }
+  const job = e.target.closest('[data-eng-job]');
+  if (job && panel.contains(job)) {
+    eng.editJob = eng.editJob === job.dataset.engJob ? '' : job.dataset.engJob;
+    renderEngineLive();
+    return;
+  }
+  const filter = e.target.closest('[data-studio-filter]');
+  if (filter && panel.contains(filter)) {
+    eng.filter = filter.dataset.studioFilter;
+    renderStudio();
+    return;
+  }
+  const sb = e.target.closest('[data-studio]');
+  const vb = e.target.closest('[data-studio-v]');
+  if ((!sb || !panel.contains(sb)) && (!vb || !panel.contains(vb))) return;
+  try {
+    if (sb) {
+      const what = sb.dataset.studio;
+      const id = sb.dataset.id;
+      if (what === 'install') await api('/api/studio/ffmpeg/install', { method: 'POST', body: {} });
+      if (what === 'keys') return openAccounts('brain');
+      if (what === 'signin') return openAccounts('sites');
+      if (what === 'add') {
+        eng.adding = true;
+        eng.editChannel = '';
+        return renderStudio();
+      }
+      if (what === 'cancel') {
+        eng.adding = false;
+        eng.editChannel = '';
+        return renderStudio();
+      }
+      if (what === 'edit') {
+        eng.editChannel = eng.editChannel === id ? '' : id;
+        eng.adding = false;
+        return renderStudio();
+      }
+      if (what === 'del') {
+        if (!armed(`studio-del-${id}`, sb)) return;
+        await api(`/api/studio/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      }
+      if (what === 'make') {
+        const topic = panel.querySelector(`[data-studio-topic="${CSS.escape(id)}"]`)?.value || '';
+        await api(`/api/studio/channels/${encodeURIComponent(id)}/make`, { method: 'POST', body: { topic } });
+        toast(`🎬 ${t('studio.making')}`);
+      }
+    }
+    if (vb) {
+      const what = vb.dataset.studioV;
+      const id = vb.dataset.id;
+      const v = eng.studio?.videos.find((x) => x.id === id);
+      if (what === 'watch' || what === 'log' || what === 'caption') {
+        if (v) studioWatch(v);
+        return;
+      }
+      if (what === 'delete') {
+        if (!armed(`studio-vdel-${id}`, vb)) return;
+        await api(`/api/studio/videos/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      } else if (what === 'posted') {
+        await api(`/api/studio/videos/${encodeURIComponent(id)}/posted`, { method: 'POST', body: {} });
+      } else {
+        await api(`/api/studio/videos/${encodeURIComponent(id)}/${what}`, { method: 'POST', body: {} });
+        toast({ approve: `✅ ${t('studio.approved')}`, post: `🚀 ${t('studio.posting')}`, remake: `🔁 ${t('studio.making')}`, stats: `📊 ${t('studio.statsAsked')}`, reject: `🚫 ${t('studio.rejected')}` }[what] || t('settings.saved'));
+      }
+    }
+    await loadStudio();
+  } catch (err) {
+    toast(`${t(err.message)}${err.detail ? ` (${err.detail})` : ''}`);
+  }
+});
+
+panel.addEventListener('submit', async (e) => {
+  const jobForm = e.target.closest('[data-eng-form]');
+  const chForm = e.target.closest('[data-studio-form]');
+  if (!jobForm && !chForm) return;
+  e.preventDefault();
+  try {
+    if (jobForm) {
+      const f = jobForm;
+      const id = f.dataset.engForm;
+      const schedule = f.kind.value ? { kind: f.kind.value, time: f.time.value || '09:00', ...(f.kind.value === 'weekly' ? { day: Number(f.day.value) } : {}) } : null;
+      state.settings = await api('/api/settings', { method: 'PUT', body: { engineJobs: { [id]: { on: f.on.checked, brain: f.brain.value, schedule, notes: f.notes.value } } } });
+      eng.editJob = '';
+      toast(t('eng.jobSaved'));
+      renderEngineLive();
+    }
+    if (chForm) {
+      const f = chForm;
+      const id = f.dataset.studioForm;
+      const body = Object.fromEntries(['platform', 'name', 'niche', 'audience', 'language', 'style', 'seconds', 'tone', 'visuals', 'voice', 'voiceName', 'brain', 'agentId', 'perWeek', 'times', 'cta', 'hashtags'].map((k) => [k, f[k]?.value ?? '']));
+      for (const k of ['autopilot', 'autoPost', 'on']) body[k] = f[k].checked;
+      if (body.autoPost && !body.autopilot) body.autopilot = true;
+      await api(id === 'new' ? '/api/studio/channels' : `/api/studio/channels/${encodeURIComponent(id)}`, { method: id === 'new' ? 'POST' : 'PUT', body });
+      eng.adding = false;
+      eng.editChannel = '';
+      toast(t('studio.saved'));
+      await loadStudio();
+    }
+  } catch (err) {
+    toast(`${t(err.message)}${err.detail ? ` (${err.detail})` : ''}`);
+  }
+});
+
+// the caption, edited in the viewer
+document.addEventListener('submit', async (e) => {
+  const f = e.target.closest?.('[data-studio-caption]');
+  if (!f) return;
+  e.preventDefault();
+  try {
+    await api(`/api/studio/videos/${encodeURIComponent(f.dataset.studioCaption)}`, { method: 'PUT', body: { caption: f.caption.value, hashtags: f.hashtags.value } });
+    toast(t('studio.saved'));
+    await loadStudio();
+  } catch (err) {
+    toast(t(err.message));
+  }
+});
 
 // ---------- the earnings tracker (in the Money engine view) ----------
 
@@ -1293,7 +1689,13 @@ function exportEarnings() {
 function renderEngineLive() {
   const live = $('#engine-live');
   const list = $('#engine-sectors');
-  if (!live || !list) return;
+  if (!live) return;
+  if ($('#eng-kpis')) {
+    const o = engineOverviewHtml();
+    setHtml($('#eng-kpis'), o.kpis);
+    setHtml($('#eng-waiting'), o.waiting);
+    setHtml($('#eng-latest'), o.latest);
+  }
   const going = engineTasks();
   const running = going.length > 0;
   const runs = ENGINE_JOBS.reduce((n, job) => n + runsPerDay(job.schedule), 0);
@@ -1310,6 +1712,7 @@ function renderEngineLive() {
       ${costNotes ? `<p class="note">${esc(costNotes)}</p>` : ''}
       <p class="note">${esc(t('engine.honest'))}</p>
     </div>`;
+  if (!list) return;
   // the sectors the user unticked stay unticked
   const off = new Set([...list.querySelectorAll('[data-sector]:not(:checked)')].map((el) => el.dataset.sector));
   const sectors = state.agents.filter((a) => SECTORS[a.id]).map((a) => {
@@ -1321,7 +1724,9 @@ function renderEngineLive() {
         .filter((x) => x.engine === job.id && x.digest && x.result && (x.lastDoneAt || x.status === 'done'))
         .sort((x, y) => (y.lastDoneAt || y.finishedAt) - (x.lastDoneAt || x.finishedAt))[0];
       const last = latest ? `<button type="button" class="last-result${latest.unread ? ' new' : ''}" data-task="${esc(latest.id)}">📜 <b>${esc(latest.digest.title)}</b> <small>${esc(relTime(latest.lastDoneAt || latest.finishedAt))}${latest.unread ? ` · ✨ ${esc(t('results.new'))}` : ''}</small></button>` : '';
-      return `<span class="job">🗓️ ${esc(jobSchedule(job))} ${status}${task ? ` <button type="button" class="link" data-task="${esc(task.id)}">${esc(t('engine.open'))}</button>` : ''}</span>${last}`;
+      const js = engineJobSettings(state.settings.engineJobs, job);
+      const who = { claude: '✳️ Claude', gemini: '✦ Gemini', local: `🏠 ${t('brain.choice.local')}` }[js.brain] || '';
+      return `<span class="job${js.on ? '' : ' off'}">🗓️ ${esc(jobSchedule({ schedule: js.schedule }))}${js.on ? '' : ` <span class="badge">${esc(t('eng.jobOff'))}</span>`}${who ? ` <span class="badge">${esc(who)}</span>` : ''}${js.notes ? ' <span class="badge" title="' + esc(js.notes) + '">📝</span>' : ''} ${status}${task ? ` <button type="button" class="link" data-task="${esc(task.id)}">${esc(t('engine.open'))}</button>` : ''} <button type="button" class="ghost small" data-eng-job="${esc(job.id)}" aria-expanded="${eng.editJob === job.id}" title="${esc(t('eng.jobSettings'))}">⚙️</button></span>${last}${eng.editJob === job.id ? engineJobForm(job, js) : ''}`;
     }).join('');
     const on = going.some((x) => x.agentId === a.id);
     return `<div class="sector" style="--hue:${esc(a.color)}">
@@ -1333,6 +1738,32 @@ function renderEngineLive() {
     </div>`;
   }).join('');
   list.innerHTML = (running ? '' : `<p class="note" style="margin:0 0 8px">${esc(t('engine.pick'))}</p>`) + `<div class="sector-list">${sectors}</div>`;
+}
+
+// A job's own settings: on or off, who does it, its schedule, notes for the agent.
+function engineJobForm(job, js) {
+  const days = [1, 2, 3, 4, 5, 6, 0].map((d) => `<option value="${d}" ${js.schedule.day === d ? 'selected' : ''}>${esc(new Date(2024, 0, 7 + d).toLocaleDateString(document.documentElement.lang || undefined, { weekday: 'long' }))}</option>`).join('');
+  const kind = js.custom ? js.schedule.kind : '';
+  return `<form class="box eng-job-form" data-eng-form="${esc(job.id)}">
+    <label class="ability"><input type="checkbox" name="on" ${js.on ? 'checked' : ''} /><span>${esc(t('eng.jobOn'))}<small>${esc(t('eng.jobOnHint'))}</small></span></label>
+    <div class="acc-task-row">
+      <label><span>${esc(t('compose.brain'))}</span><select name="brain">
+        <option value="" ${js.brain ? '' : 'selected'}>🤖 ${esc(t('brain.choice.auto'))}</option>
+        <option value="local" ${js.brain === 'local' ? 'selected' : ''}>🏠 ${esc(t('brain.choice.local'))}</option>
+        <option value="claude" ${js.brain === 'claude' ? 'selected' : ''} ${state.claude?.keySet || js.brain === 'claude' ? '' : 'disabled'}>✳️ Claude</option>
+        <option value="gemini" ${js.brain === 'gemini' ? 'selected' : ''} ${state.gemini?.keySet || js.brain === 'gemini' ? '' : 'disabled'}>✦ Gemini</option>
+      </select></label>
+      <label><span>${esc(t('eng.when'))}</span><select name="kind">
+        <option value="" ${kind ? '' : 'selected'}>${esc(t('eng.whenDefault', { when: jobSchedule(job) }))}</option>
+        ${['daily', 'weekdays', 'weekly'].map((k) => `<option value="${k}" ${kind === k ? 'selected' : ''}>${esc(t(`eng.when.${k}`))}</option>`).join('')}
+      </select></label>
+      <label><span>${esc(t('compose.day'))}</span><select name="day">${days}</select></label>
+      <label><span>${esc(t('compose.at'))}</span><input type="time" name="time" value="${esc(js.schedule.time || '09:00')}" /></label>
+    </div>
+    <label for="eng-notes-${esc(job.id)}">${esc(t('eng.notes'))}</label>
+    <textarea id="eng-notes-${esc(job.id)}" name="notes" rows="2" maxlength="600" placeholder="${esc(t('eng.notesPh'))}">${esc(js.notes)}</textarea>
+    <div class="row"><button type="button" class="ghost" data-eng-job="${esc(job.id)}">${esc(t('eng.close'))}</button><button type="submit" class="primary">${esc(t('settings.save'))}</button></div>
+  </form>`;
 }
 
 function businessForm() {
@@ -11585,7 +12016,13 @@ function connect() {
         if (state.view.name === 'library') loadLibraryList();
         break;
       case 'earnings':
-        if (state.view.name === 'engine') loadEarnings();
+        if (state.view.name === 'engine') {
+          loadEarnings();
+          if (eng.tab === 'overview') fetchEarnings();
+        }
+        break;
+      case 'studio':
+        if (state.view.name === 'engine' && (eng.tab === 'studio' || eng.tab === 'overview')) loadStudio();
         break;
       case 'health':
         state.health = data.health;

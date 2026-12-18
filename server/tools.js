@@ -872,6 +872,59 @@ const DEFINITIONS = {
       return { text: `Saved a picture of ${shot.title || shot.url} (${shot.width}×${shot.height}) as ${file} in your files.`, image: { mime: shot.mime, base64: shot.data.toString('base64') } };
     },
   },
+  browser_upload: {
+    ability: 'browser',
+    status: 'browsing',
+    description: "Upload a file into the page as if the user picked it (a video to Instagram, TikTok or YouTube, a picture, a document). file: the full path of a file given with your task, or the name of one in your files. ref: the [n] of the page's file box or its upload button (optional: without it the page's file box is used; if the page has none yet, click its upload button first).",
+    schema: {
+      type: 'object',
+      properties: {
+        file: { type: 'string', description: 'The file: its full path from the task, or its name in your files' },
+        ref: { type: 'number', description: 'The [n] of the file box or upload button (optional)' },
+      },
+      required: ['file'],
+    },
+    run: ({ file, ref }, ctx) => {
+      const full = ctx.uploadable?.(String(file)) || '';
+      if (!full) return "That file can't be uploaded: only a file given with your task, or one in your files, can go into a page.";
+      return browserCall(ctx, (b) => b.upload(Number(ref) || 0, full));
+    },
+  },
+  // ---------- the studio's videos (studio.js): only on the studio's own tasks ----------
+  studio_posted: {
+    ability: 'studio',
+    status: 'writing',
+    description: "Tell Agent HQ the video is posted, with the post's link (or the profile's link when you can't find the post's own). Call it once the site says it's posted.",
+    schema: {
+      type: 'object',
+      properties: {
+        video_id: { type: 'string', description: "The video's id from the task" },
+        url: { type: 'string', description: "The post's link" },
+      },
+      required: ['video_id'],
+    },
+    run: ({ video_id: id, url }, ctx) => (ctx.studio ? ctx.studio.posted(String(id), String(url || ''), ctx.task?.id || '') : 'The studio is not here.'),
+  },
+  studio_stats: {
+    ability: 'studio',
+    status: 'writing',
+    description: "Record a posted video's numbers as the site shows them now (leave out the ones it doesn't show), as plain numbers: \"1.2K\" or \"1,2 B\" (Turkish: bin) is 1200, \"1,2 Mn\" is 1200000.",
+    schema: {
+      type: 'object',
+      properties: {
+        video_id: { type: 'string', description: "The video's id from the task" },
+        views: { type: 'number' },
+        likes: { type: 'number' },
+        comments: { type: 'number' },
+        shares: { type: 'number' },
+        saves: { type: 'number' },
+        followers: { type: 'number', description: "The account's followers now" },
+        note: { type: 'string', description: 'Anything worth knowing (what people say in the comments)' },
+      },
+      required: ['video_id'],
+    },
+    run: (input, ctx) => (ctx.studio ? ctx.studio.stats(String(input.video_id), input, ctx.task?.id || '') : 'The studio is not here.'),
+  },
   // ---------- the user's accounts (accounts.js) ----------
   accounts_list: {
     ability: 'accounts',
@@ -1042,7 +1095,8 @@ export function featureTool(available) {
 // - only: the tools of one ability (what use_feature turns on).
 export function toolsFor({ delegated = false, apps = [], abilities = ALL_ON, publishing = false, only = '' } = {}) {
   const tools = Object.entries(DEFINITIONS)
-    .filter(([, d]) => d.ability && (only ? d.ability === only : abilities[d.ability] !== false))
+    // (the studio's tools are only for its own tasks: runtime.js adds them there)
+    .filter(([, d]) => d.ability && (only ? d.ability === only : d.ability !== 'studio' && abilities[d.ability] !== false))
     .filter(([name]) => name !== 'publish' || publishing)
     .filter(([name]) => !delegated || !['delegate_task', 'wait_for_teammates'].includes(name))
     .filter(([name]) => name !== 'run_app')

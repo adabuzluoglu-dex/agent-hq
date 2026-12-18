@@ -74,6 +74,8 @@ import { AccountError, Accounts } from './accounts.js';
 import { BROWSER_TOOLS, TEAM_TOOLS } from './chat.js';
 import { BRAIN1, Brain1Chat } from './brain1chat.js';
 import { HqInfo, hqToolSpecs } from './hqinfo.js';
+import { Studio, StudioError } from './studio.js';
+import { MediaError } from './media.js';
 import { runTool, toolSpecs } from './tools.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
@@ -195,6 +197,33 @@ const hqInfo = new HqInfo({
   coachView: () => coachView(),
   words: (key, vars = {}) => String(locale('en')[key] || key).replace(/\{(\w+)\}/g, (m, k) => (vars[k] ?? m)),
 });
+// The Money engine's studio (studio.js): videos for Instagram, TikTok and
+// YouTube Shorts, made by the team, posted in the user's Chrome, followed.
+const studio = new Studio({ dataDir: DATA_DIR, config, runtime, coach, browser, images, accounts });
+runtime.studio = studio;
+hqInfo.hq.studio = studio;
+let studioTimer = null;
+studio.on('changed', () => {
+  if (studioTimer) return;
+  studioTimer = setTimeout(() => {
+    studioTimer = null;
+    broadcast('studio', {});
+  }, 400);
+  studioTimer.unref?.();
+});
+runtime.on('task', (t) => {
+  if (t?.deleted) studio.taskGone(t.id);
+  else if (t?.studio) studio.taskEnded(store.tasks.get(t.id) || t);
+});
+studio.tools().catch(() => {});
+setInterval(() => {
+  try {
+    studio.tick();
+  } catch (err) {
+    console.warn(`Studio: ${err.message}`);
+  }
+}, 60_000).unref();
+
 chats.brain1 = new Brain1Chat({
   config,
   coach,
@@ -815,6 +844,73 @@ function taskOptions(body) {
 
 // ---------- the user's Chrome and accounts (browser.js, accounts.js) ----------
 
+// The studio's routes: what it has (anyone who may see settings), and the
+// changes (only who may command: this PC, or an admin from elsewhere when
+// allowed). The video and its cover, with ranges, for the screen's player.
+async function studioRoute(req, res, parts, may) {
+  const [, b, c, d] = parts;
+  const method = req.method;
+  if (!b && method === 'GET') {
+    await studio.tools().catch(() => {});
+    await studio.geminiMedia().catch(() => null);
+    return send(res, 200, studio.view());
+  }
+  if (b === 'videos' && c && (d === 'video' || d === 'cover') && method === 'GET') {
+    const file = studio.file(c, d);
+    if (!file) return send(res, 404, { error: 'studio.noVideo' });
+    return sendRanged(req, res, file, d === 'video' ? 'video/mp4' : 'image/jpeg');
+  }
+  if (!may) return send(res, 403, { error: 'term.onlyHere' });
+  const body = method === 'GET' || method === 'DELETE' ? {} : await readJson(req);
+  if (b === 'ffmpeg' && c === 'install' && method === 'POST') {
+    studio.install();
+    return send(res, 202, { started: true });
+  }
+  if (b === 'channels') {
+    if (!c && method === 'POST') return send(res, 201, studio.addChannel(body));
+    if (c && !d && method === 'PUT') return send(res, 200, studio.updateChannel(c, body));
+    if (c && !d && method === 'DELETE') return send(res, 200, { deleted: studio.removeChannel(c) });
+    if (c && d === 'make' && method === 'POST') return send(res, 202, studio.make(c, { topic: body.topic || '' }));
+  }
+  if (b === 'videos' && c) {
+    if (!d && method === 'PUT') return send(res, 200, studio.edit(c, body));
+    if (!d && method === 'DELETE') return send(res, 200, { deleted: studio.remove(c) });
+    if (d === 'approve' && method === 'POST') return send(res, 200, studio.approve(c));
+    if (d === 'reject' && method === 'POST') return send(res, 200, studio.reject(c));
+    if (d === 'post' && method === 'POST') {
+      const task = studio.post(c);
+      return send(res, 202, { taskId: task.id });
+    }
+    if (d === 'posted' && method === 'POST') return send(res, 200, { text: studio.markPosted(c, String(body.url || '')) });
+    if (d === 'remake' && method === 'POST') return send(res, 202, studio.remake(c));
+    if (d === 'stats' && method === 'POST') {
+      const task = studio.checkStats(c);
+      return send(res, 202, { taskId: task.id });
+    }
+  }
+  return send(res, 404, { error: 'Not found' });
+}
+
+// A file with HTTP ranges (the video player seeks with them).
+function sendRanged(req, res, file, type) {
+  const size = fs.statSync(file).size;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ''));
+  if (m && (m[1] || m[2])) {
+    let start = m[1] ? Number(m[1]) : size - Number(m[2]);
+    let end = m[1] && m[2] ? Number(m[2]) : size - 1;
+    start = Math.max(0, start);
+    end = Math.min(size - 1, end);
+    if (start > end) {
+      res.writeHead(416, { 'Content-Range': `bytes */${size}` });
+      return res.end();
+    }
+    res.writeHead(206, { 'Content-Type': type, 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' });
+    return fs.createReadStream(file, { start, end }).pipe(res);
+  }
+  res.writeHead(200, { 'Content-Type': type, 'Content-Length': size, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' });
+  return fs.createReadStream(file).pipe(res);
+}
+
 // The Accounts page: what's set up is shown to anyone who may see the settings;
 // everything that opens, signs in, reads pages or keys works only from this PC.
 async function accountsRoute(req, res, parts, here) {
@@ -1125,6 +1221,15 @@ async function api(req, res, url) {
       throw err;
     }
   }
+  // the studio (the Money engine's videos)
+  if (a === 'studio') {
+    try {
+      return await studioRoute(req, res, parts, mayCommand(req));
+    } catch (err) {
+      if (err instanceof StudioError || err instanceof MediaError) return send(res, 400, { error: err.key, detail: err.detail || '' });
+      throw err;
+    }
+  }
   if (a === 'system' && method === 'GET') return send(res, 200, systemInfo(DATA_DIR));
   if (a === 'stats' && method === 'GET') return send(res, 200, stats());
   if (a === 'search' && method === 'GET') return send(res, 200, store.search(url.searchParams.get('q') || ''));
@@ -1199,6 +1304,7 @@ async function api(req, res, url) {
     const body = await readJson(req);
     const before = `${config.data.localUrl} ${host.teamModel()} ${config.data.localPreload} ${config.data.localAutoStart} ${config.data.localContext}`;
     config.update(body);
+    if ('engineJobs' in body) runtime.applyEngineSettings();
     if ('coach' in body || 'coachClaudeKey' in body || 'coachGeminiKey' in body || 'offline' in body) {
       coach.changed();
       broadcast('coach', { view: coachView() });
