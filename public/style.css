@@ -2309,8 +2309,9 @@ button.small, .ghost.small { padding: 5px 10px; font-size: 12.5px; min-height: 0
 .chat.narrow .chat-listbtn { display: inline-flex; }
 .chat.narrow .chat-back { display: none; }
 .chat.narrow .chat-top { flex-wrap: nowrap; gap: 4px; }
-.chat.narrow .chat-pickers { flex-wrap: nowrap; justify-content: flex-start; gap: 4px; }
-.chat.narrow .chat-model { flex: 1; min-width: 0; }
+/* (the model gets a row of its own: squeezed beside the switches it was a sliver) */
+.chat.narrow .chat-pickers { flex-wrap: wrap; justify-content: flex-start; gap: 4px; }
+.chat.narrow .chat-model { flex: 1 1 100%; min-width: 0; }
 .chat.narrow .chat-model select { max-width: 100%; width: 100%; }
 .chat.narrow .chip-toggle .ct-label { display: none; }
 .chat.narrow .chat-ai-term select { max-width: 112px; }

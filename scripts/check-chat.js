@@ -470,6 +470,141 @@ const waitFor = async (fn, ms = 10_000) => {
   geminiApi.close();
 }
 
+// 6d) Claude and Gemini themselves in the Chat, with the chat's own tools: a
+// command asked first and run in the terminal, its result back to the
+// model; the earlier turns (and their tool calls) read back; a picture
+{
+  const claudeSeen = [];
+  const claudeApi = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const c of req) raw += c;
+    const data = JSON.parse(raw);
+    claudeSeen.push(data);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const ev = (type, obj) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...obj })}\n\n`);
+    const last = data.messages.at(-1).content;
+    const result = Array.isArray(last) ? last.find((c) => c.type === 'tool_result') : null;
+    const blocks = result
+      ? [{ type: 'text', text: `Done: ${/hi-from-claude/.test(result.content) ? 'it said hi-from-claude' : `no (${String(result.content).slice(0, 60)})`}.` }]
+      : [{ type: 'thinking', thinking: 'A command will tell.' }, { type: 'text', text: 'Let me check.' }, { type: 'tool_use', id: `tu_cmd${claudeSeen.length}`, name: 'run_command', input: { command: 'echo hi-from-claude', why: 'to see' } }];
+    ev('message_start', { message: { id: 'm', type: 'message', role: 'assistant', model: data.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1 } } });
+    blocks.forEach((bl, i) => {
+      if (bl.type === 'text') {
+        ev('content_block_start', { index: i, content_block: { type: 'text', text: '' } });
+        ev('content_block_delta', { index: i, delta: { type: 'text_delta', text: bl.text } });
+      } else if (bl.type === 'thinking') {
+        ev('content_block_start', { index: i, content_block: { type: 'thinking', thinking: '', signature: '' } });
+        ev('content_block_delta', { index: i, delta: { type: 'thinking_delta', thinking: bl.thinking } });
+        ev('content_block_delta', { index: i, delta: { type: 'signature_delta', signature: 'sig' } });
+      } else {
+        ev('content_block_start', { index: i, content_block: { type: 'tool_use', id: bl.id, name: bl.name, input: {} } });
+        ev('content_block_delta', { index: i, delta: { type: 'input_json_delta', partial_json: JSON.stringify(bl.input) } });
+      }
+      ev('content_block_stop', { index: i });
+    });
+    ev('message_delta', { delta: { stop_reason: result ? 'end_turn' : 'tool_use', stop_sequence: null }, usage: { output_tokens: 20 } });
+    ev('message_stop', {});
+    res.end();
+  });
+  const geminiSeen = [];
+  const geminiApi = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const c of req) raw += c;
+    const data = JSON.parse(raw);
+    geminiSeen.push(data);
+    const back = data.contents.at(-1).parts.find((p) => p.functionResponse);
+    const parts = back ? [{ text: `Gemini saw: ${/hi-from-gemini/.test(back.functionResponse.response.result || '') ? 'hi-from-gemini' : 'nothing'}` }] : [{ functionCall: { name: 'run_command', args: { command: 'echo hi-from-gemini' } }, thoughtSignature: 'g1' }];
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 40, candidatesTokenCount: 8 } }));
+  });
+  const CLAUDE = await listen(claudeApi);
+  const GEMINI = await listen(geminiApi);
+  const keys = { claude: 'sk-test', gemini: 'gm-key' };
+  const counted = [];
+  let offline = false;
+  const cloud = {
+    apiKey: (p) => keys[p] || '',
+    baseURL: (p) => (p === 'gemini' ? GEMINI : CLAUDE),
+    model: async (p, wanted) => wanted || (p === 'gemini' ? 'gemini-3-flash' : 'claude-opus-5-5'),
+    count: (p, input, output) => counted.push({ p, input, output }),
+    offline: () => offline,
+  };
+  const cdir = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-chat-cloud-'));
+  const online = new Chats({ dataDir: cdir, config, teamModel: () => 'thinker:8b', cloud });
+  await online.open();
+  const until = async (chatId, test, ms = 20_000) => {
+    for (let t = 0; t < ms / 50; t++) {
+      const c = online.get(chatId);
+      if (test(c)) return c;
+      await pause(50);
+    }
+    return online.get(chatId);
+  };
+  const chat = online.create({ url: 'cloud' });
+  ok(chat.url === 'cloud' && chat.model === 'claude:', `a Claude chat (${chat.url} ${chat.model})`);
+  online.send(chat.id, { text: 'What does my terminal say?', fromThisPc: true });
+  // the command asks first, as for a local AI
+  let c = await until(chat.id, (x) => x.messages.at(-1).parts.some((p) => p.type === 'tool' && p.status === 'asking'));
+  const asking = c.messages.at(-1).parts.find((p) => p.type === 'tool');
+  ok(asking?.status === 'asking' && asking.command === 'echo hi-from-claude' && asking.why === 'to see', `Claude's command asks first (${asking?.status} ${asking?.command})`);
+  online.decide(chat.id, asking.id, 'allow', { fromThisPc: true });
+  c = await until(chat.id, (x) => !x.busy);
+  let reply = c.messages.at(-1);
+  const card = reply.parts.find((p) => p.type === 'tool');
+  ok(reply.status === 'done' && reply.model === 'claude:claude-opus-5-5' && card?.status === 'done' && /hi-from-claude/.test(card.output) && reply.parts[0].type === 'thinking' && reply.parts[0].text === 'A command will tell.' && reply.parts.at(-1).text === 'Done: it said hi-from-claude.', `the command ran in the terminal and Claude answered from it (${reply.status} ${reply.error || ''} ${reply.detail || ''} ${JSON.stringify(reply.parts.map((p) => [p.type, p.text || p.command || '']))})`);
+  const first = claudeSeen[0];
+  ok(/You are Claude \(claude-opus-5-5\)/.test(first.system[0].text) && first.system[0].cache_control && first.tools.some((t) => t.name === 'run_command' && t.input_schema.properties.command) && first.thinking?.type === 'adaptive', "Claude is told who it is, gets the chat's tools and thinks");
+  const second = claudeSeen[1];
+  const back = second.messages.at(-1).content[0];
+  ok(back.type === 'tool_result' && back.tool_use_id === 'tu_cmd1' && /hi-from-claude/.test(back.content) && second.messages.at(-2).content.some((b) => b.type === 'thinking' && b.signature === 'sig') && second.messages.at(-1).content.at(-1).cache_control, "the result goes back with its id, after Claude's own turn as it came (its thinking too); the newest message is cached");
+  ok(counted.length === 2 && counted.every((x) => x.p === 'claude' && x.input === 100), `each step counts in Claude's day (${JSON.stringify(counted)})`);
+  // the next turn reads the earlier one back: the call and its result as blocks, the thinking left out
+  online.send(chat.id, { text: 'And again?', fromThisPc: true });
+  c = await until(chat.id, (x) => x.messages.at(-1).parts.some((p) => p.type === 'tool' && p.status === 'asking'));
+  online.decide(chat.id, c.messages.at(-1).parts.find((p) => p.type === 'tool' && p.status === 'asking').id, 'deny', { fromThisPc: true });
+  c = await until(chat.id, (x) => !x.busy);
+  const hist = claudeSeen[2].messages;
+  ok(hist[0].role === 'user' && hist[0].content.at(-1).text === 'What does my terminal say?' && hist[1].role === 'assistant' && hist[1].content.some((b) => b.type === 'tool_use' && b.id === 'tu_cmd1' && b.input.command === 'echo hi-from-claude') && !hist[1].content.some((b) => b.type === 'thinking') && hist[2].content[0].type === 'tool_result' && hist[2].content[0].tool_use_id === 'tu_cmd1' && hist[3].role === 'assistant' && hist[3].content[0].text.startsWith('Done') && hist.at(-1).content.at(-1).text === 'And again?', `the earlier turn, its call and its result are read back (${JSON.stringify(hist.map((m) => [m.role, m.content.map((b) => b.type)]))})`);
+  reply = c.messages.at(-1);
+  ok(reply.parts.find((p) => p.type === 'tool')?.status === 'denied' && /did not allow/.test(claudeSeen.at(-1).messages.at(-1).content[0].content) && reply.parts.at(-1).text.startsWith('Done: no'), 'a command the user said no to: Claude is told, and goes on');
+  // the terminal off (or a message from another device): no run_command offered
+  online.send(chat.id, { text: 'From the iPad', fromThisPc: false });
+  c = await until(chat.id, (x) => !x.busy);
+  ok(!(claudeSeen.at(-1).tools || []).some((t) => t.name === 'run_command') && claudeSeen.at(-1).messages.some((m) => m.role === 'assistant' && m.content.some((b) => b.type === 'text' && /\(Earlier: run_command/.test(b.text))), 'from another device there is no terminal, and earlier commands are told as text');
+  // a picture goes to Claude as an image block
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const dir = path.join(cdir, 'chat-files', chat.id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'pic1--screen.png'), Buffer.from(PNG, 'base64'));
+  online.send(chat.id, { text: 'What is in this?', files: [{ id: 'pic1', name: 'screen.png', kind: 'image', size: 68 }], fromThisPc: false });
+  c = await until(chat.id, (x) => !x.busy);
+  const asked = claudeSeen.at(-1).messages.findLast((m) => m.role === 'user' && m.content.some((b) => b.type === 'text' && b.text.startsWith('What is in this?')));
+  ok(asked?.content.some((b) => b.type === 'image' && b.source.data === PNG && b.source.media_type === 'image/png'), 'a picture sent in the chat goes to Claude');
+  // Gemini: its call, its signature back, the answer
+  const g = online.create({ url: 'cloud', model: 'gemini:', terminal: 'auto' });
+  online.send(g.id, { text: 'Say hi', fromThisPc: true });
+  c = await until(g.id, (x) => !x.busy);
+  reply = c.messages.at(-1);
+  ok(reply.status === 'done' && reply.model === 'gemini:gemini-3-flash' && reply.parts.find((p) => p.type === 'tool')?.status === 'done' && reply.parts.at(-1).text === 'Gemini saw: hi-from-gemini', `Gemini ran its command (asked nothing: "just run") and answered (${reply.status} ${reply.error || ''} ${reply.detail || ''})`);
+  ok(geminiSeen[1].contents.at(-2).parts[0].thoughtSignature === 'g1' && geminiSeen[0].tools[0].functionDeclarations.some((d) => d.name === 'run_command') && /You are Gemini/.test(geminiSeen[0].systemInstruction.parts[0].text), "Gemini gets the chat's tools and is told who it is; its own turn goes back with its signature");
+  online.send(g.id, { text: 'Once more', fromThisPc: true });
+  c = await until(g.id, (x) => !x.busy);
+  ok(geminiSeen.at(-2).contents.some((m) => m.role === 'model' && /\(Earlier step: run_command/.test(m.parts[0].text || '')), "Gemini reads the earlier turn's steps back as text");
+  // no key, or offline: said
+  keys.claude = '';
+  const nk = online.create({ url: 'cloud', model: 'claude:' });
+  online.send(nk.id, { text: 'Hi', fromThisPc: true });
+  c = await until(nk.id, (x) => !x.busy);
+  ok(c.messages.at(-1).status === 'error' && c.messages.at(-1).error === 'chat.err.noClaudeKey', `no Claude key: said (${c.messages.at(-1).error})`);
+  keys.claude = 'sk-test';
+  offline = true;
+  online.send(nk.id, { text: 'Hi again', fromThisPc: true });
+  c = await until(nk.id, (x) => !x.busy);
+  ok(c.messages.at(-1).error === 'chat.err.offline', 'Offline mode: said');
+  claudeApi.close();
+  geminiApi.close();
+}
+
 // 7) Local Web: the AI searches the downloaded articles, reads a page, and answers from it
 {
   const chat = chats.create({});

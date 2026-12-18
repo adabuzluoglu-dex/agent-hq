@@ -60,6 +60,8 @@ const HELP = `
   ${bold('/agents')}                 what every agent is doing
   ${bold('/status')}                 Agent HQ and the local AI
   ${bold('/new')}                    a new chat
+  ${bold('/ai claude')}              chat with Claude instead (or gemini, brain1, local; a model after a colon:
+                         /ai claude:claude-opus-5-5); it uses the same tools as in the Chat
   ${bold('/open')}                   open Agent HQ in the browser
   ${bold('/check')}                  check the local AI and fix what it can
   ${bold('/log')}                    the last lines of Agent HQ's log
@@ -72,6 +74,7 @@ const HELP = `
 let rl = null;
 let busy = false; // a reply is coming in
 let chatId = '';
+let chatAi = {}; // the next chat's AI: {} = the local AI, or { url: 'cloud' | 'brain1', model }
 const replies = new Map(); // assistant message id -> what's printed of it
 let waiting = null; // { messageId, resolve } while a reply comes in
 const taskStatus = new Map(); // task id -> its last status
@@ -237,9 +240,19 @@ function askToRun(part) {
   ask();
 }
 
+// "/ai claude", "/ai gemini:gemini-3-flash", "/ai brain1", "/ai local": the chat's AI ({} = the local AI)
+function aiChoice(want) {
+  const m = String(want || '').trim().match(/^(claude|gemini|brain1|local)(?::(\S+))?$/i);
+  if (!m) return null;
+  const who = m[1].toLowerCase();
+  if (who === 'local') return {};
+  if (who === 'brain1') return { url: 'brain1', model: m[2] ? (/^(claude|gemini):/.test(m[2]) ? m[2] : `claude:${m[2]}`) : '' };
+  return { url: 'cloud', model: `${who}:${m[2] || ''}` };
+}
+
 async function chat(text) {
   try {
-    if (!chatId) chatId = (await api('/api/chat', { method: 'POST', body: {} })).id;
+    if (!chatId) chatId = (await api('/api/chat', { method: 'POST', body: chatAi })).id;
     const sent = await api(`/api/chat/${chatId}/send`, { method: 'POST', body: { text } });
     const reply = sent.messages?.at(-1);
     if (!reply) return;
@@ -317,6 +330,14 @@ async function command(line) {
     case 'new':
       chatId = '';
       return console.log('A new chat: the next thing you type starts it.');
+    case 'ai': {
+      const want = String(arg || '').trim().toLowerCase();
+      const pick = aiChoice(want);
+      if (!pick) return console.log('Which AI? /ai claude, /ai gemini, /ai brain1 or /ai local (a model after a colon: /ai claude:claude-opus-5-5)');
+      chatAi = pick;
+      chatId = '';
+      return console.log(`A new chat with ${pick.url === 'cloud' ? (pick.model.startsWith('gemini') ? 'Gemini' : 'Claude') : pick.url === 'brain1' ? 'Brain 1' : 'the local AI'}: the next thing you type starts it.`);
+    }
     case 'open':
       openBrowser(url());
       return console.log(`Opening ${url()}`);

@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hfModelFiles, quantOf, resolveModelRef, searchHf } from '../server/anymodel.js';
-import { parseArgs, parseModelfile } from './agent.js';
+import { onlineModel, parseArgs, parseModelfile } from './agent.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let failures = 0;
@@ -90,6 +90,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   ok(same(a.words, ['qwen3:8b', 'what', 'is', 'this']) && a.opts.verbose === true && a.opts.system === 'Be brief.' && a.opts.keepalive === '5m' && a.opts.f === 'Modelfile', `the words and the options (${JSON.stringify(a)})`);
   const t = parseArgs(['nova', 'read', 'these', '--claude', '--browser', '--file', 'a.pdf', '--file=b.txt']);
   ok(same(t.words, ['nova', 'read', 'these']) && t.opts.claude === true && t.opts.browser === true && same(t.opts.files, ['a.pdf', 'b.txt']), `agent task: who does it, Chrome, and every --file (${JSON.stringify(t)})`);
+  ok(onlineModel('claude') === 'claude:' && onlineModel('Gemini:gemini-3-flash') === 'gemini:gemini-3-flash' && onlineModel('claude:claude-opus-5-5') === 'claude:claude-opus-5-5' && onlineModel('qwen3:8b') === '' && onlineModel('claudette') === '', 'agent run claude / gemini[:model]: through Agent HQ; any other name is a local model');
   const spec = parseModelfile(['# a helper', 'FROM qwen3:8b', 'PARAMETER temperature 0.2', 'PARAMETER num_ctx 8192', 'PARAMETER stop "<|im_end|>"', 'PARAMETER stop </s>', 'SYSTEM """You are short.', 'Very short."""', 'MESSAGE user Hi', 'MESSAGE assistant Hello.', 'TEMPLATE "{{ .Prompt }}"'].join('\r\n'));
   ok(spec.from === 'qwen3:8b' && spec.parameters.temperature === 0.2 && spec.parameters.num_ctx === 8192 && same(spec.parameters.stop, ['<|im_end|>', '</s>']), `FROM and PARAMETER, numbers as numbers, stop as a list (${JSON.stringify(spec.parameters)})`);
   ok(spec.system === 'You are short.\nVery short.' && spec.template === '{{ .Prompt }}' && same(spec.messages, [{ role: 'user', content: 'Hi' }, { role: 'assistant', content: 'Hello.' }]), `SYSTEM over two lines, TEMPLATE, MESSAGE (${JSON.stringify(spec)})`);
@@ -196,11 +197,29 @@ const files = http.createServer((req, res) => {
 });
 await new Promise((r) => files.listen(0, '127.0.0.1', r));
 
+// a pretend Claude API (for agent run claude, through Agent HQ's chat): it answers what it was told
+const claudeApi = http.createServer(async (req, res) => {
+  let raw = '';
+  for await (const c of req) raw += c;
+  const q = JSON.parse(raw || '{}');
+  const said = q.messages?.at(-1)?.content?.at?.(-1)?.text || '';
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  const ev = (type, obj) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...obj })}\n\n`);
+  ev('message_start', { message: { id: 'm', type: 'message', role: 'assistant', model: q.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } } });
+  ev('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+  for (const w of ['Hello ', 'from ', `Claude: ${said}`]) ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text: w } });
+  ev('content_block_stop', { index: 0 });
+  ev('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } });
+  ev('message_stop', {});
+  res.end();
+});
+await new Promise((r) => claudeApi.listen(0, '127.0.0.1', r));
+
 const data = path.join(tmp, 'data');
 fs.mkdirSync(data);
-fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ localUrl: `http://127.0.0.1:${ollama.address().port}`, autoSetup: false, own: { on: false } }));
+fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ localUrl: `http://127.0.0.1:${ollama.address().port}`, autoSetup: false, own: { on: false }, coachClaudeKey: 'sk-test' }));
 const port = 4100 + Math.floor(Math.random() * 400);
-const env = { ...process.env, PORT: String(port), DATA_DIR: data, AGENTHQ_NO_AUTOSETUP: '1', NO_COLOR: '1' };
+const env = { ...process.env, PORT: String(port), DATA_DIR: data, AGENTHQ_NO_AUTOSETUP: '1', NO_COLOR: '1', HQ_CLAUDE_URL: `http://127.0.0.1:${claudeApi.address().port}` };
 const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js'), '--no-open'], { env, stdio: 'ignore' });
 const agent = (args, { input = '', timeout = 60_000 } = {}) =>
   new Promise((resolve) => {
@@ -219,6 +238,12 @@ try {
   ok(r.code === 0 && /Local AI/.test(r.stdout) && /Ollama/.test(r.stdout), `agent status (${show(r)})`);
   r = await agent(['list']);
   ok(r.code === 0 && /^NAME\s+SIZE/m.test(r.stdout) && /qwen3:4b\s+2\.5 GB/.test(r.stdout), `agent list (${show(r)})`);
+
+  // Claude and Gemini through Agent HQ's chat (it holds the keys)
+  r = await agent(['run', 'claude', 'Say hi']);
+  ok(r.code === 0 && /Hello from Claude: Say hi/.test(r.stdout), `agent run claude (${show(r)})`);
+  r = await agent(['run', 'gemini', 'Say hi']);
+  ok(r.code === 1 && /Gemini needs your Gemini key/.test(r.stderr), `agent run gemini without its key says so (${show(r)})`);
 
   // pull: a name, one that isn't there, a Hugging Face link
   r = await agent(['pull', 'tiny:1b']);
@@ -287,6 +312,7 @@ try {
   server.kill();
   ollama.close();
   files.close();
+  claudeApi.close();
   await new Promise((r) => setTimeout(r, 300));
   fs.rmSync(tmp, { recursive: true, force: true });
 }

@@ -84,11 +84,12 @@ Where things live:
    - **💰 Money engine 2.0**: tabs (overview, sectors, studio, earnings, about you); each job on/off, its brain, its schedule and notes (`config.engineJobs`).
    - **🎬 The studio** (`studio.js`, `media.js`): channels → scripts → pictures, voice, Chrome's words, ffmpeg → a 1080×1920 MP4 → approve → an agent posts it in Chrome (`browser_upload`, `studio_posted`) → its numbers (`studio_stats`) → the next scripts learn from the best. Autopilot per channel. An upload asks first unless the user approved that video.
    - Details and every rule are in `HANDOFF.md` §4.
-4. **What could come next in the same spirit** (only if the user wants it):
+4. **Then "every feature can use Claude"** (also on `main`, not released): Claude and Gemini in the Chat with all the chat's tools (`cloudloop.js`, url `cloud`); **the team's default** (`defaultWorker`: everything on Claude in one click, Accounts › Who does it); "Who does it" in the Research Lab and missions; Debug with AI on the default Claude/Gemini; the console's `/ai claude` and `agent run claude`.
+5. **What could come next in the same spirit** (only if the user wants it):
    - A "make a picture" tool in the Chat (the team has image generation; the chat doesn't).
    - Agents running on Brain 3.
    - Split GGUF files.
-5. **Not tested with real accounts or keys:** signing in to real Gmail or Instagram in Agent HQ's Chrome, posting on the real Instagram/TikTok/YouTube, and real Gemini/Claude keys for the studio were never tried. The browser and studio parts are tested against pages and APIs served by the tests.
+6. **Not tested with real accounts or keys:** signing in to real Gmail or Instagram in Agent HQ's Chrome, posting on the real Instagram/TikTok/YouTube, and real Gemini/Claude keys for the studio were never tried. The browser and studio parts are tested against pages and APIs served by the tests.
 
 ## Running things on this computer
 
@@ -130,7 +131,7 @@ git push origin main
   - `index.js` holds every route, SSE, who may do what, and the MCP tools for Claude Code and the chat's team tools.
   - `runtime.js` is the agents' work loop: tools, `use_feature`, the local AI, Claude or Gemini via `brainFor`, approvals, the Money engine's jobs.
   - `providers.js` talks to Ollama/OpenAI-style AIs, Claude (`runClaude`) and Gemini (`runGemini`, with `gemini.js`), handles the model turns and Power's places.
-  - `chat.js` is the Chat: terminal, Local Web, Chrome and team tools. `brain1chat.js` and `hqinfo.js` are Brain 1's chat.
+  - `chat.js` is the Chat: terminal, Local Web, Chrome and team tools, on a local AI or on Claude/Gemini (`cloudloop.js`). `brain1chat.js` and `hqinfo.js` are Brain 1's chat.
   - `claudecode.js`, `hq-mcp.js` and `manifesto.js` are Claude Code in the Chat.
   - `browser.js` and `accounts.js` are Chrome and the accounts.
   - `studio.js` and `media.js` are the Money engine's 🎬 studio (videos, posting, the autopilot; ffmpeg).

@@ -13,31 +13,20 @@
 
 import { CLAUDE_MODEL } from './config.js';
 import { geminiDefault } from './coach.js';
-import { geminiResults, geminiStep, shrinkGemini } from './gemini.js';
-import { claudeError, geminiError } from './providers.js';
+import { geminiError } from './providers.js';
+import { CloudError, claudeReply, cloudModel, geminiReply } from './cloudloop.js';
 
 export const BRAIN1 = 'brain1';
 const STEPS = 14;
 const MAX_TOKENS = 16_000;
 const HISTORY = 30; // earlier messages read back
-let anthropicSdk = null;
-const claudeSdk = async () => (anthropicSdk ||= (await import('@anthropic-ai/sdk')).default);
 const id = () => Math.random().toString(36).slice(2, 14);
 const clip = (v, n) => String(v ?? '').slice(0, n);
 
-export class Brain1Error extends Error {
-  constructor(key, detail = '') {
-    super(key);
-    this.key = key;
-    this.detail = detail;
-  }
-}
+export const Brain1Error = CloudError;
 
 // "claude:claude-opus-5-5" -> { provider: 'claude', model: 'claude-opus-5-5' }
-export function brain1Model(value) {
-  const m = String(value || '').match(/^(claude|gemini)(?::(.*))?$/);
-  return m ? { provider: m[1], model: (m[2] || '').trim() } : { provider: '', model: '' };
-}
+export const brain1Model = cloudModel;
 
 export class Brain1Chat {
   // tools(): the hq_* and team tools' specs ({ name, description, schema });
@@ -122,8 +111,8 @@ export class Brain1Chat {
   }
 
   // A tool call as a step card (the browser's card: its name, what it got).
-  async tool(chat, reply, turn, step, name, args, emit) {
-    const part = { type: 'browser', id: id(), callId: '', step, name, args: Object.fromEntries(Object.entries(args || {}).slice(0, 8)), status: 'running', title: '', url: '', note: '', question: '', forModel: '' };
+  async tool(chat, reply, turn, step, name, args, emit, callId = '') {
+    const part = { type: 'browser', id: id(), callId, step, name, args: Object.fromEntries(Object.entries(args || {}).slice(0, 8)), status: 'running', title: '', url: '', note: '', question: '', forModel: '' };
     reply.parts.push(part);
     emit();
     let out;
@@ -163,104 +152,15 @@ export class Brain1Chat {
     const tools = this.tools();
     const system = await this.system();
     const history = this.history(chat, reply);
-    if (provider === 'claude') await this.claude({ chat, reply, turn, model, system, history, tools, emit, emitSoon, count });
-    else await this.gemini({ chat, reply, turn, model, system, history, tools, emit, count });
+    const signal = turn.controller.signal;
+    const run = (call, step) => this.tool(chat, reply, turn, step, call.name, call.args, emit, call.id);
+    if (provider === 'claude') {
+      const messages = history.map((h) => ({ role: h.role, content: [{ type: 'text', text: h.text }] }));
+      await claudeReply({ apiKey: this.config.data.coachClaudeKey, baseURL: this.coach.urls.claude, model, system, messages, tools, maxTokens: MAX_TOKENS, steps: STEPS, signal, reply, emit, emitSoon, run, count });
+    } else {
+      const contents = history.map((h) => ({ role: h.role === 'assistant' ? 'model' : 'user', parts: [{ text: h.text }] }));
+      await geminiReply({ apiKey: this.config.data.coachGeminiKey, baseURL: this.coach.urls.gemini, model, system, contents, tools, steps: STEPS, signal, reply, emit, run, count });
+    }
     reply.stats = { ms: Date.now() - started, input: usage.input, output: usage.output, tps: 0, turns: usage.steps };
-  }
-
-  async claude({ chat, reply, turn, model, system, history, tools, emit, emitSoon, count }) {
-    const Anthropic = await claudeSdk();
-    const client = new Anthropic({ apiKey: this.config.data.coachClaudeKey, ...(this.coach.urls.claude ? { baseURL: this.coach.urls.claude } : {}), timeout: 10 * 60_000, maxRetries: 2 });
-    const messages = history.map((h) => ({ role: h.role, content: [{ type: 'text', text: h.text }] }));
-    const specs = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.schema }));
-    for (let step = 0; step < STEPS; step++) {
-      const final = step === STEPS - 1;
-      const thinking = this.refuses.has(model) ? null : { type: 'adaptive' };
-      const params = { model, max_tokens: MAX_TOKENS, system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }], messages, ...(specs.length ? { tools: specs, ...(final ? { tool_choice: { type: 'none' } } : {}) } : {}), ...(thinking ? { thinking } : {}) };
-      let think = null;
-      let text = null;
-      let res;
-      try {
-        const stream = client.messages.stream(params, { signal: turn.controller.signal });
-        stream.on('thinking', (delta) => {
-          if (!think) reply.parts.push((think = { type: 'thinking', text: '', done: false, ms: 0, at: Date.now() }));
-          think.text += delta;
-          emitSoon();
-        });
-        stream.on('text', (delta) => {
-          if (think && !think.done) {
-            think.done = true;
-            think.ms = Date.now() - think.at;
-          }
-          if (!text) reply.parts.push((text = { type: 'text', text: '' }));
-          text.text += delta;
-          emitSoon();
-        });
-        res = await stream.finalMessage();
-      } catch (err) {
-        if (turn.controller.signal.aborted) throw err;
-        // a model that takes no adaptive thinking: asked again without it
-        if (thinking && err instanceof Anthropic.BadRequestError && /thinking/i.test(err.message)) {
-          this.refuses.add(model);
-          for (const p of [think, text]) if (p) reply.parts.splice(reply.parts.indexOf(p), 1);
-          step--;
-          continue;
-        }
-        throw claudeError(Anthropic, err);
-      }
-      if (think) think.done = true;
-      const u = res.usage || {};
-      count((u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), u.output_tokens || 0);
-      const blocks = res.content || [];
-      const said = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('');
-      if (said && !text) reply.parts.push((text = { type: 'text', text: said }));
-      else if (text) text.text = said || text.text;
-      if (text && !text.text.trim()) reply.parts.splice(reply.parts.indexOf(text), 1);
-      messages.push({ role: 'assistant', content: blocks });
-      const calls = blocks.filter((b) => b.type === 'tool_use');
-      emit();
-      if (!calls.length) {
-        if (res.stop_reason === 'refusal') throw new Brain1Error('err.claudeRefused');
-        return;
-      }
-      const results = [];
-      for (const c of calls) {
-        if (turn.controller.signal.aborted) return;
-        const out = await this.tool(chat, reply, turn, step, c.name, c.input, emit);
-        results.push({ type: 'tool_result', tool_use_id: c.id, content: out.content, ...(out.isError ? { is_error: true } : {}) });
-      }
-      messages.push({ role: 'user', content: results });
-    }
-  }
-
-  async gemini({ chat, reply, turn, model, system, history, tools, emit, count }) {
-    const contents = history.map((h) => ({ role: h.role === 'assistant' ? 'model' : 'user', parts: [{ text: h.text }] }));
-    for (let step = 0; step < STEPS; step++) {
-      const final = step === STEPS - 1;
-      shrinkGemini(contents);
-      let res;
-      try {
-        res = await geminiStep({ apiKey: this.config.data.coachGeminiKey, baseURL: this.coach.urls.gemini, model, system, contents, tools, final, signal: turn.controller.signal });
-      } catch (err) {
-        if (turn.controller.signal.aborted) throw err;
-        throw geminiError(err);
-      }
-      count(res.input, res.output);
-      if (res.thought) reply.parts.push({ type: 'thinking', text: res.thought, done: true, ms: 0 });
-      if (res.text.trim()) reply.parts.push({ type: 'text', text: res.text });
-      contents.push(res.content);
-      emit();
-      if (!res.calls.length || final) {
-        if (!res.text.trim() && !reply.parts.some((p) => p.type === 'text')) throw new Brain1Error('err.geminiRefused', res.finish);
-        return;
-      }
-      const results = [];
-      for (const c of res.calls) {
-        if (turn.controller.signal.aborted) return;
-        const out = await this.tool(chat, reply, turn, step, c.name, c.args, emit);
-        results.push({ id: c.id, name: c.name, content: out.content, error: out.isError, image: out.image });
-      }
-      contents.push(geminiResults(results));
-    }
   }
 }

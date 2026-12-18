@@ -29,7 +29,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { geminiAllModels, geminiImage, geminiSpeech, geminiStep, geminiVideo, mediaModels, GEMINI_VOICES } from './gemini.js';
+import { geminiAllModels, geminiImage, geminiSpeech, geminiVideo, mediaModels, GEMINI_VOICES } from './gemini.js';
 import { jsonIn } from './coach.js';
 import { MediaError, composeVideo, coverOf, findFfmpeg, installFfmpeg, mediaSeconds, run, speakLocal, systemVoice, VIDEO_H, VIDEO_W } from './media.js';
 
@@ -495,32 +495,16 @@ export class Studio extends EventEmitter {
     return script;
   }
 
-  // One answer from the channel's brain (as the agent who runs it).
+  // One answer from the channel's brain (as the agent who runs it): Claude
+  // or Gemini online (counted in its day), else the local AI.
   async ask(c, system, prompt) {
     const brain = this.runtime.brainFor(c.agentId, { brain: c.brain });
-    if (brain.provider === 'claude') {
-      const Anthropic = (await import('@anthropic-ai/sdk')).default;
-      const client = new Anthropic({ apiKey: brain.apiKey, ...(brain.baseURL ? { baseURL: brain.baseURL } : {}), timeout: 5 * 60_000, maxRetries: 2 });
-      const res = await client.messages.create({ model: brain.model, max_tokens: 4000, system, messages: [{ role: 'user', content: prompt }] });
-      this.countCloud('claude', res.usage?.input_tokens || 0, res.usage?.output_tokens || 0);
-      return (res.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
-    }
-    if (brain.provider === 'gemini') {
-      const model = await this.runtime.geminiModelFor(brain);
-      const res = await geminiStep({ apiKey: brain.apiKey, baseURL: brain.baseURL, model, system, contents: [{ role: 'user', parts: [{ text: prompt }] }], thinking: false, maxTokens: 6000 });
-      this.countCloud('gemini', res.input, res.output);
-      return res.text;
+    if (brain.provider === 'claude' || brain.provider === 'gemini') {
+      const out = await this.runtime.cloudThink({ provider: brain.provider, system, prompt, maxTokens: brain.provider === 'gemini' ? 6000 : 4000, signal: AbortSignal.timeout(15 * 60_000) });
+      return out.text;
     }
     const out = await this.runtime.think({ agentId: c.agentId, prompt, system, maxSteps: 1, maxTokens: 3000, effort: 'low', signal: AbortSignal.timeout(15 * 60_000) });
     return String(out.text || '').replace(/<think>[\s\S]*?(<\/think>|$)/g, '');
-  }
-
-  countCloud(provider, input, output) {
-    const d = this.runtime.workToday?.(provider);
-    if (!d) return;
-    d.steps += 1;
-    d.input += input;
-    d.output += output;
   }
 
   // The pictures, the voice, the words over each scene, and the video.

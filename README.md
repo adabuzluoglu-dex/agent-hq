@@ -222,6 +222,7 @@ Every package comes with an `agent` command that works like `ollama`: `agent run
 agent run qwen3:8b                         # talk to a model (downloaded first when it isn't here)
 agent run qwen3:8b "write a haiku" --verbose
 echo "summarise this" | agent run qwen3:4b # piped text works too
+agent run claude                           # Claude, through Agent HQ (your key); also gemini, claude:<model>
 agent pull gpt-oss:120b                    # Ollama's library
 agent pull hf.co/unsloth/Qwen3-4B-GGUF:Q4_K_M
 agent pull https://huggingface.co/unsloth/Qwen3-4B-GGUF/blob/main/Qwen3-4B-Q4_K_M.gguf
@@ -666,7 +667,7 @@ Sign in to each site on the **🧭 Accounts** page first; the studio shows wheth
 | 💼 Career & business | Business plan · CV and cover letter · Job search plan · Pitch deck outline · Client email templates |
 | 🏠 Everyday life | Plan a trip · Weekly meal plan · Monthly budget · Gift ideas |
 
-For example **Launch a digital product** asks for a topic and who it's for; Scout finds what sells right now, Nova makes the whole product and saves it as a file, and Echo writes the sales listing and five launch posts. Missions come in English and Turkish (the agents write in your language). The missions are in `public/js/missions.js`: add your own there.
+For example **Launch a digital product** asks for a topic and who it's for; Scout finds what sells right now, Nova makes the whole product and saves it as a file, and Echo writes the sales listing and five launch posts. **Who does it** picks the local AI, Claude or Gemini for every step (or leaves it to each agent's own choice). Missions come in English and Turkish (the agents write in your language). The missions are in `public/js/missions.js`: add your own there.
 
 ## 🔬 Research Lab: one question, several agents
 
@@ -676,7 +677,7 @@ For example **Launch a digital product** asks for a topic and who it's for; Scou
 - **Standard**: three angles, each to its own agent: 📚 facts and evidence (Nova), 📰 what's new (Scout), 📈 market and numbers (Atlas).
 - **Deep**: five angles with more steps each, adding 💬 what people say (Echo) and 💰 costs and money (Ledger). You can also pick 🛠️ how it works (Byte) and 🗂️ how to act on it (Hermes).
 
-Each agent searches the web widely, reads the best sources and writes its findings with links; when every angle is done, Sage writes one report (a short answer, key findings with sources, where sources disagree, next steps, all the sources) and saves it to the 📚 library so the team can use it later. While it runs you see each angle's progress and the searches being made; afterwards, the report and every source.
+**Who does it** picks the local AI, Claude or Gemini for every angle and the report (or leaves it to each agent's own choice). Each agent searches the web widely, reads the best sources and writes its findings with links; when every angle is done, Sage writes one report (a short answer, key findings with sources, where sources disagree, next steps, all the sources) and saves it to the 📚 library so the team can use it later. While it runs you see each angle's progress and the searches being made; afterwards, the report and every source.
 
 ## 🧭 Chrome and your accounts: the team works in a real browser
 
@@ -705,8 +706,9 @@ Services that give keys: **GitHub**, a **Discord** or **Telegram** bot, **Slack*
 
 Every piece of work can be done by **the local AI** (free, private, on this PC), by **Claude** (much better on real websites and long jobs, and it sees the pages' pictures; it uses your Claude key, the one Brain 1 uses, and costs money on your Claude account) or by **✦ Gemini** (Google's; fast, sees pictures and PDFs too, with your Gemini key):
 
-- **Each agent**: its **AI brain** tab (or the list on the *Who does it* tab) has **Who does its work**: the local AI, or Claude with the model you pick.
-- **Each task**: every task box has **Who does it** under *More*: the agent's own choice, the local AI or Claude. A follow-up, the parts it hands to teammates and the next steps of a chain go on the same way.
+- **For everything at once**: **Who does the work by default** at the top of the *Who does it* tab: the local AI, Claude or Gemini. Every agent without a choice of its own works on it (*The team's default* in its list), and so does every feature that gives the team work: tasks, missions, the Research Lab, the Money engine and its studio, training, the browser's work. Without a key, in Offline mode or past the day's limit, the local AI goes on, and the log says why.
+- **Each agent**: its **AI brain** tab (or the list on the *Who does it* tab) has **Who does its work**: the team's default, the local AI, or Claude or Gemini with the model you pick.
+- **Each task**: every task box has **Who does it** under *More*: the agent's own choice, the local AI, Claude or Gemini; so do missions and the Research Lab. A follow-up, the parts it hands to teammates and the next steps of a chain go on the same way.
 - **Browser and account work**: the Chrome tab's task box (*What should be done in the browser?*) gives the task to the agent you pick, on the brain the *Who does it* tab chooses.
 - **✦ Gemini**: the same choices everywhere (each agent, each task, the browser's work, `agent task --gemini`, the console's `/task … --gemini`). Add its key on the *Who does it* tab (**Check and save**: it's tried first, and Brain 1 stays as it is) and pick a model, or leave it to the newest Flash. Gemini thinks as it needs, uses every tool, gets the pages' pictures and your PDFs, and has its own steps a day (300 by default). Without a key or past its limit, the local AI does the work and the log says why.
 - **Claude's limits**: the steps a day (300 by default, 10 to 5,000), today's steps and tokens on the *Who does it* tab, and the model (Brain 1's when it's on Claude, else the recommended one). Without a key, in Offline mode, or past the limit, the work is done by the local AI and the task's log says why; near the limit Claude writes its answer with what it has. Work Claude did isn't checked by Brain 1 again. Claude works with every feature at once, thinks as it needs (adaptive thinking), reads PDFs and pictures you give the task, and its instructions and tools are cached between steps to cost less.
@@ -854,6 +856,15 @@ Pick **Claude Code** at the top of 💬 Chat and you talk to Anthropic's coding 
 - **Agent HQ's own tools** (`mcp__hq__…`, in every mode): your **Chrome** in the chat's own tab (`browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_press`, `browser_scroll`, `browser_back`, `browser_screenshot`), your **accounts** (`accounts_list`, `account_api` with your keys, which it never sees), **Local Web**, your **documents** and the **team library**, and **the team** (`team_task` gives an agent a task on the local AI or on Claude, `team_tasks`, `team_result`). A click that sends or buys asks you in the chat first. They come from a small MCP server of Agent HQ's (`server/hq-mcp.js`) that asks Agent HQ for each call.
 - One conversation is one Claude Code session: each message goes on with it (`--resume`), so it remembers what it did. Under the hood it's Claude Code's print mode (`claude -p --output-format stream-json`); asking first goes through a small MCP server of Agent HQ's (`server/cc-approve.js`, `--permission-prompt-tool`).
 
+### ✳️ Claude and Gemini in the Chat
+
+Pick **✳️ Claude** or **✦ Gemini** at the top of 💬 Chat (or **Chat with Claude** in a new chat's welcome) and you talk to them online with your own key, in the same chat as a local AI's: the thinking as it comes, Markdown, and **every tool**: ⌨️ the terminal (each command asks first, as always), 🌐 Local Web, 🧭 your Chrome (a click that sends asks first) and 👥 the team. Files work too: their text goes into the message, and the pictures of your newest messages go to the model, which sees them.
+
+- The model is picked at the top (each one your key may use); with none picked, the one the team's work uses.
+- Each answer counts in Claude's or Gemini's day on the *Who does it* tab, but the day's limit doesn't stop a chat: it's for the team's work. Without a key, or in Offline mode, the chat says so.
+- It reads the whole conversation back, whoever wrote the earlier answers (a local AI too), with the commands and pages it used; switch the AI in the middle of a chat and the next one knows what was done.
+- In the 🖥️ **Agent HQ window** type `/ai claude` (or `gemini`, `brain1`, `local`), and on any terminal `agent run claude`.
+
 ### 🧠 Brain 1 in the Chat: what's going on, analysed
 
 Pick **🧠 Brain 1** at the top of 💬 Chat and you talk to Agent HQ's own brain on Claude or Gemini (with your key; pick the model at the top). It sees everything in Agent HQ and reports on it: which agents work on what, what's queued, what failed and why, what waits for you, the local AI and its models, Claude's and Gemini's work today, the Money engine and its income, the studio's channels and videos, Chrome and your accounts. Ask *"what's going on?"*, *"why did Quill's task fail?"* or press **📊 Full report** for the whole picture with problems and next steps.
@@ -930,7 +941,7 @@ In ⚙️ **Settings › Phone notifications**, paste a link and your phone gets
 
 When a task fails (or the result isn't what you wanted), open it and tap **🐞 Debug with AI**. The debugger reads the task, its activity log, the error, the result, the agent's AI settings and its apps, and explains **what happened**, **why** and **how to fix it**: a setting to change, a fix for your `.bat` file, or a better way to word the task. When rewording would help, it suggests new task text that you can edit and run with **Run again with this**.
 
-It uses Brain 1 when it's connected, else the team's model from ⚙️ Settings, not the agent's own, so it still works when an agent's own model or local AI app is the problem. It also sees how the local AI is doing right now (running, loading, which models are downloaded). The report is saved with the task.
+It uses Brain 1 when it's connected, else Claude or Gemini when the team's work goes to it by default (Accounts › Who does it), else the team's model from ⚙️ Settings, not the agent's own, so it still works when an agent's own model or local AI app is the problem. It also sees how the local AI is doing right now (running, loading, which models are downloaded). The report is saved with the task.
 
 #### 🐞 Debug with AI on every screen
 
@@ -1086,6 +1097,8 @@ server/
                 use, API keys added to requests by Agent HQ (never shown to an AI)
   gemini.js     Gemini for the team: tools as function declarations, a step of work, pictures (Gemini image
                 models and Imagen), voices (text to speech, as WAV) and Veo clips
+  cloudloop.js  Claude or Gemini writing one chat reply with tools (streamed thinking and words, the tool
+                calls run by the caller): the Chat's Claude and Gemini, and Brain 1's chat
   brain1chat.js Brain 1 in the Chat: Claude or Gemini with Agent HQ's own tools, thinking and step cards
   hqinfo.js     What Brain 1 reads: the overview, tasks, a task, the activity, a screen's checks, the studio
   studio.js     The Money engine's studio: channels, scripts, making a video, approving, posting in Chrome,

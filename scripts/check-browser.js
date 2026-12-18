@@ -231,7 +231,14 @@ const FLAGS = process.platform === 'linux' ? '--no-sandbox --password-store=basi
   cfg.updateAgent('nova', { worker: 'claude', claudeModel: 'claude-own-z' });
   ok(cfg.claudeBrain('nova').model === 'claude-own-z' && cfg.publicAgentConfig('nova').worker === 'claude', "…the agent's own above all");
   cfg.updateAgent('nova', { worker: 'local' });
-  ok(!cfg.agent('nova').worker && cfg.publicAgentConfig('nova').worker === 'local', 'back to the local AI');
+  ok(cfg.agent('nova').worker === 'local' && cfg.publicAgentConfig('nova').worker === 'local', 'back to the local AI (kept: it stays local whatever the team does by default)');
+  cfg.updateAgent('nova', { worker: '' });
+  ok(!cfg.agent('nova').worker && cfg.publicAgentConfig('nova').worker === '' && cfg.data.defaultWorker === 'local', "no choice of its own: the team's default (the local AI unless changed)");
+  cfg.update({ defaultWorker: 'gemini' });
+  ok(cfg.data.defaultWorker === 'gemini', 'the default can be Gemini');
+  cfg.update({ defaultWorker: 'nobody' });
+  ok(cfg.data.defaultWorker === 'gemini', '…and stays when the value is unknown');
+  cfg.update({ defaultWorker: 'local' });
   cfg.update({ browser: { policy: 'read', worker: 'claude' }, teamCommands: 'free', anyFeature: false });
   const again = new Config(cdir);
   ok(again.data.browser.policy === 'read' && again.data.browser.worker === 'claude' && again.data.teamCommands === 'free' && again.data.anyFeature === false, 'browser, command and feature settings kept');
@@ -605,6 +612,23 @@ if (!bin) {
     ok(t?.status === 'done' && t.brain === 'claude', 'a task given to Claude without a key still gets done');
     const full = (await api(`/api/tasks/${r.json.id}`)).json;
     ok((full.log || []).some((e) => /Claude can't do it now \(there's no Claude key/.test(e.text)), '…by the local AI, and the log says why');
+    // the team's work on Claude by default: an agent without a choice of its own follows it
+    // (here without a key: the local AI does it, and the log says why); research and missions choose too
+    r = await api('/api/settings', { method: 'PUT', body: { defaultWorker: 'claude' } });
+    ok(r.status === 200 && (await api('/api/state')).json.defaultWorker === 'claude', 'the default for the team is Claude now');
+    r = await api('/api/agents/quill/tasks', { method: 'POST', body: { prompt: 'Say hello' } });
+    t = await taskDone(r.json.id);
+    const byDefault = (await api(`/api/tasks/${r.json.id}`)).json;
+    ok(t?.status === 'done' && !t.brain && (byDefault.log || []).some((e) => /Claude can't do it now \(there's no Claude key/.test(e.text)), 'a task with no choice goes to the default (Claude), and without its key the local AI does it');
+    r = await api('/api/research', { method: 'POST', body: { question: 'What is a haiku?', depth: 'quick', brain: 'local' } });
+    ok(r.status === 201 && r.json.report.brain === 'local', `a research project chooses who does it (${r.json?.report?.brain})`);
+    await taskDone(r.json.report.id);
+    r = await api('/api/missions/pod-shop', { method: 'POST', body: { values: { theme: 'cats' }, brain: 'gemini' } });
+    ok(r.status === 201 && r.json.brain === 'gemini', `a mission chooses who does it (${r.json?.brain})`);
+    await api(`/api/tasks/${r.json.id}`, { method: 'DELETE' });
+    r = await api('/api/settings', { method: 'PUT', body: { defaultWorker: 'robot' } });
+    ok((await api('/api/state')).json.defaultWorker === 'claude', 'an unknown default is refused');
+    await api('/api/settings', { method: 'PUT', body: { defaultWorker: 'local' } });
     // the chat's AI in the browser, with a yes in the chat
     r = await api('/api/chat', { method: 'POST', body: { url: OLLAMA, model: 'tester:8b', browser: true } });
     const chatId = r.json.id;

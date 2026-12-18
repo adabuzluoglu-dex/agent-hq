@@ -186,8 +186,9 @@ export class SectionDebugger extends EventEmitter {
   // Why the AI can't look right now ('' when it can).
   aiProblem() {
     const { config, host } = this.hq;
-    // Brain 1 (coach.js) looks when it's connected: it doesn't need the local AI
-    if (this.hq.runtime.coach?.can('debug')) return '';
+    // Brain 1 (coach.js) looks when it's connected, or Claude or Gemini when
+    // the team's work goes to it by default: they don't need the local AI
+    if (this.hq.runtime.coach?.can('debug') || this.hq.runtime.defaultCloud?.()) return '';
     return this.localProblem();
   }
 
@@ -240,6 +241,16 @@ export class SectionDebugger extends EventEmitter {
         by = runtime.coach.settings.provider;
       } catch (err) {
         // the local AI looks instead, when it can
+        if (this.localProblem()) throw err;
+      }
+    }
+    // Claude or Gemini, when the team's work goes to it by default; else the local AI
+    const online = !text && runtime.defaultCloud?.();
+    if (online) {
+      try {
+        ({ text, model } = await runtime.cloudThink({ provider: online, system, prompt, maxTokens: 4000, signal: AbortSignal.timeout(15 * MIN) }));
+        by = online;
+      } catch (err) {
         if (this.localProblem()) throw err;
       }
     }

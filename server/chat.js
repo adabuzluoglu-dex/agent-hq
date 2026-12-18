@@ -1,6 +1,6 @@
 // The chat: the user talks with a local AI of their choice (any app on this
-// PC: Ollama, LM Studio, llama.cpp, Jan…), and sees it think and answer as
-// it writes, the way a chat with Claude looks. It can use the PC's terminal
+// PC: Ollama, LM Studio, llama.cpp, Jan…), or with Claude or Gemini online
+// (the user's key), and sees it think and answer as it writes. It can use the PC's terminal
 // when the user lets it: each command is shown, and asks first (unless the
 // user said "always" for that chat; risky commands ask even then).
 //
@@ -28,8 +28,26 @@ import { conversationTokens, fitContext, modelTurn, takeHelper, textToolCalls, y
 import { Terminal, homeDir, risky, screenText, shell, stopRun } from './terminal.js';
 import { CC_DEFAULT_MODE, CC_MODES, CLAUDE_CODE } from './claudecode.js';
 import { BRAIN1 } from './brain1chat.js';
+import { claudeReply, cloudModel, geminiReply } from './cloudloop.js';
 import { MAX_GIVEN, attachmentText, filesForAi } from './uploads.js';
 import { runTool, toolSpecs } from './tools.js';
+
+// A chat with Claude or Gemini (online, with the user's key) and the same
+// tools as a local AI's: its model is "claude:<id>" or "gemini:<id>".
+export const CLOUD = 'cloud';
+const CLOUD_HISTORY = 80; // earlier messages Claude or Gemini reads back
+// Claude's and Gemini's errors as a chat says them (a task's words say "the task tries again")
+const CHAT_ERRORS = {
+  'err.claudeBusy': 'chat.err.claudeBusy',
+  'err.claudeOffline': 'chat.err.claudeDown',
+  'err.claude': 'chat.err.claudeFailed',
+  'err.claudeRefused': 'chat.err.claudeRefused',
+  'err.geminiBusy': 'chat.err.geminiBusy',
+  'err.geminiOffline': 'chat.err.geminiDown',
+  'err.gemini': 'chat.err.geminiFailed',
+  'err.geminiRefused': 'chat.err.geminiRefused',
+};
+const CLOUD_RESULT = 20_000; // of an earlier tool result, what goes back
 
 const MAX_CHATS = 300;
 const MAX_MESSAGES = 400;
@@ -55,9 +73,11 @@ class ChatError extends Error {
 
 // ---------- what the AI is told ----------
 
-function systemPrompt(chat, { tools, terminal = null, web = false, browser = false, team = false }) {
+function systemPrompt(chat, { tools, terminal = null, web = false, browser = false, team = false, cloud = null }) {
   const lines = [
-    `You are a helpful, friendly assistant in Agent HQ, running on the user's own PC with a local AI model (${chat.model}). Nothing leaves the PC.`,
+    cloud
+      ? `You are ${cloud.provider === 'gemini' ? 'Gemini' : 'Claude'} (${cloud.model}), a helpful, friendly assistant in Agent HQ, an app on the user's own PC. You run online with the user's own ${cloud.provider === 'gemini' ? 'Gemini' : 'Claude'} key; the tools you use (the terminal, Local Web, the browser, the team) run on the user's PC.`
+      : `You are a helpful, friendly assistant in Agent HQ, running on the user's own PC with a local AI model (${chat.model}). Nothing leaves the PC.`,
     `Today is ${new Date().toLocaleDateString('en-GB', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}. The user's computer: ${os.type()} (${process.platform}), home folder ${homeDir()}.`,
     "Answer in the language the user writes in. Use Markdown when it helps: short paragraphs, lists, code blocks with the language named.",
   ];
@@ -139,6 +159,20 @@ function toolResult(part) {
   const out = clipOutput(screenText(part.output || '')).trim();
   return `Exit code: ${part.code}\nFolder: ${part.cwd}\n${out ? `Output:\n${out}` : '(no output)'}`;
 }
+// What a step's card gave the AI (a command, a Local Web search or page, the
+// browser or the team), and what it was called with: for the conversation.
+function partResult(p) {
+  if (p.type === 'tool') return toolResult(p);
+  if (p.type === 'browser') return p.forModel || (p.status === 'denied' ? 'The user did not allow it.' : 'It was stopped.');
+  return p.forModel || '';
+}
+function argsOf(p) {
+  if (p.type === 'tool') return { command: p.command };
+  if (p.type === 'web') return p.name === 'search_local_web' ? { query: p.query } : { address: p.address };
+  return p.args || {};
+}
+const callName = (p) => (p.type === 'tool' ? 'run_command' : p.name);
+
 function clipOutput(text) {
   if (text.length <= TOOL_CHARS) return text;
   const head = Math.floor(TOOL_CHARS * 0.35);
@@ -302,8 +336,11 @@ const visionUnsupported = (err) => /image|vision|multimodal|multi-modal/i.test(e
 // ---------- the chats ----------
 
 export class Chats extends EventEmitter {
-  constructor({ dataDir, config, filesDir = '', teamModel = () => '', terminal = null, localWeb = null, claudeCode = null, browser = null, accounts = null, team = null, brain1 = null }) {
+  // cloud: Claude and Gemini for the chat (index.js): { apiKey(p), baseURL(p),
+  // model(p, wanted) -> the model to use, count(p, input, output), offline() }
+  constructor({ dataDir, config, filesDir = '', teamModel = () => '', terminal = null, localWeb = null, claudeCode = null, browser = null, accounts = null, team = null, brain1 = null, cloud = null }) {
     super();
+    this.cloud = cloud;
     // the user's Chrome and accounts: the chat's AI uses them in a tab of its own
     this.browser = browser;
     this.team = team; // { tools(): [function specs], call(name, args, { chat }) → { content, isError } }
@@ -366,13 +403,14 @@ export class Chats extends EventEmitter {
     const now = Date.now();
     const cc = url === CLAUDE_CODE;
     const b1 = url === BRAIN1;
+    const online = url === CLOUD;
     const chat = {
       id: id(),
       title: '',
       createdAt: now,
       updatedAt: now,
-      url: cc ? CLAUDE_CODE : b1 ? BRAIN1 : localBase(url || this.config.data.localUrl),
-      model: clip(model, 200) || (cc ? this.claudeCode?.model() : '') || (b1 ? this.brain1?.defaultModel() || 'claude:' : '') || this.teamModel() || this.config.data.defaultModel || '',
+      url: cc ? CLAUDE_CODE : b1 ? BRAIN1 : online ? CLOUD : localBase(url || this.config.data.localUrl),
+      model: (online && !cloudModel(model).provider ? '' : clip(model, 200)) || (cc ? this.claudeCode?.model() : '') || (b1 ? this.brain1?.defaultModel() || 'claude:' : '') || (online ? (this.cloud?.apiKey('claude') || !this.cloud?.apiKey('gemini') ? 'claude:' : 'gemini:') : '') || this.teamModel() || this.config.data.defaultModel || '',
       // Claude Code's own: how much it may do, the manifesto first, its session to go on with
       cc: { mode: CC_MODES.includes(ccMode) ? ccMode : CC_DEFAULT_MODE, manifesto: ccManifesto !== false, session: '', allowed: [] },
       think: think !== false,
@@ -395,7 +433,7 @@ export class Chats extends EventEmitter {
     const chat = this.chats.get(chatId);
     if (!chat) throw new ChatError('chat.err.notFound');
     if (typeof patch.title === 'string') chat.title = patch.title.trim().slice(0, 120);
-    if (typeof patch.url === 'string' && patch.url.trim()) chat.url = patch.url === CLAUDE_CODE || patch.url === BRAIN1 ? patch.url : localBase(patch.url);
+    if (typeof patch.url === 'string' && patch.url.trim()) chat.url = [CLAUDE_CODE, BRAIN1, CLOUD].includes(patch.url) ? patch.url : localBase(patch.url);
     chat.cc ||= { mode: CC_DEFAULT_MODE, manifesto: true, session: '', allowed: [] };
     if (CC_MODES.includes(patch.ccMode)) chat.cc.mode = patch.ccMode;
     if (typeof patch.ccManifesto === 'boolean') chat.cc.manifesto = patch.ccManifesto;
@@ -475,7 +513,7 @@ export class Chats extends EventEmitter {
       ? this.brain1 ? this.brain1.answer(chat, reply, turn, { emit: () => this.emitNow(chatId, reply), emitSoon: () => this.emitSoon(chatId, reply) }) : Promise.reject(new ChatError('chat.err.ai'))
       : chat.url === CLAUDE_CODE
       ? this.claudeCode.answer(chat, reply, turn, { emit: () => this.emitNow(chatId, reply), emitSoon: () => this.emitSoon(chatId, reply), fromThisPc, files: this.filePaths(chat, given), filesDir: given.length ? path.join(this.filesDir, chat.id) : '' })
-      : this.answer(chat, reply, turn, { terminal: fromThisPc && chat.terminal !== 'off', web: chat.web !== false && this.hasWeb(), browser: fromThisPc && chat.browser !== false && this.hasBrowser(), team: chat.team !== false && Boolean(this.team) });
+      : (chat.url === CLOUD ? this.cloudAnswer : this.answer).call(this, chat, reply, turn, { terminal: fromThisPc && chat.terminal !== 'off', web: chat.web !== false && this.hasWeb(), browser: fromThisPc && chat.browser !== false && this.hasBrowser(), team: chat.team !== false && Boolean(this.team) });
     answered
       .catch((err) => {
         if (turn.controller.signal.aborted) {
@@ -483,7 +521,7 @@ export class Chats extends EventEmitter {
           return;
         }
         reply.status = 'error';
-        reply.error = err instanceof ChatError ? err.message : err?.key || 'chat.err.ai';
+        reply.error = err instanceof ChatError ? err.message : CHAT_ERRORS[err?.key] || err?.key || 'chat.err.ai';
         reply.detail = err.detail || err.message || '';
       })
       .finally(() => {
@@ -747,6 +785,144 @@ export class Chats extends EventEmitter {
     reply.stats = { ms, input: usage.input, output: usage.output, tps: writing > 200 && usage.output ? Math.round((usage.output / (writing / 1000)) * 10) / 10 : 0 };
   }
 
+  // A reply from Claude or Gemini (online, with the user's key), with the
+  // same tools as a local AI's: the terminal (asked first), Local Web,
+  // Chrome (a click that sends asks first) and the team, each a card as it
+  // runs. It counts in Claude's or Gemini's day (the Who does it meter), but
+  // the day's limit doesn't stop a chat: that limit is for the team's work.
+  async cloudAnswer(chat, reply, turn, allowed) {
+    const { provider, model: wanted } = cloudModel(chat.model);
+    if (!provider || !this.cloud) throw new ChatError('chat.err.noModel');
+    const apiKey = this.cloud.apiKey(provider);
+    if (!apiKey) throw new ChatError(provider === 'gemini' ? 'chat.err.noGeminiKey' : 'chat.err.noClaudeKey');
+    if (this.cloud.offline()) throw new ChatError('chat.err.offline');
+    let model;
+    try {
+      model = await this.cloud.model(provider, wanted);
+    } catch (err) {
+      throw new ChatError(err.key || 'chat.err.ai', err.detail || err.message);
+    }
+    if (!model) throw new ChatError('chat.err.noModel');
+    reply.model = `${provider}:${model}`;
+    const { terminal, web, browser, team } = allowed;
+    const tools = [...(terminal ? [TERMINAL_TOOL] : []), ...(web ? WEB_TOOLS : []), ...(browser ? toolSpecs(BROWSER_TOOLS) : []), ...(team ? this.team.tools() : [])];
+    reply.terminal = terminal ? 'on' : 'off';
+    reply.tools = tools.length ? 'on' : 'off';
+    const system = systemPrompt(chat, { tools: terminal, web, browser, team, terminal: terminal ? this.terminal : null, cloud: { provider, model } });
+    const given = await this.givenFiles(chat, { cloud: true });
+    const signal = turn.controller.signal;
+    const emit = () => this.emitNow(chat.id, reply);
+    const emitSoon = () => this.emitSoon(chat.id, reply);
+    const run = (call, step) => this.cloudTool(chat, reply, turn, call, step, allowed);
+    const count = (input, output) => this.cloud.count(provider, input, output);
+    const started = Date.now();
+    const known = new Set(tools.map((t) => t.name));
+    const usage =
+      provider === 'claude'
+        ? await claudeReply({ apiKey, baseURL: this.cloud.baseURL(provider), model, system, messages: this.claudeHistory(chat, reply, given, known), tools, think: chat.think !== false, steps: MAX_STEPS, signal, reply, emit, emitSoon, run, count })
+        : await geminiReply({ apiKey, baseURL: this.cloud.baseURL(provider), model, system, contents: this.geminiHistory(chat, reply, given), tools, think: chat.think !== false, steps: MAX_STEPS, signal, reply, emit, run, count });
+    reply.stats = { ms: Date.now() - started, input: usage.input, output: usage.output, tps: 0, turns: usage.steps };
+  }
+
+  // One tool call of Claude or Gemini: run the way a local AI's is (its card,
+  // asking first), and what it gave, for the model.
+  async cloudTool(chat, reply, turn, call, step, allowed) {
+    const args = call.args || {};
+    const c = { id: call.id || '', name: call.name, args };
+    const before = reply.parts.length;
+    if (call.name === TERMINAL_TOOL.name) {
+      if (!allowed.terminal) return { content: "The terminal is off in this chat (or the message wasn't sent on the PC itself).", isError: true };
+      if (typeof args.command !== 'string' || !args.command.trim()) return { content: 'Give the command to run.', isError: true };
+      await this.command(chat, reply, turn, c, step);
+    } else if (call.name === 'search_local_web' || call.name === 'read_local_page') {
+      if (!allowed.web) return { content: 'Local Web is off in this chat.', isError: true };
+      if (call.name === 'search_local_web' ? !String(args.query || '').trim() : !addressOf(args)) return { content: call.name === 'search_local_web' ? 'Give a few search words.' : 'Give the page address from search_local_web.', isError: true };
+      await this.webCall(chat, reply, c, step);
+    } else if (TEAM_TOOLS.includes(call.name)) {
+      if (!allowed.team) return { content: 'The team is off in this chat.', isError: true };
+      await this.teamCall(chat, reply, c, step);
+    } else if (BROWSER_TOOLS.includes(call.name)) {
+      if (!allowed.browser) return { content: "Chrome is off in this chat (or the message wasn't sent on the PC itself).", isError: true };
+      await this.browserCall(chat, reply, turn, c, step);
+    } else return { content: `There is no tool called ${call.name}.`, isError: true };
+    const part = reply.parts[before];
+    this.emitNow(chat.id, reply);
+    return part ? { content: clip(partResult(part), 60_000) || '(empty)', isError: part.status === 'error' } : { content: '(nothing happened)', isError: true };
+  }
+
+  // The chat so far as Claude reads it: the user's messages (their files'
+  // text, and the pictures of the newest few), and every reply's steps with
+  // their tool calls and results, whoever wrote them (a local AI, Claude or
+  // Gemini). Earlier thinking is left out. A call of a tool this chat no
+  // longer offers is told as text instead.
+  claudeHistory(chat, current, given, known) {
+    const out = [];
+    const add = (role, blocks) => {
+      if (!blocks.length) return;
+      const last = out.at(-1);
+      if (last?.role === role) last.content.push(...blocks);
+      else out.push({ role, content: blocks });
+    };
+    const toolId = (p) => (/^[\w-]{1,64}$/.test(p.callId || '') ? p.callId : `hq_${p.id}`);
+    const messages = chat.messages.filter((m) => m !== current && m.id !== current.id).slice(-CLOUD_HISTORY);
+    const withPictures = messages.filter((m) => m.role === 'user' && given?.get(m.id)?.some((p) => p.kind === 'image')).slice(-IMAGE_TURNS);
+    for (const m of messages) {
+      if (m.role === 'user') {
+        const parts = given?.get(m.id) || [];
+        const shown = withPictures.includes(m) ? parts.filter((p) => p.kind === 'image') : [];
+        const unseen = parts.filter((p) => p.kind === 'image' && !shown.includes(p)).map((p) => p.name);
+        const text = `${m.text || '(The user sent only files.)'}${attachmentText(parts.filter((p) => p.kind === 'text' || p.kind === 'listed'))}${unseen.length ? `\n\n(Pictures shown earlier in the chat: ${unseen.join(', ')}.)` : ''}`;
+        add('user', [...shown.map((p) => ({ type: 'image', source: { type: 'base64', media_type: p.mime || 'image/png', data: p.base64 } })), { type: 'text', text }]);
+        continue;
+      }
+      if (m.status === 'error' && !m.parts.length) continue;
+      for (const step of [...new Set(m.parts.map((p) => p.step ?? 0))]) {
+        const parts = m.parts.filter((p) => (p.step ?? 0) === step);
+        const calls = parts.filter((p) => ['tool', 'web', 'browser'].includes(p.type) && p.status !== 'asking' && p.status !== 'running');
+        const told = calls.filter((p) => !known.has(callName(p))).map((p) => `(Earlier: ${callName(p)} ${JSON.stringify(argsOf(p)).slice(0, 300)} gave: ${clip(partResult(p), 1500)})`);
+        const text = [...parts.filter((p) => p.type === 'text').map((p) => p.text), ...told].join('\n').trim();
+        const used = calls.filter((p) => known.has(callName(p)));
+        add('assistant', [...(text ? [{ type: 'text', text }] : []), ...used.map((p) => ({ type: 'tool_use', id: toolId(p), name: callName(p), input: argsOf(p) }))]);
+        if (used.length) add('user', used.map((p) => ({ type: 'tool_result', tool_use_id: toolId(p), content: clip(partResult(p), CLOUD_RESULT) || '(empty)' })));
+      }
+    }
+    while (out.length && out[0].role !== 'user') out.shift();
+    return out;
+  }
+
+  // …and as Gemini reads it: the same, with earlier tool steps told as text
+  // (a call Gemini didn't write itself would need its thought signature).
+  geminiHistory(chat, current, given) {
+    const out = [];
+    const add = (role, parts) => {
+      if (!parts.length) return;
+      const last = out.at(-1);
+      if (last?.role === role) last.parts.push(...parts);
+      else out.push({ role, parts });
+    };
+    const messages = chat.messages.filter((m) => m !== current && m.id !== current.id).slice(-CLOUD_HISTORY);
+    const withPictures = messages.filter((m) => m.role === 'user' && given?.get(m.id)?.some((p) => p.kind === 'image')).slice(-IMAGE_TURNS);
+    for (const m of messages) {
+      if (m.role === 'user') {
+        const parts = given?.get(m.id) || [];
+        const shown = withPictures.includes(m) ? parts.filter((p) => p.kind === 'image') : [];
+        const unseen = parts.filter((p) => p.kind === 'image' && !shown.includes(p)).map((p) => p.name);
+        const text = `${m.text || '(The user sent only files.)'}${attachmentText(parts.filter((p) => p.kind === 'text' || p.kind === 'listed'))}${unseen.length ? `\n\n(Pictures shown earlier in the chat: ${unseen.join(', ')}.)` : ''}`;
+        add('user', [{ text }, ...shown.map((p) => ({ inlineData: { mimeType: p.mime || 'image/png', data: p.base64 } }))]);
+        continue;
+      }
+      if (m.status === 'error' && !m.parts.length) continue;
+      const lines = [];
+      for (const p of m.parts) {
+        if (p.type === 'text' && p.text.trim()) lines.push(p.text);
+        else if (['tool', 'web', 'browser'].includes(p.type) && p.status !== 'asking' && p.status !== 'running') lines.push(`(Earlier step: ${callName(p)} ${JSON.stringify(argsOf(p)).slice(0, 300)} gave: ${clip(partResult(p), 1500)})`);
+      }
+      if (lines.length) add('model', [{ text: lines.join('\n\n') }]);
+    }
+    while (out.length && out[0].role !== 'user') out.shift();
+    return out;
+  }
+
   // One step on Ollama. On this PC's Ollama one model is in memory at a
   // time (providers.js: modelTurn): the step waits for this model's turn
   // (the other models leave memory first), and the reply keeps the turn
@@ -903,10 +1079,11 @@ export class Chats extends EventEmitter {
   // The files of the chat's messages as the AI reads them: message id ->
   // [{ name, kind: 'text'|'image'|'listed', ... }] (uploads.js; each
   // message's text within about half of what the AI reads at once).
-  async givenFiles(chat) {
+  async givenFiles(chat, { cloud = false } = {}) {
     const out = new Map();
     const limit = Math.max(4096, Number(this.config.data.localContext) || 16384);
-    const maxText = Math.min(150_000, Math.floor(limit * 3.2 * 0.5));
+    // (Claude and Gemini read far more at once than a model on this PC)
+    const maxText = cloud ? 150_000 : Math.min(150_000, Math.floor(limit * 3.2 * 0.5));
     for (const m of chat.messages) {
       if (m.role !== 'user' || !m.files?.length) continue;
       try {
@@ -955,9 +1132,7 @@ export class Chats extends EventEmitter {
           .map((p) =>
             p.type === 'tool'
               ? { p, name: TERMINAL_TOOL.name, args: { command: p.command }, result: toolResult(p) }
-              : p.type === 'browser'
-                ? { p, name: p.name, args: p.args || {}, result: p.forModel || (p.status === 'denied' ? 'The user did not allow it.' : 'It was stopped.') }
-                : { p, name: p.name, args: p.name === 'search_local_web' ? { query: p.query } : { address: p.address }, result: p.forModel || '' },
+              : { p, name: p.name, args: argsOf(p), result: partResult(p) },
           );
         if (!text && !calls.length) continue;
         const msg = { role: 'assistant', content: text };

@@ -762,12 +762,7 @@ function composer(id, { agentId = null, team = false } = {}) {
       ${hasOptions ? `<details class="more" id="${id}-more"><summary>${esc(t('compose.more'))}</summary>
         <div class="options">
           ${features.priority ? `<div><label for="${id}-priority">${esc(t('compose.priority'))}</label><select id="${id}-priority" name="priority">${PRIORITIES.map((p) => `<option value="${p}">${esc(t(`priority.${p}`))}</option>`).join('')}</select></div>` : ''}
-          ${features.accounts ? `<div><label for="${id}-brain">${esc(t('compose.brain'))}</label><select id="${id}-brain" name="brain">
-            <option value="">🤖 ${esc(t('brain.choice.auto'))}</option>
-            <option value="local">🏠 ${esc(t('brain.choice.local'))}</option>
-            <option value="claude" ${state.claude?.keySet ? '' : 'disabled'}>✳️ ${esc(t(state.claude?.keySet ? 'brain.choice.claude' : 'brain.choice.claudeNoKey'))}</option>
-            <option value="gemini" ${state.gemini?.keySet ? '' : 'disabled'}>✦ ${esc(t(state.gemini?.keySet ? 'brain.choice.gemini' : 'brain.choice.geminiNoKey'))}</option>
-          </select></div>` : ''}
+          ${features.accounts ? `<div><label for="${id}-brain">${esc(t('compose.brain'))}</label><select id="${id}-brain" name="brain">${brainOptions()}</select></div>` : ''}
           ${features.repeat || features.schedule ? `<div><label for="${id}-repeat">${esc(t('agent.repeat'))}</label><select id="${id}-repeat" name="repeat">${repeatOptions.join('')}</select></div>` : ''}
           ${features.schedule ? `<div data-sched hidden><label for="${id}-time">${esc(t('compose.at'))}</label><input type="time" id="${id}-time" name="time" value="09:00" /></div>
           <div data-sched-day hidden><label for="${id}-day">${esc(t('compose.day'))}</label><select id="${id}-day" name="day">${days}</select></div>
@@ -1878,7 +1873,9 @@ function taskRow(task, { who = false } = {}) {
 
 function renderBrain(a) {
   const b = a.brain;
-  const using = (b.worker === 'claude' ? t('brain.usingClaude', { model: b.claudeModel || state.claude?.model || 'Claude' }) : b.worker === 'gemini' ? t('brain.usingGemini', { model: b.geminiModel || state.gemini?.model || 'Gemini' }) : t('brain.using', { model: b.effective.model ? modelName(b.effective.model) : t('model.none') })) +
+  // (no choice of its own: whoever does the team's work by default)
+  const who = b.worker || state.defaultWorker || 'local';
+  const using = (who === 'claude' ? t('brain.usingClaude', { model: b.claudeModel || state.claude?.model || 'Claude' }) : who === 'gemini' ? t('brain.usingGemini', { model: b.geminiModel || state.gemini?.model || 'Gemini' }) : t('brain.using', { model: b.effective.model ? modelName(b.effective.model) : t('model.none') })) +
     (b.effective.effort && b.effective.effort !== 'auto' ? ` · ${t(`effort.${b.effective.effort}`)}` : '');
   const abilities = features.abilities ? `
       <h3>${esc(t('abilities.title'))}</h3>
@@ -1923,8 +1920,9 @@ function renderBrain(a) {
     if (e.target.name === 'ability-web' && e.target.checked) form['ability-watch'].checked = true;
     // Claude, Gemini or the local AI: the fields that go with the choice
     if (e.target.name === 'worker') {
-      form.querySelector('[data-brain-claude]').hidden = e.target.value !== 'claude';
-      form.querySelector('[data-brain-gemini]').hidden = e.target.value !== 'gemini';
+      const who = e.target.value || state.defaultWorker || 'local';
+      form.querySelector('[data-brain-claude]').hidden = who !== 'claude';
+      form.querySelector('[data-brain-gemini]').hidden = who !== 'gemini';
       form.querySelector('[data-brain-local]').hidden = e.target.value !== 'local';
     }
     syncWatch();
@@ -1989,15 +1987,20 @@ function brainFields(a) {
   const others = (state.settings.localAis || []).filter((x) => x.url !== state.settings.localUrl);
   const c = state.claude || {};
   const g = state.gemini || {};
-  const claude = b.worker === 'claude';
-  const gemini = b.worker === 'gemini';
+  // its own choice, or '' (whoever does the team's work by default)
+  const own = b.worker || '';
+  const who = own || state.defaultWorker || 'local';
+  const claude = who === 'claude';
+  const gemini = who === 'gemini';
+  const defName = { local: `🏠 ${t('brain.choice.local')}`, claude: '✳️ Claude', gemini: '✦ Gemini' }[state.defaultWorker || 'local'];
   const coachModels = (p) => (state.coach?.provider === p ? state.coach?.models || [] : []);
   return `
       ${features.accounts ? `<label for="brain-worker">${esc(t('brain.who', { name: a.name }))}</label>
       <select id="brain-worker" name="worker" data-brain-worker>
-        <option value="local" ${claude || gemini ? '' : 'selected'}>🏠 ${esc(t('brain.choice.local'))}</option>
-        <option value="claude" ${claude ? 'selected' : ''} ${c.keySet || claude ? '' : 'disabled'}>✳️ ${esc(t(c.keySet ? 'brain.choice.claude' : 'brain.choice.claudeNoKey'))}</option>
-        <option value="gemini" ${gemini ? 'selected' : ''} ${g.keySet || gemini ? '' : 'disabled'}>✦ ${esc(t(g.keySet ? 'brain.choice.gemini' : 'brain.choice.geminiNoKey'))}</option>
+        <option value="" ${own ? '' : 'selected'}>⭐ ${esc(t('brain.choice.default', { who: defName }))}</option>
+        <option value="local" ${own === 'local' ? 'selected' : ''}>🏠 ${esc(t('brain.choice.local'))}</option>
+        <option value="claude" ${own === 'claude' ? 'selected' : ''} ${c.keySet || own === 'claude' ? '' : 'disabled'}>✳️ ${esc(t(c.keySet ? 'brain.choice.claude' : 'brain.choice.claudeNoKey'))}</option>
+        <option value="gemini" ${own === 'gemini' ? 'selected' : ''} ${g.keySet || own === 'gemini' ? '' : 'disabled'}>✦ ${esc(t(g.keySet ? 'brain.choice.gemini' : 'brain.choice.geminiNoKey'))}</option>
       </select>
       <div data-brain-claude ${claude ? '' : 'hidden'}>
         <label for="brain-claude-model">${esc(t('claude.model'))}</label>
@@ -3158,6 +3161,15 @@ function renderMissions() {
   renderMissionRuns();
 }
 
+// "Who does it" for a task, a mission or a research project: the agents' own
+// choice (or the team's default), the local AI, Claude or Gemini.
+function brainOptions(cur = '') {
+  return `<option value="" ${cur ? '' : 'selected'}>🤖 ${esc(t('brain.choice.auto'))}</option>
+    <option value="local" ${cur === 'local' ? 'selected' : ''}>🏠 ${esc(t('brain.choice.local'))}</option>
+    <option value="claude" ${cur === 'claude' ? 'selected' : ''} ${state.claude?.keySet || cur === 'claude' ? '' : 'disabled'}>✳️ ${esc(t(state.claude?.keySet ? 'brain.choice.claude' : 'brain.choice.claudeNoKey'))}</option>
+    <option value="gemini" ${cur === 'gemini' ? 'selected' : ''} ${state.gemini?.keySet || cur === 'gemini' ? '' : 'disabled'}>✦ ${esc(t(state.gemini?.keySet ? 'brain.choice.gemini' : 'brain.choice.geminiNoKey'))}</option>`;
+}
+
 function renderMissionForm(m) {
   const lang = L();
   const preview = missionSteps(m, Object.fromEntries(m.fields.map((f) => [f.id, `[${f[lang] || f.en}]`])), lang);
@@ -3168,6 +3180,7 @@ function renderMissionForm(m) {
       ${m.fields.map((f) => `<label for="mf-${f.id}" style="${f === m.fields[0] ? 'margin-top:0' : ''}">${esc(f[lang] || f.en)}${f.required ? '' : ` <small style="font-weight:400">(${esc(t('missions.optional'))})</small>`}</label>
         ${f.long ? `<textarea id="mf-${f.id}" name="${f.id}" rows="3" ${f.required ? 'required' : ''} placeholder="${esc(f.ph?.[lang] || f.ph?.en || '')}"></textarea>` : `<input id="mf-${f.id}" name="${f.id}" ${f.required ? 'required' : ''} maxlength="200" placeholder="${esc(f.ph?.[lang] || f.ph?.en || '')}" />`}`).join('')}
       ${features.priority ? `<label for="mf-priority">${esc(t('compose.priority'))}</label><select id="mf-priority" name="priority">${PRIORITIES.map((p) => `<option value="${p}">${esc(t(`priority.${p}`))}</option>`).join('')}</select>` : ''}
+      ${features.accounts ? `<label for="mf-brain">${esc(t('compose.brain'))}</label><select id="mf-brain" name="brain">${brainOptions()}</select>` : ''}
       <div class="row" style="margin-top:12px"><span class="note" style="margin:0">${esc(m.schedule ? t('missions.weekly') : t('missions.chainNote', { n: m.steps.length }))}</span><button class="primary" type="submit">▶ ${esc(t('missions.start'))}</button></div>
     </form>
     <h3>${esc(t('missions.how'))}</h3>
@@ -3181,8 +3194,9 @@ function renderMissionForm(m) {
     const field = (name) => e.target.elements.namedItem(name);
     const values = Object.fromEntries(m.fields.map((fl) => [fl.id, field(fl.id)?.value || '']));
     const priority = field('priority')?.value || 'normal';
+    const brain = field('brain')?.value || '';
     try {
-      const task = await api(`/api/missions/${m.id}`, { method: 'POST', body: { values, priority } });
+      const task = await api(`/api/missions/${m.id}`, { method: 'POST', body: { values, priority, brain } });
       state.tasks.set(task.id, task);
       toast(waitsForHours({ priority }) ? t('hours.assigned', { name: agentById(task.agentId)?.name, from: state.hours.from }) : t('missions.started', { name: agentById(task.agentId)?.name }));
       play('assign');
@@ -3256,6 +3270,7 @@ function renderResearch() {
           return `<label class="angle"><input type="checkbox" name="angle" value="${id}" ${DEPTH_ANGLES.standard.includes(id) ? 'checked' : ''} />${a ? `<img src="${portraitOf(a)}" alt="" />` : '<span></span>'}<span>${esc(t(`research.angle.${id}`))}<small>${esc(a?.name || '')}</small></span></label>`;
         }).join('')}</div>
       </div>
+      ${features.accounts ? `<label for="rx-brain">${esc(t('compose.brain'))}</label><select id="rx-brain" name="brain">${brainOptions()}</select>` : ''}
       <div class="row" style="margin-top:8px"><span class="note" style="margin:0">${esc(t('research.note'))}</span><button class="primary" type="submit">🔬 ${esc(t('research.start'))}</button></div>
     </form>
     <h3>${esc(t('research.projects'))}</h3>
@@ -3273,7 +3288,7 @@ function renderResearch() {
     const angles = [...form.querySelectorAll('[name=angle]:checked')].map((x) => x.value);
     if (depth !== 'quick' && !angles.length) return toast(t('research.noAngles'));
     try {
-      const res = await api('/api/research', { method: 'POST', body: { question: form.question.value, depth, angles } });
+      const res = await api('/api/research', { method: 'POST', body: { question: form.question.value, depth, angles, brain: form.brain?.value || '' } });
       for (const task of [res.report, ...res.parts]) state.tasks.set(task.id, task);
       toast(res.parts.length ? t('research.started', { n: res.parts.length }) : t('research.startedOne', { name: agentById(res.report.agentId)?.name || '' }));
       play('assign');
@@ -8553,9 +8568,13 @@ function renderChatParts({ scroll = false } = {}) {
   $('#chat-go').hidden = busy;
   $('#chat-stop').hidden = !busy;
   const s = chatSettings();
-  $('#chat-input').placeholder = isB1(s) ? t('b1.placeholder') : t('chat.placeholder', { model: modelName(s.model) || t('chat.noModel') });
-  const ai = chat.ais?.find((x) => x.url === s.url);
-  setHtml($('#chat-foot'), isCc(s) ? ccFootHtml(s) : isB1(s) ? esc(t(ai && !ai.running ? 'b1.needKey' : 'b1.foot')) : ai && !ai.running ? `⚠️ ${esc(t('chat.aiDown', { name: chatAiName(ai) }))} <button type="button" class="link" data-chat="localai">${esc(t('chat.openLocalAi'))}</button>` : esc(t(chat.here ? 'chat.footnote' : 'chat.footnoteRemote')));
+  $('#chat-input').placeholder = isB1(s) ? t('b1.placeholder') : t('chat.placeholder', { model: chatModelLabel(s.url, s.model) || t('chat.noModel') });
+  const cloudP = isCloudChat(s) ? (String(s.model).startsWith('gemini') ? 'gemini' : 'claude') : '';
+  const ai = cloudP ? chat.ais?.find((x) => x.url === 'cloud' && x.type === cloudP) : chat.ais?.find((x) => x.url === s.url);
+  setHtml($('#chat-foot'), isCc(s) ? ccFootHtml(s)
+    : isB1(s) ? esc(t(ai && !ai.running ? 'b1.needKey' : 'b1.foot'))
+    : cloudP ? (ai && !ai.running ? `🔑 ${esc(t(`chat.${cloudP}NeedKey`))} <button type="button" class="link" data-chat="b1-keys">${esc(t('chat.addKey'))}</button>` : esc(t(chat.here ? 'chat.cloudFoot' : 'chat.footnoteRemote', { name: cloudP === 'gemini' ? 'Gemini' : 'Claude' })))
+    : ai && !ai.running ? `⚠️ ${esc(t('chat.aiDown', { name: chatAiName(ai) }))} <button type="button" class="link" data-chat="localai">${esc(t('chat.openLocalAi'))}</button>` : esc(t(chat.here ? 'chat.footnote' : 'chat.footnoteRemote')));
   renderChatBadge();
 }
 
@@ -8672,15 +8691,17 @@ const b1Label = (m) => {
   const id = rest.join(':');
   return `${p === 'gemini' ? '✦ Gemini' : '✳️ Claude'}${id ? ` · ${id}` : ''}`;
 };
-const chatModelLabel = (url, model) => (url === 'brain1' ? `🧠 ${b1Label(model)}` : modelName(model));
-const aiIcon = (ai) => (ai.type === 'claude-code' ? '✳️' : ai.type === 'brain1' ? '🧠' : localType(ai.type).icon);
+// Claude or Gemini themselves, online, with the chat's tools: models "claude:<id>", "gemini:<id>"
+const isCloudChat = (s) => s?.url === 'cloud';
+const chatModelLabel = (url, model) => (url === 'brain1' ? `🧠 ${b1Label(model)}` : url === 'cloud' ? b1Label(model) : modelName(model));
+const aiIcon = (ai) => (ai.type === 'claude-code' || ai.type === 'claude' ? '✳️' : ai.type === 'gemini' ? '✦' : ai.type === 'brain1' ? '🧠' : localType(ai.type).icon);
 
 function chatPickersHtml() {
   const s = chatSettings();
   const ais = chat.ais || [];
   const options = ais
     .filter((ai) => ai.running && ai.models.length)
-    .map((ai) => `<optgroup label="${esc(`${aiIcon(ai)} ${chatAiName(ai)}`)}">${ai.models.map((m) => `<option value="${esc(`${ai.url}|${m}`)}" ${ai.url === s.url && m === s.model ? 'selected' : ''}>${esc(ai.type === 'brain1' ? b1Label(m) : modelName(m))}</option>`).join('')}</optgroup>`)
+    .map((ai) => `<optgroup label="${esc(`${aiIcon(ai)} ${chatAiName(ai)}`)}">${ai.models.map((m) => `<option value="${esc(`${ai.url}|${m}`)}" ${ai.url === s.url && m === s.model ? 'selected' : ''}>${esc(ai.type === 'brain1' || ai.kind === 'cloud' ? b1Label(m) : modelName(m))}</option>`).join('')}</optgroup>`)
     .join('');
   if (isCc(s)) {
     const cc = ccOf(s);
@@ -8700,7 +8721,7 @@ function chatPickersHtml() {
       <button type="button" class="primary small" data-chat="b1-report" title="${esc(t('b1.reportTip'))}">📊 ${esc(t('b1.report'))}</button>`;
   }
   return `<label class="chat-model"><span class="sr-only">${esc(t('chat.model'))}</span><select id="chat-model" data-chat-set="model" aria-label="${esc(t('chat.model'))}">
-      ${!known && s.model ? `<option value="${esc(`${s.url}|${s.model}`)}" selected>${esc(modelName(s.model))}</option>` : ''}
+      ${!known && s.model ? `<option value="${esc(`${s.url}|${s.model}`)}" selected>${esc(chatModelLabel(s.url, s.model))}</option>` : ''}
       ${options || (chat.ais ? `<option value="">${esc(t('chat.noAi'))}</option>` : `<option value="">${esc(t('local.checking'))}</option>`)}
     </select></label>
     <button type="button" class="ghost small" data-chat="ais" title="${esc(t('chat.findAi'))}" aria-label="${esc(t('chat.findAi'))}">🔍</button>
@@ -8721,11 +8742,14 @@ function chatWelcomeHtml() {
   const ideas = cc ? ['cc.idea.app', 'cc.idea.tidy', 'cc.idea.agents', 'cc.idea.fix'] : b1 ? ['b1.idea.today', 'b1.idea.failed', 'b1.idea.money', 'b1.idea.best'] : ['chat.idea.explain', 'chat.idea.disk', 'chat.idea.models', 'chat.idea.email'];
   // Brain 1's chat from a local AI's welcome: one click there (or how to get it, without a key)
   const b1Ai = chat.ais?.find((x) => x.type === 'brain1');
-  const toB1 = !cc && !b1 && chat.ais ? `<div class="chat-ideas chat-b1-hint">${b1Ai?.running ? `<button type="button" class="chip" data-chat="b1-new">🧠 ${esc(t('b1.start'))}</button>` : `<button type="button" class="link" data-chat="b1-keys">🧠 ${esc(t('b1.needKey'))}</button>`}</div>` : '';
+  const online = chat.ais?.filter((x) => x.kind === 'cloud' && x.running) || [];
+  const onNow = isCloudChat(s) ? (String(s.model).startsWith('gemini') ? 'gemini' : 'claude') : '';
+  const toCloud = online.filter((x) => x.type !== onNow).map((x) => `<button type="button" class="chip" data-chat="cloud-new" data-p="${esc(x.type)}">${aiIcon(x)} ${esc(t('chat.cloudStart', { name: x.name }))}</button>`).join('');
+  const toB1 = !cc && !b1 && chat.ais ? `<div class="chat-ideas chat-b1-hint">${b1Ai?.running ? `<button type="button" class="chip" data-chat="b1-new">🧠 ${esc(t('b1.start'))}</button>` : `<button type="button" class="link" data-chat="b1-keys">🧠 ${esc(t('b1.needKey'))}</button>`}${toCloud}</div>` : '';
   return `<div class="chat-welcome">
-    <div class="chat-hello" aria-hidden="true">${cc ? '✳️' : b1 ? '🧠' : '💬'}</div>
-    <h2>${esc(t(`${kind}.hello`))}</h2>
-    <p class="hint">${esc(t(`${kind}.helloHint`))}</p>
+    <div class="chat-hello" aria-hidden="true">${cc ? '✳️' : b1 ? '🧠' : onNow === 'gemini' ? '✦' : onNow ? '✳️' : '💬'}</div>
+    <h2>${esc(onNow ? t('chat.cloudHello', { name: onNow === 'gemini' ? 'Gemini' : 'Claude' }) : t(`${kind}.hello`))}</h2>
+    <p class="hint">${esc(onNow ? t('chat.cloudHelloHint') : t(`${kind}.helloHint`))}</p>
     <div class="chat-ideas">${ideas.map((k) => `<button type="button" class="chip" data-chat="idea" data-text="${esc(t(k))}">${esc(t(k))}</button>`).join('')}</div>
     ${toB1}
   </div>`;
@@ -8747,7 +8771,7 @@ function chatMessageHtml(m) {
   const stats = m.stats?.cost !== undefined ? [m.stats.cost ? `$${m.stats.cost.toFixed(m.stats.cost < 0.1 ? 4 : 2)}` : '', m.stats.turns ? t('cc.steps', { n: m.stats.turns }) : '', m.stats.ms ? secondsOf(m.stats.ms) : ''].filter(Boolean).join(' · ')
     : [m.stats?.tps ? `${t('chat.tps', { n: m.stats.tps })} · ${secondsOf(m.stats.ms)}` : m.stats?.ms ? secondsOf(m.stats.ms) : '', m.pc ? t('chat.onPc', { pc: m.pc }) : ''].filter(Boolean).join(' · ');
   return `<div class="cm ai${live ? ' live' : ''}" id="cm-${esc(m.id)}">
-    <div class="cm-who">${m.url === 'brain1' ? `<span aria-hidden="true">🧠</span> Brain 1 · ${esc(b1Label(m.model))}` : `<span aria-hidden="true">✨</span> ${esc(modelName(m.model))}`}</div>
+    <div class="cm-who">${m.url === 'brain1' ? `<span aria-hidden="true">🧠</span> Brain 1 · ${esc(b1Label(m.model))}` : m.url === 'cloud' ? esc(b1Label(m.model)) : `<span aria-hidden="true">✨</span> ${esc(modelName(m.model))}`}</div>
     ${parts}
     ${waiting ? `<div class="cm-dots" aria-label="${esc(t('chat.writing'))}"><i></i><i></i><i></i></div>` : ''}
     ${m.tools === 'unsupported' || m.terminal === 'unsupported' ? `<p class="cm-note">🧰 ${esc(t('chat.noTools'))}</p>` : ''}
@@ -9162,6 +9186,12 @@ panel.addEventListener('click', async (e) => {
     if (what === 'localai') openLocalAis();
     if (what === 'b1-report') return sendChat(t('b1.reportAsk'));
     if (what === 'b1-keys') return openAccounts('brain');
+    if (what === 'cloud-new') {
+      const ai = chat.ais?.find((x) => x.kind === 'cloud' && x.type === b.dataset.p);
+      chat.current = '';
+      await changeChat({ url: 'cloud', model: ai?.models?.[0] || `${b.dataset.p}:` });
+      return;
+    }
     if (what === 'b1-new') {
       const ai = chat.ais?.find((x) => x.type === 'brain1');
       chat.current = '';
@@ -10322,7 +10352,18 @@ function accBrainHtml(here) {
       <p class="note">${esc(t(`${p}.costNote`))}</p>
     </div>`;
   };
+  // who does the team's work when nothing else chose: every feature that gives the team work follows it
+  const def = state.defaultWorker || 'local';
+  const defName = { local: `🏠 ${t('brain.choice.local')}`, claude: '✳️ Claude', gemini: '✦ Gemini' };
   return `
+    <form class="box acc-default" data-acc-form="default">
+      <h3 style="margin-top:0">🧠 ${esc(t('acc.defaultTitle'))}</h3>
+      <p class="note" style="margin-top:0">${esc(t('acc.defaultHint'))}</p>
+      <fieldset class="choices">
+        ${[['local', '🏠'], ['claude', '✳️'], ['gemini', '✦']].map(([k, icon]) => `<label class="choice"><input type="radio" name="defaultWorker" value="${k}" ${def === k ? 'checked' : ''} ${(k === 'claude' && !c.keySet && def !== 'claude') || (k === 'gemini' && !g.keySet && def !== 'gemini') ? 'disabled' : ''} ${here ? '' : 'disabled'} /><span><strong>${icon} ${esc(t(`acc.default.${k}`))}</strong><small>${esc(t(`acc.default.${k}.note`))}</small></span></label>`).join('')}
+      </fieldset>
+      ${def !== 'local' && (def === 'claude' ? c : g).problem ? `<p class="note warn-text">⚠️ ${esc(t((def === 'claude' ? c : g).problem))} ${esc(t('acc.defaultFallback'))}</p>` : ''}
+    </form>
     <form class="box" data-acc-form="worker">
       <h3 style="margin-top:0">${esc(t('acc.workerTitle'))}</h3>
       <p class="note" style="margin-top:0">${esc(t('acc.workerHint'))}</p>
@@ -10336,7 +10377,8 @@ function accBrainHtml(here) {
     <p class="note" style="margin-top:0">${esc(t('acc.agentsHint'))}</p>
     <div class="acc-agents">${state.agents.map((a) => `<label class="acc-agent"><span><img src="${portraitOf(a)}" alt="" /> ${esc(a.name)} <small>${esc(t(`roles.${a.role}`))}</small></span>
       <select data-acc-agent="${a.id}" aria-label="${esc(t('brain.who', { name: a.name }))}">
-        <option value="local" ${!['claude', 'gemini'].includes(a.brain?.worker) ? 'selected' : ''}>🏠 ${esc(t('brain.choice.local'))}</option>
+        <option value="" ${!['local', 'claude', 'gemini'].includes(a.brain?.worker) ? 'selected' : ''}>⭐ ${esc(t('brain.choice.default', { who: defName[def] }))}</option>
+        <option value="local" ${a.brain?.worker === 'local' ? 'selected' : ''}>🏠 ${esc(t('brain.choice.local'))}</option>
         <option value="claude" ${a.brain?.worker === 'claude' ? 'selected' : ''} ${c.keySet || a.brain?.worker === 'claude' ? '' : 'disabled'}>✳️ Claude</option>
         <option value="gemini" ${a.brain?.worker === 'gemini' ? 'selected' : ''} ${g.keySet || a.brain?.worker === 'gemini' ? '' : 'disabled'}>✦ Gemini</option>
       </select></label>`).join('')}</div>
@@ -10452,6 +10494,13 @@ panel.addEventListener('change', async (e) => {
   if (el.dataset.accAgent) {
     await saveAgentConfig(el.dataset.accAgent, { worker: el.value }, { quiet: true });
     toast(t('brain.saved'));
+  }
+  if (el.name === 'defaultWorker' && el.closest('[data-acc-form="default"]')) {
+    const v = await accRun(() => api('/api/settings', { method: 'PUT', body: { defaultWorker: el.value } }), 'brain.saved');
+    if (v) {
+      state.defaultWorker = el.value;
+      renderPanel();
+    }
   }
   if (el.name === 'worker' && el.closest('[data-acc-form="worker"]')) {
     const v = await accRun(() => api('/api/browser/settings', { method: 'PUT', body: { worker: el.value } }), 'brain.saved');
@@ -11772,6 +11821,7 @@ function applySnapshot(snap) {
   state.bunkerSnap = snap.bunker || null;
   state.claude = snap.claude || null; // Claude doing the team's work: key, today's steps, limit
   state.gemini = snap.gemini || null; // Gemini, the same
+  state.defaultWorker = snap.defaultWorker || 'local'; // who does the team's work when nothing else chose
   state.browserSnap = snap.browser || null; // the user's Chrome: connected, tabs
   tabsCount(snap.browser?.tabs || 0);
   state.hours = snap.hours || null;

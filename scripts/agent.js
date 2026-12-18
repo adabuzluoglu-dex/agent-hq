@@ -518,6 +518,7 @@ async function answer(backend, messages, { think, signal, keepAlive, show }) {
     show.end();
     return { text: text.replace(/^[\s\S]*?<\/think>\s*/, ''), stats: stats && { total: stats.total_duration / 1e6, load: stats.load_duration / 1e6, promptCount: stats.prompt_eval_count, promptMs: stats.prompt_eval_duration / 1e6, count: stats.eval_count, ms: stats.eval_duration / 1e6 } };
   }
+  if (backend.kind === 'hq') return hqAnswer(backend, messages, { think, signal, show });
   // the OpenAI way: our own AI at Agent HQ's /own/v1, or another local AI app
   const own = backend.kind === 'own';
   const res = await fetch(own ? `${BASE}/own/v1/chat/completions` : `${backend.base}/v1/chat/completions`, {
@@ -556,6 +557,57 @@ async function answer(backend, messages, { think, signal, keepAlive, show }) {
   return { text, stats: { total: Date.now() - began, load: 0, promptCount: usage?.prompt_tokens || 0, promptMs: (first || Date.now()) - began, count: usage?.completion_tokens || pieces, ms } };
 }
 
+// "claude", "claude:claude-opus-5-5", "gemini", "gemini:gemini-3-flash" -> the chat's model, else ''
+export function onlineModel(name) {
+  const m = String(name || '').trim().match(/^(claude|gemini)(?::(\S*))?$/i);
+  return m ? `${m[1].toLowerCase()}:${m[2] || ''}` : '';
+}
+
+// Claude or Gemini answering through Agent HQ: one chat on Agent HQ for the
+// conversation (it keeps what was said), the newest message sent, the
+// answer read as it grows. Only reading tools there: no terminal or
+// browser from here (Local Web stays).
+async function hqAnswer(backend, messages, { think, signal, show }) {
+  const began = Date.now();
+  const user = messages.filter((m) => m.role === 'user').at(-1)?.content || '';
+  const system = messages.find((m) => m.role === 'system')?.content || '';
+  if (!backend.chatId) {
+    const chat = await api('/api/chat', { method: 'POST', body: { url: 'cloud', model: backend.model, terminal: 'off', browser: false, team: false, ...(think === false ? { think: false } : {}) } });
+    backend.chatId = chat.id;
+  }
+  const text = !messages.some((m) => m.role === 'assistant') && system ? `${system}\n\n${user}` : user;
+  const sent = await api(`/api/chat/${backend.chatId}/send`, { method: 'POST', body: { text } });
+  const replyId = sent.messages?.at(-1)?.id;
+  let shownThink = 0;
+  let shownText = 0;
+  let reply = null;
+  for (;;) {
+    if (signal?.aborted) {
+      await api(`/api/chat/${backend.chatId}/stop`, { method: 'POST', body: {} }).catch(() => {});
+      throw new CliError('Stopped.');
+    }
+    const chat = await api(`/api/chat/${backend.chatId}`);
+    reply = chat.messages?.find((m) => m.id === replyId) || null;
+    const thinking = (reply?.parts || []).filter((p) => p.type === 'thinking').map((p) => p.text).join('\n');
+    const said = (reply?.parts || []).filter((p) => p.type === 'text').map((p) => p.text).join('\n\n');
+    if (thinking.length > shownThink) {
+      show.think(thinking.slice(shownThink));
+      shownThink = thinking.length;
+    }
+    if (said.length > shownText) {
+      show.text(said.slice(shownText));
+      shownText = said.length;
+    }
+    if (!reply || reply.status !== 'streaming') break;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  show.end();
+  if (reply?.status === 'error') throw new CliError(words(reply.error) || reply.error, reply.detail || '');
+  if (reply?.model) backend.model = reply.model;
+  const said = (reply?.parts || []).filter((p) => p.type === 'text').map((p) => p.text).join('\n\n');
+  return { text: said, stats: { total: Date.now() - began, load: 0, promptCount: reply?.stats?.input || 0, promptMs: 0, count: reply?.stats?.output || 0, ms: reply?.stats?.ms || Date.now() - began } };
+}
+
 function printStats(s) {
   if (!s) return;
   const rate = (n, ms) => (ms > 0 ? `${((n / ms) * 1000).toFixed(2)} tokens/s` : '');
@@ -592,6 +644,12 @@ async function run(ref, prompt, opts) {
     if (isOwn(name)) {
       await ensureRunning();
       return { kind: 'own', base: BASE, model: OWN_MODEL };
+    }
+    // Claude or Gemini: through Agent HQ's chat (it holds the key), one chat for the conversation
+    const online = onlineModel(name);
+    if (online) {
+      await ensureRunning();
+      return { kind: 'hq', base: BASE, model: online, chatId: '' };
     }
     const h = await localAi();
     const model = await haveModel(name, h);
@@ -667,6 +725,7 @@ async function run(ref, prompt, opts) {
         return;
       case 'clear':
         history = [];
+        if (backend.kind === 'hq') backend.chatId = '';
         out('Cleared: a new conversation.');
         return;
       case 'set': {
@@ -2185,6 +2244,8 @@ Models:
   run MODEL [PROMPT]      talk to a model (it's downloaded first when it isn't here)
                           --verbose  how fast it answers   --system TEXT   --think / --nothink
                           --hidethinking   --keepalive 30m    (echo TEXT | agent run MODEL works too)
+  run claude | gemini     talk to Claude or Gemini through Agent HQ (your key; a model after a colon:
+                          agent run claude:claude-opus-5-5)
   pull MODEL|LINK|FILE    get any model:
                             qwen3:8b                             Ollama's library
                             hf.co/unsloth/Qwen3-4B-GGUF:Q4_K_M   Hugging Face (any GGUF model)

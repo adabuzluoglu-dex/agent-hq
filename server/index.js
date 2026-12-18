@@ -71,7 +71,7 @@ import { bareFingerprint } from './httpc.js';
 import { modelTurn, activity as placeActivity, poolChanged, setPool } from './providers.js';
 import { Browser, BrowserError } from './browser.js';
 import { AccountError, Accounts } from './accounts.js';
-import { BROWSER_TOOLS, TEAM_TOOLS } from './chat.js';
+import { BROWSER_TOOLS, CLOUD, TEAM_TOOLS } from './chat.js';
 import { BRAIN1, Brain1Chat } from './brain1chat.js';
 import { HqInfo, hqToolSpecs } from './hqinfo.js';
 import { Studio, StudioError } from './studio.js';
@@ -166,7 +166,16 @@ const chatTeam = {
   tools: () => mcpTools().filter((t) => TEAM_TOOLS.includes(t.name)).map((t) => ({ name: t.name, description: t.description, parameters: t.inputSchema })),
   call: (name, args) => mcpCall({ tool: name, input: args }),
 };
-const chats = new Chats({ config, dataDir: DATA_DIR, filesDir: CHAT_FILES_DIR, teamModel: () => host.teamModel(), terminal, localWeb, claudeCode, browser, accounts, team: chatTeam });
+// Claude and Gemini in the Chat (url "cloud", model "claude:<id>" or "gemini:<id>"): the
+// team's work key and model, each step counted in its day (the Who does it meter)
+const cloudChat = {
+  apiKey: (p) => (p === 'gemini' ? config.data.coachGeminiKey : config.data.coachClaudeKey) || '',
+  baseURL: (p) => coach.urls[p] || '',
+  model: async (p, wanted) => wanted || (p === 'gemini' ? await runtime.geminiModelFor(config.cloudBrain('gemini', '')) : config.cloudBrain('claude', '').model),
+  count: (p, input, output) => runtime.countCloud(p, input, output),
+  offline: () => Boolean(config.data.offline),
+};
+const chats = new Chats({ config, dataDir: DATA_DIR, filesDir: CHAT_FILES_DIR, teamModel: () => host.teamModel(), terminal, localWeb, claudeCode, browser, accounts, team: chatTeam, cloud: cloudChat });
 const runtime = new Runtime({
   store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, taskFilesDir: TASK_FILES_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own, bunker, documents, images,
   browser, accounts, localWeb, terminal,
@@ -609,6 +618,8 @@ function snapshot() {
     // Claude doing the team's work: its key, today's steps and limit (runtime.js brainFor)
     claude: runtime.claudeView(),
     gemini: runtime.geminiView(),
+    // who does the team's work when nothing else chose (Accounts › Who does it)
+    defaultWorker: config.data.defaultWorker,
     // the user's Chrome: found, connected, the tabs the team uses (browser.js)
     browser: { connected: browser.connected, found: browser.found().length > 0, tabs: browser.tabs.size, policy: browser.settings.policy, worker: browser.settings.worker },
   };
@@ -919,7 +930,7 @@ async function accountsRoute(req, res, parts, here) {
   if (a === 'browser' && !b && method === 'GET') {
     // (the tabs show what's open in the user's accounts: only this PC sees them)
     const v = browser.view();
-    return send(res, 200, { ...v, ...(here ? {} : { tabs: [], profile: '', detail: '' }), claude: runtime.claudeView(), gemini: runtime.geminiView(), teamCommands: config.data.teamCommands, anyFeature: config.data.anyFeature !== false, here });
+    return send(res, 200, { ...v, ...(here ? {} : { tabs: [], profile: '', detail: '' }), claude: runtime.claudeView(), gemini: runtime.geminiView(), defaultWorker: config.data.defaultWorker, teamCommands: config.data.teamCommands, anyFeature: config.data.anyFeature !== false, here });
   }
   if (a === 'accounts' && !b && method === 'GET') {
     if (here && browser.connected) await accounts.check().catch(() => {});
@@ -1530,7 +1541,7 @@ async function api(req, res, url) {
       const depth = DEPTHS[body.depth] ? body.depth : 'standard';
       const angles = Array.isArray(body.angles) ? body.angles.filter((x) => typeof x === 'string' && ANGLES[x]) : null;
       if (depth !== 'quick' && angles && !angles.length) return send(res, 400, { error: 'research.noAngles' });
-      const { report, parts } = runtime.startResearch({ question, depth, angles, priority: PRIORITIES[body.priority] !== undefined ? body.priority : 'normal' });
+      const { report, parts } = runtime.startResearch({ question, depth, angles, priority: PRIORITIES[body.priority] !== undefined ? body.priority : 'normal', brain: taskOptions(body).brain || '' });
       return send(res, 201, { report: store.summary(report), parts: parts.map((p) => store.summary(p)) });
     }
   }
@@ -1550,6 +1561,8 @@ async function api(req, res, url) {
       priority: PRIORITIES[body.priority] !== undefined ? body.priority : 'normal',
       mission: { id: mission.id, run: Math.random().toString(36).slice(2, 10), step: 1, of: steps.length },
       ...(mission.schedule ? { schedule: mission.schedule } : {}),
+      // who does it: the agents' own choice, the local AI, Claude or Gemini (the next steps keep it)
+      ...(taskOptions(body).brain ? { brain: taskOptions(body).brain } : {}),
     });
     return send(res, 201, store.summary(task));
   }
@@ -1904,13 +1917,23 @@ async function api(req, res, url) {
         // and Claude Code, on the user's Claude key (set up from the chat when it isn't yet)
         const cc = claudeCode.status();
         const claude = [{ url: CLAUDE_CODE, name: 'Claude Code', type: 'claude-code', kind: 'claude-code', running: true, models: [cc.model], cc }];
+        // and Claude and Gemini themselves, with the chat's tools (the user's keys; models "claude:<id>", "gemini:<id>")
+        const online = [];
+        for (const p of ['claude', 'gemini']) {
+          const key = Boolean(cloudChat.apiKey(p));
+          const first = key ? await cloudChat.model(p, '').catch(() => '') : '';
+          // (the models the key may use: Brain 1's list of them, asked once in ten minutes)
+          const listed = key && !config.data.offline ? (await coach.models(p, undefined, { signal: AbortSignal.timeout(5000) }).catch(() => [])).slice(0, 10).map((m) => m.id) : [];
+          const models = [...new Set([first, ...listed].filter(Boolean))].map((m) => `${p}:${m}`);
+          online.push({ url: CLOUD, name: p === 'gemini' ? 'Gemini' : 'Claude', type: p, kind: 'cloud', running: key, models: models.length ? models : [`${p}:`], key });
+        }
         // and Brain 1, on Claude or Gemini with the user's key (models as "claude:<id>", "gemini:<id>")
         const b1keys = chats.brain1.keys();
         const brain1 = [{ url: BRAIN1, name: 'Brain 1', type: 'brain1', kind: 'brain1', running: b1keys.claude || b1keys.gemini, models: await chats.brain1.choices().catch(() => []), keys: b1keys }];
         // and Brain 3, our own AI, once it is one
         const brain3 = own.isBrain3 ? [{ url: `http://127.0.0.1:${PORT}/own`, name: 'Our own AI · Brain 3', type: 'custom', kind: 'openai', running: true, models: [OWN_MODEL], own: true }] : [];
         return send(res, 200, {
-          ais: [...probed.map((x) => ({ ...x, type: x.type || guessType(x.url, x.kind), main: x.url === main })), ...extra.map((r) => ({ url: localBase(r.url), name: r.name, type: r.type, kind: r.kind, running: true, models: r.models, found: true })), ...brain3, ...brain1, ...claude],
+          ais: [...probed.map((x) => ({ ...x, type: x.type || guessType(x.url, x.kind), main: x.url === main })), ...extra.map((r) => ({ url: localBase(r.url), name: r.name, type: r.type, kind: r.kind, running: true, models: r.models, found: true })), ...brain3, ...online, ...brain1, ...claude],
           teamModel: host.teamModel(),
         });
       }

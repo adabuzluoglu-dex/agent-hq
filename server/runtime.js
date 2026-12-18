@@ -4,7 +4,9 @@ import path from 'node:path';
 import { AGENTS, getAgent } from './agents.js';
 import { FEATURES, agentDir, commandResult, featureTool, fetchUrl, runTool, toolStatus, toolsFor, webSearch } from './tools.js';
 import { risky } from './terminal.js';
-import { readAhead, runTask } from './providers.js';
+import { claudeError, geminiError, readAhead, runTask } from './providers.js';
+import { geminiStep } from './gemini.js';
+import { claudeSdk } from './cloudloop.js';
 import { loadAttachments } from './uploads.js';
 import { ProviderError, explainError } from './errors.js';
 import { keepAliveValue, localBase, modelInfo, startOllama } from './local.js';
@@ -191,7 +193,8 @@ export class Runtime extends EventEmitter {
   // does the work (fellBack says why).
   brainFor(agentId, task = null) {
     const choice = (v) => (WORKER_CHOICES.includes(v) ? v : '');
-    const want = choice(task?.brain) || choice(this.config.agent(agentId).worker) || 'local';
+    // the task's choice, the agent's own, else whoever does the team's work by default
+    const want = choice(task?.brain) || choice(this.config.agent(agentId).worker) || choice(this.config.data.defaultWorker) || 'local';
     if (want === 'local') return this.config.resolveBrain(agentId);
     const why = this.cloudProblem(want);
     return why ? { ...this.config.resolveBrain(agentId), fellBack: why } : this.config.cloudBrain(want, agentId);
@@ -207,6 +210,52 @@ export class Runtime extends EventEmitter {
 
   claudeProblem() {
     return this.cloudProblem('claude');
+  }
+
+  // Claude or Gemini when the team's work goes to it by default and it can
+  // work now ('' otherwise): the helpers that aren't tasks (Debug with AI)
+  // ask it before the local AI.
+  defaultCloud() {
+    const p = this.config.data.defaultWorker;
+    return CLOUD_WORKERS.includes(p) && !this.cloudProblem(p) ? p : '';
+  }
+
+  // A step of Claude's or Gemini's work outside a task (the Chat, the
+  // studio, a helper): counted in its day like the team's.
+  countCloud(provider, input = 0, output = 0) {
+    const d = this.workToday(provider);
+    d.steps += 1;
+    d.input += input;
+    d.output += output;
+  }
+
+  // One answer from Claude or Gemini, no tools: the work's key and model,
+  // counted in its day. -> { text, model }
+  async cloudThink({ provider, system = '', prompt, maxTokens = 4000, signal }) {
+    const brain = this.config.cloudBrain(provider, '');
+    if (!brain.apiKey) throw new CoachError(`${provider}.noKey`);
+    if (provider === 'gemini') {
+      const model = brain.model || (await this.geminiModelFor(brain));
+      let res;
+      try {
+        res = await geminiStep({ apiKey: brain.apiKey, baseURL: brain.baseURL, model, system, contents: [{ role: 'user', parts: [{ text: prompt }] }], thinking: false, maxTokens: Math.max(maxTokens, 2000), signal });
+      } catch (err) {
+        throw geminiError(err);
+      }
+      this.countCloud('gemini', res.input, res.output);
+      return { text: res.text, model };
+    }
+    const Anthropic = await claudeSdk();
+    const client = new Anthropic({ apiKey: brain.apiKey, ...(brain.baseURL ? { baseURL: brain.baseURL } : {}), timeout: 10 * 60_000, maxRetries: 2 });
+    let res;
+    try {
+      res = await client.messages.create({ model: brain.model, max_tokens: maxTokens, ...(system ? { system } : {}), messages: [{ role: 'user', content: prompt }] }, { signal });
+    } catch (err) {
+      throw claudeError(Anthropic, err);
+    }
+    const u = res.usage || {};
+    this.countCloud('claude', (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), u.output_tokens || 0);
+    return { text: (res.content || []).filter((b) => b.type === 'text').map((b) => b.text).join(''), model: brain.model };
   }
 
   // Claude's or Gemini's steps and tokens of today (work only; Brain 1's checks count apart).
@@ -1230,7 +1279,7 @@ export class Runtime extends EventEmitter {
 
   // A research project: each angle goes to its agent; the report (the lead,
   // or one agent for a quick project) starts when they are all finished.
-  startResearch({ question, depth = 'standard', angles = null, priority = 'normal' }) {
+  startResearch({ question, depth = 'standard', angles = null, priority = 'normal', brain = '' }) {
     const lang = this.config.data.language;
     const d = DEPTHS[depth] ? depth : 'standard';
     const chosen = (Array.isArray(angles) && d !== 'quick' ? angles.filter((a) => ANGLES[a]) : DEPTHS[d].angles).slice(0, 7);
@@ -1241,6 +1290,7 @@ export class Runtime extends EventEmitter {
       research: { question, depth: quick ? 'quick' : d, role: 'report', angles: chosen },
       maxSteps: quick ? DEPTHS.quick.steps : REPORT_STEPS,
       priority,
+      brain,
     });
     const parts = chosen.map((angle, i) => this.addTask({
       agentId: ANGLES[angle].agentId,
@@ -1250,6 +1300,7 @@ export class Runtime extends EventEmitter {
       from: LEAD,
       maxSteps: DEPTHS[d].steps,
       priority,
+      brain,
     }));
     if (parts.length) {
       report.after = parts.map((p) => p.id);
