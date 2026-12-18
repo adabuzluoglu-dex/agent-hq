@@ -72,6 +72,8 @@ import { modelTurn, activity as placeActivity, poolChanged, setPool } from './pr
 import { Browser, BrowserError } from './browser.js';
 import { AccountError, Accounts } from './accounts.js';
 import { BROWSER_TOOLS, TEAM_TOOLS } from './chat.js';
+import { BRAIN1, Brain1Chat } from './brain1chat.js';
+import { HqInfo, hqToolSpecs } from './hqinfo.js';
 import { runTool, toolSpecs } from './tools.js';
 
 if (Number(process.versions.node.split('.')[0]) < 20) {
@@ -183,6 +185,23 @@ const debuggers = new SectionDebugger({
   stats: () => stats(),
   connections: () => connectionStatus({ config, root: ROOT, lan: !LOOPBACK }),
   earnings: () => ({ summary: earningsSummary(store.earnings), goal: goalProgress(config.data.incomeGoal, store.earnings) }),
+});
+
+// Brain 1's chat (brain1chat.js): Brain 1 on Claude or Gemini in the Chat,
+// reading everything Agent HQ does (hqinfo.js) and handing the team work
+// with the same team tools as the chat's and Claude Code's.
+const hqInfo = new HqInfo({
+  runtime, store, config, host, coach, browser, accounts, debuggers,
+  coachView: () => coachView(),
+  words: (key, vars = {}) => String(locale('en')[key] || key).replace(/\{(\w+)\}/g, (m, k) => (vars[k] ?? m)),
+});
+chats.brain1 = new Brain1Chat({
+  config,
+  coach,
+  languageName: () => runtime.languageName(),
+  overview: () => hqInfo.overview(),
+  tools: () => [...hqToolSpecs({ studio: Boolean(hqInfo.hq.studio) }), ...mcpTools().filter((t) => TEAM_TOOLS.includes(t.name)).map((t) => ({ name: t.name, description: t.description, schema: t.inputSchema }))],
+  call: async (name, args) => (await hqInfo.call(name, args)) || (TEAM_TOOLS.includes(name) ? mcpCall({ tool: name, input: args }) : { content: `There is no tool "${name}".`, isError: true }),
 });
 
 // ---------- the server for other devices (the Server page) ----------
@@ -560,6 +579,7 @@ function snapshot() {
     aiReady: AGENTS.some((a) => config.resolveBrain(a.id).ready),
     // Claude doing the team's work: its key, today's steps and limit (runtime.js brainFor)
     claude: runtime.claudeView(),
+    gemini: runtime.geminiView(),
     // the user's Chrome: found, connected, the tabs the team uses (browser.js)
     browser: { connected: browser.connected, found: browser.found().length > 0, tabs: browser.tabs.size, policy: browser.settings.policy, worker: browser.settings.worker },
   };
@@ -780,7 +800,7 @@ function taskOptions(body) {
   };
   if (opts.schedule) opts.repeatMinutes = 0;
   // who does it: the local AI or Claude ('' / 'auto': the agent's own choice)
-  if (body.brain === 'local' || body.brain === 'claude') opts.brain = body.brain;
+  if (['local', 'claude', 'gemini'].includes(body.brain)) opts.brain = body.brain;
   if (body.browser === true) opts.browser = true;
   const startAt = Number(body.startAt) || 0;
   if (startAt > Date.now()) opts.startAt = Math.min(startAt, Date.now() + 366 * 86400_000);
@@ -803,7 +823,7 @@ async function accountsRoute(req, res, parts, here) {
   if (a === 'browser' && !b && method === 'GET') {
     // (the tabs show what's open in the user's accounts: only this PC sees them)
     const v = browser.view();
-    return send(res, 200, { ...v, ...(here ? {} : { tabs: [], profile: '', detail: '' }), claude: runtime.claudeView(), teamCommands: config.data.teamCommands, anyFeature: config.data.anyFeature !== false, here });
+    return send(res, 200, { ...v, ...(here ? {} : { tabs: [], profile: '', detail: '' }), claude: runtime.claudeView(), gemini: runtime.geminiView(), teamCommands: config.data.teamCommands, anyFeature: config.data.anyFeature !== false, here });
   }
   if (a === 'accounts' && !b && method === 'GET') {
     if (here && browser.connected) await accounts.check().catch(() => {});
@@ -876,13 +896,13 @@ function mcpTools() {
     ...toolSpecs(MCP_TOOLS).map((t) => ({ name: t.name, description: t.description, inputSchema: t.parameters })),
     {
       name: 'team_task',
-      description: `Give one of Agent HQ's agents a task: it runs in their queue (on the local AI, or on Claude when you say so) and team_result gives its result. The agents: ${AGENTS.map((a) => `${a.id} (${agentView(a).name}, ${a.role})`).join(', ')}.`,
+      description: `Give one of Agent HQ's agents a task: it runs in their queue (on the local AI, or on Claude or Gemini when you say so) and team_result gives its result. The agents: ${AGENTS.map((a) => `${a.id} (${agentView(a).name}, ${a.role})`).join(', ')}.`,
       inputSchema: {
         type: 'object',
         properties: {
           agent_id: { type: 'string', enum: team },
           task: { type: 'string', description: 'Clear, complete instructions' },
-          brain: { type: 'string', enum: ['auto', 'local', 'claude'], description: "Who does it: the agent's own choice (auto), the local AI, or Claude" },
+          brain: { type: 'string', enum: ['auto', 'local', 'claude', 'gemini'], description: "Who does it: the agent's own choice (auto), the local AI, Claude or Gemini" },
           browser: { type: 'boolean', description: "It's work in the user's browser and accounts" },
         },
         required: ['agent_id', 'task'],
@@ -910,7 +930,7 @@ async function mcpCall({ tool, input, chat: chatId = '', turn = '' } = {}) {
     const agent = getAgent(String(args.agent_id || ''));
     const prompt = clip(args.task, 20_000);
     if (!agent || !prompt) return { content: `Give agent_id (one of ${AGENTS.map((a) => a.id).join(', ')}) and the task.`, isError: true };
-    const t = runtime.addTask({ agentId: agent.id, prompt, ...(args.brain === 'local' || args.brain === 'claude' ? { brain: args.brain } : {}), ...(args.browser === true ? { browser: true } : {}) });
+    const t = runtime.addTask({ agentId: agent.id, prompt, ...(['local', 'claude', 'gemini'].includes(args.brain) ? { brain: args.brain } : {}), ...(args.browser === true ? { browser: true } : {}) });
     return { content: `Queued task ${t.id} for ${agentView(agent).name}. team_result gives its result when it's done.` };
   }
   if (name === 'team_tasks') return { content: teamText() };
@@ -1778,10 +1798,13 @@ async function api(req, res, url) {
         // and Claude Code, on the user's Claude key (set up from the chat when it isn't yet)
         const cc = claudeCode.status();
         const claude = [{ url: CLAUDE_CODE, name: 'Claude Code', type: 'claude-code', kind: 'claude-code', running: true, models: [cc.model], cc }];
+        // and Brain 1, on Claude or Gemini with the user's key (models as "claude:<id>", "gemini:<id>")
+        const b1keys = chats.brain1.keys();
+        const brain1 = [{ url: BRAIN1, name: 'Brain 1', type: 'brain1', kind: 'brain1', running: b1keys.claude || b1keys.gemini, models: await chats.brain1.choices().catch(() => []), keys: b1keys }];
         // and Brain 3, our own AI, once it is one
         const brain3 = own.isBrain3 ? [{ url: `http://127.0.0.1:${PORT}/own`, name: 'Our own AI · Brain 3', type: 'custom', kind: 'openai', running: true, models: [OWN_MODEL], own: true }] : [];
         return send(res, 200, {
-          ais: [...probed.map((x) => ({ ...x, type: x.type || guessType(x.url, x.kind), main: x.url === main })), ...extra.map((r) => ({ url: localBase(r.url), name: r.name, type: r.type, kind: r.kind, running: true, models: r.models, found: true })), ...brain3, ...claude],
+          ais: [...probed.map((x) => ({ ...x, type: x.type || guessType(x.url, x.kind), main: x.url === main })), ...extra.map((r) => ({ url: localBase(r.url), name: r.name, type: r.type, kind: r.kind, running: true, models: r.models, found: true })), ...brain3, ...brain1, ...claude],
           teamModel: host.teamModel(),
         });
       }
@@ -2122,6 +2145,25 @@ async function api(req, res, url) {
       try {
         const models = await coach.models(body.provider, String(body.key || '').trim() || coach.key(body.provider), { fresh: true });
         return send(res, 200, { models: models.map(({ id, name }) => ({ id, name })) });
+      } catch (err) {
+        return failed(err);
+      }
+    }
+    // a Claude or Gemini key for the team's work and the studio, saved when it
+    // works (its models can be listed), without changing what Brain 1 is on
+    if (b === 'key' && method === 'POST') {
+      const body = await readJson(req);
+      if (!COACH_PROVIDERS.includes(body.provider)) return send(res, 400, { error: 'coach.off' });
+      const key = String(body.key || '').trim().slice(0, 400);
+      if (!key) return send(res, 400, { error: 'coach.noKey' });
+      try {
+        const models = await coach.models(body.provider, key, { fresh: true });
+        if (!models.length) throw new CoachError('coach.noModels');
+        config.update({ [keyName(body.provider)]: key });
+        coach.changed();
+        broadcast('coach', { view: coachView() });
+        broadcast('snapshot', snapshot());
+        return send(res, 200, { ok: true, models: models.length });
       } catch (err) {
         return failed(err);
       }

@@ -1,4 +1,6 @@
 import { attachmentText } from './uploads.js';
+import { CoachError } from './coach.js';
+import { geminiResults, geminiStep, shrinkGemini } from './gemini.js';
 import { ProviderError, explainError, httpError } from './errors.js';
 import { DEFAULT_LOCAL_URL, isLocalHost, isMemoryError, kindOf, loadedModels, localBase, modelInfo, runOptions, thinkFor, thinkRefused, unloadModel, warmUp } from './local.js';
 
@@ -1296,7 +1298,7 @@ async function runClaude(ctx) {
   let carried = '';
   for (let step = 0; step < ctx.maxSteps; step++) {
     ctx.setStatus('thinking');
-    const left = ctx.claudeLeft ? ctx.claudeLeft() : Infinity;
+    const left = (ctx.cloudLeft || ctx.claudeLeft)?.() ?? Infinity;
     const final = lastStep(ctx, step) || forceFinal || left <= 1;
     const tail = messages.at(-1);
     if (final && step > 0 && tail.role === 'user' && Array.isArray(tail.content) && !tail.content.some((b) => b.type === 'text' && [WRAP_UP, REPEAT_WRAP].includes(b.text))) {
@@ -1335,7 +1337,7 @@ async function runClaude(ctx) {
     const u = res.usage || {};
     const input = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
     ctx.addUsage(res.model || model, { input_tokens: input, output_tokens: u.output_tokens || 0, ms });
-    ctx.onClaudeStep?.({ input, output: u.output_tokens || 0 });
+    (ctx.onCloudStep || ctx.onClaudeStep)?.({ input, output: u.output_tokens || 0 });
     ctx.onStep?.({ step: step + 1, max: ctx.maxSteps, tps: speedOf(u.output_tokens, ms) });
     if (res.stop_reason === 'refusal') throw new ProviderError('err.claudeRefused', { detail: res.stop_details?.category || '' });
     const blocks = res.content || [];
@@ -1370,11 +1372,103 @@ async function runClaude(ctx) {
   throw new ProviderError('err.steps');
 }
 
-// Runs a task: on Claude when that's the brain chosen for it, else on the
-// AI on this PC: Ollama by its own API; LM Studio, llama.cpp, Jan… by the
-// OpenAI protocol.
+// ---------- Gemini, when it does the work ----------
+
+// Brain 1's Gemini errors (coach.js) as a task's.
+export function geminiError(err) {
+  if (err instanceof ProviderError) return err;
+  if (!(err instanceof CoachError)) return new ProviderError('err.gemini', { detail: err?.message || String(err) });
+  const map = {
+    'coach.badKey': ['err.geminiKey'],
+    'coach.noAccess': ['err.geminiAccess'],
+    'coach.noModel': ['err.geminiModel'],
+    'coach.rateLimit': ['err.geminiBusy', true],
+    'coach.busy': ['err.geminiBusy', true],
+    'coach.offline': ['err.geminiOffline', true],
+    'coach.timeout': ['err.geminiOffline', true],
+    'coach.refused': ['err.geminiRefused'],
+  };
+  const [key, transient] = map[err.key] || ['err.gemini'];
+  return new ProviderError(key, { transient: Boolean(transient), detail: err.detail || err.key });
+}
+
+// The same loop as Claude's, in Gemini's form: the task's pictures and PDFs
+// go in as files, each call's answer as a function response, a page's
+// picture after it; the model's own turns are kept as they came (newer
+// models need their thought signatures back).
+async function runGemini(ctx) {
+  const { model, apiKey, baseURL } = ctx.brain;
+  if (!apiKey) throw new ProviderError('err.geminiKey');
+  if (!model) throw new ProviderError('err.geminiModel');
+  const files = ctx.attachments || [];
+  const first = [];
+  for (const f of files) {
+    if ((f.kind === 'image' || f.kind === 'pdf') && f.base64) first.push({ inlineData: { mimeType: f.kind === 'pdf' ? 'application/pdf' : f.mime || 'image/png', data: f.base64 } });
+  }
+  first.push({ text: ctx.prompt + attachmentText(files.filter((f) => f.kind !== 'pdf' && f.kind !== 'image')) });
+  const contents = [{ role: 'user', parts: first }];
+  const guard = loopGuard();
+  let forceFinal = false;
+  let carried = '';
+  for (let step = 0; step < ctx.maxSteps; step++) {
+    ctx.setStatus('thinking');
+    const left = ctx.cloudLeft?.() ?? Infinity;
+    const final = lastStep(ctx, step) || forceFinal || left <= 1;
+    const tail = contents.at(-1);
+    if (final && step > 0 && tail.role === 'user' && !tail.parts.some((p) => [WRAP_UP, REPEAT_WRAP].includes(p.text))) {
+      tail.parts.push({ text: forceFinal ? REPEAT_WRAP : WRAP_UP });
+      if (forceFinal) ctx.log('info', 'It kept repeating the same steps, so it writes its answer now with what it has');
+      else if (left <= 1) ctx.log('info', "Today's Gemini limit is nearly used up, so it writes its answer now with what it has");
+      else wrapUpNote(ctx);
+    }
+    shrinkGemini(contents);
+    const started = Date.now();
+    let res;
+    try {
+      res = await geminiStep({ apiKey, baseURL, model, system: ctx.system, contents, tools: ctx.tools, final, signal: ctx.signal });
+    } catch (err) {
+      if (ctx.signal?.aborted) throw err;
+      throw geminiError(err);
+    }
+    const ms = Date.now() - started;
+    ctx.addUsage(res.model || model, { input_tokens: res.input, output_tokens: res.output, ms });
+    ctx.onCloudStep?.({ input: res.input, output: res.output });
+    ctx.onStep?.({ step: step + 1, max: ctx.maxSteps, tps: speedOf(res.output, ms) });
+    contents.push(res.content);
+    if (res.thought) ctx.log('thought', res.thought.slice(0, 1500));
+    if (!res.calls.length || final) {
+      if (res.finish === 'MAX_TOKENS' && res.text && canContinue(ctx, step, carried)) {
+        carried += res.text;
+        contents.push({ role: 'user', parts: [{ text: CONTINUE }] });
+        ctx.log('info', 'The answer hit the length limit; it carries on writing');
+        continue;
+      }
+      const whole = `${carried}${res.text}`.trim();
+      if (!whole) {
+        if (['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII', 'RECITATION'].includes(res.finish)) throw new ProviderError('err.geminiRefused', { detail: res.finish });
+        throw new ProviderError('err.empty');
+      }
+      ctx.onDraft?.(whole);
+      return whole;
+    }
+    if (res.text.trim()) ctx.log('thought', res.text.trim().slice(0, 1500));
+    const results = [];
+    for (const call of res.calls) {
+      const out = guard.check(call.name, call.args) || (await ctx.callTool(call.name, call.args));
+      results.push({ id: call.id, name: call.name, content: out.content || '(empty)', error: Boolean(out.is_error), image: out.image || null });
+    }
+    contents.push(geminiResults(results));
+    if (guard.stuck) forceFinal = true;
+  }
+  throw new ProviderError('err.steps');
+}
+
+// Runs a task: on Claude or Gemini when that's the brain chosen for it, else
+// on the AI on this PC: Ollama by its own API; LM Studio, llama.cpp, Jan… by
+// the OpenAI protocol.
 export async function runTask(ctx) {
   if (ctx.brain?.provider === 'claude') return runClaude(ctx);
+  if (ctx.brain?.provider === 'gemini') return runGemini(ctx);
   const base = localBase(ctx.brain.baseUrl || DEFAULT_LOCAL_URL);
   localLimit = Math.max(1, Math.min(10, Number(ctx.local?.parallel) || 2));
   const apiKey = ctx.brain.apiKey || '';

@@ -42,7 +42,7 @@ import path from 'node:path';
 export const BROWSER_KINDS = ['chrome', 'edge', 'brave', 'chromium'];
 export const BROWSER_NAMES = { chrome: 'Google Chrome', edge: 'Microsoft Edge', brave: 'Brave', chromium: 'Chromium' };
 export const POLICIES = ['ask', 'read', 'free'];
-export const WORKERS = ['auto', 'local', 'claude'];
+export const WORKERS = ['auto', 'local', 'claude', 'gemini'];
 export const BROWSER_DEFAULTS = { mode: 'own', kind: 'auto', path: '', address: '', visible: true, policy: 'ask', allowLocal: false, keepTabs: false, worker: 'auto' };
 
 const READ_CHARS = 12_000; // what one look at a page gives the AI

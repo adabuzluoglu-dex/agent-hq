@@ -56,7 +56,7 @@ function say(key) {
 const HELP = `
   ${bold('Type anything')}           to talk to the local AI (it answers here, as in the Chat)
   ${bold('/task <agent> <what>')}    give an agent a task, e.g. /task nova find the best planners
-                         (--claude or --local: who does it; --browser: in your Chrome)
+                         (--claude, --gemini or --local: who does it; --browser: in your Chrome)
   ${bold('/agents')}                 what every agent is doing
   ${bold('/status')}                 Agent HQ and the local AI
   ${bold('/new')}                    a new chat
@@ -281,16 +281,16 @@ async function command(line) {
       return console.log(HELP);
     case 'task': {
       // (--claude or --local: who does it; --browser: in the user's Chrome and accounts)
-      const flags = new Set(arg.split(/\s+/).filter((w) => /^--(claude|local|browser)$/i.test(w)).map((w) => w.slice(2).toLowerCase()));
-      const [who, ...what] = arg.split(/\s+/).filter((w) => !/^--(claude|local|browser)$/i.test(w));
+      const flags = new Set(arg.split(/\s+/).filter((w) => /^--(claude|gemini|local|browser)$/i.test(w)).map((w) => w.slice(2).toLowerCase()));
+      const [who, ...what] = arg.split(/\s+/).filter((w) => !/^--(claude|gemini|local|browser)$/i.test(w));
       const prompt = what.join(' ').trim();
       await refreshAgents();
       const agent = agents.find((a) => a.id === who?.toLowerCase() || a.name.toLowerCase() === who?.toLowerCase());
-      if (!agent || !prompt) return console.log(`Usage: /task <agent> <what to do> [--claude | --local] [--browser]. The agents: ${agents.map((a) => a.name).join(', ')}`);
-      const body = { prompt, ...(flags.has('claude') ? { brain: 'claude' } : flags.has('local') ? { brain: 'local' } : {}), ...(flags.has('browser') ? { browser: true } : {}) };
+      if (!agent || !prompt) return console.log(`Usage: /task <agent> <what to do> [--claude | --gemini | --local] [--browser]. The agents: ${agents.map((a) => a.name).join(', ')}`);
+      const body = { prompt, ...(flags.has('claude') ? { brain: 'claude' } : flags.has('gemini') ? { brain: 'gemini' } : flags.has('local') ? { brain: 'local' } : {}), ...(flags.has('browser') ? { browser: true } : {}) };
       try {
         await api(`/api/agents/${agent.id}/tasks`, { method: 'POST', body });
-        return console.log(`📝 Given to ${bold(agent.name)}${body.brain === 'claude' ? ' (✳️ Claude)' : ''}${body.browser ? ' (🧭 Chrome)' : ''}. You'll see here when it's done.`);
+        return console.log(`📝 Given to ${bold(agent.name)}${body.brain === 'claude' ? ' (✳️ Claude)' : body.brain === 'gemini' ? ' (✦ Gemini)' : ''}${body.browser ? ' (🧭 Chrome)' : ''}. You'll see here when it's done.`);
       } catch (err) {
         return console.log(`⚠️  ${say(err.message)}`);
       }

@@ -1155,7 +1155,7 @@ async function agents() {
 }
 
 async function task(who, text, opts) {
-  if (!who || !text) throw new CliError('agent task AGENT "what to do" [--wait] [--claude|--local] [--browser] [--file PATH]...');
+  if (!who || !text) throw new CliError('agent task AGENT "what to do" [--wait] [--claude|--gemini|--local] [--browser] [--file PATH]...');
   await ensureRunning();
   const st = await api('/api/state');
   const agent = st.agents.find((a) => a.id === who.toLowerCase() || a.name.toLowerCase() === who.toLowerCase());
@@ -1170,6 +1170,7 @@ async function task(who, text, opts) {
   // who does it (Claude or the local AI), the user's Chrome, and files that go with it
   const body = { prompt: text };
   if (opts.claude) body.brain = 'claude';
+  else if (opts.gemini) body.brain = 'gemini';
   else if (opts.local) body.brain = 'local';
   if (opts.browser) body.browser = true;
   const files = opts.files || [];
@@ -1183,7 +1184,7 @@ async function task(who, text, opts) {
   }
   const t = await api(`/api/agents/${agent.id}/tasks`, { method: 'POST', body });
   id = t.id;
-  const extras = [body.brain === 'claude' ? '✳️ Claude' : body.brain === 'local' ? 'the local AI' : '', body.browser ? '🧭 Chrome' : '', files.length ? `📎 ${files.length} file${files.length > 1 ? 's' : ''}` : ''].filter(Boolean);
+  const extras = [body.brain === 'claude' ? '✳️ Claude' : body.brain === 'gemini' ? '✦ Gemini' : body.brain === 'local' ? 'the local AI' : '', body.browser ? '🧭 Chrome' : '', files.length ? `📎 ${files.length} file${files.length > 1 ? 's' : ''}` : ''].filter(Boolean);
   info(`📝 Given to ${bold(agent.name)} (task ${id})${extras.length ? `: ${extras.join(', ')}` : ''}.`);
   if (!events) return 0;
   info(edim('Waiting for it to be done (Ctrl+C stops waiting; the task goes on)…'));
@@ -2213,7 +2214,7 @@ Our own AI (it learns on this PC, and becomes Brain 3: agent run ${OWN_MODEL}):
 The team:
   agents                  the agents and what they're doing
   task AGENT TEXT         give an agent a task (--wait: wait, and print the result;
-                          --claude or --local: who does it; --browser: in your Chrome
+                          --claude, --gemini or --local: who does it; --browser: in your Chrome
                           and accounts; --file PATH, more than once: files with it)
   chrome [start|stop]     🧭 the Chrome the team uses: connected, the tabs in use
   accounts                🔑 the sites you're signed in to there, and the API keys

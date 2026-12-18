@@ -27,6 +27,7 @@ import { capabilities, kindOf, keepAliveValue, localBase, runOptions } from './l
 import { conversationTokens, fitContext, modelTurn, takeHelper, textToolCalls, yieldSlot } from './providers.js';
 import { Terminal, homeDir, risky, screenText, shell, stopRun } from './terminal.js';
 import { CC_DEFAULT_MODE, CC_MODES, CLAUDE_CODE } from './claudecode.js';
+import { BRAIN1 } from './brain1chat.js';
 import { MAX_GIVEN, attachmentText, filesForAi } from './uploads.js';
 import { runTool, toolSpecs } from './tools.js';
 
@@ -301,11 +302,12 @@ const visionUnsupported = (err) => /image|vision|multimodal|multi-modal/i.test(e
 // ---------- the chats ----------
 
 export class Chats extends EventEmitter {
-  constructor({ dataDir, config, filesDir = '', teamModel = () => '', terminal = null, localWeb = null, claudeCode = null, browser = null, accounts = null, team = null }) {
+  constructor({ dataDir, config, filesDir = '', teamModel = () => '', terminal = null, localWeb = null, claudeCode = null, browser = null, accounts = null, team = null, brain1 = null }) {
     super();
     // the user's Chrome and accounts: the chat's AI uses them in a tab of its own
     this.browser = browser;
     this.team = team; // { tools(): [function specs], call(name, args, { chat }) → { content, isError } }
+    this.brain1 = brain1; // Brain 1's chat (brain1chat.js): a chat whose AI is "brain1"
     this.accounts = accounts;
     this.filesDir = filesDir || path.join(dataDir, 'chat-files'); // the files sent in the chats, a folder per chat
     this.claudeCode = claudeCode; // (Claude Code, the chat's other kind of AI: claudecode.js)
@@ -363,13 +365,14 @@ export class Chats extends EventEmitter {
   create({ url, model, think, terminal, web, browser, team, ccMode, ccManifesto } = {}) {
     const now = Date.now();
     const cc = url === CLAUDE_CODE;
+    const b1 = url === BRAIN1;
     const chat = {
       id: id(),
       title: '',
       createdAt: now,
       updatedAt: now,
-      url: cc ? CLAUDE_CODE : localBase(url || this.config.data.localUrl),
-      model: clip(model, 200) || (cc ? this.claudeCode?.model() : '') || this.teamModel() || this.config.data.defaultModel || '',
+      url: cc ? CLAUDE_CODE : b1 ? BRAIN1 : localBase(url || this.config.data.localUrl),
+      model: clip(model, 200) || (cc ? this.claudeCode?.model() : '') || (b1 ? this.brain1?.defaultModel() || 'claude:' : '') || this.teamModel() || this.config.data.defaultModel || '',
       // Claude Code's own: how much it may do, the manifesto first, its session to go on with
       cc: { mode: CC_MODES.includes(ccMode) ? ccMode : CC_DEFAULT_MODE, manifesto: ccManifesto !== false, session: '', allowed: [] },
       think: think !== false,
@@ -392,7 +395,7 @@ export class Chats extends EventEmitter {
     const chat = this.chats.get(chatId);
     if (!chat) throw new ChatError('chat.err.notFound');
     if (typeof patch.title === 'string') chat.title = patch.title.trim().slice(0, 120);
-    if (typeof patch.url === 'string' && patch.url.trim()) chat.url = patch.url === CLAUDE_CODE ? CLAUDE_CODE : localBase(patch.url);
+    if (typeof patch.url === 'string' && patch.url.trim()) chat.url = patch.url === CLAUDE_CODE || patch.url === BRAIN1 ? patch.url : localBase(patch.url);
     chat.cc ||= { mode: CC_DEFAULT_MODE, manifesto: true, session: '', allowed: [] };
     if (CC_MODES.includes(patch.ccMode)) chat.cc.mode = patch.ccMode;
     if (typeof patch.ccManifesto === 'boolean') chat.cc.manifesto = patch.ccManifesto;
@@ -468,7 +471,9 @@ export class Chats extends EventEmitter {
     this.emit('chat', { chatId, message: reply });
     const turn = { controller: new AbortController(), waiting: new Map(), run: '' };
     this.turns.set(chatId, turn);
-    const answered = chat.url === CLAUDE_CODE
+    const answered = chat.url === BRAIN1
+      ? this.brain1 ? this.brain1.answer(chat, reply, turn, { emit: () => this.emitNow(chatId, reply), emitSoon: () => this.emitSoon(chatId, reply) }) : Promise.reject(new ChatError('chat.err.ai'))
+      : chat.url === CLAUDE_CODE
       ? this.claudeCode.answer(chat, reply, turn, { emit: () => this.emitNow(chatId, reply), emitSoon: () => this.emitSoon(chatId, reply), fromThisPc, files: this.filePaths(chat, given), filesDir: given.length ? path.join(this.filesDir, chat.id) : '' })
       : this.answer(chat, reply, turn, { terminal: fromThisPc && chat.terminal !== 'off', web: chat.web !== false && this.hasWeb(), browser: fromThisPc && chat.browser !== false && this.hasBrowser(), team: chat.team !== false && Boolean(this.team) });
     answered

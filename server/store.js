@@ -126,8 +126,8 @@ export class Store {
       // (the agent gets them, and so do the tasks that grow out of it: uploads.js)
       attached: Array.isArray(attached) ? attached : [],
       box: attached?.length ? String(box) : '',
-      // who does it: '' = its agent's choice, 'local' (the AI on this PC) or 'claude' (runtime.js brainFor)
-      brain: brain === 'local' || brain === 'claude' ? brain : '',
+      // who does it: '' = its agent's choice, 'local' (the AI on this PC), 'claude' or 'gemini' (runtime.js brainFor)
+      brain: ['local', 'claude', 'gemini'].includes(brain) ? brain : '',
       // given for the user's browser and accounts (the Accounts page): their tools come first
       browser: Boolean(browser),
       nextRunAt: Math.max(now, Number(startAt) || 0),

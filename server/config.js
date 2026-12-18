@@ -116,8 +116,11 @@ const DEFAULTS = {
   // Claude doing the team's work (an agent's "worker", or a task's choice) with Brain 1's Claude key:
   // the model ('' = Brain 1's when it's on Claude, else the recommended one) and the most steps a day
   claudeWork: { model: '', perDay: 300 },
+  // Gemini doing the team's work, the same way with Brain 1's Gemini key
+  // (model '' = Brain 1's when it's on Gemini, else the account's newest flash model)
+  geminiWork: { model: '', perDay: 300 },
   // per-agent overrides: { model, baseUrl (another local AI app), effort,
-  // instructions, name, apps, abilities, paused, worker ('local' | 'claude'), claudeModel }
+  // instructions, name, apps, abilities, paused, worker ('local' | 'claude' | 'gemini'), claudeModel, geminiModel }
   agents: {},
 };
 
@@ -130,7 +133,8 @@ const MAX_TEMPLATES = 60;
 // What an agent is allowed to do. Each ability switches a group of tools on
 // or off (see tools.js); all are on unless the user turns one off.
 export const ABILITIES = ['web', 'watch', 'files', 'library', 'team', 'memory', 'calc', 'ask', 'apps', 'publish', 'earnings', 'documents', 'images', 'browser', 'accounts', 'terminal', 'localweb'];
-export const WORKERS = ['local', 'claude'];
+export const WORKERS = ['local', 'claude', 'gemini'];
+export const CLOUD_WORKERS = ['claude', 'gemini'];
 
 // Claude's work settings: a model name (or '' for the default) and the steps a day.
 export function cleanClaudeWork(raw, before = {}) {
@@ -274,6 +278,7 @@ export class Config {
     this.data.images = cleanImages(this.data.images);
     this.data.browser = cleanBrowser(this.data.browser);
     this.data.claudeWork = cleanClaudeWork(this.data.claudeWork);
+    this.data.geminiWork = cleanClaudeWork(this.data.geminiWork);
     if (!['ask', 'free'].includes(this.data.teamCommands)) this.data.teamCommands = 'ask';
     this.data.anyFeature = this.data.anyFeature !== false;
     if (!this.data.modelBench || typeof this.data.modelBench !== 'object' || Array.isArray(this.data.modelBench)) this.data.modelBench = {};
@@ -357,8 +362,8 @@ export class Config {
         if (typeof value === 'string') this.data.workFolder = value.trim().replace(/^"(.*)"$/, '$1');
       } else if (key === 'browser') {
         if (value && typeof value === 'object') this.data.browser = cleanBrowser(value, this.data.browser);
-      } else if (key === 'claudeWork') {
-        if (value && typeof value === 'object') this.data.claudeWork = cleanClaudeWork(value, this.data.claudeWork);
+      } else if (key === 'claudeWork' || key === 'geminiWork') {
+        if (value && typeof value === 'object') this.data[key] = cleanClaudeWork(value, this.data[key]);
       } else if (key === 'teamCommands') {
         if (['ask', 'free'].includes(value)) this.data.teamCommands = value;
       } else if (key === 'offline' || key === 'localWebBoost' || key === 'autoUpgrade' || key === 'localAutoStart' || key === 'localPreload' || key === 'localFlash' || key === 'autoSetup' || key === 'localBatchOn' || key === 'anyFeature') {
@@ -423,11 +428,13 @@ export class Config {
     for (const key of ['model', 'baseUrl']) if (!current[key]) delete current[key];
     if (typeof patch.effort === 'string') current.effort = EFFORTS.includes(patch.effort) ? patch.effort : '';
     if (!current.effort) delete current.effort;
-    // who does its work: the local AI (the team's or its own) or Claude
+    // who does its work: the local AI (the team's or its own), Claude or Gemini
     if (typeof patch.worker === 'string') current.worker = WORKERS.includes(patch.worker) ? patch.worker : 'local';
-    if (current.worker !== 'claude') delete current.worker;
-    if (typeof patch.claudeModel === 'string') current.claudeModel = /^[\w.:/-]{0,120}$/.test(patch.claudeModel.trim()) ? patch.claudeModel.trim() : '';
-    if (!current.claudeModel) delete current.claudeModel;
+    if (!CLOUD_WORKERS.includes(current.worker)) delete current.worker;
+    for (const key of ['claudeModel', 'geminiModel']) {
+      if (typeof patch[key] === 'string') current[key] = /^[\w.:/-]{0,120}$/.test(patch[key].trim()) ? patch[key].trim() : '';
+      if (!current[key]) delete current[key];
+    }
     if (typeof patch.paused === 'boolean') current.paused = patch.paused;
     if (patch.abilities && typeof patch.abilities === 'object') {
       const off = ABILITIES.filter((a) => patch.abilities[a] === false);
@@ -553,6 +560,29 @@ export class Config {
     return cleanClaudeWork(this.data.claudeWork);
   }
 
+  geminiWorkSettings() {
+    return cleanClaudeWork(this.data.geminiWork);
+  }
+
+  workSettings(provider) {
+    return provider === 'gemini' ? this.geminiWorkSettings() : this.claudeWorkSettings();
+  }
+
+  // Gemini doing an agent's work (with Brain 1's Gemini key): the agent's own
+  // Gemini model, else the work model, else Brain 1's when it's on Gemini.
+  // '' = the account's newest flash model (the runtime asks the service).
+  geminiBrain(agentId) {
+    const own = this.data.agents[agentId] || {};
+    const coach = this.data.coach?.provider === 'gemini' ? this.data.coach.model : '';
+    const model = own.geminiModel || this.geminiWorkSettings().model || coach || '';
+    const effort = own.effort || this.data.effort || 'medium';
+    return { provider: 'gemini', model, effort, apiKey: this.data.coachGeminiKey || '', baseURL: process.env.HQ_GEMINI_URL || '', own: true, instructions: own.instructions || '', ready: true, problem: null };
+  }
+
+  cloudBrain(provider, agentId) {
+    return provider === 'gemini' ? this.geminiBrain(agentId) : this.claudeBrain(agentId);
+  }
+
   // Claude doing an agent's work (with Brain 1's Claude key): the agent's own
   // Claude model, else the work model, else Brain 1's when it's on Claude.
   claudeBrain(agentId) {
@@ -614,8 +644,9 @@ export class Config {
       apps: own.apps || [],
       abilities: this.abilities(id),
       paused: Boolean(own.paused),
-      worker: own.worker === 'claude' ? 'claude' : 'local',
+      worker: CLOUD_WORKERS.includes(own.worker) ? own.worker : 'local',
       claudeModel: own.claudeModel || '',
+      geminiModel: own.geminiModel || '',
       effective: { provider: 'local', model: brain.model, baseUrl: brain.baseUrl, effort: brain.effort, ready: brain.ready, problem: brain.problem },
     };
   }

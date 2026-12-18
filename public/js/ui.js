@@ -766,6 +766,7 @@ function composer(id, { agentId = null, team = false } = {}) {
             <option value="">🤖 ${esc(t('brain.choice.auto'))}</option>
             <option value="local">🏠 ${esc(t('brain.choice.local'))}</option>
             <option value="claude" ${state.claude?.keySet ? '' : 'disabled'}>✳️ ${esc(t(state.claude?.keySet ? 'brain.choice.claude' : 'brain.choice.claudeNoKey'))}</option>
+            <option value="gemini" ${state.gemini?.keySet ? '' : 'disabled'}>✦ ${esc(t(state.gemini?.keySet ? 'brain.choice.gemini' : 'brain.choice.geminiNoKey'))}</option>
           </select></div>` : ''}
           ${features.repeat || features.schedule ? `<div><label for="${id}-repeat">${esc(t('agent.repeat'))}</label><select id="${id}-repeat" name="repeat">${repeatOptions.join('')}</select></div>` : ''}
           ${features.schedule ? `<div data-sched hidden><label for="${id}-time">${esc(t('compose.at'))}</label><input type="time" id="${id}-time" name="time" value="09:00" /></div>
@@ -1440,13 +1441,13 @@ function taskRow(task, { who = false } = {}) {
     ${who && a ? `<div class="who"><img src="${portraitOf(a)}" alt="" />${esc(a.name)}</div>` : ''}
     <div class="prompt">${delivered ? `<b>${esc(task.digest.title)}</b>` : esc(task.prompt)}</div>
     ${task.snippet ? `<div class="snippet">…${esc(task.snippet.replace(/[#*`>|_~]+/g, ' ').replace(/\s+/g, ' ').trim())}…</div>` : delivered && task.digest.summary ? `<div class="snippet">${esc(task.digest.summary)}</div>` : ''}
-    <div class="meta">${task.unread ? `<span class="badge new">✨ ${esc(t('results.new'))}</span>` : ''}${taskBadge(task)}${priorityBadge(task)}${kind}${task.brain === 'claude' || task.perf?.claude ? '<span title="Claude">✳️</span>' : ''}${task.browser ? `<span title="${esc(t('acc.title'))}">🧭</span>` : ''}${sched ? `<span>🔁 ${esc(sched)}</span>` : ''}${task.attached?.length ? `<span title="${esc(task.attached.map((f) => f.name).join(', '))}">📎 ${task.attached.length}</span>` : ''}${from}<span>${esc(when)}</span></div>
+    <div class="meta">${task.unread ? `<span class="badge new">✨ ${esc(t('results.new'))}</span>` : ''}${taskBadge(task)}${priorityBadge(task)}${kind}${task.brain === 'claude' || task.perf?.claude ? '<span title="Claude">✳️</span>' : task.brain === 'gemini' || task.perf?.gemini ? '<span title="Gemini">✦</span>' : ''}${task.browser ? `<span title="${esc(t('acc.title'))}">🧭</span>` : ''}${sched ? `<span>🔁 ${esc(sched)}</span>` : ''}${task.attached?.length ? `<span title="${esc(task.attached.map((f) => f.name).join(', '))}">📎 ${task.attached.length}</span>` : ''}${from}<span>${esc(when)}</span></div>
   </button>`;
 }
 
 function renderBrain(a) {
   const b = a.brain;
-  const using = (b.worker === 'claude' ? t('brain.usingClaude', { model: b.claudeModel || state.claude?.model || 'Claude' }) : t('brain.using', { model: b.effective.model ? modelName(b.effective.model) : t('model.none') })) +
+  const using = (b.worker === 'claude' ? t('brain.usingClaude', { model: b.claudeModel || state.claude?.model || 'Claude' }) : b.worker === 'gemini' ? t('brain.usingGemini', { model: b.geminiModel || state.gemini?.model || 'Gemini' }) : t('brain.using', { model: b.effective.model ? modelName(b.effective.model) : t('model.none') })) +
     (b.effective.effort && b.effective.effort !== 'auto' ? ` · ${t(`effort.${b.effective.effort}`)}` : '');
   const abilities = features.abilities ? `
       <h3>${esc(t('abilities.title'))}</h3>
@@ -1474,7 +1475,7 @@ function renderBrain(a) {
     const f = e.target;
     // the model, and the local AI app it runs in ('' = the team's)
     const body = { name: f.name.value, instructions: f.instructions.value, model: pickedModel(f, 'model'), effort: f.effort.value, baseUrl: f.localAi?.value || '' };
-    if (f.worker) Object.assign(body, { worker: f.worker.value, claudeModel: f.claudeModel?.value.trim() || '' });
+    if (f.worker) Object.assign(body, { worker: f.worker.value, claudeModel: f.claudeModel?.value.trim() || '', geminiModel: f.geminiModel?.value.trim() || '' });
     if (features.abilities) body.abilities = Object.fromEntries(ABILITIES.map(([k]) => [k, f[`ability-${k}`].checked]));
     if (features.memory && !f.memory.disabled && f.memory.value !== f.memory.defaultValue) {
       await api(`/api/agents/${a.id}/memory`, { method: 'PUT', body: { text: f.memory.value } }).catch((err) => toast(t(err.message)));
@@ -1489,10 +1490,11 @@ function renderBrain(a) {
   };
   form.addEventListener('change', (e) => {
     if (e.target.name === 'ability-web' && e.target.checked) form['ability-watch'].checked = true;
-    // Claude or the local AI: the fields that go with the choice
+    // Claude, Gemini or the local AI: the fields that go with the choice
     if (e.target.name === 'worker') {
       form.querySelector('[data-brain-claude]').hidden = e.target.value !== 'claude';
-      form.querySelector('[data-brain-local]').hidden = e.target.value === 'claude';
+      form.querySelector('[data-brain-gemini]').hidden = e.target.value !== 'gemini';
+      form.querySelector('[data-brain-local]').hidden = e.target.value !== 'local';
     }
     syncWatch();
   });
@@ -1555,20 +1557,30 @@ function brainFields(a) {
   const team = state.settings.defaultModel ? modelName(state.settings.defaultModel) : t('model.none');
   const others = (state.settings.localAis || []).filter((x) => x.url !== state.settings.localUrl);
   const c = state.claude || {};
+  const g = state.gemini || {};
   const claude = b.worker === 'claude';
+  const gemini = b.worker === 'gemini';
+  const coachModels = (p) => (state.coach?.provider === p ? state.coach?.models || [] : []);
   return `
       ${features.accounts ? `<label for="brain-worker">${esc(t('brain.who', { name: a.name }))}</label>
       <select id="brain-worker" name="worker" data-brain-worker>
-        <option value="local" ${claude ? '' : 'selected'}>🏠 ${esc(t('brain.choice.local'))}</option>
+        <option value="local" ${claude || gemini ? '' : 'selected'}>🏠 ${esc(t('brain.choice.local'))}</option>
         <option value="claude" ${claude ? 'selected' : ''} ${c.keySet || claude ? '' : 'disabled'}>✳️ ${esc(t(c.keySet ? 'brain.choice.claude' : 'brain.choice.claudeNoKey'))}</option>
+        <option value="gemini" ${gemini ? 'selected' : ''} ${g.keySet || gemini ? '' : 'disabled'}>✦ ${esc(t(g.keySet ? 'brain.choice.gemini' : 'brain.choice.geminiNoKey'))}</option>
       </select>
       <div data-brain-claude ${claude ? '' : 'hidden'}>
         <label for="brain-claude-model">${esc(t('claude.model'))}</label>
         <input id="brain-claude-model" name="claudeModel" value="${esc(b.claudeModel || '')}" placeholder="${esc(c.model || '')}" list="brain-claude-models" spellcheck="false" />
-        <datalist id="brain-claude-models">${(state.coach?.models || []).map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</datalist>
+        <datalist id="brain-claude-models">${coachModels('claude').map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</datalist>
         <p class="note" style="margin-top:4px">${esc(t('brain.claudeNote', { n: c.left ?? 0 }))}</p>
+      </div>
+      <div data-brain-gemini ${gemini ? '' : 'hidden'}>
+        <label for="brain-gemini-model">${esc(t('gemini.model'))}</label>
+        <input id="brain-gemini-model" name="geminiModel" value="${esc(b.geminiModel || '')}" placeholder="${esc(g.model || t('gemini.modelAuto'))}" list="brain-gemini-models" spellcheck="false" />
+        <datalist id="brain-gemini-models">${coachModels('gemini').map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</datalist>
+        <p class="note" style="margin-top:4px">${esc(t('brain.geminiNote', { n: g.left ?? 0 }))}</p>
       </div>` : ''}
-      <div data-brain-local ${claude ? 'hidden' : ''}>
+      <div data-brain-local ${claude || gemini ? 'hidden' : ''}>
       ${modelPicker('model', b.model, t('model.teamDefault', { model: team }))}
       ${others.length || b.baseUrl ? `<label for="brain-localai">${esc(t('localais.forAgent'))}</label>
       <div class="row"><select id="brain-localai" name="localAi">
@@ -8110,9 +8122,9 @@ function renderChatParts({ scroll = false } = {}) {
   $('#chat-go').hidden = busy;
   $('#chat-stop').hidden = !busy;
   const s = chatSettings();
-  $('#chat-input').placeholder = t('chat.placeholder', { model: modelName(s.model) || t('chat.noModel') });
+  $('#chat-input').placeholder = isB1(s) ? t('b1.placeholder') : t('chat.placeholder', { model: modelName(s.model) || t('chat.noModel') });
   const ai = chat.ais?.find((x) => x.url === s.url);
-  setHtml($('#chat-foot'), isCc(s) ? ccFootHtml(s) : ai && !ai.running ? `⚠️ ${esc(t('chat.aiDown', { name: chatAiName(ai) }))} <button type="button" class="link" data-chat="localai">${esc(t('chat.openLocalAi'))}</button>` : esc(t(chat.here ? 'chat.footnote' : 'chat.footnoteRemote')));
+  setHtml($('#chat-foot'), isCc(s) ? ccFootHtml(s) : isB1(s) ? esc(t(ai && !ai.running ? 'b1.needKey' : 'b1.foot')) : ai && !ai.running ? `⚠️ ${esc(t('chat.aiDown', { name: chatAiName(ai) }))} <button type="button" class="link" data-chat="localai">${esc(t('chat.openLocalAi'))}</button>` : esc(t(chat.here ? 'chat.footnote' : 'chat.footnoteRemote')));
   renderChatBadge();
 }
 
@@ -8213,7 +8225,7 @@ function chatListHtml() {
     ${chat.list.length ? `<ol class="chat-list">${chat.list.map((c) => `<li class="${c.id === chat.current ? 'on' : ''}">
       ${chat.editing === c.id
         ? `<input class="chat-rename" id="chat-rename" data-id="${esc(c.id)}" value="${esc(c.title)}" maxlength="120" aria-label="${esc(t('chat.rename'))}" />`
-        : `<button type="button" class="chat-item" data-chat="open" data-id="${esc(c.id)}"><span>${c.busy ? '<i class="chat-dot" aria-hidden="true"></i>' : ''}${esc(c.title || t('chat.untitled'))}</span><small>${esc(day(c.updatedAt))} · ${esc(modelName(c.model))}</small></button>
+        : `<button type="button" class="chat-item" data-chat="open" data-id="${esc(c.id)}"><span>${c.busy ? '<i class="chat-dot" aria-hidden="true"></i>' : ''}${esc(c.title || t('chat.untitled'))}</span><small>${esc(day(c.updatedAt))} · ${esc(chatModelLabel(c.url, c.model))}</small></button>
         <span class="chat-item-acts"><button type="button" class="ghost small" data-chat="rename" data-id="${esc(c.id)}" title="${esc(t('chat.rename'))}" aria-label="${esc(t('chat.rename'))}">✏️</button><button type="button" class="ghost small" data-chat="delete" data-id="${esc(c.id)}" title="${esc(t('chat.delete'))}" aria-label="${esc(t('chat.delete'))}">${state.armed.has(`chat-del-${c.id}`) ? '❓' : '🗑'}</button></span>`}
     </li>`).join('')}</ol>` : `<p class="empty">${esc(t('chat.none'))}</p>`}`;
 }
@@ -8222,14 +8234,22 @@ function chatListHtml() {
 const CC_MODES = ['full', 'edits', 'ask', 'plan'];
 const ccOf = (s) => ({ mode: s?.cc?.mode || s?.ccMode || 'full', manifesto: (s?.cc ? s.cc.manifesto : s?.ccManifesto) !== false });
 const isCc = (s) => s?.url === 'claude-code';
-const aiIcon = (ai) => (ai.type === 'claude-code' ? '✳️' : localType(ai.type).icon);
+// Brain 1's chat: its models are "claude:<id>" or "gemini:<id>" ('' after the colon: Brain 1's own, or the newest)
+const isB1 = (s) => s?.url === 'brain1';
+const b1Label = (m) => {
+  const [p, ...rest] = String(m || '').split(':');
+  const id = rest.join(':');
+  return `${p === 'gemini' ? '✦ Gemini' : '✳️ Claude'}${id ? ` · ${id}` : ''}`;
+};
+const chatModelLabel = (url, model) => (url === 'brain1' ? `🧠 ${b1Label(model)}` : modelName(model));
+const aiIcon = (ai) => (ai.type === 'claude-code' ? '✳️' : ai.type === 'brain1' ? '🧠' : localType(ai.type).icon);
 
 function chatPickersHtml() {
   const s = chatSettings();
   const ais = chat.ais || [];
   const options = ais
     .filter((ai) => ai.running && ai.models.length)
-    .map((ai) => `<optgroup label="${esc(`${aiIcon(ai)} ${chatAiName(ai)}`)}">${ai.models.map((m) => `<option value="${esc(`${ai.url}|${m}`)}" ${ai.url === s.url && m === s.model ? 'selected' : ''}>${esc(modelName(m))}</option>`).join('')}</optgroup>`)
+    .map((ai) => `<optgroup label="${esc(`${aiIcon(ai)} ${chatAiName(ai)}`)}">${ai.models.map((m) => `<option value="${esc(`${ai.url}|${m}`)}" ${ai.url === s.url && m === s.model ? 'selected' : ''}>${esc(ai.type === 'brain1' ? b1Label(m) : modelName(m))}</option>`).join('')}</optgroup>`)
     .join('');
   if (isCc(s)) {
     const cc = ccOf(s);
@@ -8241,6 +8261,13 @@ function chatPickersHtml() {
       <button type="button" class="ghost small" data-chat="cc-manifesto-show" title="${esc(t('cc.manifestoShow'))}" aria-label="${esc(t('cc.manifestoShow'))}">👁</button>`;
   }
   const known = ais.some((ai) => ai.url === s.url && ai.models.includes(s.model));
+  if (isB1(s)) {
+    // Brain 1: its model, and a full report with one click
+    return `<label class="chat-model"><span class="sr-only">${esc(t('chat.model'))}</span><select id="chat-model" data-chat-set="model" aria-label="${esc(t('chat.model'))}">
+        ${!known && s.model ? `<option value="${esc(`${s.url}|${s.model}`)}" selected>${esc(b1Label(s.model))}</option>` : ''}${options}
+      </select></label>
+      <button type="button" class="primary small" data-chat="b1-report" title="${esc(t('b1.reportTip'))}">📊 ${esc(t('b1.report'))}</button>`;
+  }
   return `<label class="chat-model"><span class="sr-only">${esc(t('chat.model'))}</span><select id="chat-model" data-chat-set="model" aria-label="${esc(t('chat.model'))}">
       ${!known && s.model ? `<option value="${esc(`${s.url}|${s.model}`)}" selected>${esc(modelName(s.model))}</option>` : ''}
       ${options || (chat.ais ? `<option value="">${esc(t('chat.noAi'))}</option>` : `<option value="">${esc(t('local.checking'))}</option>`)}
@@ -8256,13 +8283,20 @@ function chatPickersHtml() {
 }
 
 function chatWelcomeHtml() {
-  const cc = isCc(chatSettings());
-  const ideas = cc ? ['cc.idea.app', 'cc.idea.tidy', 'cc.idea.agents', 'cc.idea.fix'] : ['chat.idea.explain', 'chat.idea.disk', 'chat.idea.models', 'chat.idea.email'];
+  const s = chatSettings();
+  const cc = isCc(s);
+  const b1 = isB1(s);
+  const kind = cc ? 'cc' : b1 ? 'b1' : 'chat';
+  const ideas = cc ? ['cc.idea.app', 'cc.idea.tidy', 'cc.idea.agents', 'cc.idea.fix'] : b1 ? ['b1.idea.today', 'b1.idea.failed', 'b1.idea.money', 'b1.idea.best'] : ['chat.idea.explain', 'chat.idea.disk', 'chat.idea.models', 'chat.idea.email'];
+  // Brain 1's chat from a local AI's welcome: one click there (or how to get it, without a key)
+  const b1Ai = chat.ais?.find((x) => x.type === 'brain1');
+  const toB1 = !cc && !b1 && chat.ais ? `<div class="chat-ideas chat-b1-hint">${b1Ai?.running ? `<button type="button" class="chip" data-chat="b1-new">🧠 ${esc(t('b1.start'))}</button>` : `<button type="button" class="link" data-chat="b1-keys">🧠 ${esc(t('b1.needKey'))}</button>`}</div>` : '';
   return `<div class="chat-welcome">
-    <div class="chat-hello" aria-hidden="true">${cc ? '✳️' : '💬'}</div>
-    <h2>${esc(t(cc ? 'cc.hello' : 'chat.hello'))}</h2>
-    <p class="hint">${esc(t(cc ? 'cc.helloHint' : 'chat.helloHint'))}</p>
+    <div class="chat-hello" aria-hidden="true">${cc ? '✳️' : b1 ? '🧠' : '💬'}</div>
+    <h2>${esc(t(`${kind}.hello`))}</h2>
+    <p class="hint">${esc(t(`${kind}.helloHint`))}</p>
     <div class="chat-ideas">${ideas.map((k) => `<button type="button" class="chip" data-chat="idea" data-text="${esc(t(k))}">${esc(t(k))}</button>`).join('')}</div>
+    ${toB1}
   </div>`;
 }
 
@@ -8282,7 +8316,7 @@ function chatMessageHtml(m) {
   const stats = m.stats?.cost !== undefined ? [m.stats.cost ? `$${m.stats.cost.toFixed(m.stats.cost < 0.1 ? 4 : 2)}` : '', m.stats.turns ? t('cc.steps', { n: m.stats.turns }) : '', m.stats.ms ? secondsOf(m.stats.ms) : ''].filter(Boolean).join(' · ')
     : [m.stats?.tps ? `${t('chat.tps', { n: m.stats.tps })} · ${secondsOf(m.stats.ms)}` : m.stats?.ms ? secondsOf(m.stats.ms) : '', m.pc ? t('chat.onPc', { pc: m.pc }) : ''].filter(Boolean).join(' · ');
   return `<div class="cm ai${live ? ' live' : ''}" id="cm-${esc(m.id)}">
-    <div class="cm-who"><span aria-hidden="true">✨</span> ${esc(modelName(m.model))}</div>
+    <div class="cm-who">${m.url === 'brain1' ? `<span aria-hidden="true">🧠</span> Brain 1 · ${esc(b1Label(m.model))}` : `<span aria-hidden="true">✨</span> ${esc(modelName(m.model))}`}</div>
     ${parts}
     ${waiting ? `<div class="cm-dots" aria-label="${esc(t('chat.writing'))}"><i></i><i></i><i></i></div>` : ''}
     ${m.tools === 'unsupported' || m.terminal === 'unsupported' ? `<p class="cm-note">🧰 ${esc(t('chat.noTools'))}</p>` : ''}
@@ -8346,7 +8380,7 @@ function chatPartHtml(m, p, i, live) {
 
 // A step in the user's Chrome (or with their accounts): what it does, where
 // it is, the question when it asks first, the page as the AI read it.
-const BROWSER_ICONS = { browser_open: '🧭', browser_read: '📖', browser_click: '👆', browser_type: '⌨️', browser_press: '⌨️', browser_scroll: '🖱️', browser_back: '↩️', accounts_list: '🔑', account_api: '🔌', team_task: '📝', team_tasks: '👥', team_result: '📬' };
+const BROWSER_ICONS = { browser_open: '🧭', browser_read: '📖', browser_click: '👆', browser_type: '⌨️', browser_press: '⌨️', browser_scroll: '🖱️', browser_back: '↩️', accounts_list: '🔑', account_api: '🔌', team_task: '📝', team_tasks: '👥', team_result: '📬', hq_overview: '🔭', hq_screen: '🖥️', hq_tasks: '📋', hq_task: '📄', hq_activity: '📡', hq_studio: '🎬' };
 function browserPartHtml(p, key) {
   const a = p.args || {};
   const what = {
@@ -8359,6 +8393,12 @@ function browserPartHtml(p, key) {
     browser_back: () => t('chat.br.back'),
     accounts_list: () => t('chat.br.accounts'),
     account_api: () => t('chat.br.api', { method: a.method || 'GET', path: a.path || '', name: a.account || '' }),
+    hq_overview: () => t('b1.br.overview'),
+    hq_screen: () => t('b1.br.screen', { screen: a.screen || '' }),
+    hq_tasks: () => t('b1.br.tasks'),
+    hq_task: () => t('b1.br.task', { id: a.task_id || '' }),
+    hq_activity: () => t('b1.br.activity'),
+    hq_studio: () => t('b1.br.studio'),
     team_task: () => t('chat.br.teamTask', { name: agentById(a.agent_id)?.name || a.agent_id || '', text: String(a.task || '').slice(0, 90) }),
     team_tasks: () => t('chat.br.teamTasks'),
     team_result: () => t('chat.br.teamResult', { id: a.task_id || '' }),
@@ -8453,7 +8493,7 @@ async function sendChat(text) {
   try {
     let id = chat.current;
     if (!id) {
-      const created = await api('/api/chat', { method: 'POST', body: { url: s.url, model: s.model, think: s.think, terminal: s.terminal, web: s.web !== false, browser: s.browser !== false, ccMode: ccOf(s).mode, ccManifesto: ccOf(s).manifesto } });
+      const created = await api('/api/chat', { method: 'POST', body: { url: s.url, model: s.model, think: s.think, terminal: s.terminal, web: s.web !== false, browser: s.browser !== false, team: s.team !== false, ccMode: ccOf(s).mode, ccManifesto: ccOf(s).manifesto } });
       chat.chats.set(created.id, created);
       chat.current = id = created.id;
     }
@@ -8689,6 +8729,14 @@ panel.addEventListener('click', async (e) => {
       toast(t('chat.aisFound', { n: (chat.ais || []).filter((x) => x.running).length }));
     }
     if (what === 'localai') openLocalAis();
+    if (what === 'b1-report') return sendChat(t('b1.reportAsk'));
+    if (what === 'b1-keys') return openAccounts('brain');
+    if (what === 'b1-new') {
+      const ai = chat.ais?.find((x) => x.type === 'brain1');
+      chat.current = '';
+      await changeChat({ url: 'brain1', model: ai?.models?.[0] || 'claude:' });
+      return;
+    }
     if (what === 'idea') {
       const box = $('#chat-input');
       box.value = b.dataset.text;
@@ -9684,6 +9732,7 @@ function accTaskBox(here) {
         <option value="" ${worker === 'auto' ? 'selected' : ''}>🤖 ${esc(t('brain.choice.auto'))}</option>
         <option value="local" ${worker === 'local' ? 'selected' : ''}>🏠 ${esc(t('brain.choice.local'))}</option>
         <option value="claude" ${worker === 'claude' ? 'selected' : ''} ${c.keySet ? '' : 'disabled'}>✳️ ${esc(t(c.keySet ? 'brain.choice.claude' : 'brain.choice.claudeNoKey'))}</option>
+        <option value="gemini" ${worker === 'gemini' ? 'selected' : ''} ${(acc.browser.gemini || state.gemini || {}).keySet ? '' : 'disabled'}>✦ ${esc(t((acc.browser.gemini || state.gemini || {}).keySet ? 'brain.choice.gemini' : 'brain.choice.geminiNoKey'))}</option>
       </select></label>
       <button type="submit" class="primary" ${here ? '' : 'disabled'}>${esc(t('agent.assign'))}</button>
     </div>
@@ -9814,37 +9863,51 @@ function accKeyCard(a, here) {
 function accBrainHtml(here) {
   const b = acc.browser;
   const c = b.claude || state.claude || {};
+  const g = b.gemini || state.gemini || {};
   const worker = b.settings.worker || 'auto';
-  const pct = c.perDay ? Math.min(100, Math.round(((c.today?.steps || 0) / c.perDay) * 100)) : 0;
-  const claudeState = !c.keySet ? t('claude.noKey') : c.problem ? t(c.problem) : t('claude.ready', { model: c.model });
+  // Claude's or Gemini's card: its state, today's steps against the limit, its model
+  const cloudCard = (p, v, icon) => {
+    const pct = v.perDay ? Math.min(100, Math.round(((v.today?.steps || 0) / v.perDay) * 100)) : 0;
+    const said = !v.keySet ? t(`${p}.noKey`) : v.problem ? t(v.problem) : t(`${p}.ready`, { model: v.model || t('gemini.modelAuto') });
+    const models = state.coach?.provider === p ? state.coach?.models || [] : [];
+    return `<div class="box acc-claude">
+      <h3 style="margin-top:0">${icon} ${esc(t(`${p}.title`))}</h3>
+      <p class="note" style="margin-top:0">${esc(said)}</p>
+      <details class="more"${v.keySet ? '' : ' open'}><summary>🔑 ${esc(t(v.keySet ? 'cloud.changeKey' : `${p}.addKey`))}</summary>
+        <form data-acc-form="${p}-key" class="acc-task-row" autocomplete="off">
+          <label><span>${esc(t('cloud.key'))}</span><input name="key" type="password" required spellcheck="false" placeholder="${esc(p === 'gemini' ? 'AIza…' : 'sk-ant-…')}" /></label>
+          <button type="submit" class="primary" ${here ? '' : 'disabled'}>${esc(t('cloud.saveKey'))}</button>
+        </form>
+        <p class="note">${esc(t(`${p}.keyWhere`))}</p>
+      </details>
+      <div class="acc-meter" role="img" aria-label="${esc(t('claude.today', { n: v.today?.steps || 0, of: v.perDay || 0 }))}"><span style="width:${pct}%"></span></div>
+      <p class="note">${esc(t('claude.today', { n: v.today?.steps || 0, of: v.perDay || 0 }))} · ${esc(t('claude.tokens', { input: (v.today?.input || 0).toLocaleString(), output: (v.today?.output || 0).toLocaleString() }))}</p>
+      <form data-acc-form="${p}" class="acc-task-row">
+        <label><span>${esc(t(`${p}.model`))}</span><input name="model" value="${esc(state.settings[`${p}Work`]?.model || '')}" placeholder="${esc(v.model || (p === 'gemini' ? t('gemini.modelAuto') : ''))}" list="acc-${p}-models" spellcheck="false" /></label>
+        <datalist id="acc-${p}-models">${models.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</datalist>
+        <label><span>${esc(t('claude.perDay'))}</span><input name="perDay" type="number" min="10" max="5000" step="10" value="${esc(v.perDay || 300)}" /></label>
+        <button type="submit" ${here ? '' : 'disabled'}>${esc(t('settings.save'))}</button>
+      </form>
+      <p class="note">${esc(t(`${p}.costNote`))}</p>
+    </div>`;
+  };
   return `
     <form class="box" data-acc-form="worker">
       <h3 style="margin-top:0">${esc(t('acc.workerTitle'))}</h3>
       <p class="note" style="margin-top:0">${esc(t('acc.workerHint'))}</p>
       <fieldset class="choices">
-        ${[['auto', '🤖'], ['local', '🏠'], ['claude', '✳️']].map(([k, icon]) => `<label class="choice"><input type="radio" name="worker" value="${k}" ${worker === k ? 'checked' : ''} ${k === 'claude' && !c.keySet ? 'disabled' : ''} /><span><strong>${icon} ${esc(t(`acc.worker.${k}`))}</strong><small>${esc(t(`acc.worker.${k}.note`))}</small></span></label>`).join('')}
+        ${[['auto', '🤖'], ['local', '🏠'], ['claude', '✳️'], ['gemini', '✦']].map(([k, icon]) => `<label class="choice"><input type="radio" name="worker" value="${k}" ${worker === k ? 'checked' : ''} ${(k === 'claude' && !c.keySet) || (k === 'gemini' && !g.keySet) ? 'disabled' : ''} /><span><strong>${icon} ${esc(t(`acc.worker.${k}`))}</strong><small>${esc(t(`acc.worker.${k}.note`))}</small></span></label>`).join('')}
       </fieldset>
     </form>
-    <div class="box acc-claude">
-      <h3 style="margin-top:0">✳️ ${esc(t('claude.title'))}</h3>
-      <p class="note" style="margin-top:0">${esc(claudeState)}</p>
-      ${c.keySet ? '' : `<div class="row"><span></span><button type="button" class="primary" data-acc="claude-key">🔑 ${esc(t('claude.addKey'))}</button></div>`}
-      <div class="acc-meter" role="img" aria-label="${esc(t('claude.today', { n: c.today?.steps || 0, of: c.perDay || 0 }))}"><span style="width:${pct}%"></span></div>
-      <p class="note">${esc(t('claude.today', { n: c.today?.steps || 0, of: c.perDay || 0 }))} · ${esc(t('claude.tokens', { input: (c.today?.input || 0).toLocaleString(), output: (c.today?.output || 0).toLocaleString() }))}</p>
-      <form data-acc-form="claude" class="acc-task-row">
-        <label><span>${esc(t('claude.model'))}</span><input name="model" value="${esc(state.settings.claudeWork?.model || '')}" placeholder="${esc(c.model || '')}" list="acc-claude-models" spellcheck="false" /></label>
-        <datalist id="acc-claude-models">${(state.coach?.models || []).map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</datalist>
-        <label><span>${esc(t('claude.perDay'))}</span><input name="perDay" type="number" min="10" max="5000" step="10" value="${esc(c.perDay || 300)}" /></label>
-        <button type="submit" ${here ? '' : 'disabled'}>${esc(t('settings.save'))}</button>
-      </form>
-      <p class="note">${esc(t('claude.costNote'))}</p>
-    </div>
+    ${cloudCard('claude', c, '✳️')}
+    ${cloudCard('gemini', g, '✦')}
     <h3>${esc(t('acc.agentsTitle'))}</h3>
     <p class="note" style="margin-top:0">${esc(t('acc.agentsHint'))}</p>
     <div class="acc-agents">${state.agents.map((a) => `<label class="acc-agent"><span><img src="${portraitOf(a)}" alt="" /> ${esc(a.name)} <small>${esc(t(`roles.${a.role}`))}</small></span>
       <select data-acc-agent="${a.id}" aria-label="${esc(t('brain.who', { name: a.name }))}">
-        <option value="local" ${a.brain?.worker !== 'claude' ? 'selected' : ''}>🏠 ${esc(t('brain.choice.local'))}</option>
+        <option value="local" ${!['claude', 'gemini'].includes(a.brain?.worker) ? 'selected' : ''}>🏠 ${esc(t('brain.choice.local'))}</option>
         <option value="claude" ${a.brain?.worker === 'claude' ? 'selected' : ''} ${c.keySet || a.brain?.worker === 'claude' ? '' : 'disabled'}>✳️ Claude</option>
+        <option value="gemini" ${a.brain?.worker === 'gemini' ? 'selected' : ''} ${g.keySet || a.brain?.worker === 'gemini' ? '' : 'disabled'}>✦ Gemini</option>
       </select></label>`).join('')}</div>
     <form class="box" data-acc-form="team">
       <h3 style="margin-top:0">${esc(t('acc.teamTitle'))}</h3>
@@ -9933,7 +9996,7 @@ panel.addEventListener('click', async (e) => {
     await accRun(() => api(`/api/accounts/apis/${encodeURIComponent(id)}`, { method: 'DELETE' }));
     await loadAccounts();
   }
-  if (what === 'claude-key') openCoach();
+  if (what === 'claude-key' || what === 'gemini-key') openCoach();
 });
 
 panel.addEventListener('change', async (e) => {
@@ -10024,8 +10087,16 @@ panel.addEventListener('submit', async (e) => {
       await loadAccounts();
     }
   }
-  if (kind === 'claude') {
-    await accRun(() => api('/api/settings', { method: 'PUT', body: { claudeWork: { model: form.model.value.trim(), perDay: Number(form.perDay.value) || 300 } } }), 'brain.saved');
+  if (kind === 'claude-key' || kind === 'gemini-key') {
+    const provider = kind.split('-')[0];
+    const ok = await accRun(() => api('/api/coach/key', { method: 'POST', body: { provider, key: form.key.value.trim() } }), 'cloud.keySaved');
+    if (ok) {
+      form.reset();
+      await loadAccounts();
+    }
+  }
+  if (kind === 'claude' || kind === 'gemini') {
+    await accRun(() => api('/api/settings', { method: 'PUT', body: { [`${kind}Work`]: { model: form.model.value.trim(), perDay: Number(form.perDay.value) || 300 } } }), 'brain.saved');
     await loadAccounts();
   }
   if (kind === 'team') {
@@ -11269,6 +11340,7 @@ function applySnapshot(snap) {
   state.coach = snap.coach || null;
   state.bunkerSnap = snap.bunker || null;
   state.claude = snap.claude || null; // Claude doing the team's work: key, today's steps, limit
+  state.gemini = snap.gemini || null; // Gemini, the same
   state.browserSnap = snap.browser || null; // the user's Chrome: connected, tabs
   tabsCount(snap.browser?.tabs || 0);
   state.hours = snap.hours || null;

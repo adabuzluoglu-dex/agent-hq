@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Chats, ThinkSplitter } from '../server/chat.js';
+import { Brain1Chat, brain1Model } from '../server/brain1chat.js';
 import { risky, runCommand, screenText, splitMarker, stopRun } from '../server/terminal.js';
 import { findLocalAis, guessApp } from '../server/finder.js';
 
@@ -375,6 +376,98 @@ const waitFor = async (fn, ms = 10_000) => {
   chats.send(plain.id, { text: 'Ask the team for a poem', fromThisPc: true });
   await finished(plain.id);
   ok(!(seen.ollama.at(-1).tools || []).some((x) => x.function?.name === 'team_task'), 'without the team hook the chat offers no team tools');
+}
+
+// 6c) Brain 1's chat: Claude (streamed) or Gemini, looking with the hq_* tools before it answers
+{
+  // a pretend Claude API (its streamed answers) and a pretend Gemini API
+  const claudeSeen = [];
+  const claudeApi = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const c of req) raw += c;
+    const data = JSON.parse(raw);
+    claudeSeen.push(data);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const ev = (type, obj) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...obj })}\n\n`);
+    const looked = data.messages.at(-1).content.some?.((c) => c.type === 'tool_result');
+    const blocks = looked ? [{ type: 'text', text: '# Report\nAll is well: 2 tasks done.' }] : [{ type: 'thinking', thinking: 'Look first.' }, { type: 'text', text: 'Let me look.' }, { type: 'tool_use', id: 'tu1', name: 'hq_overview', input: {} }];
+    ev('message_start', { message: { id: 'm', type: 'message', role: 'assistant', model: data.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 90, output_tokens: 1 } } });
+    blocks.forEach((bl, i) => {
+      if (bl.type === 'text') {
+        ev('content_block_start', { index: i, content_block: { type: 'text', text: '' } });
+        for (const w of bl.text.split(/(?<= )/)) ev('content_block_delta', { index: i, delta: { type: 'text_delta', text: w } });
+      } else if (bl.type === 'thinking') {
+        ev('content_block_start', { index: i, content_block: { type: 'thinking', thinking: '', signature: '' } });
+        ev('content_block_delta', { index: i, delta: { type: 'thinking_delta', thinking: bl.thinking } });
+        ev('content_block_delta', { index: i, delta: { type: 'signature_delta', signature: 'sig' } });
+      } else {
+        ev('content_block_start', { index: i, content_block: { type: 'tool_use', id: bl.id, name: bl.name, input: {} } });
+        ev('content_block_delta', { index: i, delta: { type: 'input_json_delta', partial_json: JSON.stringify(bl.input) } });
+      }
+      ev('content_block_stop', { index: i });
+    });
+    ev('message_delta', { delta: { stop_reason: looked ? 'end_turn' : 'tool_use', stop_sequence: null }, usage: { output_tokens: 25 } });
+    ev('message_stop', {});
+    res.end();
+  });
+  const geminiSeen = [];
+  const geminiApi = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const c of req) raw += c;
+    const data = JSON.parse(raw);
+    geminiSeen.push({ path: req.url, data });
+    const looked = data.contents.at(-1).parts.some((p) => p.functionResponse);
+    const parts = looked ? [{ text: 'Two tasks failed: the local AI was down.' }] : [{ functionCall: { name: 'hq_tasks', args: { status: 'failed' } }, thoughtSignature: 's1' }];
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 10 } }));
+  });
+  const CLAUDE = await listen(claudeApi);
+  const GEMINI = await listen(geminiApi);
+  const counted = [];
+  const calls = [];
+  const b1config = { data: { coachClaudeKey: 'sk-test', coachGeminiKey: '', coach: { provider: 'claude', model: '' }, offline: false }, workSettings: () => ({ model: '', perDay: 300 }) };
+  const brain1 = new Brain1Chat({
+    config: b1config,
+    coach: { urls: { claude: CLAUDE, gemini: GEMINI }, lists: {}, count: (x) => counted.push(x), models: async () => [{ id: 'gemini-3-flash' }, { id: 'gemini-2.5-flash' }] }, // (newest first, as coach.js sorts them)
+    tools: () => [{ name: 'hq_overview', description: 'Everything', schema: { type: 'object', properties: {} } }, { name: 'hq_tasks', description: 'Tasks', schema: { type: 'object', properties: { status: { type: 'string' } } } }],
+    call: async (name, args) => (calls.push({ name, args }), { content: name === 'hq_overview' ? '# Agent HQ now\n2 tasks done.' : '- t1 failed: err.localDown' }),
+    overview: async () => 'A first look: all agents idle.',
+  });
+  const withB1 = new Chats({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'hq-chat-b1-')), config, teamModel: () => 'thinker:8b' });
+  withB1.brain1 = brain1;
+  await withB1.open();
+  ok(brain1Model('gemini:gemini-3-flash').provider === 'gemini' && brain1Model('claude:').model === '' && !brain1Model('qwen3:8b').provider, 'a Brain 1 model names its provider');
+  const chat = withB1.create({ url: 'brain1' });
+  ok(chat.url === 'brain1' && chat.model === 'claude:', `a Brain 1 chat starts on Brain 1's provider (${chat.model})`);
+  withB1.send(chat.id, { text: "What's going on?", fromThisPc: true });
+  for (let t = 0; t < 400 && withB1.get(chat.id).busy; t++) await pause(50);
+  let reply = withB1.get(chat.id).messages.at(-1);
+  const card = reply.parts.find((p) => p.type === 'browser' && p.name === 'hq_overview');
+  ok(reply.status === 'done' && reply.model === 'claude:claude-opus-5-5', `Claude answered with the recommended model (${reply.status} ${reply.error || ''} ${reply.detail || ''} ${reply.model})`);
+  ok(reply.parts[0]?.type === 'thinking' && reply.parts[0].text === 'Look first.' && card?.status === 'done' && /2 tasks done/.test(card.forModel) && reply.parts.at(-1).type === 'text' && reply.parts.at(-1).text === '# Report\nAll is well: 2 tasks done.', `its thinking, the look as a step card, then the answer (${JSON.stringify(reply.parts.map((p) => [p.type, p.name || '', p.text || '']))})`);
+  ok(claudeSeen[0].system[0].text.includes('A first look: all agents idle.') && claudeSeen[0].tools.some((t) => t.name === 'hq_overview') && claudeSeen[1].messages.at(-1).content[0].type === 'tool_result', "Brain 1 is told what Agent HQ is and gets a first look; the tool's answer goes back");
+  ok(counted.length === 2 && counted[0].calls === 1 && counted[0].input === 90, `each step counts in Brain 1's day (${JSON.stringify(counted)})`);
+  // the next question reads the earlier turn back
+  withB1.send(chat.id, { text: 'And now?', fromThisPc: true });
+  for (let t = 0; t < 400 && withB1.get(chat.id).busy; t++) await pause(50);
+  const again = claudeSeen.at(-2).messages;
+  ok(again[0].role === 'user' && again[0].content[0].text === "What's going on?" && again[1].role === 'assistant' && again[1].content[0].text.includes('All is well') && again[2].content[0].text === 'And now?', 'the earlier turn is read back');
+  // Gemini: the account's newest Flash model, its tool, the answer
+  withB1.update(chat.id, { model: 'gemini:' });
+  b1config.data.coachGeminiKey = 'gm-key';
+  withB1.send(chat.id, { text: 'What failed?', fromThisPc: true });
+  for (let t = 0; t < 400 && withB1.get(chat.id).busy; t++) await pause(50);
+  reply = withB1.get(chat.id).messages.at(-1);
+  ok(reply.status === 'done' && reply.model === 'gemini:gemini-3-flash' && /gemini-3-flash:generateContent/.test(geminiSeen[0].path) && reply.parts.some((p) => p.name === 'hq_tasks' && p.status === 'done') && reply.parts.at(-1).text === 'Two tasks failed: the local AI was down.', `Gemini looked and answered (${reply.status} ${reply.error || ''} ${reply.detail || ''} ${reply.model})`);
+  ok(calls.at(-1).name === 'hq_tasks' && calls.at(-1).args.status === 'failed' && geminiSeen[1].data.contents.at(-2).parts[0].thoughtSignature === 's1', "the tool got Gemini's arguments; Gemini's own turn went back with its signature");
+  // no key: said
+  b1config.data.coachGeminiKey = '';
+  withB1.send(chat.id, { text: 'Again?', fromThisPc: true });
+  for (let t = 0; t < 400 && withB1.get(chat.id).busy; t++) await pause(50);
+  reply = withB1.get(chat.id).messages.at(-1);
+  ok(reply.status === 'error' && reply.error === 'b1.noGeminiKey', `no key: said (${reply.error})`);
+  claudeApi.close();
+  geminiApi.close();
 }
 
 // 7) Local Web: the AI searches the downloaded articles, reads a page, and answers from it

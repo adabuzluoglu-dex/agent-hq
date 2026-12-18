@@ -16,7 +16,8 @@ import { EARNING_SOURCES, earningsSummary, earningsText, goalProgress, goalText 
 import { inHours, nextStart } from '../public/js/hours.js';
 import { ANGLES, DEPTHS, LEAD, QUICK_AGENT, REPORT_STEPS, partBrief, partTitle, reportBrief, reportTitle, searchesOf, sourcesOf } from './research.js';
 import { EXAM, EXAM_EVERY_MS, PLAYBOOK_AFTER, PLAYBOOK_MS, TEMPERATURES, addExam, addReview, examText, growthOf, growthView, parsePlaybook, parseReview, playbookPrompt, reviewPrompt, reviewable, scoreExam } from './improve.js';
-import { CoachError, REDO_BELOW, checkRequest, checkable, checkupRequest, cleanCheck, cleanCheckup, cleanRules, playbookRequest, redoBrief, redoable } from './coach.js';
+import { CoachError, REDO_BELOW, geminiDefault, checkRequest, checkable, checkupRequest, cleanCheck, cleanCheckup, cleanRules, playbookRequest, redoBrief, redoable } from './coach.js';
+import { CLOUD_WORKERS, WORKERS as WORKER_CHOICES } from './config.js';
 import { AGENT_SKILLS, CHECK_MS, IDLE_MS, XP, addXp, countTraining, record, rememberTraining, skillView, trainedSkill, trainingBrief, trainingTitle, trainingTopic, uncountTraining } from './training.js';
 
 const LANGUAGE_NAMES = { en: 'English', tr: 'Turkish (Türkçe)', es: 'Spanish (Español)', de: 'German (Deutsch)' };
@@ -56,6 +57,8 @@ function approvalQuestion(info, question, tr) {
   }
 }
 // When the AI is busy or unreachable, try again after 1, 5 and 15 minutes.
+// Claude and Gemini: online brains (no local model needed, no use_feature, not checked by Brain 1 again)
+const isCloud = (provider) => CLOUD_WORKERS.includes(provider);
 const RETRY_MINUTES = [1, 5, 15];
 const DRAFT_EVERY_MS = 400;
 const PROGRESS_EVERY_MS = 700;
@@ -160,8 +163,8 @@ export class Runtime extends EventEmitter {
   // Why an agent can't start work right now, or null.
   agentProblem(agentId) {
     if (this.config.agent(agentId).paused) return 'resting';
-    // (an agent Claude works for needs no local model)
-    if (!this.config.resolveBrain(agentId).ready && this.brainFor(agentId).provider !== 'claude') return 'no AI model chosen';
+    // (an agent Claude or Gemini works for needs no local model)
+    if (!this.config.resolveBrain(agentId).ready && !isCloud(this.brainFor(agentId).provider)) return 'no AI model chosen';
     return null;
   }
 
@@ -173,40 +176,69 @@ export class Runtime extends EventEmitter {
     return this.host && brain.provider === 'local' ? this.host.blocks(brain) : null;
   }
 
-  // ---------- who does the work: the local AI or Claude ----------
+  // ---------- who does the work: the local AI, Claude or Gemini ----------
 
-  // The brain a task runs on: the task's own choice ('local' | 'claude'),
-  // else its agent's (Settings of the agent: the team's local AI, a model of
-  // its own, or Claude). Claude needs Brain 1's Claude key and has a limit of
-  // steps a day; without them the local AI does the work (fellBack says why).
+  // The brain a task runs on: the task's own choice ('local' | 'claude' |
+  // 'gemini'), else its agent's (Settings of the agent: the team's local AI,
+  // a model of its own, Claude or Gemini). Claude and Gemini need Brain 1's
+  // key for them and have a limit of steps a day; without those the local AI
+  // does the work (fellBack says why).
   brainFor(agentId, task = null) {
-    const want = task?.brain === 'local' || task?.brain === 'claude' ? task.brain : this.config.agent(agentId).worker === 'claude' ? 'claude' : 'local';
-    if (want !== 'claude') return this.config.resolveBrain(agentId);
-    const why = this.claudeProblem();
-    return why ? { ...this.config.resolveBrain(agentId), fellBack: why } : this.config.claudeBrain(agentId);
+    const choice = (v) => (WORKER_CHOICES.includes(v) ? v : '');
+    const want = choice(task?.brain) || choice(this.config.agent(agentId).worker) || 'local';
+    if (want === 'local') return this.config.resolveBrain(agentId);
+    const why = this.cloudProblem(want);
+    return why ? { ...this.config.resolveBrain(agentId), fellBack: why } : this.config.cloudBrain(want, agentId);
   }
 
-  // Why Claude can't do work now ('' when it can).
-  claudeProblem() {
-    if (!this.config.data.coachClaudeKey) return 'claude.noKey';
-    if (this.config.data.offline) return 'claude.offline';
-    if (this.claudeToday().steps >= this.config.claudeWorkSettings().perDay) return 'claude.limit';
+  // Why Claude or Gemini can't do work now ('' when it can).
+  cloudProblem(provider) {
+    if (!(provider === 'gemini' ? this.config.data.coachGeminiKey : this.config.data.coachClaudeKey)) return `${provider}.noKey`;
+    if (this.config.data.offline) return `${provider}.offline`;
+    if (this.workToday(provider).steps >= this.config.workSettings(provider).perDay) return `${provider}.limit`;
     return '';
   }
 
-  // Claude's steps and tokens of today (work only; Brain 1's checks count apart).
-  claudeToday() {
+  claudeProblem() {
+    return this.cloudProblem('claude');
+  }
+
+  // Claude's or Gemini's steps and tokens of today (work only; Brain 1's checks count apart).
+  workToday(provider) {
     const g = growthOf(this.store);
     const day = new Date().toLocaleDateString('sv');
-    g.claudeWork ||= {};
-    for (const d of Object.keys(g.claudeWork).sort().slice(0, -30)) delete g.claudeWork[d];
-    return (g.claudeWork[day] ||= { steps: 0, input: 0, output: 0, tasks: 0 });
+    const key = provider === 'gemini' ? 'geminiWork' : 'claudeWork';
+    g[key] ||= {};
+    for (const d of Object.keys(g[key]).sort().slice(0, -30)) delete g[key][d];
+    return (g[key][day] ||= { steps: 0, input: 0, output: 0, tasks: 0 });
+  }
+
+  claudeToday() {
+    return this.workToday('claude');
+  }
+
+  cloudView(provider) {
+    const today = this.workToday(provider);
+    const s = this.config.workSettings(provider);
+    const keySet = Boolean(provider === 'gemini' ? this.config.data.coachGeminiKey : this.config.data.coachClaudeKey);
+    return { ...s, today, left: Math.max(0, s.perDay - today.steps), problem: this.cloudProblem(provider), keySet, model: this.config.cloudBrain(provider, '').model || (provider === 'gemini' ? this.geminiDefaultModel : '') || '' };
   }
 
   claudeView() {
-    const today = this.claudeToday();
-    const s = this.config.claudeWorkSettings();
-    return { ...s, today, left: Math.max(0, s.perDay - today.steps), problem: this.claudeProblem(), keySet: Boolean(this.config.data.coachClaudeKey), model: this.config.claudeBrain('').model };
+    return this.cloudView('claude');
+  }
+
+  geminiView() {
+    return this.cloudView('gemini');
+  }
+
+  // Gemini's model when none is chosen: the account's newest flash model,
+  // from the service's list (Brain 1 keeps it for ten minutes).
+  async geminiModelFor(brain) {
+    if (brain.model) return brain.model;
+    const models = await this.coach.models('gemini', brain.apiKey);
+    this.geminiDefaultModel = geminiDefault(models);
+    return this.geminiDefaultModel;
   }
 
   // The local AI is up again: tasks that were waiting to try again start now.
@@ -429,8 +461,8 @@ export class Runtime extends EventEmitter {
   // and the first try's score when there was a second.
   async checkWork(task, agent, ctx, result) {
     const answer = String(result || '');
-    // (work Claude did isn't checked by Claude again)
-    if (ctx.brain?.provider === 'claude' || !this.coach?.can('reviews') || !checkable(task) || answer.trim().length < 20) return { text: result, check: null, first: null };
+    // (work Claude or Gemini did isn't checked by Brain 1 again)
+    if (isCloud(ctx.brain?.provider) || !this.coach?.can('reviews') || !checkable(task) || answer.trim().length < 20) return { text: result, check: null, first: null };
     const signal = ctx.signal;
     const { provider } = this.coach.settings;
     const label = provider === 'claude' ? 'Claude' : 'Gemini';
@@ -1132,7 +1164,7 @@ export class Runtime extends EventEmitter {
     const delegated = Boolean(task?.parentId);
     const tools = toolsFor({ delegated, apps: this.apps(agent.id), abilities: focus, publishing: Boolean(this.config.data.publishUrl) });
     const more = Object.keys(FEATURES).filter((f) => abilities[f] !== false && !focus[f] && this.featureOk(f, agent.id, task));
-    if (more.length && this.config.data.anyFeature !== false && brain?.provider !== 'claude') tools.push(featureTool(more));
+    if (more.length && this.config.data.anyFeature !== false && !isCloud(brain?.provider)) tools.push(featureTool(more));
     return tools;
   }
 
@@ -1720,7 +1752,7 @@ export class Runtime extends EventEmitter {
       abilities.accounts ? `- ${FEATURE_HINTS.accounts}` : '',
       abilities.terminal ? `- ${FEATURE_HINTS.terminal}` : '',
       abilities.localweb ? `- ${FEATURE_HINTS.localweb}` : '',
-      this.config.data.anyFeature !== false && brain.provider !== 'claude' ? "- More of Agent HQ's features (the browser, the user's accounts, the terminal, Local Web, documents, pictures, the library, teammates…) are one use_feature call away when the task needs them." : '',
+      this.config.data.anyFeature !== false && !isCloud(brain.provider) ? "- More of Agent HQ's features (the browser, the user's accounts, the terminal, Local Web, documents, pictures, the library, teammates…) are one use_feature call away when the task needs them." : '',
       '- Before your final answer, check your work against the task: is every part done, are the facts and numbers right, and is it ready to use as it is (no placeholders like [Your name] left for the user to fill in unless they must)? Fix what is missing first.',
       '',
       'Your final answer (Markdown) — the user sees it as a result card, so use this shape:',
@@ -1951,11 +1983,21 @@ export class Runtime extends EventEmitter {
   async run(agent, task) {
     const controller = new AbortController();
     this.running.set(agent.id, { task, controller });
-    const brain = this.brainFor(agent.id, task);
-    const claude = brain.provider === 'claude';
+    let brain = this.brainFor(agent.id, task);
+    // Gemini without a chosen model: the account's newest flash model (the local AI if the service can't say)
+    if (brain.provider === 'gemini' && !brain.model) {
+      try {
+        brain = { ...brain, model: await this.geminiModelFor(brain) };
+      } catch (err) {
+        brain = { ...this.config.resolveBrain(agent.id), fellBack: err.key === 'coach.badKey' ? 'gemini.badKey' : 'gemini.noModel' };
+      }
+      if (!brain.model) brain = { ...this.config.resolveBrain(agent.id), fellBack: 'gemini.noModel' };
+    }
+    const claude = isCloud(brain.provider); // (Claude or Gemini: an online brain)
+    const cloudName = brain.provider === 'gemini' ? 'Gemini' : 'Claude';
     const library = this.libraryFor();
     const abilities = this.abilitiesFor(agent.id, library);
-    // the tools this task is offered (Claude handles many tools well: all it may use)
+    // the tools this task is offered (Claude and Gemini handle many tools well: all they may use)
     const focus = claude ? Object.fromEntries(Object.entries(abilities).map(([k, v]) => [k, v && this.featureOk(k, agent.id, task)])) : this.focusFor(task, agent, abilities);
     task.status = 'running';
     task.startedAt = Date.now();
@@ -1963,10 +2005,14 @@ export class Runtime extends EventEmitter {
     task.runs += 1;
     const saved = new Set(); // files the agent saves in this run
     Object.assign(this.live[agent.id], { taskId: task.id, step: 0, maxSteps: task.maxSteps || this.config.data.maxSteps, tps: 0, model: brain.model, local: !claude });
-    task.perf = { steps: 0, input: 0, output: 0, ms: 0, tps: 0, model: brain.model, local: !claude, ...(claude ? { claude: true } : {}) };
-    if (brain.fellBack) this.log(task, 'info', `Claude can't do it now (${{ 'claude.noKey': "there's no Claude key in Brain 1's settings", 'claude.offline': 'Offline mode is on', 'claude.limit': "today's Claude limit is used up" }[brain.fellBack] || brain.fellBack}), so the local AI does it`);
-    if (claude) this.claudeToday().tasks += 1;
-    this.log(task, 'info', `Run #${task.runs} started with ${brain.model}${claude ? ' (Claude)' : ' on this PC'}${task.team ? ' (team project)' : ''}${task.chainLength ? ` (step ${task.chainStep} of ${task.chainLength})` : ''}`);
+    task.perf = { steps: 0, input: 0, output: 0, ms: 0, tps: 0, model: brain.model, local: !claude, ...(claude ? { [brain.provider]: true } : {}) };
+    if (brain.fellBack) {
+      const [who, why] = brain.fellBack.split('.');
+      const name = who === 'gemini' ? 'Gemini' : 'Claude';
+      this.log(task, 'info', `${name} can't do it now (${{ noKey: `there's no ${name} key in Brain 1's settings`, offline: 'Offline mode is on', limit: `today's ${name} limit is used up`, badKey: `the ${name} key doesn't work`, noModel: `no ${name} model could be found for the key` }[why] || brain.fellBack}), so the local AI does it`);
+    }
+    if (claude) this.workToday(brain.provider).tasks += 1;
+    this.log(task, 'info', `Run #${task.runs} started with ${brain.model}${claude ? ` (${cloudName})` : ' on this PC'}${task.team ? ' (team project)' : ''}${task.chainLength ? ` (step ${task.chainStep} of ${task.chainLength})` : ''}`);
     this.emit('task', this.store.summary(task));
     this.setLive(agent.id, 'thinking', task.prompt);
     // the files given with this task (and with the tasks it grew out of), then the agent's own
@@ -2022,10 +2068,10 @@ export class Runtime extends EventEmitter {
       policy: this.browser?.settings.policy || 'ask',
       approve: (q, info) => this.approve(agent, task, controller, q, info),
       runCommand: this.terminal ? (input) => this.teamCommand(agent, task, controller, input) : null,
-      // Claude's steps of the day (its limit), counted as they go
-      claudeLeft: () => Math.max(0, this.config.claudeWorkSettings().perDay - this.claudeToday().steps),
-      onClaudeStep: ({ input, output }) => {
-        const d = this.claudeToday();
+      // Claude's or Gemini's steps of the day (its limit), counted as they go
+      cloudLeft: () => Math.max(0, this.config.workSettings(brain.provider).perDay - this.workToday(brain.provider).steps),
+      onCloudStep: ({ input, output }) => {
+        const d = this.workToday(brain.provider);
         d.steps += 1;
         d.input += input;
         d.output += output;

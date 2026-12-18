@@ -138,7 +138,7 @@ async function claudeModels({ apiKey, baseURL, signal }) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function geminiCall(url, { apiKey, body, signal }) {
+export async function geminiCall(url, { apiKey, body, signal }) {
   let last;
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt) await sleep(attempt * 1500);
@@ -181,8 +181,8 @@ async function geminiOnce(url, { apiKey, body, signal }) {
   return data;
 }
 
-const geminiBase = (baseURL) => String(baseURL || GEMINI_URL).replace(/\/+$/, '');
-const GEMINI_DECLINED = ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII', 'RECITATION'];
+export const geminiBase = (baseURL) => String(baseURL || GEMINI_URL).replace(/\/+$/, '');
+export const GEMINI_DECLINED = ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII', 'RECITATION'];
 
 async function askGemini({ apiKey, baseURL, model, system, prompt, schema, signal }) {
   const id = String(model).replace(/^models\//, '');
@@ -209,7 +209,7 @@ async function askGemini({ apiKey, baseURL, model, system, prompt, schema, signa
 
 // The account's text models, the newest first. Nothing is assumed about
 // their names beyond "gemini": the list comes from the service.
-async function geminiModels({ apiKey, baseURL, signal }) {
+export async function geminiModels({ apiKey, baseURL, signal }) {
   const out = [];
   let token = '';
   for (let page = 0; page < 5; page++) {
