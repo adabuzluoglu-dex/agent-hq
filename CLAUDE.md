@@ -86,10 +86,11 @@ Where things live:
    - Details and every rule are in `HANDOFF.md` §4.
 4. **Then "every feature can use Claude"** (also on `main`, not released): Claude and Gemini in the Chat with all the chat's tools (`cloudloop.js`, url `cloud`); **the team's default** (`defaultWorker`: everything on Claude in one click, Accounts › Who does it); "Who does it" in the Research Lab and missions; Debug with AI on the default Claude/Gemini; the console's `/ai claude` and `agent run claude`.
 5. **Then five features built on those** (also on `main`, not released): 🖼️ pictures in the Chat (`make_picture`, `server/pictures.js`: the PC's image AI, else Gemini); 🛟 Claude rescue (`config.rescue`: a task the local AI fails goes once to Claude or Gemini); 🧠 Brain 1 acts (`HQ_ACTIONS` in `hqinfo.js`, each asked first, only from this PC); 📰 Brain 1's morning report (`server/reports.js`, `config.brain1Report`); 🎬 the studio's topic list (`channel.topics`, `studio_topics`, weekly trend search). Details in `HANDOFF.md` §4.
-6. **What could come next in the same spirit** (only if the user wants it):
+6. **Then the 3D headquarters' second version** (also on `main`, not released): a ground-level glass pavilion on its own block with streets, trees, traffic lights and a few cars (`world3d-city.js`, `world3d-plan.js`), the sun where it really is from the PC's clock and time zone (`sun.js`, `world3d-sky.js`), lights that switch room by room at night, soft edges everywhere, sliding doors, art, one skinned mesh per person (`world3d-people.js`), painted surfaces with relief (`world3d-kit.js`), faster drawing. The 2.5D hall is untouched. Details in `HANDOFF.md` §4.
+7. **What could come next in the same spirit** (only if the user wants it):
    - Agents running on Brain 3.
    - Split GGUF files.
-7. **Not tested with real accounts or keys:** signing in to real Gmail or Instagram in Agent HQ's Chrome, posting on the real Instagram/TikTok/YouTube, and real Gemini/Claude keys for the studio were never tried. The browser and studio parts are tested against pages and APIs served by the tests.
+8. **Not tested with real accounts or keys:** signing in to real Gmail or Instagram in Agent HQ's Chrome, posting on the real Instagram/TikTok/YouTube, and real Gemini/Claude keys for the studio were never tried. The browser and studio parts are tested against pages and APIs served by the tests.
 
 ## Running things on this computer
 
@@ -139,7 +140,7 @@ git push origin main
 - **`public/`:**
   - `js/ui.js` is all the panels.
   - `js/game.js` holds the agents' behaviour.
-  - `js/world3d.js` is the 3D view.
+  - `js/world3d.js` is the 3D view (with `world3d-sky.js`, `world3d-city.js`, `world3d-people.js`, `world3d-kit.js`, `world3d-plan.js` and `sun.js`).
   - `style.css` holds the tokens and the looks.
   - `locales/` holds the strings.
 - **`scripts/`:**

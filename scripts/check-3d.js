@@ -72,6 +72,50 @@ const world3d = fs.readFileSync(path.join(PUBLIC, 'js', 'world3d.js'), 'utf8');
 for (const kind of new Set(items.map((it) => it.kind))) ok(world3d.includes(`make_${kind}(it)`), `a 3D model for "${kind}"`);
 ok(!/DEBUG|__dbg|debugger/.test(world3d), 'no debugging hooks left in the 3D view');
 
+// ---- the new headquarters: its sky, its city, its people, its lights ----
+const readJs = (f) => fs.readFileSync(path.join(PUBLIC, 'js', f), 'utf8');
+for (const f of ['world3d-sky.js', 'world3d-city.js', 'world3d-people.js', 'world3d-kit.js', 'world3d-plan.js', 'sun.js']) ok(seen.has(path.join(PUBLIC, 'js', f)), `the 3D view uses ${f}`);
+ok(/new Sky\(/.test(world3d) && /new City\(/.test(world3d) && /makePerson\(/.test(world3d), 'the 3D view builds its sky, its city and its people');
+ok(/shadowMap\.autoUpdate = false/.test(world3d) && /shadowMap\.needsUpdate = true/.test(world3d), 'the shadows are redrawn by the level of detail, not always');
+ok(/maxPolarAngle = Math\.PI \/ 2 - MIN_ELEVATION/.test(world3d), "the camera never looks lower than the neighbours' roofs allow");
+ok(/updateNightLights/.test(world3d) && /buildDoors/.test(world3d) && /bakeFloorShade/.test(world3d), 'lights that switch room by room, sliding doors, shadows baked into the floor');
+ok(/SkinnedMesh/.test(readJs('world3d-people.js')), 'each person is one skinned mesh');
+ok(/InstancedMesh/.test(readJs('world3d-city.js')) && /flat varying float vHqSeed/.test(readJs('world3d-city.js')), "the city's buildings and cars are instances; the windows' random is flat (no speckles)");
+ok(!/DEBUG|__dbg|debugger/.test(['world3d-sky.js', 'world3d-city.js', 'world3d-people.js', 'world3d-kit.js'].map(readJs).join('\n')), 'no debugging hooks left in the 3D modules');
+
+// the sun where it really is: Istanbul's sunrise and sunset in December and June (in UTC)
+const sun = await import('../public/js/sun.js');
+const ist = sun.placeOf('Europe/Istanbul', -180);
+ok(ist.known && Math.abs(ist.lat - 41) < 0.1 && Math.abs(ist.lon - 29) < 0.2, "a time zone's place: its city");
+const utcMin = (d) => d.getUTCHours() * 60 + d.getUTCMinutes();
+const dec = sun.sunTimes(new Date('2026-12-21T09:00:00Z'), ist.lat, ist.lon);
+ok(dec.rise && dec.set && Math.abs(utcMin(dec.rise) - (5 * 60 + 28)) <= 12 && Math.abs(utcMin(dec.set) - (14 * 60 + 40)) <= 12, `Istanbul, 21 December: sunrise about 08:28, sunset about 17:40 (${dec.rise?.toISOString()} ${dec.set?.toISOString()})`);
+const jun = sun.sunTimes(new Date('2026-06-21T09:00:00Z'), ist.lat, ist.lon);
+ok(jun.rise && jun.set && Math.abs(utcMin(jun.rise) - (2 * 60 + 33)) <= 12 && Math.abs(utcMin(jun.set) - (17 * 60 + 40)) <= 12, `Istanbul, 21 June: sunrise about 05:33, sunset about 20:40 (${jun.rise?.toISOString()} ${jun.set?.toISOString()})`);
+const noon = sun.sunAt(new Date('2026-12-21T10:02:00Z'), ist.lat, ist.lon);
+const dir = sun.sunDirection(noon.elevation, noon.azimuth);
+ok(Math.abs(noon.elevation - 25.6) < 1 && dir.z > 0.8, `at noon in December the sun is low in the south (+z, the camera's side) (${noon.elevation.toFixed(1)}°)`);
+const syd = sun.placeOf('Australia/Sydney', -660);
+const sydDec = sun.sunTimes(new Date('2026-12-21T02:00:00Z'), syd.lat, syd.lon);
+ok(syd.lat < 0 && (!sydDec.rise || !sydDec.set || (sydDec.set - sydDec.rise) / 36e5 > 13.5 || (sydDec.set < sydDec.rise)), 'the southern summer has long days');
+const guess = sun.placeOf('America/Argentina/Cordoba', 180);
+ok(guess.lat < 0 && Math.abs(guess.lon + 45) < 1 && !guess.known, 'an unknown zone: its part of the world, the longitude its offset implies');
+
+// the city plan: neighbours stay under the line of sight, the lights are never green both ways
+const plan = await import('../public/js/world3d-plan.js');
+const { W: FW, H: FH } = await import('../public/js/world.js');
+for (const e of [12, 25, 50, 100, 140]) {
+  const rect = { x0: FW + e, x1: FW + e + 12, z0: 2, z1: 14 };
+  ok(plan.maxHeight(rect) <= Math.max(5.5, Math.tan(plan.MIN_ELEVATION) * e), `a building ${e} m from the floor stays under the line of sight (${plan.maxHeight(rect).toFixed(1)} m)`);
+}
+ok(plan.maxHeight({ x0: FW + 200, x1: FW + 220, z0: 0, z1: 20 }) === Infinity, 'far away, towers may be any height');
+const lot = plan.inset(plan.blockOuter(0, 0), plan.WALK);
+ok(lot.x0 < -5 && lot.x1 > FW + 5 && lot.z0 < -5 && lot.z1 > FH + 5, "the HQ's floor stands inside its own block, with a garden all round");
+ok(plan.litShare(20) > plan.litShare(3) * 3 && Math.abs(plan.litShare(0) - plan.litShare(24)) < 1e-9, 'more windows lit in the evening than at 3 a.m.');
+let bothGreen = false;
+for (let t = 0; t < 80; t += 0.25) if (plan.signalAt('ew', t) === 'green' && plan.signalAt('ns', t) === 'green') bothGreen = true;
+ok(!bothGreen && plan.signalAt('ew', 5) === 'green' && plan.signalAt('ns', 25) === 'green', 'the traffic lights: each way in turn, never green both ways');
+
 // ---- the game, the settings and the languages know the 3D mode ----
 const game = fs.readFileSync(path.join(PUBLIC, 'js', 'game.js'), 'utf8');
 const ui = fs.readFileSync(path.join(PUBLIC, 'js', 'ui.js'), 'utf8');
