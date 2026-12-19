@@ -149,58 +149,68 @@ function foliageMaterial(map, uniforms) {
 
 // A tree: a trunk with a few boughs, and a crown of leaf cards whose
 // normals point out of the crown (it shades like a soft ball of leaves).
-function treeGeometry({ trunkH = 2.6, trunkR = 0.16, crownY = 4.6, rx = 2.3, ry = 1.9, cards = 84, card = 1.2, seed = 1, core = false } = {}) {
+function treeGeometry({ trunkH = 2.6, trunkR = 0.16, crownY = 4.6, rx = 2.3, ry = 1.9, cards = 84, card = 1.2, seed = 1 } = {}) {
   const r = rng(seed);
+  const up = new THREE.Vector3(0, 1, 0);
+  const center = new THREE.Vector3(0, crownY, 0);
+  // the crown: leafy lumps round the middle (one on top, a ring a little lower, one inside)
+  const lumps = [];
+  const n = Math.max(4, Math.round(cards / 16));
+  lumps.push({ c: new THREE.Vector3(0, crownY + ry * 0.42, 0), rad: Math.min(rx, ry) * 0.62 });
+  for (let k = 0; k < n - 1; k++) {
+    const a = (k / (n - 1)) * Math.PI * 2 + r() * 0.5;
+    const out = 0.5 + r() * 0.12;
+    lumps.push({ c: new THREE.Vector3(Math.cos(a) * rx * out, crownY - ry * 0.05 + (r() - 0.5) * ry * 0.35, Math.sin(a) * rx * out), rad: Math.min(rx, ry) * (0.5 + r() * 0.14) });
+  }
+  // the trunk, and a bough from its top into every lump
   const trunkParts = [];
-  const trunk = new THREE.CylinderGeometry(trunkR * 0.7, trunkR, trunkH + 0.6, 12, 4);
-  trunk.translate(0, (trunkH + 0.6) / 2, 0);
+  const trunk = new THREE.CylinderGeometry(trunkR * 0.62, trunkR * 1.15, trunkH + 0.4, 12, 3);
+  trunk.translate(0, (trunkH + 0.4) / 2, 0);
   trunkParts.push(placed(trunk, new THREE.Matrix4()));
-  for (let b = 0; b < 4; b++) {
-    const len = 1.2 + r() * 0.9;
-    const bough = new THREE.CylinderGeometry(trunkR * 0.25, trunkR * 0.5, len, 8);
+  const fork = new THREE.Vector3(0, trunkH, 0);
+  for (const l of lumps) {
+    const d = l.c.clone().sub(fork);
+    const len = d.length() * 0.85;
+    const bough = new THREE.CylinderGeometry(trunkR * 0.22, trunkR * 0.55, len, 7);
     bough.translate(0, len / 2, 0);
-    const a = (b / 4) * Math.PI * 2 + r();
-    trunkParts.push(placed(bough, matrixAt(0, trunkH - 0.2 + r() * 0.5, 0, { ry: a, rz: 0.75 + r() * 0.35 })));
+    const q = new THREE.Quaternion().setFromUnitVectors(up, d.normalize());
+    trunkParts.push(placed(bough, new THREE.Matrix4().compose(fork, q, new THREE.Vector3(1, 1, 1))));
   }
   const trunkGeo = mergeGeometries(trunkParts, false);
+  // the leaves: cards on each lump's surface, facing out (a full, round outline), a few inside
   const cardsList = [];
-  const center = new THREE.Vector3(0, crownY, 0);
   const plane = new THREE.PlaneGeometry(card, card);
+  const per = Math.ceil(cards / lumps.length);
   const v = new THREE.Vector3();
-  for (let k = 0; k < cards; k++) {
-    // spread evenly through the crown (more on the outside)
-    const u = r() * 2 - 1;
-    const phi = r() * Math.PI * 2;
-    const rad = 0.35 + Math.sqrt(r()) * 0.65;
-    const sx = Math.sqrt(1 - u * u) * Math.cos(phi) * rad;
-    const sz = Math.sqrt(1 - u * u) * Math.sin(phi) * rad;
-    const g = placed(plane, matrixAt(sx * rx, crownY + u * rad * ry, sz * rx, { rx: r() * Math.PI, ry: r() * Math.PI, rz: r() * Math.PI, sx: 0.8 + r() * 0.5, sy: 0.8 + r() * 0.5 }));
-    const pos = g.attributes.position;
-    const nor = g.attributes.normal;
-    for (let i = 0; i < pos.count; i++) {
-      v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).sub(center);
-      v.set(v.x / rx, v.y / ry, v.z / rx).normalize();
-      nor.setXYZ(i, v.x, v.y, v.z);
+  const dir = new THREE.Vector3();
+  const q = new THREE.Quaternion();
+  const roll = new THREE.Quaternion();
+  for (const l of lumps) {
+    for (let k = 0; k < per; k++) {
+      // spread evenly over the sphere (a golden spiral), a little jitter
+      const t = (k + 0.5) / per;
+      const yy = 1 - 2 * t;
+      const ring = Math.sqrt(1 - yy * yy);
+      const a = k * 2.39996 + r() * 0.4;
+      dir.set(Math.cos(a) * ring, yy, Math.sin(a) * ring).normalize();
+      if (dir.y < -0.75 && r() < 0.6) continue; // (fewer underneath)
+      const depth = k % 5 === 0 ? 0.45 : 0.82 + r() * 0.12;
+      const at = l.c.clone().addScaledVector(dir, l.rad * depth);
+      q.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
+      roll.setFromAxisAngle(dir, r() * Math.PI * 2);
+      q.premultiply(roll);
+      const sc = 0.85 + r() * 0.35;
+      const g = placed(plane, new THREE.Matrix4().compose(at, q, new THREE.Vector3(sc, sc, sc)));
+      const pos = g.attributes.position;
+      const nor = g.attributes.normal;
+      for (let i = 0; i < pos.count; i++) {
+        // lit as one round crown, with each lump's own bulge
+        v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).sub(center);
+        v.set(v.x / rx, v.y / ry, v.z / rx).normalize().multiplyScalar(0.6).addScaledVector(dir, 0.4).normalize();
+        nor.setXYZ(i, v.x, v.y, v.z);
+      }
+      cardsList.push(g);
     }
-    cardsList.push(g);
-  }
-  // the inner shell: a dense ball of leaves (its UVs sample the cards' full middle), so the crown isn't see-through
-  if (core) {
-    const ball = new THREE.SphereGeometry(1, 14, 10);
-    const g = placed(ball, new THREE.Matrix4());
-    const pos = g.attributes.position;
-    const nor = g.attributes.normal;
-    const uv = g.attributes.uv;
-    for (let i = 0; i < pos.count; i++) {
-      const nx = pos.getX(i);
-      const ny = pos.getY(i);
-      const nz = pos.getZ(i);
-      // (round, lit like the rest of the crown, its leaves from the cards' dense middle)
-      nor.setXYZ(i, nx, ny, nz);
-      uv.setXY(i, 0.5 + nx * 0.13, 0.5 + (ny + nz * 0.5) * 0.1);
-      pos.setXYZ(i, nx * rx * 0.58, crownY + ny * ry * 0.58, nz * rx * 0.58);
-    }
-    cardsList.push(g);
   }
   return { trunk: trunkGeo, crown: mergeGeometries(cardsList, false) };
 }
@@ -965,10 +975,10 @@ export class City {
     this.foliage = [foliageMaterial(leaves, this.uniforms), foliageMaterial(leavesWarm, this.uniforms)];
     this.foliageMeshes = []; // (the ambient occlusion pass skips them: it can't see through their cut-out leaves)
     const kinds = {
-      round: treeGeometry({ seed: 3 }),
-      tall: treeGeometry({ seed: 5, trunkH: 2.2, crownY: 5.2, rx: 1.35, ry: 2.9, cards: 72, card: 1.05 }),
-      small: treeGeometry({ seed: 9, trunkH: 1.5, trunkR: 0.1, crownY: 2.9, rx: 1.45, ry: 1.2, cards: 48, card: 0.9 }),
-      far: treeGeometry({ seed: 11, cards: 20, card: 2.0 }),
+      round: treeGeometry({ seed: 3, cards: 110, card: 1.05 }),
+      tall: treeGeometry({ seed: 5, trunkH: 2.2, crownY: 5.2, rx: 1.4, ry: 2.6, cards: 90, card: 0.95 }),
+      small: treeGeometry({ seed: 9, trunkH: 1.5, trunkR: 0.1, crownY: 2.9, rx: 1.45, ry: 1.25, cards: 64, card: 0.8 }),
+      far: treeGeometry({ seed: 11, cards: 36, card: 1.6 }),
     };
     const r = rng(4242);
     const plant = { round: [], tall: [], small: [], far: [] };
