@@ -1292,6 +1292,15 @@ function renderStudio() {
         <button type="button" class="ghost" data-studio="edit" data-id="${esc(c.id)}" title="${esc(t('studio.edit'))}">⚙️</button>
         <button type="button" class="ghost danger" data-studio="del" data-id="${esc(c.id)}" title="${esc(t('studio.delete'))}">${state.armed.has(`studio-del-${c.id}`) ? '❓' : '🗑'}</button>
       </div>
+      <details class="studio-topics" data-key="topics-${esc(c.id)}"${eng.openTopics === c.id ? ' open' : ''}>
+        <summary>🗂️ ${esc(t('studio.topics', { n: c.topics?.length || 0 }))}</summary>
+        <p class="note" style="margin:4px 0">${esc(t('studio.topicsHint'))}</p>
+        <textarea rows="4" data-studio-topics="${esc(c.id)}" placeholder="${esc(t('studio.topicsPh'))}" aria-label="${esc(t('studio.topicsLabel'))}">${esc((c.topics || []).join('\n'))}</textarea>
+        <div class="row studio-topic-acts">
+          <button type="button" class="small" data-studio="topics-save" data-id="${esc(c.id)}">💾 ${esc(t('settings.save'))}</button>
+          <button type="button" class="small ghost" data-studio="topics-find" data-id="${esc(c.id)}" ${c.findingTopics ? 'disabled' : ''}>🔍 ${esc(t(c.findingTopics ? 'studio.findingTopics' : 'studio.findTopics'))}</button>
+        </div>
+      </details>
       ${eng.editChannel === c.id ? studioChannelForm(c) : ''}
     </div>`;
   }).join('');
@@ -1470,6 +1479,20 @@ panel.addEventListener('click', async (e) => {
         const topic = panel.querySelector(`[data-studio-topic="${CSS.escape(id)}"]`)?.value || '';
         await api(`/api/studio/channels/${encodeURIComponent(id)}/make`, { method: 'POST', body: { topic } });
         toast(`🎬 ${t('studio.making')}`);
+      }
+      // the topic list: kept as written (one per line), or looked for by the channel's agent
+      if (what === 'topics-save') {
+        const topics = (panel.querySelector(`[data-studio-topics="${CSS.escape(id)}"]`)?.value || '').split('\n');
+        eng.openTopics = id;
+        await api(`/api/studio/channels/${encodeURIComponent(id)}/topics`, { method: 'PUT', body: { topics } });
+        toast(t('studio.topicsSaved'));
+        await loadStudio();
+      }
+      if (what === 'topics-find') {
+        eng.openTopics = id;
+        await api(`/api/studio/channels/${encodeURIComponent(id)}/find-topics`, { method: 'POST', body: {} });
+        toast(`🔍 ${t('studio.findingTopicsToast')}`);
+        await loadStudio();
       }
     }
     if (vb) {
@@ -8718,7 +8741,9 @@ function chatPickersHtml() {
     return `<label class="chat-model"><span class="sr-only">${esc(t('chat.model'))}</span><select id="chat-model" data-chat-set="model" aria-label="${esc(t('chat.model'))}">
         ${!known && s.model ? `<option value="${esc(`${s.url}|${s.model}`)}" selected>${esc(b1Label(s.model))}</option>` : ''}${options}
       </select></label>
-      <button type="button" class="primary small" data-chat="b1-report" title="${esc(t('b1.reportTip'))}">📊 ${esc(t('b1.report'))}</button>`;
+      <button type="button" class="primary small" data-chat="b1-report" title="${esc(t('b1.reportTip'))}">📊 ${esc(t('b1.report'))}</button>
+      <label class="chat-ai-term b1-daily" title="${esc(t('b1.dailyTip'))}"><input type="checkbox" data-chat-b1-daily ${state.settings?.brain1Report?.on ? 'checked' : ''} ${chat.here ? '' : 'disabled'} /><span>📰 ${esc(t('b1.daily'))}</span>
+        <input type="time" data-chat-b1-time value="${esc(state.settings?.brain1Report?.time || '08:00')}" aria-label="${esc(t('b1.dailyTime'))}" ${chat.here ? '' : 'disabled'} /></label>`;
   }
   return `<label class="chat-model"><span class="sr-only">${esc(t('chat.model'))}</span><select id="chat-model" data-chat-set="model" aria-label="${esc(t('chat.model'))}">
       ${!known && s.model ? `<option value="${esc(`${s.url}|${s.model}`)}" selected>${esc(chatModelLabel(s.url, s.model))}</option>` : ''}
@@ -8807,6 +8832,15 @@ function chatPartHtml(m, p, i, live) {
     </details>`;
   }
   if (p.type === 'browser') return browserPartHtml(p, key);
+  if (p.type === 'picture') {
+    // a picture the AI made: painting, then the picture itself (opens full size), or why it couldn't
+    const src = p.file ? `/api/chat/${encodeURIComponent(chat.current)}/files/${encodeURIComponent(p.file.id)}?raw=1` : '';
+    return `<figure class="cm-pic ${esc(p.status)}">
+      ${src ? `<a href="${esc(src)}" target="_blank" rel="noopener"><img src="${esc(src)}" alt="${esc(p.prompt)}" loading="lazy" ${p.file.width ? `width="${p.file.width}" height="${p.file.height}"` : ''} /></a>` : p.status === 'running' ? `<div class="cm-pic-wait" aria-live="polite">🎨 ${esc(t('chat.painting'))}</div>` : ''}
+      <figcaption><span aria-hidden="true">🎨</span> ${esc(p.prompt)}${p.model ? ` <small>· ${esc(p.model)}</small>` : ''}</figcaption>
+      ${p.status === 'error' ? `<small class="cm-pic-err">⚠️ ${esc(t('chat.pictureFailed'))}${p.note ? ` — ${esc(p.note)}` : ''}</small>` : ''}
+    </figure>`;
+  }
   if (p.type === 'tool' && p.cc) return ccToolHtml(p, key);
   if (p.type === 'tool') {
     const status = {
@@ -8835,7 +8869,7 @@ function chatPartHtml(m, p, i, live) {
 
 // A step in the user's Chrome (or with their accounts): what it does, where
 // it is, the question when it asks first, the page as the AI read it.
-const BROWSER_ICONS = { browser_open: '🧭', browser_read: '📖', browser_click: '👆', browser_type: '⌨️', browser_press: '⌨️', browser_scroll: '🖱️', browser_back: '↩️', accounts_list: '🔑', account_api: '🔌', team_task: '📝', team_tasks: '👥', team_result: '📬', hq_overview: '🔭', hq_screen: '🖥️', hq_tasks: '📋', hq_task: '📄', hq_activity: '📡', hq_studio: '🎬' };
+const BROWSER_ICONS = { browser_open: '🧭', browser_read: '📖', browser_click: '👆', browser_type: '⌨️', browser_press: '⌨️', browser_scroll: '🖱️', browser_back: '↩️', accounts_list: '🔑', account_api: '🔌', team_task: '📝', team_tasks: '👥', team_result: '📬', hq_overview: '🔭', hq_screen: '🖥️', hq_tasks: '📋', hq_task: '📄', hq_activity: '📡', hq_studio: '🎬' , hq_retry_task: '🔁', hq_cancel_task: '⏹', hq_agent_rest: '😴', hq_engine: '💰', hq_studio_video: '🎬', hq_default_worker: '🧠' };
 function browserPartHtml(p, key) {
   const a = p.args || {};
   const what = {
@@ -8854,6 +8888,12 @@ function browserPartHtml(p, key) {
     hq_task: () => t('b1.br.task', { id: a.task_id || '' }),
     hq_activity: () => t('b1.br.activity'),
     hq_studio: () => t('b1.br.studio'),
+    hq_retry_task: () => t('b1.br.retry', { id: a.task_id || '' }),
+    hq_cancel_task: () => t('b1.br.cancel', { id: a.task_id || '' }),
+    hq_agent_rest: () => t(a.rest ? 'b1.br.rest' : 'b1.br.wake', { name: agentById(a.agent_id)?.name || a.agent_id || '' }),
+    hq_engine: () => t(`b1.br.engine.${['start', 'stop', 'now'].includes(a.action) ? a.action : 'start'}`),
+    hq_studio_video: () => t('b1.br.studioVideo'),
+    hq_default_worker: () => t('b1.br.defaultWorker', { who: { local: t('brain.choice.local'), claude: 'Claude', gemini: 'Gemini' }[a.who] || a.who || '' }),
     team_task: () => t('chat.br.teamTask', { name: agentById(a.agent_id)?.name || a.agent_id || '', text: String(a.task || '').slice(0, 90) }),
     team_tasks: () => t('chat.br.teamTasks'),
     team_result: () => t('chat.br.teamResult', { id: a.task_id || '' }),
@@ -9053,6 +9093,18 @@ panel.addEventListener('input', (e) => {
   e.target.style.height = `${Math.min(220, e.target.scrollHeight)}px`;
 });
 panel.addEventListener('change', async (e) => {
+  // Brain 1's morning report: on or off, and its time
+  if (e.target.matches?.('[data-chat-b1-daily], [data-chat-b1-time]')) {
+    const box = e.target.closest('.b1-daily');
+    const brain1Report = { on: box.querySelector('[data-chat-b1-daily]').checked, time: box.querySelector('[data-chat-b1-time]').value || '08:00' };
+    try {
+      state.settings = await api('/api/settings', { method: 'PUT', body: { brain1Report } });
+      toast(t(brain1Report.on ? 'b1.dailyOn' : 'b1.dailyOff', { time: brain1Report.time }));
+    } catch (err) {
+      toast(t(err.message));
+    }
+    return;
+  }
   const what = e.target.dataset?.chatSet;
   if (!what) return;
   const patch = {};
@@ -10364,6 +10416,13 @@ function accBrainHtml(here) {
       </fieldset>
       ${def !== 'local' && (def === 'claude' ? c : g).problem ? `<p class="note warn-text">⚠️ ${esc(t((def === 'claude' ? c : g).problem))} ${esc(t('acc.defaultFallback'))}</p>` : ''}
     </form>
+    <form class="box" data-acc-form="rescue">
+      <h3 style="margin-top:0">🛟 ${esc(t('acc.rescueTitle'))}</h3>
+      <p class="note" style="margin-top:0">${esc(t('acc.rescueHint'))}</p>
+      <fieldset class="choices">
+        ${[['off', '✋'], ['claude', '✳️'], ['gemini', '✦']].map(([k, icon]) => `<label class="choice"><input type="radio" name="rescue" value="${k}" ${(state.rescue || 'off') === k ? 'checked' : ''} ${(k === 'claude' && !c.keySet && state.rescue !== 'claude') || (k === 'gemini' && !g.keySet && state.rescue !== 'gemini') ? 'disabled' : ''} ${here ? '' : 'disabled'} /><span><strong>${icon} ${esc(t(`acc.rescue.${k}`))}</strong></span></label>`).join('')}
+      </fieldset>
+    </form>
     <form class="box" data-acc-form="worker">
       <h3 style="margin-top:0">${esc(t('acc.workerTitle'))}</h3>
       <p class="note" style="margin-top:0">${esc(t('acc.workerHint'))}</p>
@@ -10494,6 +10553,10 @@ panel.addEventListener('change', async (e) => {
   if (el.dataset.accAgent) {
     await saveAgentConfig(el.dataset.accAgent, { worker: el.value }, { quiet: true });
     toast(t('brain.saved'));
+  }
+  if (el.name === 'rescue' && el.closest('[data-acc-form="rescue"]')) {
+    const v = await accRun(() => api('/api/settings', { method: 'PUT', body: { rescue: el.value } }), 'brain.saved');
+    if (v) state.rescue = el.value;
   }
   if (el.name === 'defaultWorker' && el.closest('[data-acc-form="default"]')) {
     const v = await accRun(() => api('/api/settings', { method: 'PUT', body: { defaultWorker: el.value } }), 'brain.saved');
@@ -11822,6 +11885,7 @@ function applySnapshot(snap) {
   state.claude = snap.claude || null; // Claude doing the team's work: key, today's steps, limit
   state.gemini = snap.gemini || null; // Gemini, the same
   state.defaultWorker = snap.defaultWorker || 'local'; // who does the team's work when nothing else chose
+  state.rescue = snap.rescue || 'off'; // who takes over a task the local AI couldn't do
   state.browserSnap = snap.browser || null; // the user's Chrome: connected, tabs
   tabsCount(snap.browser?.tabs || 0);
   state.hours = snap.hours || null;

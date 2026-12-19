@@ -49,6 +49,8 @@ const KEEP_READY = 2; // videos an autopilot channel keeps ready
 const MAKE_PER_DAY = 4; // videos an autopilot channel makes a day at most
 const CHECK_AFTER = [24, 72, 168].map((h) => h * 3_600_000); // the numbers, after a day, three days, a week
 const RETRY_AFTER = 4 * 3_600_000; // a post that didn't happen: tried again by the autopilot after this
+const MAX_TOPICS = 30; // a channel's topic list
+const FIND_TOPICS_EVERY = 7 * 86_400_000; // an autopilot channel looks for new topics once a week (when it has few)
 const POST_TRIES = 3;
 const ACCENTS = ['#ff5a5f', '#7c5cff', '#00b894', '#fd9644', '#0984e3', '#e84393', '#f7b731'];
 
@@ -97,8 +99,17 @@ export function cleanChannel(raw, before = {}) {
     autopilot: yes(pick('autopilot')),
     autoPost: yes(pick('autoPost')),
     on: pick('on') === undefined ? true : yes(pick('on')),
+    // the next videos' topics, in order: the user's, and what the channel's agent found (studio_topics)
+    topics: cleanTopics(pick('topics')),
+    topicsAt: Number(b.topicsAt) || 0, // when the agent last looked for topics
     createdAt: b.createdAt || Date.now(),
   };
+}
+
+// A channel's topic list: short lines, no repeats, at most 30.
+export function cleanTopics(raw) {
+  const list = (Array.isArray(raw) ? raw : String(raw || '').split('\n')).map((x) => clip(x, 200)).filter(Boolean);
+  return [...new Set(list)].slice(0, MAX_TOPICS);
 }
 
 // A video's score from its newest numbers: views, and what people did with it.
@@ -317,7 +328,7 @@ export class Studio extends EventEmitter {
   view() {
     const videos = [...this.data.videos].sort((a, b) => b.createdAt - a.createdAt).slice(0, 80).map((v) => ({ ...v, log: (v.log || []).slice(-8), score: scoreOf(v) }));
     return {
-      channels: this.data.channels.map((c) => ({ ...c, account: this.signedIn(c.platform), counts: this.counts(c.id) })),
+      channels: this.data.channels.map((c) => ({ ...c, account: this.signedIn(c.platform), counts: this.counts(c.id), findingTopics: this.findingTopics(c.id) })),
       videos,
       ffmpeg: this.ffmpeg ? { found: true, version: this.ffmpeg.version, h264: this.ffmpeg.h264 } : { found: false },
       installing: this.installing,
@@ -366,7 +377,8 @@ export class Studio extends EventEmitter {
   reportText() {
     const lines = [this.overviewText(), ''];
     for (const c of this.data.channels) {
-      lines.push(`### ${PLATFORMS[c.platform].name} "${c.name}": ${c.niche || 'no niche set'}; ${c.style}, ${c.seconds} s, ${c.perWeek} a week at ${c.times.join(', ')}; voice ${c.voice}, pictures ${c.visuals}; made by ${c.agentId}${c.brain ? ` on ${c.brain}` : ''}`);
+      lines.push(`### ${PLATFORMS[c.platform].name} "${c.name}" (id ${c.id}): ${c.niche || 'no niche set'}; ${c.style}, ${c.seconds} s, ${c.perWeek} a week at ${c.times.join(', ')}; voice ${c.voice}, pictures ${c.visuals}; made by ${c.agentId}${c.brain ? ` on ${c.brain}` : ''}`);
+      if (c.topics?.length) lines.push(`Next topics: ${c.topics.slice(0, 8).map((x) => `"${x}"`).join(', ')}${c.topics.length > 8 ? ` and ${c.topics.length - 8} more` : ''}`);
       const acc = this.signedIn(c.platform);
       lines.push(`Signed in to ${PLATFORMS[c.platform].name}: ${acc.on === true ? 'yes' : acc.on === false ? 'no' : 'not known'}${acc.allowed ? '' : ' (the team may not use it)'}`);
       for (const v of this.data.videos.filter((x) => x.channelId === c.id).sort((a, b) => b.createdAt - a.createdAt).slice(0, 12)) {
@@ -405,12 +417,18 @@ export class Studio extends EventEmitter {
 
   // ---------- one video, from idea to file ----------
 
-  // A new video for a channel (topic: what it's about, or '' to let the brain pick).
+  // A new video for a channel (topic: what it's about; '' = the next one of
+  // the channel's topic list, else the brain picks).
   make(cid, { topic = '' } = {}) {
     const c = this.channel(cid);
     if (!c) throw new StudioError('studio.noChannel');
+    let from = topic ? 'asked' : '';
+    if (!topic && c.topics?.length) {
+      topic = c.topics.shift();
+      from = 'list';
+    }
     const v = { id: id(), channelId: c.id, status: 'writing', topic: clip(topic, 300), title: '', hook: '', scenes: [], caption: '', hashtags: [], createdAt: Date.now(), log: [], stats: [], checks: [] };
-    this.note(v, topic ? `Asked for: ${topic}` : 'The channel picks the topic');
+    this.note(v, from === 'asked' ? `Asked for: ${topic}` : from === 'list' ? `From the topic list: ${topic}` : 'The channel picks the topic');
     this.data.videos.push(v);
     this.data.made[`${c.id}:${today()}`] = (this.data.made[`${c.id}:${today()}`] || 0) + 1;
     this.changed();
@@ -804,6 +822,59 @@ export class Studio extends EventEmitter {
     return `Recorded: video ${vid} is posted${link ? ` at ${link}` : ''}. Its numbers will be checked in a day.`;
   }
 
+  // ---------- the topic list ----------
+
+  // From studio_topics (or the user): topics added to a channel's list.
+  addTopics(cid, topics) {
+    const c = this.channel(cid);
+    if (!c) return `There is no channel ${cid}.`;
+    const before = c.topics.length;
+    c.topics = cleanTopics([...c.topics, ...(Array.isArray(topics) ? topics : [topics])]);
+    this.changed();
+    const added = c.topics.length - before;
+    return `Added ${added} topic${added === 1 ? '' : 's'} to "${c.name}" (${c.topics.length} in its list now).`;
+  }
+
+  setTopics(cid, topics) {
+    const c = this.channel(cid);
+    if (!c) throw new StudioError('studio.noChannel');
+    c.topics = cleanTopics(topics);
+    this.changed();
+    return c;
+  }
+
+  // Its topics task now going (a channel looks for topics once at a time).
+  findingTopics(cid) {
+    return [...(this.runtime.store?.tasks?.values() || [])].some((t) => t.studio?.kind === 'topics' && t.studio.channelId === cid && ['queued', 'running'].includes(t.status));
+  }
+
+  topicsPrompt(c) {
+    const p = PLATFORMS[c.platform];
+    const lang = c.language || ({ tr: 'Turkish', en: 'English', es: 'Spanish', de: 'German' }[this.config.data.language] || 'English');
+    const recent = this.data.videos.filter((v) => v.channelId === c.id && v.title).sort((a, b) => b.createdAt - a.createdAt).slice(0, 15).map((v) => `"${v.title}"`);
+    const l = this.lessons(c.id);
+    return [
+      `Find 8 topics for the next short videos of the ${p.name} channel "${c.name}". Niche: ${c.niche || 'not set: pick a helpful, popular one'}. Audience: ${c.audience || 'general'}. Style: ${c.style}.`,
+      'Look at what people in this niche search for and talk about right now (search the web, read a few pages; trends, questions, seasonal things), and at what did best on the channel.',
+      l.best.length ? `Its best videos so far: ${l.best.map((b) => `"${b.title}" (${b.views} views)`).join('; ')}.` : '',
+      recent.length ? `Don't repeat its recent videos: ${recent.join(', ')}.` : '',
+      c.topics.length ? `Already in its list (don't repeat): ${c.topics.map((x) => `"${x}"`).join(', ')}.` : '',
+      `Each topic is one specific, catchy line in ${lang} (a question, a promise or a surprise), true and the channel's own: no copied content, no made-up facts.`,
+      `Then call studio_topics with channel_id "${c.id}" and the topics, and answer with the list and one line on why each one should do well.`,
+    ].filter(Boolean).join('\n');
+  }
+
+  // Its agent looks for new topics (a task: the web, then studio_topics).
+  findTopics(cid, now = Date.now()) {
+    const c = this.channel(cid);
+    if (!c) throw new StudioError('studio.noChannel');
+    if (this.findingTopics(cid)) throw new StudioError('studio.busy');
+    const task = this.runtime.addTask({ agentId: c.agentId, prompt: this.topicsPrompt(c), brain: c.brain || '', studio: { kind: 'topics', channelId: c.id } });
+    c.topicsAt = now;
+    this.changed();
+    return task;
+  }
+
   // From studio_stats: the numbers now.
   stats(vid, raw, taskId = '') {
     const v = this.video(vid);
@@ -849,6 +920,8 @@ export class Studio extends EventEmitter {
   taskEnded(task) {
     const s = task.studio;
     if (!s || !['done', 'failed', 'cancelled'].includes(task.status)) return;
+    // (a search for topics ended: the screen shows its list again)
+    if (s.kind === 'topics') return void this.emit('changed');
     const v = this.video(s.videoId);
     if (!v) return;
     if (s.kind === 'post' && v.status === 'posting' && v.postTask === task.id) {
@@ -904,6 +977,14 @@ export class Studio extends EventEmitter {
     }
     for (const c of this.data.channels) {
       if (!c.on || !c.autopilot) continue;
+      // few topics left: its agent looks for new ones (once a week at most)
+      if ((c.topics?.length || 0) < 3 && now - (c.topicsAt || 0) > FIND_TOPICS_EVERY && !this.findingTopics(c.id)) {
+        try {
+          this.findTopics(c.id, now);
+        } catch {
+          // (tried again next week)
+        }
+      }
       const mine = this.data.videos.filter((v) => v.channelId === c.id);
       const waiting = mine.filter((v) => ['writing', 'making', 'ready', 'approved'].includes(v.status)).length;
       if (!this.working && waiting < KEEP_READY && (this.data.made[`${c.id}:${today()}`] || 0) < MAKE_PER_DAY) {

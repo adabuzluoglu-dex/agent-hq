@@ -54,6 +54,7 @@ import { manifesto } from './manifesto.js';
 import { Bunker } from './bunker/index.js';
 import { Documents } from './documents.js';
 import { ImageAI } from './images.js';
+import { Pictures } from './pictures.js';
 import { Terminal, stopAllRuns } from './terminal.js';
 import { Chats } from './chat.js';
 import { findLocalAis, startLmStudio } from './finder.js';
@@ -73,7 +74,8 @@ import { Browser, BrowserError } from './browser.js';
 import { AccountError, Accounts } from './accounts.js';
 import { BROWSER_TOOLS, CLOUD, TEAM_TOOLS } from './chat.js';
 import { BRAIN1, Brain1Chat } from './brain1chat.js';
-import { HqInfo, hqToolSpecs } from './hqinfo.js';
+import { HQ_ACTIONS, HqInfo, hqActionSpecs, hqToolSpecs } from './hqinfo.js';
+import { DailyReport } from './reports.js';
 import { Studio, StudioError } from './studio.js';
 import { MediaError } from './media.js';
 import { runTool, toolSpecs } from './tools.js';
@@ -150,6 +152,8 @@ own.attachBunker(bunker);
 const documents = new Documents({ config, dataDir: DATA_DIR });
 // Pictures: the image app on this PC (ComfyUI, or a Stable Diffusion WebUI) the agents make images with (images.js).
 const images = new ImageAI({ config });
+// …and whatever makes pictures: that image app, else Gemini's image model (pictures.js): the team and the Chat
+const pictures = new Pictures({ images, config, coach });
 // The chat: the user talks with a local AI of their choice, which may use the terminal when allowed (chat.js).
 // The PC's terminal, one for the Terminal page and the chat: the same folder, one list of what ran (terminal.js).
 const terminal = new Terminal();
@@ -175,9 +179,9 @@ const cloudChat = {
   count: (p, input, output) => runtime.countCloud(p, input, output),
   offline: () => Boolean(config.data.offline),
 };
-const chats = new Chats({ config, dataDir: DATA_DIR, filesDir: CHAT_FILES_DIR, teamModel: () => host.teamModel(), terminal, localWeb, claudeCode, browser, accounts, team: chatTeam, cloud: cloudChat });
+const chats = new Chats({ config, dataDir: DATA_DIR, filesDir: CHAT_FILES_DIR, teamModel: () => host.teamModel(), terminal, localWeb, claudeCode, browser, accounts, team: chatTeam, cloud: cloudChat, pictures });
 const runtime = new Runtime({
-  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, taskFilesDir: TASK_FILES_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own, bunker, documents, images,
+  store, config, memory, library, dataDir: DATA_DIR, workspaceDir: WORKSPACE_DIR, uploadsDir: UPLOADS_DIR, taskFilesDir: TASK_FILES_DIR, watchDir: path.join(DATA_DIR, 'watch'), host, speed, coach, own, bunker, documents, images: pictures,
   browser, accounts, localWeb, terminal,
 });
 // Our own AI's tutor: Brain 1 or Brain 2 develops it while it runs (own/tutor.js).
@@ -211,6 +215,8 @@ const hqInfo = new HqInfo({
 const studio = new Studio({ dataDir: DATA_DIR, config, runtime, coach, browser, images, accounts });
 runtime.studio = studio;
 hqInfo.hq.studio = studio;
+// (Brain 1 changed something: the screens show it)
+hqInfo.hq.changed = () => broadcast('snapshot', snapshot());
 let studioTimer = null;
 studio.on('changed', () => {
   if (studioTimer) return;
@@ -238,9 +244,22 @@ chats.brain1 = new Brain1Chat({
   coach,
   languageName: () => runtime.languageName(),
   overview: () => hqInfo.overview(),
-  tools: () => [...hqToolSpecs({ studio: Boolean(hqInfo.hq.studio) }), ...mcpTools().filter((t) => TEAM_TOOLS.includes(t.name)).map((t) => ({ name: t.name, description: t.description, schema: t.inputSchema }))],
+  tools: () => [...hqToolSpecs({ studio: Boolean(hqInfo.hq.studio) }), ...hqActionSpecs({ studio: Boolean(hqInfo.hq.studio) }), ...mcpTools().filter((t) => TEAM_TOOLS.includes(t.name)).map((t) => ({ name: t.name, description: t.description, schema: t.inputSchema }))],
   call: async (name, args) => (await hqInfo.call(name, args)) || (TEAM_TOOLS.includes(name) ? mcpCall({ tool: name, input: args }) : { content: `There is no tool "${name}".`, isError: true }),
+  // its actions (retry a task, rest an agent, the Money engine…): the owner is asked first
+  asks: (name) => HQ_ACTIONS.includes(name),
+  question: (name, args) => hqInfo.question(name, args),
 });
+
+// Brain 1's morning report (reports.js): at the time the user chose, in a chat of its own
+const dailyReport = new DailyReport({
+  config,
+  chats,
+  ready: () => !config.data.offline && Object.values(chats.brain1.keys()).some(Boolean),
+  ask: () => locale(config.data.language)['b1.reportAsk'] || locale('en')['b1.reportAsk'],
+  title: () => locale(config.data.language)['b1.reportsTitle'] || "📰 Brain 1's reports",
+});
+setInterval(() => dailyReport.tick(), 60_000).unref();
 
 // ---------- the server for other devices (the Server page) ----------
 
@@ -620,6 +639,7 @@ function snapshot() {
     gemini: runtime.geminiView(),
     // who does the team's work when nothing else chose (Accounts › Who does it)
     defaultWorker: config.data.defaultWorker,
+    rescue: config.data.rescue, // a task the local AI couldn't do goes once to Claude or Gemini
     // the user's Chrome: found, connected, the tabs the team uses (browser.js)
     browser: { connected: browser.connected, found: browser.found().length > 0, tabs: browser.tabs.size, policy: browser.settings.policy, worker: browser.settings.worker },
   };
@@ -882,6 +902,9 @@ async function studioRoute(req, res, parts, may) {
     if (c && !d && method === 'PUT') return send(res, 200, studio.updateChannel(c, body));
     if (c && !d && method === 'DELETE') return send(res, 200, { deleted: studio.removeChannel(c) });
     if (c && d === 'make' && method === 'POST') return send(res, 202, studio.make(c, { topic: body.topic || '' }));
+    // its topic list: set by the user, or found by its agent (a task)
+    if (c && d === 'topics' && method === 'PUT') return send(res, 200, studio.setTopics(c, body.topics));
+    if (c && d === 'find-topics' && method === 'POST') return send(res, 202, { taskId: studio.findTopics(c).id });
   }
   if (b === 'videos' && c) {
     if (!d && method === 'PUT') return send(res, 200, studio.edit(c, body));
@@ -1951,7 +1974,15 @@ async function api(req, res, url) {
       // a file sent in the chat, for the viewer
       if (c === 'files' && d && method === 'GET') {
         const file = await readUpload(CHAT_FILES_DIR, b, d);
-        return file ? send(res, 200, file) : send(res, 404, { error: 'File not found' });
+        if (!file) return send(res, 404, { error: 'File not found' });
+        // ?raw=1: a picture as itself (the chat's pictures are <img> tags)
+        const pic = url.searchParams.get('raw') === '1' && /^data:(image\/(?:png|jpeg|webp|gif));base64,(.*)$/s.exec(file.dataUrl || '');
+        if (pic) {
+          const data = Buffer.from(pic[2], 'base64');
+          res.writeHead(200, { 'Content-Type': pic[1], 'Content-Length': data.length, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
+          return res.end(data);
+        }
+        return send(res, 200, file);
       }
       if (c === 'retry' && method === 'POST') return send(res, 202, chats.retry(b, { fromThisPc: here }));
       if (c === 'stop' && method === 'POST') return send(res, 200, { stopped: chats.stopTurn(b) });

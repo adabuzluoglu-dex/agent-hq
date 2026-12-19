@@ -1,7 +1,11 @@
 // What Brain 1's chat may read of Agent HQ (brain1chat.js): the whole
 // picture at a glance, every screen's facts and checks (debugger.js gathers
 // them, as for "Debug with AI"), the tasks, one task in full, the live feed
-// and the studio. Read only: these tools change nothing.
+// and the studio. Those only read. And what it may change to fix what it
+// finds (the hq_* actions): run a task again or stop it, let an agent rest
+// or wake it, start or stop the Money engine, have the studio make a video,
+// set who does the team's work by default. Each action asks the owner first,
+// in the chat, and only from this PC.
 
 import { AGENTS, getAgent } from './agents.js';
 import { SECTIONS } from './debugger.js';
@@ -15,6 +19,20 @@ const ago = (ms) => {
   return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 48 * 60 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
 };
 const STATES = ['all', 'running', 'queued', 'waiting', 'failed', 'done', 'cancelled'];
+
+// The actions (each one asked first: brain1chat.js asks before calling it).
+export const HQ_ACTIONS = ['hq_retry_task', 'hq_cancel_task', 'hq_agent_rest', 'hq_engine', 'hq_studio_video', 'hq_default_worker'];
+export function hqActionSpecs({ studio = false } = {}) {
+  const agents = AGENTS.map((a) => a.id);
+  return [
+    { name: 'hq_retry_task', description: 'Run a failed or stopped task again, now (the owner is asked first). brain: who does it this time (leave it out for as before).', schema: { type: 'object', properties: { task_id: { type: 'string' }, brain: { type: 'string', enum: ['local', 'claude', 'gemini'] } }, required: ['task_id'] } },
+    { name: 'hq_cancel_task', description: 'Stop a running or waiting task (the owner is asked first).', schema: { type: 'object', properties: { task_id: { type: 'string' } }, required: ['task_id'] } },
+    { name: 'hq_agent_rest', description: 'Let an agent rest (it takes no work) or wake it up again (the owner is asked first).', schema: { type: 'object', properties: { agent_id: { type: 'string', enum: agents }, rest: { type: 'boolean', description: 'true: rest; false: wake up' } }, required: ['agent_id', 'rest'] } },
+    { name: 'hq_engine', description: "The Money engine: start it (every sector's jobs on their schedules), stop it, or run its waiting jobs now (the owner is asked first).", schema: { type: 'object', properties: { action: { type: 'string', enum: ['start', 'stop', 'now'] } }, required: ['action'] } },
+    ...(studio ? [{ name: 'hq_studio_video', description: "Have the studio make a new video for one of its channels (the owner is asked first): the channel's id from hq_studio, and a topic if you have one.", schema: { type: 'object', properties: { channel_id: { type: 'string' }, topic: { type: 'string' } }, required: ['channel_id'] } }] : []),
+    { name: 'hq_default_worker', description: "Set who does the team's work by default: the local AI, Claude or Gemini (the owner is asked first).", schema: { type: 'object', properties: { who: { type: 'string', enum: ['local', 'claude', 'gemini'] } }, required: ['who'] } },
+  ];
+}
 
 export function hqToolSpecs({ studio = false } = {}) {
   const agents = AGENTS.map((a) => a.id);
@@ -148,8 +166,84 @@ export class HqInfo {
     return [`# The "${section}" screen${section === 'agent' ? ` of ${this.name(agentId)}` : ''}`, '', '## What it shows', facts.join('\n').slice(0, 16_000), '', "## Agent HQ's own checks", checkLines.join('\n') || '(none)'].join('\n');
   }
 
+  // What the owner is asked before an action, in their language.
+  question(name, args = {}) {
+    const tr = this.hq.config.data.language === 'tr';
+    const task = this.hq.store.tasks.get(String(args.task_id || ''));
+    const title = task ? `"${clip(task.digest?.title || task.prompt, 70)}" (${getAgent(task.agentId)?.name || task.agentId})` : String(args.task_id || '');
+    const who = { local: tr ? 'yerel yapay zekâ' : 'the local AI', claude: 'Claude', gemini: 'Gemini' };
+    const agent = getAgent(String(args.agent_id || ''))?.name || args.agent_id;
+    const channel = this.hq.studio?.channel(String(args.channel_id || ''))?.name || args.channel_id;
+    switch (name) {
+      case 'hq_retry_task':
+        return tr ? `${title} görevi yeniden çalışsın mı${args.brain ? ` (bu sefer ${who[args.brain]} yapsın)` : ''}?` : `Run the task ${title} again${args.brain ? ` (${who[args.brain]} does it this time)` : ''}?`;
+      case 'hq_cancel_task':
+        return tr ? `${title} görevi durdurulsun mu?` : `Stop the task ${title}?`;
+      case 'hq_agent_rest':
+        return tr ? `${agent} ${args.rest ? 'dinlensin mi (iş almaz)' : 'uyansın mı'}?` : `${args.rest ? 'Let' : 'Wake'} ${agent}${args.rest ? ' rest (it takes no work)' : ' up'}?`;
+      case 'hq_engine':
+        return tr ? { start: 'Para motoru başlasın mı?', stop: 'Para motoru dursun mu?', now: 'Para motorunun bekleyen işleri şimdi çalışsın mı?' }[args.action] || 'Para motoru?' : { start: 'Start the Money engine?', stop: 'Stop the Money engine?', now: "Run the Money engine's waiting jobs now?" }[args.action] || 'The Money engine?';
+      case 'hq_studio_video':
+        return tr ? `Stüdyo "${channel}" kanalına yeni bir video yapsın mı${args.topic ? `: "${clip(args.topic, 80)}"` : ''}?` : `Have the studio make a new video for "${channel}"${args.topic ? `: "${clip(args.topic, 80)}"` : ''}?`;
+      case 'hq_default_worker':
+        return tr ? `Ekibin işini varsayılan olarak ${who[args.who] || args.who} yapsın mı?` : `Have ${who[args.who] || args.who} do the team's work by default?`;
+      default:
+        return name;
+    }
+  }
+
+  // An action the owner allowed: done, and what came of it.
+  act(name, args = {}) {
+    const { runtime, store, config, studio } = this.hq;
+    const changed = () => this.hq.changed?.();
+    if (name === 'hq_retry_task' || name === 'hq_cancel_task') {
+      const task = store.tasks.get(String(args.task_id || ''));
+      if (!task) return { content: `There is no task ${args.task_id}.`, isError: true };
+      if (name === 'hq_cancel_task') {
+        if (!['running', 'queued', 'waiting'].includes(task.status)) return { content: `Task ${task.id} isn't running or waiting (it is ${task.status}).`, isError: true };
+        runtime.cancelTask(task.id);
+        return { content: `Stopped task ${task.id}.` };
+      }
+      if (task.status === 'running') return { content: `Task ${task.id} is running now.`, isError: true };
+      if (['local', 'claude', 'gemini'].includes(args.brain)) task.brain = args.brain;
+      runtime.retry(task);
+      return { content: `Task ${task.id} is in the queue again${args.brain ? `, for ${args.brain}` : ''}; it starts when its agent is free.` };
+    }
+    if (name === 'hq_agent_rest') {
+      const agent = getAgent(String(args.agent_id || ''));
+      if (!agent) return { content: `There is no agent ${args.agent_id}.`, isError: true };
+      config.updateAgent(agent.id, { paused: Boolean(args.rest) });
+      changed();
+      return { content: `${agent.name} ${args.rest ? 'rests now (takes no work)' : 'is awake and takes work again'}.` };
+    }
+    if (name === 'hq_engine') {
+      if (args.action === 'start') return { content: `The Money engine started: ${runtime.startEngine().length} jobs added (jobs already going and those switched off aren't).` };
+      if (args.action === 'stop') return { content: `The Money engine stopped: ${runtime.stopEngine()} jobs stopped.` };
+      if (args.action === 'now') return { content: `${runtime.runEngineNow()} waiting jobs run now.` };
+      return { content: 'action is start, stop or now.', isError: true };
+    }
+    if (name === 'hq_studio_video') {
+      if (!studio) return { content: 'The studio is not set up.', isError: true };
+      try {
+        const v = studio.make(String(args.channel_id || ''), { topic: String(args.topic || '') });
+        return { content: `The studio is making video ${v.id}${args.topic ? ` about "${clip(args.topic, 80)}"` : ''}; it shows on the studio page, and waits there for the owner's OK.` };
+      } catch (err) {
+        return { content: `The studio couldn't (${err.key || err.message}).`, isError: true };
+      }
+    }
+    if (name === 'hq_default_worker') {
+      if (!['local', 'claude', 'gemini'].includes(args.who)) return { content: 'who is local, claude or gemini.', isError: true };
+      config.update({ defaultWorker: args.who });
+      changed();
+      const why = args.who === 'local' ? '' : runtime.cloudProblem(args.who);
+      return { content: `The team's work goes to ${args.who} by default now.${why ? ` (Right now it can't: ${why}; until then the local AI works.)` : ''}` };
+    }
+    return null;
+  }
+
   // A call from Brain 1's chat: its answer as text.
   async call(name, args = {}) {
+    if (HQ_ACTIONS.includes(name)) return this.act(name, args);
     if (name === 'hq_overview') return { content: await this.overview() };
     if (name === 'hq_tasks') return { content: this.tasks(args) };
     if (name === 'hq_task') {

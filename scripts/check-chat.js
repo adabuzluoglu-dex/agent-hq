@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { Chats, ThinkSplitter } from '../server/chat.js';
 import { Brain1Chat, brain1Model } from '../server/brain1chat.js';
+import { HQ_ACTIONS, HqInfo, hqActionSpecs } from '../server/hqinfo.js';
+import { DailyReport, cleanReport, reportDue, reportSummary } from '../server/reports.js';
 import { risky, runCommand, screenText, splitMarker, stopRun } from '../server/terminal.js';
 import { findLocalAis, guessApp } from '../server/finder.js';
 
@@ -95,6 +97,14 @@ function ollamaServer() {
         const lastUser = [...q.messages].reverse().find((m) => m.role === 'user')?.content || '';
         const webTools = (q.tools || []).some((t) => t.function?.name === 'search_local_web');
         const teamTools = (q.tools || []).some((t) => t.function?.name === 'team_task');
+        const pictureTool = (q.tools || []).some((t) => t.function?.name === 'make_picture');
+        if (pictureTool && /PAINT/.test(lastUser)) {
+          // a picture, then a word about it
+          if (last.role === 'user') line({ tool_calls: [{ function: { name: 'make_picture', arguments: { prompt: 'A red fox in snow, watercolor', shape: 'wide' } } }] });
+          else line({ content: `Here it is: ${last.content.startsWith('Made the picture') ? 'made' : 'not made'}.` });
+          res.end(`${JSON.stringify({ message: { role: 'assistant', content: '' }, done: true, prompt_eval_count: 50, eval_count: 20, eval_duration: 400e6 })}\n`);
+          return;
+        }
         if (teamTools && /the team/i.test(lastUser)) {
           // a task for Quill, then the answer with what came back
           if (last.role === 'user') line({ tool_calls: [{ function: { name: 'team_task', arguments: { agent_id: 'quill', task: 'Write a haiku about tea' } } }] });
@@ -484,9 +494,12 @@ const waitFor = async (fn, ms = 10_000) => {
     const ev = (type, obj) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...obj })}\n\n`);
     const last = data.messages.at(-1).content;
     const result = Array.isArray(last) ? last.find((c) => c.type === 'tool_result') : null;
+    const asked = data.messages.findLast((m) => m.role === 'user' && m.content.some?.((b) => b.type === 'text'))?.content.findLast((b) => b.type === 'text')?.text || '';
     const blocks = result
-      ? [{ type: 'text', text: `Done: ${/hi-from-claude/.test(result.content) ? 'it said hi-from-claude' : `no (${String(result.content).slice(0, 60)})`}.` }]
-      : [{ type: 'thinking', thinking: 'A command will tell.' }, { type: 'text', text: 'Let me check.' }, { type: 'tool_use', id: `tu_cmd${claudeSeen.length}`, name: 'run_command', input: { command: 'echo hi-from-claude', why: 'to see' } }];
+      ? [{ type: 'text', text: /^Made the picture/.test(result.content) ? 'Drawn.' : `Done: ${/hi-from-claude/.test(result.content) ? 'it said hi-from-claude' : `no (${String(result.content).slice(0, 60)})`}.` }]
+      : /^Draw/.test(asked)
+        ? [{ type: 'tool_use', id: 'tu_pic', name: 'make_picture', input: { prompt: 'A cat on a windowsill', shape: 'square' } }]
+        : [{ type: 'thinking', thinking: 'A command will tell.' }, { type: 'text', text: 'Let me check.' }, { type: 'tool_use', id: `tu_cmd${claudeSeen.length}`, name: 'run_command', input: { command: 'echo hi-from-claude', why: 'to see' } }];
     ev('message_start', { message: { id: 'm', type: 'message', role: 'assistant', model: data.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1 } } });
     blocks.forEach((bl, i) => {
       if (bl.type === 'text') {
@@ -580,6 +593,15 @@ const waitFor = async (fn, ms = 10_000) => {
   c = await until(chat.id, (x) => !x.busy);
   const asked = claudeSeen.at(-1).messages.findLast((m) => m.role === 'user' && m.content.some((b) => b.type === 'text' && b.text.startsWith('What is in this?')));
   ok(asked?.content.some((b) => b.type === 'image' && b.source.data === PNG && b.source.media_type === 'image/png'), 'a picture sent in the chat goes to Claude');
+  // a picture Claude makes (make_picture): shown in the chat, kept with its files
+  const painted = [];
+  online.pictures = { ready: true, generate: async (o) => (painted.push(o), [{ png: Buffer.from(PNG, 'base64'), ext: 'png', width: 1, height: 1, model: 'test painter' }]) };
+  online.send(chat.id, { text: 'Draw a cat', fromThisPc: false });
+  c = await until(chat.id, (x) => !x.busy);
+  const pic = c.messages.at(-1).parts.find((p) => p.type === 'picture');
+  ok(pic?.status === 'done' && pic.file?.name === 'a-cat-on-a-windowsill.png' && fs.existsSync(path.join(cdir, 'chat-files', chat.id, `${pic.file.id}--${pic.file.name}`)) && painted[0].prompt === 'A cat on a windowsill' && c.messages.at(-1).parts.at(-1).text === 'Drawn.', `Claude made a picture: in the chat, with the chat's files (${JSON.stringify(pic)})`);
+  ok(claudeSeen.find((d) => d.messages.at(-1).content?.[0]?.tool_use_id === 'tu_pic')?.messages.at(-1).content[0].content.startsWith('Made the picture a-cat-on-a-windowsill.png') && claudeSeen.at(-2).tools.some((x) => x.name === 'make_picture'), 'make_picture is offered (from another device too) and its result goes back');
+  online.pictures = null;
   // Gemini: its call, its signature back, the answer
   const g = online.create({ url: 'cloud', model: 'gemini:', terminal: 'auto' });
   online.send(g.id, { text: 'Say hi', fromThisPc: true });
@@ -603,6 +625,134 @@ const waitFor = async (fn, ms = 10_000) => {
   ok(c.messages.at(-1).error === 'chat.err.offline', 'Offline mode: said');
   claudeApi.close();
   geminiApi.close();
+}
+
+// 6e) Brain 1 acts: an action is asked first in the chat (only from this PC), then done by Agent HQ
+{
+  const seenAct = [];
+  const actApi = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const c of req) raw += c;
+    const data = JSON.parse(raw);
+    seenAct.push(data);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const ev = (type, obj) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...obj })}\n\n`);
+    const last = data.messages.at(-1).content;
+    const result = Array.isArray(last) ? last.find((x) => x.type === 'tool_result') : null;
+    const blocks = result ? [{ type: 'text', text: `Result: ${String(result.content).slice(0, 80)}` }] : [{ type: 'tool_use', id: 'tu_rest', name: 'hq_agent_rest', input: { agent_id: 'quill', rest: true } }];
+    ev('message_start', { message: { id: 'm', type: 'message', role: 'assistant', model: data.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } } });
+    blocks.forEach((bl, i) => {
+      if (bl.type === 'text') {
+        ev('content_block_start', { index: i, content_block: { type: 'text', text: '' } });
+        ev('content_block_delta', { index: i, delta: { type: 'text_delta', text: bl.text } });
+      } else {
+        ev('content_block_start', { index: i, content_block: { type: 'tool_use', id: bl.id, name: bl.name, input: {} } });
+        ev('content_block_delta', { index: i, delta: { type: 'input_json_delta', partial_json: JSON.stringify(bl.input) } });
+      }
+      ev('content_block_stop', { index: i });
+    });
+    ev('message_delta', { delta: { stop_reason: result ? 'end_turn' : 'tool_use', stop_sequence: null }, usage: { output_tokens: 5 } });
+    ev('message_stop', {});
+    res.end();
+  });
+  const ACT = await listen(actApi);
+  // the real actions (hqinfo.js) on a pretend Agent HQ
+  const paused = {};
+  const hq = new HqInfo({
+    runtime: { retry: () => true, cancelTask: () => null, startEngine: () => [1, 2], stopEngine: () => 2, runEngineNow: () => 0, cloudProblem: () => '' },
+    store: { tasks: new Map() },
+    config: { data: { language: 'en' }, updateAgent: (id, p) => (paused[id] = p.paused), update: () => {} },
+    changed: () => {},
+  });
+  const b1 = new Brain1Chat({
+    config: { data: { coachClaudeKey: 'sk-test', coachGeminiKey: '', coach: { provider: 'claude', model: 'claude-x' }, offline: false }, workSettings: () => ({ model: '', perDay: 300 }) },
+    coach: { urls: { claude: ACT, gemini: '' }, lists: {}, count: () => {}, models: async () => [] },
+    tools: () => [...hqActionSpecs({ studio: false })],
+    call: (name, args) => hq.call(name, args),
+    asks: (name) => HQ_ACTIONS.includes(name),
+    question: (name, args) => hq.question(name, args),
+  });
+  const withAct = new Chats({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'hq-chat-act-')), config, teamModel: () => 'thinker:8b', brain1: b1 });
+  await withAct.open();
+  const chat = withAct.create({ url: 'brain1' });
+  withAct.send(chat.id, { text: 'Quill keeps failing, let it rest', fromThisPc: true });
+  let c = null;
+  for (let t = 0; t < 400; t++) {
+    c = withAct.get(chat.id);
+    if (c.messages.at(-1).parts.some((p) => p.status === 'asking')) break;
+    await pause(50);
+  }
+  const ask = c.messages.at(-1).parts.find((p) => p.name === 'hq_agent_rest');
+  ok(ask?.status === 'asking' && ask.question === 'Let Quill rest (it takes no work)?' && paused.quill === undefined, `Brain 1's action asks first (${ask?.status} "${ask?.question}")`);
+  withAct.decide(chat.id, ask.id, 'allow', { fromThisPc: true });
+  for (let t = 0; t < 400 && withAct.get(chat.id).busy; t++) await pause(50);
+  c = withAct.get(chat.id);
+  ok(paused.quill === true && /Quill rests now/.test(c.messages.at(-1).parts.find((p) => p.name === 'hq_agent_rest').forModel) && /Result: Quill rests now/.test(c.messages.at(-1).parts.at(-1).text), "…allowed: done, and Brain 1 is told");
+  // a no: nothing changes, Brain 1 is told
+  withAct.send(chat.id, { text: 'Again', fromThisPc: true });
+  for (let t = 0; t < 400 && !withAct.get(chat.id).messages.at(-1).parts.some((p) => p.status === 'asking'); t++) await pause(50);
+  paused.quill = 'untouched';
+  withAct.decide(chat.id, withAct.get(chat.id).messages.at(-1).parts.find((p) => p.status === 'asking').id, 'deny', { fromThisPc: true });
+  for (let t = 0; t < 400 && withAct.get(chat.id).busy; t++) await pause(50);
+  ok(paused.quill === 'untouched' && /didn't allow/.test(seenAct.at(-1).messages.at(-1).content[0].content), 'a no: nothing is done, and Brain 1 is told');
+  // from another device: no actions offered at all
+  withAct.send(chat.id, { text: 'From the iPad', fromThisPc: false });
+  for (let t = 0; t < 400 && withAct.get(chat.id).busy; t++) await pause(50);
+  ok(!(seenAct.at(-1).tools || []).some((x) => x.name === 'hq_agent_rest'), 'from another device Brain 1 gets no actions');
+  ok(/Run the task t9/.test(hq.question('hq_retry_task', { task_id: 't9' })) && /Para motoru başlasın/.test(new HqInfo({ ...hq.hq, config: { data: { language: 'tr' } } }).question('hq_engine', { action: 'start' })) && /2 jobs added/.test(hq.act('hq_engine', { action: 'start' }).content), 'the questions in the owner\'s language; the Money engine from Brain 1');
+  actApi.close();
+}
+
+// 6f) Brain 1's morning report: due once a day at its time; written in its own chat; its summary to the phone
+{
+  ok(reportDue({ on: true, time: '08:00', last: '' }, new Date(2026, 5, 10, 8, 1)) && !reportDue({ on: true, time: '08:00', last: '' }, new Date(2026, 5, 10, 7, 59)) && !reportDue({ on: true, time: '08:00', last: '2026-06-10' }, new Date(2026, 5, 10, 9)) && !reportDue({ on: false, time: '08:00' }, new Date(2026, 5, 10, 9)), 'the report is due once a day, from its time on');
+  const r = cleanReport({ on: true, time: '7:30', chatId: '../x', last: 'nope' });
+  ok(r.on && r.time === '07:30' && r.chatId === 'x' && r.last === '' && cleanReport({ time: '25:00' }).time === '08:00' && cleanReport({ on: false }, { on: true, chatId: 'c1' }).chatId === 'c1', `its settings cleaned (${JSON.stringify(r)})`);
+  ok(reportSummary('## Summary\n**All** good.\n\n| a | b |') === 'Summary\nAll good.\n\na b', `the phone gets plain text (${JSON.stringify(reportSummary('## Summary\n**All** good.\n\n| a | b |'))})`);
+  const phone = [];
+  const ntfy = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const c of req) raw += c;
+    phone.push(JSON.parse(raw));
+    res.end('{}');
+  });
+  const NTFY = await listen(ntfy);
+  const rconfig = { data: { brain1Report: { on: true, time: '08:00', chatId: '', last: '' }, notifyUrl: `${NTFY}/hq-test`, notifyOn: { daily: false } }, update(patch) { this.data.brain1Report = cleanReport(patch.brain1Report, this.data.brain1Report); } };
+  const fakeB1 = { defaultModel: () => 'claude:', answer: async (chat, reply) => reply.parts.push({ type: 'text', text: '## Summary\nTwo tasks done, nothing failed.' }) };
+  const rchats = new Chats({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'hq-chat-rep-')), config, teamModel: () => 'thinker:8b', brain1: fakeB1 });
+  await rchats.open();
+  const daily = new DailyReport({ config: rconfig, chats: rchats, ask: () => 'Give me a full report.', title: () => "📰 Brain 1's reports" });
+  ok(daily.tick(new Date(2026, 5, 10, 8, 5)) === true && rconfig.data.brain1Report.last === '2026-06-10' && daily.tick(new Date(2026, 5, 10, 9)) === false, 'it runs once at its time, and not again that day');
+  for (let t = 0; t < 200 && (daily.running || !phone.length); t++) await pause(25);
+  const rep = rchats.get(rconfig.data.brain1Report.chatId);
+  ok(rep?.url === 'brain1' && rep.title === "📰 Brain 1's reports" && rep.messages[0].text === 'Give me a full report.' && rep.messages[1].parts[0].text.includes('Two tasks done'), 'the report is written in its own Brain 1 chat');
+  ok(phone[0]?.title === "📰 Brain 1's reports" && /Two tasks done/.test(phone[0].text), `its summary went to the phone (${JSON.stringify(phone[0])})`);
+  // the chat deleted: the next report makes it again
+  rchats.remove(rep.id);
+  await daily.run();
+  ok(rconfig.data.brain1Report.chatId !== rep.id && rchats.get(rconfig.data.brain1Report.chatId)?.messages.length === 2, 'a deleted report chat is made again');
+  ntfy.close();
+}
+
+// 6g) a picture from a local AI's chat (make_picture), and none offered when nothing can make one
+{
+  const made = [];
+  chats.pictures = { ready: true, generate: async (o) => (made.push(o), [{ png: Buffer.from('JPEGDATA'), ext: 'jpg', width: 0, height: 0, model: 'Gemini test-image' }]) };
+  const chat = chats.create({});
+  chats.send(chat.id, { text: 'PAINT me a fox', fromThisPc: false });
+  const done = await finished(chat.id);
+  const pic = done.messages.at(-1).parts.find((p) => p.type === 'picture');
+  ok(pic?.status === 'done' && pic.shape === 'wide' && made[0]?.shape === 'wide' && pic.file?.name === 'a-red-fox-in-snow.jpg' && pic.model === 'Gemini test-image' && done.messages.at(-1).parts.at(-1).text === 'Here it is: made.', `a local AI made a picture (${JSON.stringify(pic)})`);
+  ok(seen.ollama.at(-1).messages.some((m) => m.role === 'tool' && m.content.startsWith('Made the picture')) && seen.ollama.at(-1).messages[0].content.includes('make_picture'), 'its result went back, and the AI was told it can make pictures');
+  // next turn: the picture step is in the conversation as a call
+  chats.send(chat.id, { text: 'Thanks', fromThisPc: false });
+  await finished(chat.id);
+  ok(seen.ollama.at(-1).messages.some((m) => m.role === 'assistant' && m.tool_calls?.some((c) => c.function.name === 'make_picture')), 'the picture step is read back');
+  chats.pictures = { ready: false };
+  chats.send(chat.id, { text: 'PAINT again', fromThisPc: false });
+  await finished(chat.id);
+  ok(!(seen.ollama.at(-1).tools || []).some((x) => x.function?.name === 'make_picture'), 'nothing can make pictures: none offered');
+  chats.pictures = null;
 }
 
 // 7) Local Web: the AI searches the downloaded articles, reads a page, and answers from it

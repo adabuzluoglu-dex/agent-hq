@@ -649,6 +649,8 @@ The studio makes short vertical videos (1080×1920, H.264 and AAC, the format th
 4. **Posted** by the channel's agent in Chrome, on your account: it opens the site's upload, puts the video in, types the caption and shares it, then tells the studio the post's link. **Only a video you approved** (or any video of a channel set to **Post without asking me**) is uploaded and shared without asking again, and only on that site; anything else on the page (deleting, following, buying) still asks. An upload that isn't approved asks first, like a click that sends. If the post doesn't happen, the video waits as it was, with what went wrong, and **It's posted** records a post you made yourself.
 5. **Followed**: a day, three days and a week later an agent reads its views, likes, comments, shares and saves (*1.2K* and Turkish *1,2 B* both read as 1,200), and **What works best** shows the winners.
 
+**📝 The topic list** (per channel, under *Next topics*): write the topics you want, one a line, and the next videos are made about them in order (a video with no topic takes the first one). **🔎 Find topics** has the channel's agent research what's trending in its niche this week on the web and in Chrome and add 8 specific topics to the list (`studio_topics`), none it already has or made. On autopilot, when fewer than 3 are left, the agent looks for more by itself, once a week.
+
 **🤖 Autopilot** (per channel): it keeps two videos ready (at most four made a day), and on its days at its times posts the oldest approved one (or any ready one, with **Post without asking me** on), at most once a day per channel and spread over the week. A post that fails makes the channel wait four hours, and a video is tried three times at most.
 
 Sign in to each site on the **🧭 Accounts** page first; the studio shows whether you are. The sites change their pages: posting goes best with Claude or Gemini doing it. Platforms may limit accounts that post a lot or too fast, and everything the team writes must be true and your own. You decide what goes out.
@@ -711,6 +713,7 @@ Every piece of work can be done by **the local AI** (free, private, on this PC),
 - **Each task**: every task box has **Who does it** under *More*: the agent's own choice, the local AI, Claude or Gemini; so do missions and the Research Lab. A follow-up, the parts it hands to teammates and the next steps of a chain go on the same way.
 - **Browser and account work**: the Chrome tab's task box (*What should be done in the browser?*) gives the task to the agent you pick, on the brain the *Who does it* tab chooses.
 - **✦ Gemini**: the same choices everywhere (each agent, each task, the browser's work, `agent task --gemini`, the console's `/task … --gemini`). Add its key on the *Who does it* tab (**Check and save**: it's tried first, and Brain 1 stays as it is) and pick a model, or leave it to the newest Flash. Gemini thinks as it needs, uses every tool, gets the pages' pictures and your PDFs, and has its own steps a day (300 by default). Without a key or past its limit, the local AI does the work and the log says why.
+- **🛟 Claude rescue**: under *If the local AI can't do it*, choose **Claude** or **Gemini** (off by default). A task the local AI fails (no answer, broken tool calls, too long, its retries spent) is then done once more by that AI, at once, and its log says so. It happens once per task; without a key, offline or past the day's limit, the task fails as before. Training and study stay on the local AI.
 - **Claude's limits**: the steps a day (300 by default, 10 to 5,000), today's steps and tokens on the *Who does it* tab, and the model (Brain 1's when it's on Claude, else the recommended one). Without a key, in Offline mode, or past the limit, the work is done by the local AI and the task's log says why; near the limit Claude writes its answer with what it has. Work Claude did isn't checked by Brain 1 again. Claude works with every feature at once, thinks as it needs (adaptive thinking), reads PDFs and pictures you give the task, and its instructions and tools are cached between steps to cost less.
 
 ### ✨ Any feature, any time
@@ -844,6 +847,7 @@ Agent HQ finds it by itself (checking again every few minutes) and uses the mode
 - Only the PC itself can let the AI use the terminal: a message sent from the iPad gets no terminal, and commands can't be allowed from another device.
 - **⌨️ Terminal** at the top opens the PC's terminal under the conversation: the same one as the Terminal page (below), so you see the AI's commands run there and can type your own.
 - **🌐 Local Web** (on by default): the AI can search the articles downloaded to this PC, your documents and the team library, and read a page. Its searches show as cards with their results, and the pages it names in its answer are links that open them in Local Web.
+- **🖼️ Pictures**: ask *"draw a fox in the snow"* and the AI makes it (`make_picture`, square, portrait, landscape, 9:16 or 16:9) with the image AI on this PC, or with **Gemini**'s image model when there's none and a Gemini key is added. The picture shows in the chat (click to open it), is kept with the chat's files, and the AI is told it's there. Claude and Gemini in the Chat can do it too.
 - **📎 Files**: the 📎 button (or a drop, or a pasted screenshot) sends files with a message, up to 10 at a time; a message can be only files. Text, PDFs, Office files and zips are read into the message, as for the agents; pictures go to a model that can see them (the pictures of the latest 3 messages with pictures go with every answer, older ones are named), and a model that can't see is told their names. An app whose model refuses pictures is asked again without them, and remembered. Claude Code gets the files' paths and reads them itself. The files show above the message (click to open), are kept in `data/chat-files/<chat>/`, and go when the chat is deleted.
 
 ### ✳️ Claude Code in the Chat
@@ -871,6 +875,8 @@ Pick **🧠 Brain 1** at the top of 💬 Chat and you talk to Agent HQ's own bra
 
 - It reads with its own tools (`hq_overview`, `hq_tasks`, `hq_task`, `hq_activity`, `hq_screen` for any screen's checks, `hq_studio`), each one a card in the chat, and thinks as it goes (the thinking folds away).
 - It can act through the team: give an agent a task, see the team's tasks and read a result (the same 👥 team tools as the chat).
+- **It does things too, each one asked first**: try a failed task again (`hq_retry_task`), cancel one (`hq_cancel_task`), let an agent rest or wake it (`hq_agent_rest`), start, stop or run the Money engine now (`hq_engine`), have a studio channel make a video (`hq_studio_video`), and choose who does the team's work (`hq_default_worker`). Each shows as a card with the question (*"Try Quill's task again?"*) and **Allow** / **Don't**; only this PC can answer, and a message from another device gets no such tools.
+- **📰 Morning report**: tick **Every morning** under the Brain 1 picker and choose the hour. Each day at that time Brain 1 writes a short report (what was done, what failed and why, money and the studio, what waits for you, what to do today) in its own chat, *Brain 1's reports*, and sends its first lines to your phone when phone notifications are set up. It never acts by itself in it.
 - Each step counts in Brain 1's day. Without a key it says where to add one; the local AI's chat offers **🧠 Brain 1** when one is there.
 
 ### 🌐 Local Web
@@ -1100,7 +1106,9 @@ server/
   cloudloop.js  Claude or Gemini writing one chat reply with tools (streamed thinking and words, the tool
                 calls run by the caller): the Chat's Claude and Gemini, and Brain 1's chat
   brain1chat.js Brain 1 in the Chat: Claude or Gemini with Agent HQ's own tools, thinking and step cards
-  hqinfo.js     What Brain 1 reads: the overview, tasks, a task, the activity, a screen's checks, the studio
+  hqinfo.js     What Brain 1 reads (the overview, tasks, a task, the activity, a screen's checks, the studio) and the actions it may take, each asked first
+  reports.js    Brain 1's morning report: when it's due, its chat, the phone notification
+  pictures.js   One way to make a picture: the image AI on this PC, else Gemini's image model
   studio.js     The Money engine's studio: channels, scripts, making a video, approving, posting in Chrome,
                 the numbers, the autopilot
   media.js      The studio's workshop: ffmpeg (found or installed, checked), the PC's own voice, the video

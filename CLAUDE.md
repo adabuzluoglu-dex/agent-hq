@@ -2,7 +2,7 @@
 
 Claude Code reads this file by itself when it opens this folder. It is the short version. **Read `HANDOFF.md` next**: it has the whole history, a map of the code, every feature's details, the gotchas and the release recipe.
 
-Last updated 2026-12-18: Gemini, Brain 1's chat, the Money engine 2.0 and the 🎬 studio. (The work moved from a cloud session to the user's own computer on 2026-12-17.)
+Last updated 2026-12-19: Gemini, Brain 1's chat, the Money engine 2.0, the 🎬 studio, Claude everywhere, and five features on top (chat pictures, rescue, Brain 1 acts, morning report, topic list). (The work moved from a cloud session to the user's own computer on 2026-12-17.)
 
 ---
 
@@ -55,7 +55,7 @@ Where things live:
   - Every POST sends `Content-Type: application/json`. The server refuses others: this is the CSRF guard.
   - The terminal, and the Chat's Chrome, work only from this PC (`here`). Other devices see the browser's settings, never its tabs.
 
-## Where things stand (2026-12-18)
+## Where things stand (2026-12-19)
 
 1. **v0.14.0 is released.** It contains:
    - the 3D headquarters
@@ -85,11 +85,11 @@ Where things live:
    - **🎬 The studio** (`studio.js`, `media.js`): channels → scripts → pictures, voice, Chrome's words, ffmpeg → a 1080×1920 MP4 → approve → an agent posts it in Chrome (`browser_upload`, `studio_posted`) → its numbers (`studio_stats`) → the next scripts learn from the best. Autopilot per channel. An upload asks first unless the user approved that video.
    - Details and every rule are in `HANDOFF.md` §4.
 4. **Then "every feature can use Claude"** (also on `main`, not released): Claude and Gemini in the Chat with all the chat's tools (`cloudloop.js`, url `cloud`); **the team's default** (`defaultWorker`: everything on Claude in one click, Accounts › Who does it); "Who does it" in the Research Lab and missions; Debug with AI on the default Claude/Gemini; the console's `/ai claude` and `agent run claude`.
-5. **What could come next in the same spirit** (only if the user wants it):
-   - A "make a picture" tool in the Chat (the team has image generation; the chat doesn't).
+5. **Then five features built on those** (also on `main`, not released): 🖼️ pictures in the Chat (`make_picture`, `server/pictures.js`: the PC's image AI, else Gemini); 🛟 Claude rescue (`config.rescue`: a task the local AI fails goes once to Claude or Gemini); 🧠 Brain 1 acts (`HQ_ACTIONS` in `hqinfo.js`, each asked first, only from this PC); 📰 Brain 1's morning report (`server/reports.js`, `config.brain1Report`); 🎬 the studio's topic list (`channel.topics`, `studio_topics`, weekly trend search). Details in `HANDOFF.md` §4.
+6. **What could come next in the same spirit** (only if the user wants it):
    - Agents running on Brain 3.
    - Split GGUF files.
-6. **Not tested with real accounts or keys:** signing in to real Gmail or Instagram in Agent HQ's Chrome, posting on the real Instagram/TikTok/YouTube, and real Gemini/Claude keys for the studio were never tried. The browser and studio parts are tested against pages and APIs served by the tests.
+7. **Not tested with real accounts or keys:** signing in to real Gmail or Instagram in Agent HQ's Chrome, posting on the real Instagram/TikTok/YouTube, and real Gemini/Claude keys for the studio were never tried. The browser and studio parts are tested against pages and APIs served by the tests.
 
 ## Running things on this computer
 

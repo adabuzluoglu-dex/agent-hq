@@ -632,6 +632,14 @@ if (!bin) {
     // the chat's AI in the browser, with a yes in the chat
     r = await api('/api/chat', { method: 'POST', body: { url: OLLAMA, model: 'tester:8b', browser: true } });
     const chatId = r.json.id;
+    // a picture the chat made, as an <img> shows it (?raw=1), and as the viewer reads it
+    const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    fs.mkdirSync(path.join(data, 'chat-files', chatId), { recursive: true });
+    fs.writeFileSync(path.join(data, 'chat-files', chatId, 'pic000000001--a-fox.png'), pngBytes);
+    const raw = await fetch(`${HQ}/api/chat/${chatId}/files/pic000000001?raw=1`);
+    const rawBody = Buffer.from(await raw.arrayBuffer());
+    ok(raw.status === 200 && raw.headers.get('content-type') === 'image/png' && rawBody.equals(pngBytes), `a chat picture as itself, for <img> (${raw.status} ${raw.headers.get('content-type')})`);
+    ok((await api(`/api/chat/${chatId}/files/pic000000001`)).json?.dataUrl?.startsWith('data:image/png;base64,'), '…and as the viewer reads it');
     r = await api(`/api/chat/${chatId}/send`, { method: 'POST', body: { text: `CHAT-BROWSER send a note on ${SITE}/` } });
     ok(r.status >= 200 && r.status < 300, `the chat message went (${r.status})`);
     let asking = null;

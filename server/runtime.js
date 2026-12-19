@@ -212,6 +212,15 @@ export class Runtime extends EventEmitter {
     return this.cloudProblem('claude');
   }
 
+  // Who takes over a task the local AI couldn't do ('' = nobody): the
+  // user's choice (Who does it › When the local AI can't), when it can work
+  // now. Only for work the local AI did; training is the local AI's own.
+  rescuer(task, brain) {
+    const p = this.config.data.rescue;
+    if (!CLOUD_WORKERS.includes(p) || brain?.provider !== 'local' || task.training || task.study) return '';
+    return this.cloudProblem(p) ? '' : p;
+  }
+
   // Claude or Gemini when the team's work goes to it by default and it can
   // work now ('' otherwise): the helpers that aren't tasks (Debug with AI)
   // ask it before the local AI.
@@ -2132,7 +2141,10 @@ export class Runtime extends EventEmitter {
   async run(agent, task) {
     const controller = new AbortController();
     this.running.set(agent.id, { task, controller });
-    let brain = this.brainFor(agent.id, task);
+    // a rescue (the local AI couldn't do it): this one run goes to Claude or Gemini
+    const rescue = task.rescueBrain || '';
+    delete task.rescueBrain;
+    let brain = this.brainFor(agent.id, rescue ? { ...task, brain: rescue } : task);
     // Gemini without a chosen model: the account's newest flash model (the local AI if the service can't say)
     if (brain.provider === 'gemini' && !brain.model) {
       try {
@@ -2376,10 +2388,24 @@ export class Runtime extends EventEmitter {
         if (e.key === 'err.localDown' && this.host) this.host.watch().catch(() => {});
         if (e.transient && task.attempts <= RETRY_MINUTES.length) {
           retryIn = RETRY_MINUTES[task.attempts - 1];
+          // (a rescue that hit a busy moment stays with its rescuer)
+          if (rescue) task.rescueBrain = rescue;
           task.status = 'queued';
           task.lastOutcome = 'retrying';
           task.nextRunAt = Date.now() + retryIn * 60_000;
           this.log(task, 'info', `Will try again in ${retryIn} min (attempt ${task.attempts + 1} of ${RETRY_MINUTES.length + 1})`);
+          this.setLive(agent.id, 'idle', '');
+        } else if (!rescue && this.rescuer(task, brain)) {
+          // the local AI couldn't do it: Claude (or Gemini) does it now, once
+          const by = this.rescuer(task, brain);
+          task.rescueBrain = by;
+          task.rescues = (task.rescues || 0) + 1;
+          task.status = 'queued';
+          task.lastOutcome = 'retrying';
+          task.attempts = 0;
+          task.nextRunAt = Date.now();
+          retryIn = 1;
+          this.log(task, 'info', `The local AI couldn't do it (${e.key}), so ${by === 'gemini' ? 'Gemini' : 'Claude'} takes it over now`);
           this.setLive(agent.id, 'idle', '');
         } else {
           task.status = 'failed';

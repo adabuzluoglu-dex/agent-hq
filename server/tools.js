@@ -606,7 +606,7 @@ const DEFINITIONS = {
   generate_image: {
     ability: 'images',
     status: 'painting',
-    description: "Make a picture with the image AI on this PC (a cover, a product mockup, an illustration, a social post, a logo idea). Write the prompt in English, as a description of the picture: subject, style, colours, light, composition (e.g. \"flat illustration of a cozy reading nook, warm pastel colours, soft light\"). The pictures are saved in your files as PNG; name them in your answer. Takes from seconds to a few minutes.",
+    description: "Make a picture with the image AI on this PC, or Gemini's (a cover, a product mockup, an illustration, a social post, a logo idea). Write the prompt in English, as a description of the picture: subject, style, colours, light, composition (e.g. \"flat illustration of a cozy reading nook, warm pastel colours, soft light\"). The pictures are saved in your files as PNG; name them in your answer. Takes from seconds to a few minutes.",
     schema: {
       type: 'object',
       properties: {
@@ -619,7 +619,7 @@ const DEFINITIONS = {
       required: ['prompt'],
     },
     run: async ({ prompt, negative, shape, count, name }, ctx) => {
-      if (!ctx.images) return 'There is no image AI on this PC yet (the user can connect ComfyUI or Stable Diffusion WebUI in Connections). Describe the picture in words instead.';
+      if (!ctx.images) return 'There is no image AI on this PC yet, and no Gemini key (the user can connect ComfyUI or Stable Diffusion WebUI in Connections, or add a Gemini key on the Accounts page). Describe the picture in words instead.';
       let pics;
       try {
         pics = await ctx.images.generate({ prompt, negative, shape, count }, {
@@ -635,8 +635,10 @@ const DEFINITIONS = {
       const base = (noteName(name || String(prompt).split(/[,.]/)[0].slice(0, 40)).replace(/\.[^.]+$/, '') || 'picture').replace(/\s+/g, '-');
       const saved = [];
       for (const [i, pic] of pics.entries()) {
-        let file = `${base}${pics.length > 1 ? `-${i + 1}` : ''}.png`;
-        for (let n = 2; await fs.stat(path.join(dir, file)).then(() => true, () => false); n++) file = `${base}${pics.length > 1 ? `-${i + 1}` : ''}-${n}.png`;
+        // (Gemini may give a JPEG: it keeps its own kind)
+        const ext = pic.ext || 'png';
+        let file = `${base}${pics.length > 1 ? `-${i + 1}` : ''}.${ext}`;
+        for (let n = 2; await fs.stat(path.join(dir, file)).then(() => true, () => false); n++) file = `${base}${pics.length > 1 ? `-${i + 1}` : ''}-${n}.${ext}`;
         await fs.writeFile(path.join(dir, file), pic.png);
         ctx.onFileSaved?.(file);
         saved.push(`${file} (${pic.width}×${pic.height})`);
@@ -905,6 +907,20 @@ const DEFINITIONS = {
     },
     run: ({ video_id: id, url }, ctx) => (ctx.studio ? ctx.studio.posted(String(id), String(url || ''), ctx.task?.id || '') : 'The studio is not here.'),
   },
+  studio_topics: {
+    ability: 'studio',
+    status: 'writing',
+    description: "Add topics to a studio channel's list: the next videos are made about them, in order. Each topic is one specific line.",
+    schema: {
+      type: 'object',
+      properties: {
+        channel_id: { type: 'string', description: "The channel's id from the task" },
+        topics: { type: 'array', items: { type: 'string' }, description: 'The topics, one line each' },
+      },
+      required: ['channel_id', 'topics'],
+    },
+    run: ({ channel_id: id, topics }, ctx) => (ctx.studio ? ctx.studio.addTopics(String(id), Array.isArray(topics) ? topics.map(String) : [String(topics || '')]) : 'The studio is not here.'),
+  },
   studio_stats: {
     ability: 'studio',
     status: 'writing',
@@ -1125,6 +1141,9 @@ function validate(def, input) {
     const v = input[key];
     if (type === 'number' || type === 'integer') {
       if (v === '' || v === null || typeof v === 'boolean' || !Number.isFinite(Number(v))) return `Missing required number field "${key}"`;
+    } else if (type === 'array') {
+      // a list given as one line is fine too (some AIs do that); an empty one isn't
+      if (!(Array.isArray(v) ? v.length : typeof v === 'string' && v.trim())) return `Missing required list field "${key}"`;
     } else if (typeof v !== 'string' || !v.trim()) return `Missing required string field "${key}"`;
   }
   return null;

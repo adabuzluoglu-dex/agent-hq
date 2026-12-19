@@ -457,11 +457,42 @@ const ff = await findFfmpeg({ dataDir: tmp, env: process.env });
   studio.data.made[`${c.id}:${new Date().toLocaleDateString('sv')}`] = 4;
   studio.tick(at(12, 9));
   ok(studio.data.videos.length === before, 'four a day at most');
+  // a channel's topic list: the next videos take them in order; its agent adds more (studio_topics)
+  const tc = studio.addChannel({ platform: 'tiktok', name: 'Topics', niche: 'home coffee', topics: 'Cold brew in 3 steps\nWhy espresso is sour\nCold brew in 3 steps' });
+  ok(tc.topics.join('|') === 'Cold brew in 3 steps|Why espresso is sour', `the list keeps each topic once (${tc.topics.join('|')})`);
+  const tv = studio.make(tc.id);
+  ok(tv.topic === 'Cold brew in 3 steps' && studio.channel(tc.id).topics.join('|') === 'Why espresso is sour' && tv.log.some((l) => /From the topic list/.test(l.text)), 'a video with no topic takes the next one from the list');
+  ok(/Added 1 topic/.test(studio.addTopics(tc.id, ['Grind size explained', 'Why espresso is sour'])) && studio.channel(tc.id).topics.length === 2, 'topics added, none twice');
+  const found = studio.findTopics(tc.id);
+  ok(found.studio?.kind === 'topics' && found.studio.channelId === tc.id && /home coffee/.test(found.prompt) && found.prompt.includes(`channel_id "${tc.id}"`) && /Grind size explained/.test(found.prompt) && studio.findingTopics(tc.id), "its agent's task to find topics: the niche, what's in the list already, the channel's id");
+  let busy = '';
+  try {
+    studio.findTopics(tc.id);
+  } catch (err) {
+    busy = err.key;
+  }
+  ok(busy === 'studio.busy', 'one search for topics at a time');
+  const out = await runTool('studio_topics', { channel_id: tc.id, topics: ['Latte art for beginners'] }, { studio, abilities: {} });
+  ok(/Added 1 topic/.test(out.content || out) && studio.channel(tc.id).topics.includes('Latte art for beginners'), `the agent adds what it found with studio_topics (${out.content || out})`);
+  found.status = 'done';
+  // an autopilot channel with few topics: its agent looks for more, once a week
+  studio.updateChannel(tc.id, { autopilot: true, perWeek: 0 });
+  const ch2 = studio.channel(tc.id);
+  ch2.topics = ['only one'];
+  ch2.topicsAt = 0;
+  studio.data.made = { [`${c.id}:${new Date().toLocaleDateString('sv')}`]: 9, [`${tc.id}:${new Date().toLocaleDateString('sv')}`]: 9 };
+  runtime.store.paused = false;
+  const tasksBefore = runtime.store.tasks.size;
+  studio.tick(Date.now());
+  ok(runtime.store.tasks.size === tasksBefore + 1 && [...runtime.store.tasks.values()].at(-1).studio?.kind === 'topics' && studio.channel(tc.id).topicsAt > 0, 'few topics left: the autopilot has its agent look for more');
+  studio.tick(Date.now() + 60_000);
+  ok(runtime.store.tasks.size === tasksBefore + 1, '…not again the same week');
   // paused Agent HQ: nothing
   runtime.store.paused = true;
   studio.data.made = {};
+  const beforePause = studio.data.videos.length;
   studio.tick(at(12, 9));
-  ok(studio.data.videos.length === before, 'paused: the autopilot waits too');
+  ok(studio.data.videos.length === beforePause, 'paused: the autopilot waits too');
 }
 
 // ---------- the whole server: a video made with Chrome's words over it, posted on a pretend site, its numbers read ----------
@@ -518,6 +549,7 @@ else {
     const post = user.match(/Post the studio's video (\w+)/);
     const nums = user.match(/Read the numbers of the studio's video (\w+)/);
     if (/You write short vertical videos/.test(system)) out = say(SCRIPT('Cold brew in 3 steps'));
+    else if (/RESCUE-ME/.test(user)) out = say('');
     else if (post) {
       if (n === 0) out = call('browser_open', { url: user.match(/Open (\S+) with browser_open/)[1] });
       else if (n === 1) out = call('browser_upload', { file: user.match(/The file: (.+)/)[1].trim() });
@@ -614,6 +646,20 @@ else {
     t = await taskDone(r.json?.taskId);
     v = await video(vid);
     ok(t?.status === 'done' && v?.stats?.at(-1)?.views === 1200 && v.stats.at(-1).likes === 30 && v.score > 1200, `its numbers read and recorded (${JSON.stringify(v?.stats)})`);
+    // the local AI can't (an empty answer): Gemini takes the task over, once
+    r = await api('/api/settings', { method: 'PUT', body: { rescue: 'gemini' } });
+    ok(r.status === 200 && (await api('/api/state')).json.rescue === 'gemini', 'rescue by Gemini is on');
+    r = await api('/api/agents/byte/tasks', { method: 'POST', body: { prompt: 'RESCUE-ME: say ok' } });
+    let rescued = null;
+    await until(async () => {
+      rescued = (await api(`/api/tasks/${r.json.id}`)).json;
+      return rescued && ['done', 'failed'].includes(rescued.status);
+    }, 60_000, 300);
+    ok(rescued?.status === 'done' && rescued.perf?.gemini && rescued.result === 'ok' && (rescued.log || []).some((e) => /couldn't do it \(err\.empty\), so Gemini takes it over now/.test(e.text)) && rescued.rescues === 1 && !rescued.brain, `a task the local AI couldn't do: Gemini did it, this once (${rescued?.status} ${rescued?.error || ''} ${(rescued?.log || []).map((e) => e.text).slice(-3).join(' | ')})`);
+    await api('/api/settings', { method: 'PUT', body: { rescue: 'off' } });
+    r = await api('/api/agents/byte/tasks', { method: 'POST', body: { prompt: 'RESCUE-ME again' } });
+    await until(async () => ['done', 'failed'].includes((await api(`/api/tasks/${r.json.id}`)).json?.status), 60_000, 300);
+    ok((await api(`/api/tasks/${r.json.id}`)).json.status === 'failed', 'rescue off: it fails as before');
     // the Money engine's job settings: notes in the job's task, a job switched off never starts, one switched off later stops
     r = await api('/api/settings', { method: 'PUT', body: { engineJobs: { 'scout-radar': { notes: 'Only Etsy shops', brain: 'local' }, 'nova-product': { on: false } } } });
     ok(r.status === 200, 'job settings saved');

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { cleanBusiness, cleanEngineJobs } from '../public/js/sectors.js';
+import { cleanReport } from './reports.js';
 import { DEFAULT_LOCAL_URL, KEEP_ALIVE, cleanBatch, localBase } from './local.js';
 import { LOCAL_TYPES } from '../public/js/localtypes.js';
 import { readJsonFile, writeJsonFile } from './safefile.js';
@@ -124,6 +125,10 @@ const DEFAULTS = {
   // who does the work when nothing else chose ('local' | 'claude' | 'gemini'): every agent
   // without a choice of its own, and so every feature that gives the team work
   defaultWorker: 'local',
+  // a task the local AI couldn't do (out of steps, no answer, too big…) goes once to: 'off' | 'claude' | 'gemini'
+  rescue: 'off',
+  // Brain 1's morning report (reports.js): on, the time, its chat, the day it was written last
+  brain1Report: { on: false, time: '08:00', chatId: '', last: '' },
   // per-agent overrides: { model, baseUrl (another local AI app), effort,
   // instructions, name, apps, abilities, paused, worker ('local' | 'claude' | 'gemini'), claudeModel, geminiModel }
   agents: {},
@@ -285,6 +290,8 @@ export class Config {
     this.data.claudeWork = cleanClaudeWork(this.data.claudeWork);
     this.data.geminiWork = cleanClaudeWork(this.data.geminiWork);
     if (!WORKERS.includes(this.data.defaultWorker)) this.data.defaultWorker = 'local';
+    if (!['off', ...CLOUD_WORKERS].includes(this.data.rescue)) this.data.rescue = 'off';
+    this.data.brain1Report = cleanReport(this.data.brain1Report);
     this.data.engineJobs = cleanEngineJobs(this.data.engineJobs);
     if (!['ask', 'free'].includes(this.data.teamCommands)) this.data.teamCommands = 'ask';
     this.data.anyFeature = this.data.anyFeature !== false;
@@ -373,6 +380,10 @@ export class Config {
         if (value && typeof value === 'object') this.data[key] = cleanClaudeWork(value, this.data[key]);
       } else if (key === 'defaultWorker') {
         if (WORKERS.includes(value)) this.data.defaultWorker = value;
+      } else if (key === 'rescue') {
+        if (['off', ...CLOUD_WORKERS].includes(value)) this.data.rescue = value;
+      } else if (key === 'brain1Report') {
+        if (value && typeof value === 'object') this.data.brain1Report = cleanReport(value, this.data.brain1Report);
       } else if (key === 'teamCommands') {
         if (['ask', 'free'].includes(value)) this.data.teamCommands = value;
       } else if (key === 'offline' || key === 'localWebBoost' || key === 'autoUpgrade' || key === 'localAutoStart' || key === 'localPreload' || key === 'localFlash' || key === 'autoSetup' || key === 'localBatchOn' || key === 'anyFeature') {

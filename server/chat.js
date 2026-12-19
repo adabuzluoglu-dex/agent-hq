@@ -73,7 +73,7 @@ class ChatError extends Error {
 
 // ---------- what the AI is told ----------
 
-function systemPrompt(chat, { tools, terminal = null, web = false, browser = false, team = false, cloud = null }) {
+function systemPrompt(chat, { tools, terminal = null, web = false, browser = false, team = false, cloud = null, pictures = false }) {
   const lines = [
     cloud
       ? `You are ${cloud.provider === 'gemini' ? 'Gemini' : 'Claude'} (${cloud.model}), a helpful, friendly assistant in Agent HQ, an app on the user's own PC. You run online with the user's own ${cloud.provider === 'gemini' ? 'Gemini' : 'Claude'} key; the tools you use (the terminal, Local Web, the browser, the team) run on the user's PC.`
@@ -89,6 +89,9 @@ function systemPrompt(chat, { tools, terminal = null, web = false, browser = fal
       "You can use the user's Chrome, where they are signed in to their accounts: browser_open opens a page and gives it to you as text, with everything you can click or type into marked [n]; browser_click, browser_type, browser_press, browser_scroll and browser_back work with those numbers (always the newest ones). accounts_list shows their connected accounts, account_api calls a service's API with their key (you never see it).",
       "The user sees each step in the chat. Clicks that send, post, buy or delete something ask the user first. Never type passwords or card numbers: if a site wants a sign-in, ask the user to sign in on the Accounts page.",
     );
+  }
+  if (pictures) {
+    lines.push('You can make pictures with make_picture (the user sees each one in the chat). Make one only when the user asks for a picture, and say in a sentence what you made.');
   }
   if (team) {
     lines.push("You can work with Agent HQ's team of ten agents: team_task gives one of them a task (it runs in their queue, on the local AI or on Claude; say browser: true for work in the user's Chrome and accounts), team_tasks shows what the team does, team_result gives a task's result. Give a task when the user asks for it, or for long work the team does better (research, writing, watching a site); say which agent got it.");
@@ -144,8 +147,21 @@ const WEB_TOOLS = [
 export const BROWSER_TOOLS = ['browser_open', 'browser_read', 'browser_click', 'browser_type', 'browser_press', 'browser_scroll', 'browser_back', 'accounts_list', 'account_api'];
 // The team (index.js gives them, as for Claude Code): a task for an agent, what the team does, a task's result.
 export const TEAM_TOOLS = ['team_task', 'team_tasks', 'team_result'];
-const toolNames = ({ browser = false, team = false } = {}) => new Set([TERMINAL_TOOL.name, ...WEB_TOOLS.map((t) => t.name), ...(browser ? BROWSER_TOOLS : []), ...(team ? TEAM_TOOLS : [])]);
-const toolList = ({ terminal, web, browser = false, team = null }) => [...(terminal ? [TERMINAL_TOOL] : []), ...(web ? WEB_TOOLS : []), ...(browser ? toolSpecs(BROWSER_TOOLS) : []), ...(team || [])].map((f) => ({ type: 'function', function: f }));
+// A picture made in the chat (pictures.js: the image AI on this PC, or Gemini's)
+const PICTURE_TOOL = {
+  name: 'make_picture',
+  description: "Make a picture when the user asks for one (an illustration, a photo-like image, a cover, a logo idea, a social post): it's shown in the chat and kept with the chat's files. Write the prompt in English, as a description of the picture: subject, style, colours, light, composition.",
+  parameters: {
+    type: 'object',
+    properties: {
+      prompt: { type: 'string', description: 'What the picture shows, in English, as a description' },
+      shape: { type: 'string', enum: ['square', 'portrait', 'landscape', 'tall', 'wide'], description: 'square (posts), portrait, landscape, tall (stories, 9:16), wide (banners, 16:9)' },
+    },
+    required: ['prompt'],
+  },
+};
+const toolNames = ({ browser = false, team = false, pictures = false } = {}) => new Set([TERMINAL_TOOL.name, ...WEB_TOOLS.map((t) => t.name), ...(browser ? BROWSER_TOOLS : []), ...(team ? TEAM_TOOLS : []), ...(pictures ? [PICTURE_TOOL.name] : [])]);
+const toolList = ({ terminal, web, browser = false, team = null, pictures = false }) => [...(terminal ? [TERMINAL_TOOL] : []), ...(web ? WEB_TOOLS : []), ...(browser ? toolSpecs(BROWSER_TOOLS) : []), ...(team || []), ...(pictures ? [PICTURE_TOOL] : [])].map((f) => ({ type: 'function', function: f }));
 // (what is kept of a browser call's arguments, for the screen and the conversation)
 const cleanArgs = (args) => Object.fromEntries(Object.entries(args && typeof args === 'object' ? args : {}).slice(0, 8).map(([k, v]) => [k, typeof v === 'string' ? v.slice(0, 2000) : v]));
 // (what a model passes as the address, whatever it calls it)
@@ -163,15 +179,19 @@ function toolResult(part) {
 // browser or the team), and what it was called with: for the conversation.
 function partResult(p) {
   if (p.type === 'tool') return toolResult(p);
+  if (p.type === 'picture') return p.forModel || (p.status === 'stopped' ? 'It was stopped.' : '');
   if (p.type === 'browser') return p.forModel || (p.status === 'denied' ? 'The user did not allow it.' : 'It was stopped.');
   return p.forModel || '';
 }
 function argsOf(p) {
   if (p.type === 'tool') return { command: p.command };
+  if (p.type === 'picture') return { prompt: p.prompt, shape: p.shape };
   if (p.type === 'web') return p.name === 'search_local_web' ? { query: p.query } : { address: p.address };
   return p.args || {};
 }
-const callName = (p) => (p.type === 'tool' ? 'run_command' : p.name);
+const callName = (p) => (p.type === 'tool' ? 'run_command' : p.type === 'picture' ? PICTURE_TOOL.name : p.name);
+// the kinds of step a reply's tool calls leave
+const STEP_KINDS = ['tool', 'web', 'browser', 'picture'];
 
 function clipOutput(text) {
   if (text.length <= TOOL_CHARS) return text;
@@ -338,9 +358,11 @@ const visionUnsupported = (err) => /image|vision|multimodal|multi-modal/i.test(e
 export class Chats extends EventEmitter {
   // cloud: Claude and Gemini for the chat (index.js): { apiKey(p), baseURL(p),
   // model(p, wanted) -> the model to use, count(p, input, output), offline() }
-  constructor({ dataDir, config, filesDir = '', teamModel = () => '', terminal = null, localWeb = null, claudeCode = null, browser = null, accounts = null, team = null, brain1 = null, cloud = null }) {
+  // pictures: what makes them (pictures.js), for make_picture
+  constructor({ dataDir, config, filesDir = '', teamModel = () => '', terminal = null, localWeb = null, claudeCode = null, browser = null, accounts = null, team = null, brain1 = null, cloud = null, pictures = null }) {
     super();
     this.cloud = cloud;
+    this.pictures = pictures;
     // the user's Chrome and accounts: the chat's AI uses them in a tab of its own
     this.browser = browser;
     this.team = team; // { tools(): [function specs], call(name, args, { chat }) → { content, isError } }
@@ -371,7 +393,7 @@ export class Chats extends EventEmitter {
         // a reply cut off by a restart is kept as it was, marked stopped
         for (const m of chat.messages) {
           if (m.role === 'assistant' && m.status === 'streaming') m.status = 'stopped';
-          for (const p of m.parts || []) if ((p.type === 'tool' || p.type === 'browser') && (p.status === 'asking' || p.status === 'running')) p.status = 'stopped';
+          for (const p of m.parts || []) if (['tool', 'browser', 'picture'].includes(p.type) && (p.status === 'asking' || p.status === 'running')) p.status = 'stopped';
         }
         this.chats.set(chat.id, chat);
       } catch {
@@ -510,10 +532,10 @@ export class Chats extends EventEmitter {
     const turn = { controller: new AbortController(), waiting: new Map(), run: '' };
     this.turns.set(chatId, turn);
     const answered = chat.url === BRAIN1
-      ? this.brain1 ? this.brain1.answer(chat, reply, turn, { emit: () => this.emitNow(chatId, reply), emitSoon: () => this.emitSoon(chatId, reply) }) : Promise.reject(new ChatError('chat.err.ai'))
+      ? this.brain1 ? this.brain1.answer(chat, reply, turn, { emit: () => this.emitNow(chatId, reply), emitSoon: () => this.emitSoon(chatId, reply), fromThisPc }) : Promise.reject(new ChatError('chat.err.ai'))
       : chat.url === CLAUDE_CODE
       ? this.claudeCode.answer(chat, reply, turn, { emit: () => this.emitNow(chatId, reply), emitSoon: () => this.emitSoon(chatId, reply), fromThisPc, files: this.filePaths(chat, given), filesDir: given.length ? path.join(this.filesDir, chat.id) : '' })
-      : (chat.url === CLOUD ? this.cloudAnswer : this.answer).call(this, chat, reply, turn, { terminal: fromThisPc && chat.terminal !== 'off', web: chat.web !== false && this.hasWeb(), browser: fromThisPc && chat.browser !== false && this.hasBrowser(), team: chat.team !== false && Boolean(this.team) });
+      : (chat.url === CLOUD ? this.cloudAnswer : this.answer).call(this, chat, reply, turn, { terminal: fromThisPc && chat.terminal !== 'off', web: chat.web !== false && this.hasWeb(), browser: fromThisPc && chat.browser !== false && this.hasBrowser(), team: chat.team !== false && Boolean(this.team), pictures: Boolean(this.pictures?.ready) });
     answered
       .catch((err) => {
         if (turn.controller.signal.aborted) {
@@ -528,7 +550,7 @@ export class Chats extends EventEmitter {
         yieldSlot(turn); // (stopped or failed too: the model's turn isn't held for this reply any more)
         for (const p of reply.parts) {
           if (p.type === 'thinking') p.done = true;
-          if ((p.type === 'tool' || p.type === 'browser') && (p.status === 'asking' || p.status === 'running')) p.status = 'stopped';
+          if (['tool', 'browser', 'picture'].includes(p.type) && (p.status === 'asking' || p.status === 'running')) p.status = 'stopped';
         }
         if (reply.status === 'streaming') reply.status = 'done';
         this.turns.delete(chatId);
@@ -614,8 +636,8 @@ export class Chats extends EventEmitter {
     return Boolean(b && (b.connected || b.settings.mode === 'attach' || b.found().length));
   }
 
-  async answer(chat, reply, turn, { terminal: termWanted, web: webWanted, browser: browserWanted = false, team: teamWanted = false }) {
-    const tools = termWanted || webWanted || browserWanted || teamWanted;
+  async answer(chat, reply, turn, { terminal: termWanted, web: webWanted, browser: browserWanted = false, team: teamWanted = false, pictures: picturesWanted = false }) {
+    const tools = termWanted || webWanted || browserWanted || teamWanted || picturesWanted;
     const signal = turn.controller.signal;
     const base = localBase(chat.url);
     const apiKey = this.config.localAiAt?.(base)?.apiKey || '';
@@ -637,7 +659,7 @@ export class Chats extends EventEmitter {
     if (this.noThink.has(key)) think = null;
     reply.terminal = termWanted ? (useTools ? 'on' : 'unsupported') : 'off';
     reply.tools = tools ? (useTools ? 'on' : 'unsupported') : 'off';
-    const names = toolNames({ browser: browserWanted, team: teamWanted });
+    const names = toolNames({ browser: browserWanted, team: teamWanted, pictures: picturesWanted });
     // the files sent in the chat, as the AI reads them; pictures for a model that sees
     // (Ollama says which do; another app is tried and remembered)
     let vision = caps ? caps.includes('vision') : !this.noVision.has(key);
@@ -645,7 +667,7 @@ export class Chats extends EventEmitter {
     const started = Date.now();
     const usage = { input: 0, output: 0, evalMs: 0 };
     for (let step = 0; step < MAX_STEPS; step++) {
-      const messages = this.conversation(chat, reply, { tools: useTools && termWanted, web: useTools && webWanted, browser: useTools && browserWanted, team: useTools && teamWanted, kind, given, vision });
+      const messages = this.conversation(chat, reply, { tools: useTools && termWanted, web: useTools && webWanted, browser: useTools && browserWanted, team: useTools && teamWanted, pictures: useTools && picturesWanted, kind, given, vision });
       const split = new ThinkSplitter();
       let thinkPart = null;
       let textPart = null;
@@ -682,7 +704,7 @@ export class Chats extends EventEmitter {
         calls.push(...got);
         this.emitSoon(chat.id, reply);
       };
-      const ask = { base, model: chat.model, messages, tools: useTools ? toolList({ terminal: termWanted, web: webWanted, browser: browserWanted, team: teamWanted ? this.team.tools() : null }) : null, think, options, apiKey, keepAlive: keepAliveValue(this.config.data.localKeepAlive), signal: AbortSignal.any([signal, AbortSignal.timeout(STEP_MS)]), on };
+      const ask = { base, model: chat.model, messages, tools: useTools ? toolList({ terminal: termWanted, web: webWanted, browser: browserWanted, team: teamWanted ? this.team.tools() : null, pictures: picturesWanted }) : null, think, options, apiKey, keepAlive: keepAliveValue(this.config.data.localKeepAlive), signal: AbortSignal.any([signal, AbortSignal.timeout(STEP_MS)]), on };
       // ⚡ Power: a helper PC answers this step, when one with this model is
       // free and faster than this PC (Server › ⚡ Power). The commands and
       // Local Web still run here: the helper only writes the answer.
@@ -767,7 +789,9 @@ export class Chats extends EventEmitter {
                   ? webWanted && addressOf(c.args)
                   : TEAM_TOOLS.includes(c.name)
                     ? teamWanted
-                    : browserWanted && BROWSER_TOOLS.includes(c.name),
+                    : c.name === PICTURE_TOOL.name
+                      ? picturesWanted && String(c.args?.prompt || '').trim()
+                      : browserWanted && BROWSER_TOOLS.includes(c.name),
           );
       if (!usable.length) break;
       for (const c of usable.slice(0, 4)) {
@@ -775,6 +799,7 @@ export class Chats extends EventEmitter {
         if (c.name === TERMINAL_TOOL.name) await this.command(chat, reply, turn, c, step);
         else if (BROWSER_TOOLS.includes(c.name)) await this.browserCall(chat, reply, turn, c, step);
         else if (TEAM_TOOLS.includes(c.name)) await this.teamCall(chat, reply, c, step);
+        else if (c.name === PICTURE_TOOL.name) await this.pictureCall(chat, reply, c, step);
         else await this.webCall(chat, reply, c, step);
       }
       this.emitNow(chat.id, reply);
@@ -804,11 +829,11 @@ export class Chats extends EventEmitter {
     }
     if (!model) throw new ChatError('chat.err.noModel');
     reply.model = `${provider}:${model}`;
-    const { terminal, web, browser, team } = allowed;
-    const tools = [...(terminal ? [TERMINAL_TOOL] : []), ...(web ? WEB_TOOLS : []), ...(browser ? toolSpecs(BROWSER_TOOLS) : []), ...(team ? this.team.tools() : [])];
+    const { terminal, web, browser, team, pictures } = allowed;
+    const tools = [...(terminal ? [TERMINAL_TOOL] : []), ...(web ? WEB_TOOLS : []), ...(browser ? toolSpecs(BROWSER_TOOLS) : []), ...(team ? this.team.tools() : []), ...(pictures ? [PICTURE_TOOL] : [])];
     reply.terminal = terminal ? 'on' : 'off';
     reply.tools = tools.length ? 'on' : 'off';
-    const system = systemPrompt(chat, { tools: terminal, web, browser, team, terminal: terminal ? this.terminal : null, cloud: { provider, model } });
+    const system = systemPrompt(chat, { tools: terminal, web, browser, team, pictures, terminal: terminal ? this.terminal : null, cloud: { provider, model } });
     const given = await this.givenFiles(chat, { cloud: true });
     const signal = turn.controller.signal;
     const emit = () => this.emitNow(chat.id, reply);
@@ -841,6 +866,10 @@ export class Chats extends EventEmitter {
     } else if (TEAM_TOOLS.includes(call.name)) {
       if (!allowed.team) return { content: 'The team is off in this chat.', isError: true };
       await this.teamCall(chat, reply, c, step);
+    } else if (call.name === PICTURE_TOOL.name) {
+      if (!allowed.pictures) return { content: "Nothing can make pictures here: there's no image AI on this PC and no Gemini key.", isError: true };
+      if (!String(args.prompt || '').trim()) return { content: 'Describe the picture in prompt.', isError: true };
+      await this.pictureCall(chat, reply, c, step);
     } else if (BROWSER_TOOLS.includes(call.name)) {
       if (!allowed.browser) return { content: "Chrome is off in this chat (or the message wasn't sent on the PC itself).", isError: true };
       await this.browserCall(chat, reply, turn, c, step);
@@ -878,7 +907,7 @@ export class Chats extends EventEmitter {
       if (m.status === 'error' && !m.parts.length) continue;
       for (const step of [...new Set(m.parts.map((p) => p.step ?? 0))]) {
         const parts = m.parts.filter((p) => (p.step ?? 0) === step);
-        const calls = parts.filter((p) => ['tool', 'web', 'browser'].includes(p.type) && p.status !== 'asking' && p.status !== 'running');
+        const calls = parts.filter((p) => STEP_KINDS.includes(p.type) && p.status !== 'asking' && p.status !== 'running');
         const told = calls.filter((p) => !known.has(callName(p))).map((p) => `(Earlier: ${callName(p)} ${JSON.stringify(argsOf(p)).slice(0, 300)} gave: ${clip(partResult(p), 1500)})`);
         const text = [...parts.filter((p) => p.type === 'text').map((p) => p.text), ...told].join('\n').trim();
         const used = calls.filter((p) => known.has(callName(p)));
@@ -915,7 +944,7 @@ export class Chats extends EventEmitter {
       const lines = [];
       for (const p of m.parts) {
         if (p.type === 'text' && p.text.trim()) lines.push(p.text);
-        else if (['tool', 'web', 'browser'].includes(p.type) && p.status !== 'asking' && p.status !== 'running') lines.push(`(Earlier step: ${callName(p)} ${JSON.stringify(argsOf(p)).slice(0, 300)} gave: ${clip(partResult(p), 1500)})`);
+        else if (STEP_KINDS.includes(p.type) && p.status !== 'asking' && p.status !== 'running') lines.push(`(Earlier step: ${callName(p)} ${JSON.stringify(argsOf(p)).slice(0, 300)} gave: ${clip(partResult(p), 1500)})`);
       }
       if (lines.length) add('model', [{ text: lines.join('\n\n') }]);
     }
@@ -1017,6 +1046,31 @@ export class Chats extends EventEmitter {
     if (out.isError) part.note = clip(part.forModel.replace(/^Error: /, ''), 300);
   }
 
+  // A picture the AI asked for: made (the image AI on this PC, or Gemini),
+  // kept with the chat's files, and shown in the chat as it comes.
+  async pictureCall(chat, reply, call, step) {
+    const shape = ['square', 'portrait', 'landscape', 'tall', 'wide'].includes(call.args?.shape) ? call.args.shape : 'square';
+    const part = { type: 'picture', id: id(), callId: call.id || '', step, prompt: clip(String(call.args?.prompt || ''), 1500), shape, status: 'running', file: null, model: '', note: '', forModel: '' };
+    reply.parts.push(part);
+    this.emitNow(chat.id, reply);
+    try {
+      const [pic] = await this.pictures.generate({ prompt: part.prompt, shape, count: 1 });
+      const fileId = id();
+      const name = `${(part.prompt.split(/[,.]/)[0].toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '') || 'picture').slice(0, 40)}.${pic.ext || 'png'}`;
+      const dir = path.join(this.filesDir, chat.id);
+      await fs.promises.mkdir(dir, { recursive: true });
+      await fs.promises.writeFile(path.join(dir, `${fileId}--${name}`), pic.png);
+      part.file = { id: fileId, name, kind: 'image', size: pic.png.length, width: pic.width, height: pic.height };
+      part.model = pic.model || '';
+      part.status = 'done';
+      part.forModel = `Made the picture ${name}${pic.width ? ` (${pic.width}×${pic.height})` : ''}${pic.model ? ` with ${pic.model}` : ''}; the user sees it in the chat.`;
+    } catch (err) {
+      part.status = 'error';
+      part.note = clip(err.detail || err.message, 300);
+      part.forModel = `The picture couldn't be made (${part.note || err.message}). Say so, and offer to describe it instead.`;
+    }
+  }
+
   // One command the AI asked for: asked, run, its result kept for the AI.
   async command(chat, reply, turn, call, step) {
     const command = String(call.args.command).trim().slice(0, 4000);
@@ -1098,9 +1152,9 @@ export class Chats extends EventEmitter {
   // The conversation as the AI reads it: the instructions, then every
   // message (the replies with their commands and results; earlier thinking
   // is left out), shortened from the start when it's longer than the AI reads.
-  conversation(chat, current, { tools, web = false, browser = false, team = false, kind = 'ollama', given = null, vision = false }) {
+  conversation(chat, current, { tools, web = false, browser = false, team = false, pictures = false, kind = 'ollama', given = null, vision = false }) {
     const openai = kind !== 'ollama';
-    const out = [{ role: 'system', content: systemPrompt(chat, { tools, web, browser, team, terminal: tools ? this.terminal : null }) }];
+    const out = [{ role: 'system', content: systemPrompt(chat, { tools, web, browser, team, pictures, terminal: tools ? this.terminal : null }) }];
     // (the pictures of the user's latest few messages with pictures: older ones are only named)
     const withPictures = chat.messages.filter((m) => m.role === 'user' && given?.get(m.id)?.some((p) => p.kind === 'image')).slice(-IMAGE_TURNS);
     for (const m of chat.messages) {
@@ -1128,11 +1182,11 @@ export class Chats extends EventEmitter {
         const text = parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n');
         // the calls that were made (a command, a Local Web search or page), each with what it gave
         const calls = parts
-          .filter((p) => (p.type === 'tool' || p.type === 'web' || p.type === 'browser') && p.status !== 'asking' && p.status !== 'running')
+          .filter((p) => STEP_KINDS.includes(p.type) && p.status !== 'asking' && p.status !== 'running')
           .map((p) =>
             p.type === 'tool'
               ? { p, name: TERMINAL_TOOL.name, args: { command: p.command }, result: toolResult(p) }
-              : { p, name: p.name, args: argsOf(p), result: partResult(p) },
+              : { p, name: callName(p), args: argsOf(p), result: partResult(p) },
           );
         if (!text && !calls.length) continue;
         const msg = { role: 'assistant', content: text };

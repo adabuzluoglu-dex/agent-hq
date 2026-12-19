@@ -31,11 +31,15 @@ export const brain1Model = cloudModel;
 export class Brain1Chat {
   // tools(): the hq_* and team tools' specs ({ name, description, schema });
   // call(name, args, { chat }): their answer ({ content, isError })
-  constructor({ config, coach, tools, call, languageName = () => 'English', overview = async () => '' }) {
+  // asks(name): a tool that changes something, asked first in the chat
+  // (only from this PC); question(name, args): what the owner is asked.
+  constructor({ config, coach, tools, call, languageName = () => 'English', overview = async () => '', asks = () => false, question = (name) => name }) {
     this.config = config;
     this.coach = coach;
     this.tools = tools;
     this.call = call;
+    this.asks = asks;
+    this.question = question;
     this.languageName = languageName;
     this.overview = overview;
     this.refuses = new Set(); // Claude models that took no adaptive thinking
@@ -90,6 +94,7 @@ export class Brain1Chat {
       "Your job here: see everything that's going on and tell the owner plainly what is happening, what got done, what is stuck or failing and why, how the money side is doing, and what to do next. Look before you answer: the hq_* tools read Agent HQ's live state (hq_overview first when you need the whole picture; hq_screen for a screen's facts and checks; hq_tasks and hq_task for the work; hq_activity for the newest steps; hq_studio for the videos and posts). Never guess numbers or invent facts: say what you looked at.",
       'When asked for a report (or "what\'s going on"), use these sections: **Summary** (3 lines), **Done**, **Running now**, **Problems** (each with its cause and the fix in the app, most important first; "None" if none), **Money**, **Next steps** (numbered and concrete). Name agents, tasks (title and id), models and numbers. Keep it tight: no filler.',
       "You may hand the team work with team_task (an agent, the task, and who does it: the local AI, Claude or Gemini), but only when the owner asks for it or clearly agrees; then say which agent got it and why. team_result reads a task's result.",
+      'You can also fix what you find, when the owner asks or agrees: hq_retry_task (run a failed task again, maybe on Claude), hq_cancel_task, hq_agent_rest (rest or wake an agent), hq_engine (start, stop or run the Money engine now), hq_studio_video and hq_default_worker. Each one asks the owner first in the chat; if they say no, leave it. When these tools are missing, the owner writes from another device: say what you would do instead.',
       `Write in ${this.languageName()}, in Markdown. Now: ${today}.`,
       look ? `A first look at Agent HQ right now (the tools give more):\n${clip(look, 12_000)}` : '',
     ].filter(Boolean).join('\n\n');
@@ -115,6 +120,23 @@ export class Brain1Chat {
     const part = { type: 'browser', id: id(), callId, step, name, args: Object.fromEntries(Object.entries(args || {}).slice(0, 8)), status: 'running', title: '', url: '', note: '', question: '', forModel: '' };
     reply.parts.push(part);
     emit();
+    // something that changes Agent HQ: the owner says yes first (the chat's Allow / Don't)
+    if (this.asks(name)) {
+      part.status = 'asking';
+      part.question = clip(this.question(name, args || {}), 600);
+      emit();
+      const answer = await new Promise((resolve) => {
+        turn.waiting.set(part.id, resolve);
+        setTimeout(() => resolve('deny'), 30 * 60_000).unref();
+      });
+      turn.waiting.delete(part.id);
+      part.status = answer === 'stopped' ? 'stopped' : answer === 'deny' ? 'denied' : 'running';
+      emit();
+      if (part.status !== 'running') {
+        part.forModel = part.status === 'denied' ? "The owner didn't allow it. Don't do it; say what you would have done." : 'It was stopped.';
+        return { content: part.forModel, isError: false };
+      }
+    }
     let out;
     try {
       out = await this.call(name, args || {}, { chat, signal: turn.controller.signal });
@@ -129,7 +151,7 @@ export class Brain1Chat {
     return { content: part.forModel || '(empty)', isError: Boolean(out.isError), image: out.image || null };
   }
 
-  async answer(chat, reply, turn, { emit, emitSoon }) {
+  async answer(chat, reply, turn, { emit, emitSoon, fromThisPc = false }) {
     const { provider, model: wanted } = brain1Model(chat.model);
     if (!provider) throw new Brain1Error('b1.noProvider');
     if (!this.keys()[provider]) throw new Brain1Error(provider === 'gemini' ? 'b1.noGeminiKey' : 'b1.noClaudeKey');
@@ -149,7 +171,8 @@ export class Brain1Chat {
       usage.steps += 1;
       this.coach.count({ calls: 1, input, output });
     };
-    const tools = this.tools();
+    // (the actions only for a message sent on this PC: only there can the owner allow them)
+    const tools = this.tools().filter((t) => fromThisPc || !this.asks(t.name));
     const system = await this.system();
     const history = this.history(chat, reply);
     const signal = turn.controller.signal;
