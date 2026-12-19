@@ -123,7 +123,8 @@ function facadeMaterial(kind) {
 // Foliage cards: double-sided, but lit as a round crown (not flipped per
 // side), swaying a little in the wind.
 function foliageMaterial(map, uniforms) {
-  const mat = new THREE.MeshStandardMaterial({ map, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.82, metalness: 0 });
+  // (vertex colours: the crown's inside is darker than its sunny outside)
+  const mat = new THREE.MeshStandardMaterial({ map, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.82, metalness: 0, vertexColors: true });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime;').replace(
@@ -139,7 +140,21 @@ function foliageMaterial(map, uniforms) {
       transformed.x += hqSway * hqUp * 0.3;
       transformed.z += hqSway * hqUp * 0.18;`,
     );
-    shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace(/normal \*= faceDirection;/g, ''));
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace(/normal \*= faceDirection;/g, ''))
+      // far away the texture's smaller copies average the leaves' edges away and
+      // the crowns would thin out to holes: their alpha is raised with the distance
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        #ifdef USE_MAP
+          vec2 hqTs = vec2(textureSize(map, 0));
+          vec2 hqDx = dFdx(vMapUv * hqTs);
+          vec2 hqDy = dFdy(vMapUv * hqTs);
+          float hqMip = max(0.0, 0.5 * log2(max(dot(hqDx, hqDx), dot(hqDy, hqDy))));
+          diffuseColor.a *= 1.0 + hqMip * 0.3;
+        #endif`,
+      );
   };
   mat.customProgramCacheKey = () => 'hq-foliage';
   return mat;
@@ -149,19 +164,22 @@ function foliageMaterial(map, uniforms) {
 
 // A tree: a trunk with a few boughs, and a crown of leaf cards whose
 // normals point out of the crown (it shades like a soft ball of leaves).
-function treeGeometry({ trunkH = 2.6, trunkR = 0.16, crownY = 4.6, rx = 2.3, ry = 1.9, cards = 84, card = 1.2, seed = 1 } = {}) {
+function treeGeometry({ trunkH = 2.6, trunkR = 0.16, crownY = 4.6, rx = 2.3, ry = 1.9, cards = 84, card = 1.2, seed = 1, trunk: withTrunk = true } = {}) {
   const r = rng(seed);
   const up = new THREE.Vector3(0, 1, 0);
   const center = new THREE.Vector3(0, crownY, 0);
-  // the crown: leafy lumps round the middle (one on top, a ring a little lower, one inside)
+  // the crown: leafy lumps that overlap (one on top, a ring a little lower)
+  // round a full middle, so it reads as one dense crown with a leafy outline
   const lumps = [];
-  const n = Math.max(4, Math.round(cards / 16));
-  lumps.push({ c: new THREE.Vector3(0, crownY + ry * 0.42, 0), rad: Math.min(rx, ry) * 0.62 });
+  const n = Math.max(4, Math.round(cards / 22));
+  const m = Math.min(rx, ry);
+  lumps.push({ c: new THREE.Vector3(0, crownY + ry * 0.36, 0), rad: m * 0.7 });
   for (let k = 0; k < n - 1; k++) {
     const a = (k / (n - 1)) * Math.PI * 2 + r() * 0.5;
-    const out = 0.5 + r() * 0.12;
-    lumps.push({ c: new THREE.Vector3(Math.cos(a) * rx * out, crownY - ry * 0.05 + (r() - 0.5) * ry * 0.35, Math.sin(a) * rx * out), rad: Math.min(rx, ry) * (0.5 + r() * 0.14) });
+    const out = 0.38 + r() * 0.1;
+    lumps.push({ c: new THREE.Vector3(Math.cos(a) * rx * out, crownY - ry * 0.08 + (r() - 0.5) * ry * 0.3, Math.sin(a) * rx * out), rad: m * (0.64 + r() * 0.12) });
   }
+  const inner = { c: center.clone(), rad: m * 0.72, inner: true };
   // the trunk, and a bough from its top into every lump
   const trunkParts = [];
   const trunk = new THREE.CylinderGeometry(trunkR * 0.62, trunkR * 1.15, trunkH + 0.4, 12, 3);
@@ -176,39 +194,56 @@ function treeGeometry({ trunkH = 2.6, trunkR = 0.16, crownY = 4.6, rx = 2.3, ry 
     const q = new THREE.Quaternion().setFromUnitVectors(up, d.normalize());
     trunkParts.push(placed(bough, new THREE.Matrix4().compose(fork, q, new THREE.Vector3(1, 1, 1))));
   }
-  const trunkGeo = mergeGeometries(trunkParts, false);
-  // the leaves: cards on each lump's surface, facing out (a full, round outline), a few inside
+  const trunkGeo = withTrunk ? mergeGeometries(trunkParts, false) : null;
+  // the leaves: cards on each lump's surface, facing out (a full, round outline);
+  // the middle's cards fill what the lumps leave between them
   const cardsList = [];
   const plane = new THREE.PlaneGeometry(card, card);
-  const per = Math.ceil(cards / lumps.length);
+  const per = Math.ceil((cards * 0.82) / lumps.length);
   const v = new THREE.Vector3();
   const dir = new THREE.Vector3();
   const q = new THREE.Quaternion();
   const roll = new THREE.Quaternion();
-  for (const l of lumps) {
-    for (let k = 0; k < per; k++) {
+  const tilt = new THREE.Quaternion();
+  const side = new THREE.Vector3();
+  const reach = Math.max(rx, ry) * 1.05;
+  inner.per = Math.ceil(cards * 0.18);
+  for (const l of [...lumps, inner]) {
+    const count = l.per || per;
+    for (let k = 0; k < count; k++) {
       // spread evenly over the sphere (a golden spiral), a little jitter
-      const t = (k + 0.5) / per;
+      const t = (k + 0.5) / count;
       const yy = 1 - 2 * t;
       const ring = Math.sqrt(1 - yy * yy);
       const a = k * 2.39996 + r() * 0.4;
       dir.set(Math.cos(a) * ring, yy, Math.sin(a) * ring).normalize();
-      if (dir.y < -0.75 && r() < 0.6) continue; // (fewer underneath)
-      const depth = k % 5 === 0 ? 0.45 : 0.82 + r() * 0.12;
+      if (dir.y < -0.75 && r() < 0.5) continue; // (fewer underneath)
+      const depth = l.inner ? 0.55 + r() * 0.35 : k % 4 === 0 ? 0.55 : 0.84 + r() * 0.12;
       const at = l.c.clone().addScaledVector(dir, l.rad * depth);
       q.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
       roll.setFromAxisAngle(dir, r() * Math.PI * 2);
       q.premultiply(roll);
+      // (tilted a little off the surface, each its own way: no even scales of leaves)
+      side.set(r() - 0.5, r() - 0.5, r() - 0.5).cross(dir).normalize();
+      tilt.setFromAxisAngle(side, (r() - 0.5) * 1.3);
+      q.premultiply(tilt);
       const sc = 0.85 + r() * 0.35;
       const g = placed(plane, new THREE.Matrix4().compose(at, q, new THREE.Vector3(sc, sc, sc)));
       const pos = g.attributes.position;
       const nor = g.attributes.normal;
+      const col = new Float32Array(pos.count * 3);
       for (let i = 0; i < pos.count; i++) {
         // lit as one round crown, with each lump's own bulge
         v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).sub(center);
+        // (the deeper inside and the lower, the darker: leaves shade each other)
+        const out = Math.min(1, v.length() / reach);
+        const lift = Math.max(0, Math.min(1, (pos.getY(i) - (crownY - ry)) / (2 * ry)));
+        const tone = (0.42 + 0.58 * out * out) * (0.78 + 0.22 * lift);
+        col.set([tone, tone, tone], i * 3);
         v.set(v.x / rx, v.y / ry, v.z / rx).normalize().multiplyScalar(0.6).addScaledVector(dir, 0.4).normalize();
         nor.setXYZ(i, v.x, v.y, v.z);
       }
+      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
       cardsList.push(g);
     }
   }
@@ -886,8 +921,9 @@ export class City {
             const lz = run.along === 'x' ? z + run.face * reach : z;
             this.lightPools.push({ x: lx, z: lz, r: 11, color: [255, 212, 160], a: 1 });
           }
-          // street trees between the lamps (twice as many, never on a lamp), in pits by the curb
-          const treesN = lampsN * 2;
+          // street trees between the lamps, close enough that their crowns meet
+          // (four to a lamp, never on one), in pits by the curb
+          const treesN = lampsN * 4;
           for (let k = 0; k < treesN; k++) {
             const t = run.a + ((k + 0.5) * len) / treesN;
             const across = run.fixed - run.face * 0.8;
@@ -975,41 +1011,59 @@ export class City {
     this.foliage = [foliageMaterial(leaves, this.uniforms), foliageMaterial(leavesWarm, this.uniforms)];
     this.foliageMeshes = []; // (the ambient occlusion pass skips them: it can't see through their cut-out leaves)
     const kinds = {
-      round: treeGeometry({ seed: 3, cards: 110, card: 1.05 }),
-      tall: treeGeometry({ seed: 5, trunkH: 2.2, crownY: 5.2, rx: 1.4, ry: 2.6, cards: 90, card: 0.95 }),
-      small: treeGeometry({ seed: 9, trunkH: 1.5, trunkR: 0.1, crownY: 2.9, rx: 1.45, ry: 1.25, cards: 64, card: 0.8 }),
-      far: treeGeometry({ seed: 11, cards: 36, card: 1.6 }),
+      round: treeGeometry({ seed: 3, rx: 2.6, ry: 2.0, cards: 170, card: 1.05 }),
+      tall: treeGeometry({ seed: 5, trunkH: 2.2, crownY: 5.2, rx: 1.5, ry: 2.6, cards: 130, card: 0.95 }),
+      small: treeGeometry({ seed: 9, trunkH: 1.5, trunkR: 0.1, crownY: 2.9, rx: 1.55, ry: 1.3, cards: 90, card: 0.8 }),
+      far: treeGeometry({ seed: 11, rx: 2.6, ry: 2.0, cards: 48, card: 1.6 }),
+      bush: treeGeometry({ seed: 13, trunkH: 0, crownY: 0.5, rx: 0.85, ry: 0.55, cards: 46, card: 0.55, trunk: false }),
     };
     const r = rng(4242);
-    const plant = { round: [], tall: [], small: [], far: [] };
-    const add = (kind, x, z, s = 1) => plant[kind].push({ x, z, s: s * (0.85 + r() * 0.3), ry: r() * Math.PI * 2, tint: r() });
+    const plant = { round: [], tall: [], small: [], far: [], bush: [] };
+    const add = (kind, x, z, s = 1) => plant[kind].push({ x, z, s: s * (0.88 + r() * 0.24), ry: r() * Math.PI * 2, tint: r() });
+    // a clump of shrubs: a few bushes of different sizes close together
+    const shrubs = (x, z, n = 3, spread = 0.9) => {
+      for (let k = 0; k < n; k++) add('bush', x + (r() - 0.5) * spread * 2, z + (r() - 0.5) * spread * 2, 0.8 + r() * 0.55);
+    };
     const lot = this.lot;
-    // the HQ's block: rows on the north and east lawns, small trees by the pool, two by the plaza
-    for (let x = lot.x0 + 3; x <= lot.x1 - 2; x += 8) add('round', x, -6.2, 1.05);
-    for (let z = 0; z <= 24; z += 6.5) add('tall', 42.2, z, 1);
-    for (const x of [-1.5, 2.5, 33.5, 37.5, 41.5]) add('small', x, 28.6, 1);
-    for (const z of [2.5, 16]) add('small', -3.8, z, 0.9);
-    add('round', -6.5, 22.5, 1.1);
-    add('round', -6.5, 28.5, 1.0);
-    // the street trees
-    for (const t of this.streetTrees) add('round', t.x, t.z, 0.95);
-    // the park: loose groups
+    // the HQ's block: close rows on the north and east lawns (their crowns meet),
+    // small trees by the pools, a row by the plaza; shrubs under and between them
+    for (let x = lot.x0 + 2.5; x <= lot.x1 - 2; x += 5.6) add('round', x, -6.2, 1.08);
+    for (let x = lot.x0 + 5.3; x <= lot.x1 - 4; x += 5.6) shrubs(x, -4.2, 3, 0.8);
+    for (let z = -1; z <= 25; z += 4.3) add('tall', 42.2, z, 1.05);
+    for (let z = 1.2; z <= 23; z += 4.3) shrubs(40.4, z, 2, 0.6);
+    for (const x of [-1.5, 2.2, 33.8, 37.5, 41.2]) add('small', x, 28.8, 1.05);
+    for (const x of [0.3, 35.6, 39.4]) shrubs(x, 27.2, 3, 0.7);
+    for (const z of [2.5, 16]) add('small', -3.8, z, 0.95);
+    for (const z of [18.6, 23.4, 28.2]) add('round', -6.2, z, 1.1);
+    for (const z of [21, 25.8]) shrubs(-3.6, z, 3, 0.9);
+    for (const [x, z] of [[-7.6, 9.2], [-7.6, 11.8], [-4, 9], [-4, 12]]) shrubs(x, z, 2, 0.4);
+    // the street trees, each with a little planting in its pit
+    for (const t of this.streetTrees) {
+      add('round', t.x, t.z, 1.0);
+      add('bush', t.x + (r() - 0.5) * 0.3, t.z + (r() - 0.5) * 0.3, 0.55);
+    }
+    // the park: groves and open lawns, shrubs at their edges
     if (this.park) {
       const p = this.park;
-      for (let k = 0; k < 34; k++) {
-        const x = p.x0 + 3 + r() * (p.x1 - p.x0 - 6);
-        const z = p.z0 + 3 + r() * (p.z1 - p.z0 - 6);
+      const groves = [];
+      for (let k = 0; k < 9; k++) groves.push([p.x0 + 5 + r() * (p.x1 - p.x0 - 10), p.z0 + 5 + r() * (p.z1 - p.z0 - 10)]);
+      for (let k = 0; k < 140; k++) {
+        const [gx, gz] = groves[k % groves.length];
+        const x = gx + (r() - 0.5) * 12;
+        const z = gz + (r() - 0.5) * 12;
+        if (x < p.x0 + 2 || x > p.x1 - 2 || z < p.z0 + 2 || z > p.z1 - 2) continue;
         if (Math.abs(x - this.parkCenter.x) < 11 && Math.abs(z - this.parkCenter.z) < 11) continue;
-        if (Math.abs(z - this.parkCenter.z) < 2.6 || Math.abs(x - this.parkCenter.x) < 2.6) continue;
-        add(r() < 0.3 ? 'tall' : 'round', x, z, 0.9 + r() * 0.35);
+        if (Math.abs(z - this.parkCenter.z) < 2.8 || Math.abs(x - this.parkCenter.x) < 2.8) continue;
+        if (k % 3 === 2) shrubs(x, z, 2, 0.7);
+        else add(r() < 0.3 ? 'tall' : 'round', x, z, 0.95 + r() * 0.3);
       }
     }
-    // the garden courts of the blocks round about
+    // the garden courts of the blocks round about: full of trees
     for (const c of this.courtyards) {
       const gap = Math.hypot(Math.max(0, FLOOR.x0 - c.x1, c.x0 - FLOOR.x1), Math.max(0, FLOOR.z0 - c.z1, c.z0 - FLOOR.z1));
-      const kind = gap > 120 ? 'far' : 'round';
-      const n = Math.max(2, Math.floor(((c.x1 - c.x0) * (c.z1 - c.z0)) / 160));
-      for (let k = 0; k < n; k++) add(kind, c.x0 + 2 + r() * Math.max(0.5, c.x1 - c.x0 - 4), c.z0 + 2 + r() * Math.max(0.5, c.z1 - c.z0 - 4), 0.9 + r() * 0.3);
+      const kind = gap > 80 ? 'far' : 'round';
+      const n = Math.max(3, Math.floor(((c.x1 - c.x0) * (c.z1 - c.z0)) / 95));
+      for (let k = 0; k < n; k++) add(kind, c.x0 + 2 + r() * Math.max(0.5, c.x1 - c.x0 - 4), c.z0 + 2 + r() * Math.max(0.5, c.z1 - c.z0 - 4), 0.95 + r() * 0.3);
     }
     // near ones cast shadows (they're inside the sun's shadow area); far ones don't
     const near = (t) => t.x > -40 && t.x < 76 && t.z > -36 && t.z < 58;
@@ -1018,8 +1072,8 @@ export class City {
         const group = list.filter((t) => near(t) === shadow);
         if (!group.length) continue;
         const ms = group.map((t) => matrixAt(t.x, GROUND, t.z, { ry: t.ry, sx: t.s, sy: t.s, sz: t.s }));
-        const tints = group.map((t) => new THREE.Color().setHSL(0.27 + (t.tint - 0.5) * 0.05, 0.25 + t.tint * 0.15, 0.72 + t.tint * 0.2));
-        this.instanced(kinds[kind].trunk, barkMat, ms, { shadow });
+        const tints = group.map((t) => new THREE.Color().setHSL(0.27 + (t.tint - 0.5) * 0.05, 0.25 + t.tint * 0.15, 0.8 + t.tint * 0.18));
+        if (kinds[kind].trunk) this.instanced(kinds[kind].trunk, barkMat, ms, { shadow });
         const crown = this.instanced(kinds[kind].crown, this.foliage[kind === 'small' || kind === 'tall' ? 1 : 0], ms, { shadow, colors: tints });
         if (crown) this.foliageMeshes.push(crown);
       }

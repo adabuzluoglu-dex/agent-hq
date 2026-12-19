@@ -407,16 +407,27 @@ export function leafCard({ seed = 71, size = 512, greens = ['#2f5a24', '#3d6e2b'
   const g = col.getContext('2d');
   g.clearRect(0, 0, size, size);
   const c = size / 2;
-  // a few overlapping sprays of leaves (an uneven outline, gaps between),
-  // and a dense middle (the crown's inner shell samples it)
-  const sprays = [[c, c, c * 0.34]];
-  for (let k = 0; k < 6; k++) {
+  // overlapping sprays of leaves: an uneven, leafy outline, but full inside
+  // (under the leaves, a shadowed layer of the leaves behind them)
+  // (many small sprays, not a few big ones: the outline is lobed and leafy, not a row of discs)
+  const sprays = [[c, c, c * 0.3]];
+  for (let k = 0; k < 26; k++) {
     const a = r() * Math.PI * 2;
-    const d = c * (0.22 + r() * 0.36);
-    sprays.push([c + Math.cos(a) * d, c + Math.sin(a) * d, c * (0.2 + r() * 0.22)]);
+    const d = Math.sqrt(r()) * c * 0.6;
+    sprays.push([c + Math.cos(a) * d, c + Math.sin(a) * d, c * (0.11 + r() * 0.13)]);
   }
   for (const [sx, sy, sr] of sprays) {
-    const n = Math.round((sr * sr) / 55);
+    const grd = g.createRadialGradient(sx, sy, 0, sx, sy, sr * 0.82);
+    grd.addColorStop(0, shade(greens[greens.length - 1], 0.62));
+    grd.addColorStop(0.75, shade(greens[0], 0.7));
+    grd.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = grd;
+    g.beginPath();
+    g.arc(sx, sy, sr * 0.82, 0, Math.PI * 2);
+    g.fill();
+  }
+  for (const [sx, sy, sr] of sprays) {
+    const n = Math.round((sr * sr) / 20);
     for (let i = 0; i < n; i++) {
       const a = r() * Math.PI * 2;
       const d = Math.sqrt(r()) * sr;
