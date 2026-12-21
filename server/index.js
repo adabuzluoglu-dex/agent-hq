@@ -869,6 +869,8 @@ const MIME = {
   '.ico': 'image/x-icon',
   '.webmanifest': 'application/manifest+json',
   '.woff2': 'font/woff2',
+  '.webp': 'image/webp',
+  '.bin': 'application/octet-stream',
 };
 
 function serveStatic(req, res, url) {
@@ -877,7 +879,9 @@ function serveStatic(req, res, url) {
   if (url.pathname.endsWith('/')) file = path.join(file, 'index.html');
   fs.readFile(file, (err, body) => {
     if (err) return send(res, 404, { error: 'Not found' });
-    const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' };
+    // (the people of the 3D view are big and asked for by version: the browser keeps them)
+    const keep = url.pathname.startsWith('/models/') && url.searchParams.has('v');
+    const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': keep ? 'private, max-age=31536000, immutable' : 'no-cache' };
     // Opening the HQ link with ?token=… remembers it, so an iPad Home Screen
     // icon keeps working without the token in the address.
     if (ACCESS_TOKEN && url.searchParams.get('token') === ACCESS_TOKEN) {

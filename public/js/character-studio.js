@@ -1,9 +1,9 @@
-import { appearance, swatches, styles, proportions, maxDesigns, randomLook } from './characters.js';
+import { appearance, dressed, fits, swatches, styles, maxDesigns, randomLook } from './characters.js';
 import { esc } from './markdown.js';
 import { t } from './i18n.js';
 
 const label = k => esc(t('wardrobe.' + k));
-const tabs = { face: ['skin','eyes','jaw','frames'], hair: ['cut','hair','beard'], outfit: ['outfit','shirt','pants','shoes'], body: proportions.slice(0,2) };
+const tabs = { face: ['figure','face','skin','eyes','age','jaw','nose','lips','cheeks','frames'], hair: ['cut','hair','beard'], outfit: ['outfit','shirt','pants','shoes'], body: ['figure','height','build'] };
 
 // A drawing is also available on PCs without WebGL.
 function flat(canvas, look) {
@@ -18,7 +18,7 @@ function flat(canvas, look) {
   c.clearRect(0,0,canvas.width,canvas.height);
   c.translate(canvas.width/2,0);
   c.scale(canvas.height/100,canvas.height/100);
-  if (look.cut !== 'bald') oval(0,43,26,['long','waves','bob'].includes(look.cut)?42:31,look.hair);
+  if (look.cut !== 'bald') oval(0,43,26,['long','waves','bob','bangs'].includes(look.cut)?42:31,look.hair);
   oval(0,103,34+look.build*.15,29,look.shirt);
   oval(0,68,10,14,look.skin);
   oval(0,46,19+look.jaw*.04,27,look.skin);
@@ -40,28 +40,33 @@ let preview;
 const snapshots = new Map();
 export function studioPortrait(i, a) {
   const look = appearance(i, a);
+  const drawn = Boolean(preview?.previewReady(look));
   const key = JSON.stringify(look);
   const old = snapshots.get(a.id);
-  if (old?.key === key && old.renderer === preview) return old.src;
+  if (old?.key === key && old.drawn === drawn) return old.src;
   const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 112;
-  if (preview) preview(canvas, look);
-  else flat(canvas, look);
+  canvas.width = canvas.height = 176;
+  if (!drawn || !preview.drawPreview(canvas, look)) flat(canvas, look);
   const src = canvas.toDataURL();
-  snapshots.set(a.id, { key, src, renderer: preview });
+  snapshots.set(a.id, { key, src, drawn });
   return src;
 }
 
 let loading;
-export async function preparePortraits() {
-  if (!loading) loading = import('./studio-preview.js').then(({ drawPreview }) => {
+// The real portraits need the people of the 3D headquarters: their pack, and
+// what these agents wear. True once there's something new to show.
+export async function preparePortraits(agents = []) {
+  loading ||= import('./studio-preview.js').then(async (m) => {
     const probe = document.createElement('canvas');
     probe.width = probe.height = 32;
-    drawPreview(probe, appearance(0));
-    preview = drawPreview;
+    await m.preparePreview([appearance(0)]);
+    m.drawPreview(probe, appearance(0));
+    preview = m;
     return true;
   }).catch(() => false);
-  return loading;
+  if (!(await loading)) return false;
+  await preview.preparePreview(agents.map((a, i) => appearance(i, a)));
+  return true;
 }
 
 export function startDesign(agent, index, create) {
@@ -76,7 +81,7 @@ export function startDesign(agent, index, create) {
 function pick(draft, slot) {
   draft.slot = slot;
   draft.name = slot === -1 ? '' : draft.designs[slot].name;
-  draft.look = slot === -1 ? randomLook() : { ...appearance(draft.index), ...draft.designs[slot].look };
+  draft.look = slot === -1 ? randomLook() : appearance(draft.index, { brain: { wardrobe: [draft.designs[slot]] } });
 }
 
 export function designPatch(draft) {
@@ -87,7 +92,7 @@ export function designPatch(draft) {
 function field(key, look) {
   const val = look[key];
   const title = '<legend>' + label(key) + '</legend>';
-  if (styles[key]) return `<fieldset>${title}<div class="studio-options">${styles[key].map(v => `<button type="button" data-choice="${key}" value="${v}" aria-pressed="${v===val}">${label(v)}</button>`).join('')}</div></fieldset>`;
+  if (styles[key]) return `<fieldset>${title}<div class="studio-options">${styles[key].filter(v => fits(v, look)).map(v => `<button type="button" data-choice="${key}" value="${v}" aria-pressed="${v===val}">${key === 'face' ? v : label(v)}</button>`).join('')}</div></fieldset>`;
   if (swatches[key]) return `<fieldset>${title}<div class="studio-colors">${swatches[key].map(v => `<button type="button" data-choice="${key}" value="${v}" aria-label="${label(key)} ${v}" style="--swatch:${v}" aria-pressed="${v===val}"></button>`).join('')}<input type="color" aria-label="${label(key)}" data-field="${key}" value="${val}"></div></fieldset>`;
   return `<fieldset>${title}<input type="range" min="0" max="100" data-field="${key}" aria-label="${label(key)}" value="${val}"></fieldset>`;
 }
@@ -120,20 +125,24 @@ export function renderWardrobe(panel, draft, agents, { exit, change, save }) {
   const form = panel.querySelector('form');
   const find = sel => form.querySelector(sel);
   const canvas = find('canvas');
-  const draw = () => {
+  // (at most once a frame: a slider moves faster than a person is made)
+  let asked = 0;
+  const paint = () => {
+    asked = 0;
     if (!form.isConnected) return;
-    if (preview) preview(canvas,d.look,d.angle,d.close);
-    else flat(canvas,d.look);
+    if (!preview) flat(canvas,d.look);
+    else if (!preview.drawPreview(canvas,d.look,d.angle,d.close)) preview.preparePreview([{ ...d.look }]).then(draw, () => {});
     for (const b of form.querySelectorAll('[data-turn],[data-distance]')) b.hidden = !preview;
     find('[data-distance]').textContent = t(d.close ? 'wardrobe.body' : 'wardrobe.face');
   };
+  const draw = () => { asked ||= requestAnimationFrame(paint); };
   function controls() {
     for (const b of form.querySelectorAll('[data-section]')) b.setAttribute('aria-pressed', b.dataset.section === d.tab);
     find('.studio-fields').innerHTML = tabs[d.tab].map(k=>field(k,d.look)).join('');
     draw();
   }
   controls();
-  if (!preview) preparePortraits().then(draw);
+  if (!preview) preparePortraits(agents).then(draw);
   let drag;
   canvas.onpointerdown = e => { canvas.setPointerCapture(e.pointerId); drag = e.clientX; };
   canvas.onpointermove = e => {
@@ -172,7 +181,10 @@ export function renderWardrobe(panel, draft, agents, { exit, change, save }) {
       d.tab = k.section;
       d.close = ['face','hair'].includes(d.tab);
     }
-    if (k.choice) {
+    if (k.choice === 'figure') {
+      d.look = dressed({ ...d.look, figure: b.value });
+      controls();
+    } else if (k.choice) {
       d.look[k.choice] = b.value;
       for (const chip of b.parentElement.querySelectorAll('[data-choice]')) chip.setAttribute('aria-pressed',chip===b);
       const color = b.parentElement.querySelector('input');

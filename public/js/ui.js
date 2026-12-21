@@ -108,7 +108,7 @@ const panel = $('#panel');
 installIcons();
 new MutationObserver(() => {
   if (document.documentElement.hasAttribute('data-view3d')) {
-    preparePortraits().then(ok => { if (ok && state.view.name === 'team') renderRoster(); });
+    preparePortraits(state.agents).then(ok => { if (ok && state.view.name === 'team') renderRoster(); });
   }
 }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-view3d'] });
 const panelWrap = $('#panel-wrap');

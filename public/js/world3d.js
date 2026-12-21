@@ -50,7 +50,9 @@ import { H, W, doorList, items, roomOf, rooms, spots, walls } from './world.js';
 import { levelOf } from './models.js';
 import { Sky } from './world3d-sky.js';
 import { City, GROUND, MIN_ELEVATION } from './world3d-city.js';
-import { makePerson } from './world3d-people.js';
+import { loadPeople, lookReady, makePerson, prepareLook } from './world3d-people.js';
+import { Motion } from './world3d-motion.js';
+import { appearance } from './characters.js';
 import { areaUV, blur, brushed, concrete, hedge, lathe, makeCanvas, planarUV, planks, rng, roundedBox, roundedCylinder, shade, slabs, toTexture, weave } from './world3d-kit.js';
 
 const WALL_H = 2.9; // glass partitions
@@ -71,6 +73,7 @@ const pixelRatioFor = (q) => {
 const nextFrame = () => new Promise((done) => (document.hidden ? setTimeout(done, 16) : requestAnimationFrame(() => done())));
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
+const _v = new THREE.Vector3();
 
 // The floor's baked maps: the soft shadows under furniture and along walls
 // (ambient occlusion), and the light pools of the lamps at night.
@@ -205,7 +208,7 @@ export class World3D {
     ];
     for (let i = 0; i < steps.length; i++) {
       if (gone()) return false;
-      steps[i]();
+      await steps[i]();
       progress((i + 1) / (steps.length + 2));
       await nextFrame();
     }
@@ -1578,8 +1581,10 @@ export class World3D {
 
   // ---------- the people ----------
 
-  buildPeople() {
+  async buildPeople() {
     const arr = [...this.game.residents.values()];
+    await loadPeople();
+    await Promise.all(arr.map((r) => prepareLook(appearance(r.index, r.data))));
     for (const r of arr) this.addPerson(r);
     this.selRing = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.5, 64), new THREE.MeshBasicMaterial({ color: '#ffd36b', transparent: true, opacity: 0.9, depthWrite: false }));
     this.selRing.rotation.x = -Math.PI / 2;
@@ -1605,7 +1610,29 @@ export class World3D {
     label.position.set(0, 2.0, 0);
     root.add(label);
     this.scene.add(root);
-    this.residents.set(r.id, { r, design: a.brain?.wardrobe?.[0]?.look, root, body: person.body, chest: person.chest, head: person.head, arms: person.arms, legs: person.legs, mesh: person.mesh, hit, tag, label, heading: 0, last: { x: r.x, y: r.y }, tagKey: '' });
+    this.residents.set(r.id, { r, design: a.brain?.wardrobe?.[0]?.look, person, motion: new Motion(person), root, hit, tag, label, heading: 0, last: { x: r.x, y: r.y }, speed: 0, tagKey: '' });
+  }
+
+  // A new design: its clothes and hair are loaded first, then it changes at once.
+  redress(p, r, design) {
+    p.design = design;
+    const look = appearance(r.index, r.data);
+    const change = () => {
+      if (this.disposed || p.design !== design) return;
+      const next = makePerson(r.index, r.data, look);
+      const motion = new Motion(next);
+      motion.phase = p.motion.phase;
+      motion.seed = p.motion.seed;
+      next.root.position.copy(p.root.position);
+      next.root.rotation.copy(p.root.rotation);
+      next.root.add(p.hit, p.label);
+      p.person.dispose();
+      Object.assign(p, { person: next, motion, root: next.root });
+      this.scene.add(next.root);
+      this.renderer.shadowMap.needsUpdate = true;
+    };
+    if (lookReady(look)) change();
+    else prepareLook(look).then(change, () => {});
   }
 
   // the rooms' names, on the floor by their doors (game.labels3d: set by the interface)
@@ -1878,21 +1905,14 @@ export class World3D {
     if (!this.game.residents.has(r.id)) return;
     const design = r.data.brain?.wardrobe?.[0]?.look;
     if (p.design !== design) {
-      if (JSON.stringify(p.design) !== JSON.stringify(design)) {
-        const next = makePerson(r.index, r.data);
-        p.root.remove(p.mesh);
-        p.mesh.geometry.dispose();
-        p.mesh.material.dispose();
-        p.mesh.skeleton.dispose();
-        p.root.add(next.mesh);
-        for (const key of ['mesh', 'body', 'chest', 'head', 'arms', 'legs']) p[key] = next[key];
-      }
-      p.design = design;
+      if (JSON.stringify(p.design) !== JSON.stringify(design)) this.redress(p, r, design);
+      else p.design = design;
     }
     const moving = Boolean(r.path?.length);
     const dx = r.x - p.last.x;
     const dz = r.y - p.last.y;
     p.last = { x: r.x, y: r.y };
+    if (dt > 0) p.speed += (Math.min(3, Math.hypot(dx, dz) / dt) - p.speed) * Math.min(1, dt * 6);
     let want = p.heading;
     if (moving && Math.hypot(dx, dz) > 1e-4) want = Math.atan2(dx, dz);
     else if (!moving && r.spot?.face) {
@@ -1902,86 +1922,94 @@ export class World3D {
     let diff = want - p.heading;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
-    p.heading += diff * Math.min(1, dt * 10);
-    const pose = moving ? 'walk' : r.pose || 'stand';
-    const tag = r.spot?.tag || '';
-    const seat = { desk: 0.47, couch: 0.45, armchair: 0.5, feast: 0.47, eat: 0.47, war: 0.47, read: 0.47 }[tag] ?? 0.47;
-    p.root.position.set(r.x, 0, r.y);
-    p.root.rotation.set(0, p.heading, 0);
-    p.body.scale.set(1, 1, 1);
-    p.label.position.y = pose === 'sleep' ? 1.0 : pose === 'sit' ? 1.6 : 2.0;
-    const { body, chest, arms, legs, head } = p;
-    body.rotation.set(0, 0, 0);
-    chest.rotation.set(0, 0, 0);
-    head.rotation.set(0, 0, 0);
-    body.position.set(0, 0.95, 0);
-    let jump = 0;
-    if (r.emote?.jump && r.emote.until > t) jump = Math.abs(Math.sin(t * 7)) * 0.25;
-    if (pose === 'walk') {
-      const ph = r.walk * 1.1;
-      const s = Math.sin(ph);
-      for (const l of legs) {
-        l.hip.rotation.set(s * 0.55 * l.side, 0, 0);
-        l.knee.rotation.set(Math.max(0, -s * l.side) * 0.9, 0, 0);
-      }
-      for (const a of arms) {
-        a.shoulder.rotation.set(-s * 0.45 * a.side, 0, a.side * 0.06);
-        a.elbow.rotation.set(-0.25, 0, 0);
-      }
-      body.position.y = 0.95 + Math.abs(Math.cos(ph)) * 0.03;
-      chest.rotation.y = s * 0.06;
-    } else if (pose === 'sit') {
-      body.position.set(0, (seat + 0.06) / p.mesh.scale.y, 0.05);
-      for (const l of legs) {
-        l.hip.rotation.set(-1.5, 0, l.side * 0.05);
-        l.knee.rotation.set(1.45, 0, 0);
-      }
-      const typing = tag === 'desk' && WORKING.has(r.status);
-      for (const a of arms) {
-        if (typing) {
-          a.shoulder.rotation.set(-0.52 + Math.sin(t * 13 + a.side) * 0.024, -a.side * 0.25, -a.side * 0.1);
-          a.elbow.rotation.set(-1.04 + Math.sin(t * 17 + a.side) * 0.035, 0, 0);
-        } else {
-          a.shoulder.rotation.set(-0.35, 0, a.side * 0.1);
-          a.elbow.rotation.set(-0.9, 0, 0);
-        }
-      }
-      chest.rotation.x = typing ? 0.06 : -0.05;
-      if (typing) {
-        head.rotation.x = .085 + .035 * Math.sin(t * 1.8);
-        head.rotation.y = Math.tanh(Math.sin(t*.68+r.index)*3)*.2;
-      }
-    } else if (pose === 'sleep') {
-      // lying on the day bed: the head to the north, on the pillow
-      p.root.position.set(r.x + 0.05, 0, r.y + 0.32);
-      p.root.rotation.set(0, 0, 0);
+    p.heading += diff * Math.min(1, dt * 7);
+    const state = this.stateOf(p, r, t, moving);
+    const lying = state.pose === 'sleep';
+    if (lying) {
+      // on the day bed: the head to the north, on the pillow
       p.heading = 0;
-      body.position.set(0, 0.56, 0);
-      body.rotation.set(-Math.PI / 2, 0, 0);
-      for (const l of legs) {
-        l.hip.rotation.set(0, 0, 0);
-        l.knee.rotation.set(0.15, 0, 0);
-      }
-      for (const a of arms) {
-        a.shoulder.rotation.set(0, 0, a.side * 0.18);
-        a.elbow.rotation.set(-0.3, 0, 0);
-      }
-      body.scale.y = 1 + Math.sin(t * 1.6) * 0.008;
-    } else {
-      for (const l of legs) {
-        l.hip.rotation.set(0, 0, l.side * 0.03);
-        l.knee.rotation.set(0, 0, 0);
-      }
-      const breath = Math.sin(t * 2 + r.index) * 0.02;
-      for (const a of arms) {
-        a.shoulder.rotation.set(breath, 0, a.side * 0.08);
-        a.elbow.rotation.set(-0.12, 0, 0);
-      }
-      head.rotation.y = Math.sin(t * 0.4 + r.index * 2) * 0.25;
-    }
-    if (pose !== 'sleep') chest.rotation.x += .009 * Math.sin(t * 1.8 + r.index);
-    body.position.y += jump;
+      p.root.position.set(r.x + 0.05, state.bed, r.y + 0.24);
+    } else p.root.position.set(r.x, 0, r.y);
+    p.root.rotation.set(0, p.heading, 0);
+    p.label.position.y = lying ? 0.55 : state.pose === 'sit' ? 1.62 : p.person.eyeHeight + 0.42;
+    // near the camera every detail, farther away less
+    const d = this.camera.position.distanceTo(p.root.position) * Math.tan((this.camera.fov * Math.PI) / 360) * 2.9;
+    const near = this.quality >= 2 ? 7.5 : this.quality === 1 ? 6 : 4;
+    p.person.detail(d < near ? 0 : d < near * 3 ? 1 : 2);
+    p.motion.update(dt, t, state);
     this.updateTag(p, t);
+  }
+
+  // What someone does with their body, from what the game says they're doing.
+  stateOf(p, r, t, moving) {
+    if (moving) return { pose: 'walk', speed: Math.max(0.5, p.speed), talking: false };
+    const tag = r.spot?.tag || '';
+    const status = r.status;
+    const busy = WORKING.has(status);
+    const talking = Boolean(r.speech && r.speech.until > t && (!r.speechFrom || t >= r.speechFrom));
+    const s = { pose: r.pose || 'stand', act: '', talking, smile: status === 'done' || talking ? 0.45 : 0.1, seat: 0.47 };
+    if (r.emote?.jump && r.emote.until > t) {
+      s.jump = true;
+      s.smile = 0.9;
+    }
+    if (status === 'error') Object.assign(s, { smile: 0, brow: 0.7 });
+    if (r.pose === 'sleep') return { ...s, pose: 'sleep', bed: 0.43 };
+    const place = this.placeOf(r.spot);
+    if (s.pose === 'sit') {
+      Object.assign(s, { edge: place.edge, top: place.top });
+      if (tag === 'desk') Object.assign(s, { act: busy ? 'type' : 'browse', keys: { y: 0.765, z: 0.50 }, forward: 0.09, look: { x: Math.sin(t * 0.21 + r.index) > 0.3 ? 0.33 : -0.33, y: 1.1, z: 0.98 } });
+      else if (tag === 'couch') Object.assign(s, { act: 'lap', seat: 0.44, cross: r.index % 2 === 0 });
+      else if (tag === 'armchair') Object.assign(s, { act: 'tablet', seat: 0.43, look: { x: 0.05, y: 0.85, z: 0.6 } });
+      else if (tag === 'war') s.act = 'table';
+      else if (tag === 'read') Object.assign(s, { act: 'read', look: { x: 0, y: 0.78, z: 0.55 } });
+      else s.act = 'mug';
+    } else {
+      const acts = { quest: 'crossed', fire: 'warm', ale: 'mug', water: 'mug', cook: 'machine', present: 'point', console: 'tablet', inspect: 'tablet', count: 'tablet', admire: r.index % 2 ? 'behind' : 'hips', browse: 'shelf', anvil: 'work', tinker: 'work', walk: 'phone', chat: r.index % 2 ? 'crossed' : '' };
+      s.act = acts[tag] || '';
+      if (['tablet', 'phone'].includes(s.act)) s.look = { x: 0.05, y: 1.2, z: 0.6 };
+      s.top = place.top;
+    }
+    // someone who needs your answer looks up at you, and waves now and then
+    if (status === 'asking') {
+      Object.assign(s, { look: this.toLocal(p, this.camera.position), brow: 0.6, smile: 0.35 });
+      if (s.pose === 'stand' && Math.sin(t * 0.9 + r.index) > 0.55) s.act = 'wave';
+    }
+    // people who talk look at each other
+    if (talking || (r.chattedAt && t - r.chattedAt < 9)) {
+      const other = [...this.residents.values()].find((o) => o !== p && o.r.spot?.room === r.spot?.room && Math.abs((o.r.chattedAt || -99) - r.chattedAt) < 0.1);
+      if (other) s.look = this.toLocal(p, _v.set(other.r.x, other.r.pose === 'sit' ? 1.2 : 1.55, other.r.y));
+    }
+    return s;
+  }
+
+  // A point of the world, seen from a person.
+  toLocal(p, v) {
+    const x = v.x - p.root.position.x;
+    const z = v.z - p.root.position.z;
+    const c = Math.cos(p.heading);
+    const s = Math.sin(p.heading);
+    return { x: x * c - z * s, y: v.y, z: x * s + z * c };
+  }
+
+  // What stands in front of a spot (a table's near edge and its top), worked out once.
+  placeOf(spot) {
+    if (!spot) return { edge: 0.36, top: 0.77 };
+    this.places ||= new Map();
+    if (this.places.has(spot)) return this.places.get(spot);
+    const [fx, fz] = FACE[spot.face] || FACE.down;
+    const tops = { desk: 0.76, feasttable: 0.77, taverntable: 0.76, wartable: 0.77, readingdesk: 0.765, countingdesk: 0.765, bar: 1.05, cauldron: 0.95, forgebench: 0.925, anvil: 0.9 };
+    let found = { edge: 0.36, top: 0.77 };
+    for (let d = 0.1; d < 1.1; d += 0.03) {
+      const x = spot.x + fx * d;
+      const z = spot.y + fz * d;
+      const it = items.find((i) => tops[i.kind] && x >= i.x && x <= i.x + i.w && z >= i.y && z <= i.y + i.d);
+      if (it) {
+        found = { edge: d, top: tops[it.kind] };
+        break;
+      }
+    }
+    this.places.set(spot, found);
+    return found;
   }
 
   // the name tag: its name, what it's doing (and saying), results waiting
@@ -2122,7 +2150,8 @@ export class World3D {
     // pass can't see: it would shade the whole cards, so the trees sit it out)
     const aoRender = this.ao.render.bind(this.ao);
     this.ao.render = (...args) => {
-      const leaves = this.city?.foliageMeshes || [];
+      const leaves = [...(this.city?.foliageMeshes || [])];
+      for (const p of this.residents.values()) for (const m of p.person.cutouts()) leaves.push(m);
       for (const m of leaves) m.visible = false;
       try {
         aoRender(...args);

@@ -17,7 +17,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { appearance, cleanWardrobe, maxDesigns } from '../public/js/characters.js';
+import { appearance, cleanWardrobe, fits, maxDesigns, randomLook, styles } from '../public/js/characters.js';
 import { designPatch, startDesign } from '../public/js/character-studio.js';
 import { items } from '../public/js/world.js';
 
@@ -76,14 +76,38 @@ ok(!/DEBUG|__dbg|debugger/.test(world3d), 'no debugging hooks left in the 3D vie
 
 // ---- the new headquarters: its sky, its city, its people, its lights ----
 const readJs = (f) => fs.readFileSync(path.join(PUBLIC, 'js', f), 'utf8');
-for (const f of ['world3d-sky.js', 'world3d-city.js', 'world3d-people.js', 'world3d-kit.js', 'world3d-plan.js', 'sun.js']) ok(seen.has(path.join(PUBLIC, 'js', f)), `the 3D view uses ${f}`);
+for (const f of ['world3d-sky.js', 'world3d-city.js', 'world3d-people.js', 'world3d-motion.js', 'world3d-kit.js', 'world3d-plan.js', 'sun.js']) ok(seen.has(path.join(PUBLIC, 'js', f)), `the 3D view uses ${f}`);
 ok(/new Sky\(/.test(world3d) && /new City\(/.test(world3d) && /makePerson\(/.test(world3d), 'the 3D view builds its sky, its city and its people');
 ok(/shadowMap\.autoUpdate = false/.test(world3d) && /shadowMap\.needsUpdate = true/.test(world3d), 'the shadows are redrawn by the level of detail, not always');
 ok(/maxPolarAngle = Math\.PI \/ 2 - MIN_ELEVATION/.test(world3d), "the camera never looks lower than the neighbours' roofs allow");
 ok(/updateNightLights/.test(world3d) && /buildDoors/.test(world3d) && /bakeFloorShade/.test(world3d), 'lights that switch room by room, sliding doors, shadows baked into the floor');
-ok(/SkinnedMesh/.test(readJs('world3d-people.js')), 'each person is one skinned mesh');
+ok(/SkinnedMesh/.test(readJs('world3d-people.js')) && /makeFar/.test(readJs('world3d-people.js')), 'people hang on a skeleton, with a light version for when they are far');
+
+// the people pack: every body, outfit, shoe and haircut the studio offers is in it, with its pictures
+const PEOPLE = path.join(PUBLIC, 'models', 'people');
+const pack = JSON.parse(fs.readFileSync(path.join(PEOPLE, 'people.json'), 'utf8'));
+ok(fs.statSync(path.join(PEOPLE, 'people.bin')).size === pack.bytes, "the people's numbers are whole");
+ok(pack.bones.length === 54 && pack.parents.every((p, i) => p < i), 'a skeleton of 54 joints, parents first');
+ok(/CC0/.test(fs.readFileSync(path.join(PEOPLE, 'LICENSE.md'), 'utf8')), 'the licence of the people is kept with them');
+const madeHere = ['curly', 'afro', 'buzz', 'bald'];
+const sizes = (n) => pack.parts[n] && pack.parts[n].lod.every(([at, count]) => at + count * 2 <= pack.bytes && count % 3 === 0);
+for (const [figure, g] of [['woman', 'f'], ['man', 'm']]) {
+  ok(['skin', 'eyes', 'cornea', 'lashes'].every((n) => sizes(`${g}/${n}`)), `${figure}: skin, eyes and lashes`);
+  for (const o of styles.outfit.filter((v) => fits(v, { figure }))) ok(sizes(`${g}/${o}`) && sizes(`${g}/${pack.shoes[g][o]}`) && pack.parts[`${g}/skin`].hide.outfits.includes(o), `${figure}: "${o}", its shoes, and the skin it covers`);
+  for (const c of styles.cut) ok(madeHere.includes(c) || sizes(`${g}/hair-${c}`), `${figure}: the "${c}" cut`);
+  for (const f of ['round', 'square']) ok(sizes(`${g}/${f}`), `${figure}: "${f}" glasses`);
+}
+ok(sizes('m/beard') && !pack.parts['f/beard'], 'a full beard');
+for (const { tex } of Object.values(pack.parts)) if (tex && !['round', 'square'].includes(tex)) ok(fs.existsSync(path.join(PEOPLE, `${tex}.webp`)) || fs.existsSync(path.join(PEOPLE, `${tex}-c.webp`)), `the picture of "${tex}"`);
+ok(fs.readdirSync(PEOPLE).reduce((s, f) => s + fs.statSync(path.join(PEOPLE, f)).size, 0) < 16 * 1024 * 1024, 'the people stay under 16 MB');
+for (let i = 0; i < 10; i++) for (const k of Object.keys(styles)) ok(styles[k].includes(appearance(i)[k]) && fits(appearance(i)[k], appearance(i)), `person ${i}: a ${k} that exists and suits`);
+for (let i = 0; i < 40; i++) {
+  const l = randomLook();
+  if (!fits(l.outfit, l) || !fits(l.beard, l)) ok(false, `a random look can be worn (${JSON.stringify(l)})`);
+}
+ok(appearance(1, { brain: { wardrobe: [{ look: { cut: 'long' } }] } }).figure === 'woman' && appearance(0, { brain: { wardrobe: [{ look: { beard: 'full' } }] } }).figure === 'man', 'a design saved before people had a figure keeps what it showed');
 ok(/InstancedMesh/.test(readJs('world3d-city.js')) && /flat varying float vHqSeed/.test(readJs('world3d-city.js')), "the city's buildings and cars are instances; the windows' random is flat (no speckles)");
-ok(!/DEBUG|__dbg|debugger/.test(['world3d-sky.js', 'world3d-city.js', 'world3d-people.js', 'world3d-kit.js'].map(readJs).join('\n')), 'no debugging hooks left in the 3D modules');
+ok(!/DEBUG|__dbg|debugger/.test(['world3d-sky.js', 'world3d-city.js', 'world3d-people.js', 'world3d-motion.js', 'world3d-kit.js'].map(readJs).join('\n')), 'no debugging hooks left in the 3D modules');
 
 // the sun where it really is: Istanbul's sunrise and sunset in December and June (in UTC)
 const sun = await import('../public/js/sun.js');
@@ -149,6 +173,12 @@ for (const code of ['en', 'tr']) {
   ok(words['graphics.loading3d']?.includes('{pct}') && words['graphics.loadingBadge']?.includes('{pct}'), `${code}: the 3D view's loading says how far it is`);
 }
 
+// the studio's choices have their words
+for (const code of ['en', 'tr']) {
+  const words = JSON.parse(fs.readFileSync(path.join(PUBLIC, 'locales', `${code}.json`), 'utf8'));
+  for (const [k, list] of Object.entries(styles)) for (const v of [k, ...(k === 'face' ? [] : list)]) ok(words[`wardrobe.${v}`], `${code}: "wardrobe.${v}"`);
+}
+
 const sample = { name: 'Sage', brain: { wardrobe: [] } };
 const draft = startDesign(sample, 5, true);
 draft.name = 'New';
@@ -180,7 +210,7 @@ async function browserCheck() {
   const wardrobe = process.argv.includes('--wardrobe');
   const browser = await chromium.launch({
     channel: process.env.HQ_BROWSER_CHANNEL || undefined,
-    args: wardrobe ? ['--disable-accelerated-2d-canvas'] : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+    args: [...(wardrobe ? ['--disable-accelerated-2d-canvas'] : []), '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
   });
   try {
     for (let i = 0; i < 60; i++) {
