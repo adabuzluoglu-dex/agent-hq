@@ -116,7 +116,7 @@ export class Game {
     window.addEventListener('resize', () => this.resize());
     this.resize();
     this.loop();
-    if (this.quality === '3d') this.start3d();
+    // Wait for the first snapshot: the office is built with its occupants.
   }
 
   // ---------- graphics ----------
@@ -145,7 +145,7 @@ export class Game {
   // go; choosing 3D again builds it again. Without WebGL 2 (or when it fails)
   // the 2.5D hall stays, at Medium, and on3dFail says why.
   async start3d() {
-    if (this.view3d || this.loading3d || !this.canvas3d) return;
+    if (this.view3d || this.loading3d || !this.canvas3d || !this.residents.size) return;
     this.loading3d = true;
     this.load3d = 0;
     // (the interface hears of it from the first step on: this may run while it's still making the game)
@@ -301,6 +301,7 @@ export class Game {
         res.dwellUntil = this.time + Math.random() * 3;
       }
     });
+    if (this.quality === '3d' && !this.view3d && !this.lostWaiting) this.start3d();
     const look = {};
     for (const a of agents) look[a.office] = { color: a.color, emoji: a.emoji, name: a.name };
     this.renderer.setLook({ office: (i) => look[i] || { color: '#888888', emoji: '⭐' } }, JSON.stringify(Object.entries(look).map(([k, v]) => [k, v.color, v.emoji])));

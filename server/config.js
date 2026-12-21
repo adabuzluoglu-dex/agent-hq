@@ -1,3 +1,4 @@
+import { cleanWardrobe } from '../public/js/characters.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { cleanBusiness, cleanEngineJobs } from '../public/js/sectors.js';
@@ -458,6 +459,8 @@ export class Config {
       if (typeof patch[key] === 'string') current[key] = /^[\w.:/-]{0,120}$/.test(patch[key].trim()) ? patch[key].trim() : '';
       if (!current[key]) delete current[key];
     }
+    if (Array.isArray(patch.wardrobe)) current.wardrobe = cleanWardrobe(patch.wardrobe);
+    if (current.wardrobe?.length && current.name) current.wardrobe[0].name = current.name;
     if (typeof patch.paused === 'boolean') current.paused = patch.paused;
     if (patch.abilities && typeof patch.abilities === 'object') {
       const off = ABILITIES.filter((a) => patch.abilities[a] === false);
@@ -663,6 +666,7 @@ export class Config {
       effort: own.effort || '',
       baseUrl: own.baseUrl || '',
       instructions: own.instructions || '',
+      wardrobe: cleanWardrobe(own.wardrobe),
       name: own.name || '',
       apps: own.apps || [],
       abilities: this.abilities(id),

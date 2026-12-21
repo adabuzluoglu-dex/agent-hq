@@ -17,6 +17,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { appearance, cleanWardrobe, maxDesigns } from '../public/js/characters.js';
+import { designPatch, startDesign } from '../public/js/character-studio.js';
 import { items } from '../public/js/world.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -147,6 +149,20 @@ for (const code of ['en', 'tr']) {
   ok(words['graphics.loading3d']?.includes('{pct}') && words['graphics.loadingBadge']?.includes('{pct}'), `${code}: the 3D view's loading says how far it is`);
 }
 
+const sample = { name: 'Sage', brain: { wardrobe: [] } };
+const draft = startDesign(sample, 5, true);
+draft.name = 'New';
+draft.look.cut = 'bun';
+const patch = designPatch(draft);
+ok(patch.wardrobe.length === 2 && patch.wardrobe[1].name === sample.name, 'new characters retain the original');
+ok(appearance(5, { brain: patch }).cut === 'bun', 'the office and preview share the assigned look');
+const edited = startDesign({ name: patch.name, brain: patch }, 5, false);
+edited.look.cut = 'short';
+ok(designPatch(edited).wardrobe.length === 2 && patch.wardrobe[0].look.cut === 'bun', 'edits stay in the draft until saved');
+const safe = cleanWardrobe(Array(25).fill({ name: ' x ', look: { skin: 'oops', cut: 'constructor', build: 400, worker: 'local' } }));
+ok(safe.length === maxDesigns && JSON.stringify(safe[0]) === '{"name":"x","look":{"build":100}}', 'bounded character data and allowed fields only');
+walk(path.join(PUBLIC, 'js', 'studio-preview.js'));
+
 // ---- in a browser (optional) ----
 async function browserCheck() {
   let chromium;
@@ -157,10 +173,15 @@ async function browserCheck() {
     return;
   }
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-3d-'));
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ own: { on: false }, localUrl: 'http://127.0.0.1:9', autoSetup: false }));
   const port = 3900 + Math.floor(Math.random() * 90);
   // (no first-start setup: on a developer's PC, where CI isn't set, it would install Ollama or pull a model)
   const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js'), '--no-open'], { env: { ...process.env, PORT: String(port), DATA_DIR: data, AGENTHQ_NO_AUTOSETUP: '1', OLLAMA_HOST: '127.0.0.1:9', HQ_OLLAMA_SETUP_URL: 'http://127.0.0.1:9/none' }, stdio: 'ignore' });
-  const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+  const wardrobe = process.argv.includes('--wardrobe');
+  const browser = await chromium.launch({
+    channel: process.env.HQ_BROWSER_CHANNEL || undefined,
+    args: wardrobe ? ['--disable-accelerated-2d-canvas'] : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+  });
   try {
     for (let i = 0; i < 60; i++) {
       const up = await fetch(`http://127.0.0.1:${port}/api/connect`).then((r) => r.ok, () => false);
@@ -169,16 +190,73 @@ async function browserCheck() {
     }
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     const errors = [];
-    page.on('pageerror', (e) => errors.push(e.message));
-    page.on('console', (m) => /3D headquarters (could not start|lost the graphics card)/.test(m.text()) && errors.push(m.text()));
+    page.on('pageerror', (e) => { errors.push(e.message); console.error(e); });
+    page.on('console', (m) => {
+      if (/3D headquarters (could not start|lost the graphics card)/.test(m.text())) {
+        errors.push(m.text());
+        console.error(m.text());
+      }
+    });
+    if (wardrobe) await page.addInitScript(() => localStorage.setItem('hq-detail3d','1'));
     await page.goto(`http://127.0.0.1:${port}/?graphics=3d`, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(1500);
+    await page.waitForSelector('#looks[open], #setup[open]', { state:'attached', timeout: 90000 });
     await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
-    const started = await page.waitForFunction(() => document.documentElement.hasAttribute('data-view3d'), null, { timeout: 90000 }).then(() => true, () => false);
+    if (wardrobe) console.log('Checking 3D startup');
+    const started = await page.waitForFunction(() => document.documentElement.hasAttribute('data-view3d'), null, { timeout: 150000 }).then(() => true, () => false);
     ok(started, 'the 3D headquarters starts in a browser');
     await page.waitForTimeout(2500);
     const tags = await page.evaluate(() => [...document.querySelectorAll('#world3d-labels .w3-tag')].map((t) => t.textContent));
     ok(tags.length === 10, `every agent has a name tag in 3D (${tags.length})`);
+    if (wardrobe) {
+      const shot = async name => {
+        console.log('Checking ' + name);
+        if (process.env.HQ_SHOTS) await page.screenshot({path: path.join(process.env.HQ_SHOTS, name + '.png')});
+      };
+      const click = selector => page.locator(selector).click({timeout:30000});
+      await shot('team');
+      await click('[data-create-person]');
+      await page.fill('[data-name]', 'Lina');
+      await page.selectOption('[data-role]', '2');
+      ok(await page.inputValue('[data-name]') === 'Lina', 'role selection retains the new design');
+      await page.selectOption('[data-role]', '0');
+      ok(await page.locator('[data-distance]').isVisible(), 'the live preview is available');
+      await click('[data-section="hair"]');
+      await click('[data-choice="cut"][value="bob"]');
+      await click('[data-choice="hair"][value="#694633"]');
+      await click('[data-section="face"]');
+      await click('[data-choice="frames"][value="round"]');
+      await click('[data-section="hair"]');
+      await click('[data-choice="beard"][value="clean"]');
+      await click('[data-section="face"]');
+      await page.locator('#panel').evaluate(el => { el.scrollTop = 0; });
+      await shot('editor');
+      await click('.wardrobe [type=submit]');
+      await page.locator('.agent-head h2').filter({hasText:'Lina'}).waitFor();
+      await click('[data-desk]');
+      await page.waitForTimeout(1000);
+      await shot('desk');
+      await click('[data-edit-person]');
+      ok(await page.locator('[data-saved] option').count() === 3, 'two designs and a create option');
+      await click('[data-section="body"]');
+      await shot('body');
+      await page.setViewportSize({width:400,height:820});
+      await shot('phone');
+      const widths = await page.evaluate(() => [document.documentElement, document.querySelector('#panel'), document.querySelector('.wardrobe')].map(el => [el.scrollWidth, el.clientWidth]));
+      ok(widths.every(([w, available]) => w <= available + 1), '400px without overflow: ' + JSON.stringify(widths));
+      await page.goto(`http://127.0.0.1:${port}/?graphics=low`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#looks[open], #setup[open]', { state:'attached' });
+      await page.waitForSelector('#roster .hero');
+      await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach(d=>d.close()));
+      await click('[data-edit-person]');
+      ok(await page.inputValue('[data-name]') === 'Lina', 'character persisted after reload');
+      await click('[data-section="hair"]');
+      ok(await page.locator('[data-choice="cut"][aria-pressed=true]').getAttribute('value') === 'bob', 'hair persisted after reload');
+      await page.selectOption('[data-saved]','1');
+      await click('.wardrobe [type=submit]');
+      await page.locator('.agent-head h2').filter({hasText:'Nova'}).waitFor();
+      ok(!errors.length, 'wardrobe and desk view: '+errors.join(' | '));
+      return;
+    }
     // a click on an agent (just under its name tag) opens its panel
     const name = 'Echo';
     const at = await page.evaluate((n) => {
@@ -266,7 +344,7 @@ async function browserCheck() {
     fs.rmSync(data, { recursive: true, force: true });
   }
 }
-if (process.argv.includes('--browser')) await browserCheck();
+if (process.argv.includes('--browser') || process.argv.includes('--wardrobe')) await browserCheck();
 
 if (failures) {
   console.error(`\n${failures} check(s) of the 3D headquarters failed.`);

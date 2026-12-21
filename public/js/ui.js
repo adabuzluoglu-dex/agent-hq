@@ -1,3 +1,5 @@
+import { renderWardrobe, startDesign, studioPortrait, preparePortraits } from './character-studio.js';
+import { icon, installIcons } from './interface-icons.js';
 import { Game } from './game.js';
 import { LANGUAGES, applyStatic, loadLanguage, t } from './i18n.js';
 import { api, apiBlob, apiStream, features, subscribe, uploadFile, downloadFile, sendFile, signOut, whoAmI } from './transport.js';
@@ -103,6 +105,12 @@ const state = {
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const panel = $('#panel');
+installIcons();
+new MutationObserver(() => {
+  if (document.documentElement.hasAttribute('data-view3d')) {
+    preparePortraits().then(ok => { if (ok && state.view.name === 'team') renderRoster(); });
+  }
+}).observe(document.documentElement, { attributes: true, attributeFilter: ['data-view3d'] });
 const panelWrap = $('#panel-wrap');
 const SHEET_QUERY = matchMedia('(max-width: 760px), (orientation: portrait) and (max-width: 1100px)');
 
@@ -409,6 +417,9 @@ function classTitle(a) {
 }
 
 function portraitOf(a) {
+  if (document.documentElement.dataset.skin === 'classic' || a.brain?.wardrobe?.length) {
+    return studioPortrait(Math.max(0, state.agents.findIndex(x => x.id === a.id)), a);
+  }
   const key = `${a.id}:${a.color}`;
   if (!state.portraits.has(key)) {
     try {
@@ -440,7 +451,7 @@ function tasksFor(agentId) {
 
 // The place that's open is lit on the rail.
 function markPlace() {
-  const place = { localai: 'localai', team: 'team', agent: 'team', task: 'team', live: 'live', results: 'results', questlog: 'questlog', missions: 'missions', research: 'research', engine: 'engine', training: 'training', usage: 'usage', library: 'library', server: 'server', terminal: 'terminal', chat: 'chat', web: 'web' }[state.view.name];
+  const place = { localai: 'localai', team: 'team', wardrobe: 'team', agent: 'team', task: 'team', live: 'live', results: 'results', questlog: 'questlog', missions: 'missions', research: 'research', engine: 'engine', training: 'training', usage: 'usage', library: 'library', server: 'server', terminal: 'terminal', chat: 'chat', web: 'web' }[state.view.name];
   for (const b of document.querySelectorAll('#toolbar [data-tool]')) b.classList.toggle('active', b.dataset.tool === place);
 }
 
@@ -513,17 +524,19 @@ function renderTop() {
   const working = state.agents.filter((a) => WORKING.has(a.live?.status)).length;
   const queued = tasks.filter(waiting).length;
   const chipW = $('#chip-working');
-  chipW.textContent = `⚔️ ${t('top.working', { n: working })}`;
+  chipW.textContent = `${t('top.working', { n: working })}`;
   chipW.classList.toggle('on', working > 0);
-  $('#chip-queued').textContent = `📜 ${t('top.queued', { n: queued })}`;
+  $('#chip-queued').textContent = `${t('top.queued', { n: queued })}`;
   const chipDone = $('#chip-done');
-  chipDone.textContent = `🏆 ${t('top.done', { n: state.agents.reduce((s, a) => s + (a.stats?.done || 0), 0) })}`;
+  chipDone.textContent = `${t('top.done', { n: state.agents.reduce((s, a) => s + (a.stats?.done || 0), 0) })}`;
   chipDone.title = t('results.title');
   renderHostChip();
   renderMe();
   const pause = $('#btn-pause');
-  pause.innerHTML = `<span aria-hidden="true">${state.paused ? '▶️' : '⏸️'}</span> <span class="label">${esc(t(state.paused ? 'top.resume' : 'top.pause'))}</span>`;
+  pause.innerHTML = `<span aria-hidden="true">${icon(state.paused ? 'play' : 'pause')}</span> <span class="label">${esc(t(state.paused ? 'top.resume' : 'top.pause'))}</span>`;
   pause.title = t(state.paused ? 'top.resume' : 'top.pause');
+  pause.setAttribute('aria-label', pause.title);
+  $('#btn-settings').setAttribute('aria-label', t('top.settings'));
 
   const active = tasks.filter((x) => x.status === 'running' || (x.question && !x.question.answer)).length;
   const countActive = $('#count-active');
@@ -545,7 +558,7 @@ function renderTop() {
   countWorking.hidden = !working;
   countWorking.textContent = String(working);
   markPlace();
-  $('#mapdock [data-tool="sound"]').textContent = soundOn() ? '🔊' : '🔇';
+  $('#mapdock [data-tool="sound"]').innerHTML = icon(soundOn() ? 'volume' : 'sound');
   $('#mapdock [data-tool="sound"]').classList.toggle('on', soundOn());
   $('#mapdock [data-tool="follow"]').classList.toggle('on', Boolean(game.followId));
   $('#mapdock [data-tool="minimap"]').classList.toggle('on', state.minimap);
@@ -700,7 +713,7 @@ async function hostAction(action, model = '') {
 function updateClock() {
   const now = new Date();
   const h = now.getHours();
-  $('#clock').textContent = `${h >= 7 && h < 19 ? '☀️' : '🌙'} ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  $('#clock').textContent = `${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
 }
 
 function updateGameLabels() {
@@ -986,12 +999,16 @@ async function assignTeamTask(body) {
 function renderTeam() {
   panel.innerHTML = `
     <div class="row head-row"><h2>${esc(t('team.title'))}</h2>${debugBtn('team')}</div>
-    <p class="hint">${esc(t(features.hintKey))}</p>
+    <p class="hint team-hint">${esc(t(features.hintKey))}</p>
     <div id="today"></div>
     <div id="new-results"></div>
-    <div id="engine-card"></div>
+    <div class="studio-entry">
+      <button class="primary" data-create-person>${icon('plus')} ${esc(t('wardrobe.create'))}</button>
+      <button data-edit-person>${icon('person')} ${esc(t('wardrobe.title'))}</button>
+    </div>
     <h3>${esc(t('team.roster'))}</h3>
     <div class="roster" id="roster"></div>
+    <div id="engine-card"></div>
     <h3>${esc(t('team.broadcast'))}</h3>
     ${composer('quick', { team: true })}`;
   renderTeamLive();
@@ -2236,9 +2253,9 @@ function renderAgent() {
     <div class="topnav">
       <button class="ghost" data-action="team">${esc(t('agent.back'))}</button>
       <div class="row" style="flex:0 0 auto">
-        <button class="ghost" data-action="locate" title="${esc(t('agent.locate'))}">📍</button>
-        <button class="ghost${game.followId === a.id ? ' on' : ''}" data-action="follow" title="${esc(t('tool.follow'))}">🎯</button>
-        ${features.rest ? `<button class="ghost" data-action="rest" title="${esc(t(a.brain?.paused ? 'rest.wake' : 'rest.sleep'))}">${a.brain?.paused ? '☀️' : '💤'}</button>` : ''}
+        <button class="ghost" data-action="locate" title="${esc(t('agent.locate'))}">${icon('recenter')}</button>
+        <button class="ghost${game.followId === a.id ? ' on' : ''}" data-action="follow" title="${esc(t('tool.follow'))}">${icon('follow')}</button>
+        ${features.rest ? `<button class="ghost" data-action="rest" title="${esc(t(a.brain?.paused ? 'rest.wake' : 'rest.sleep'))}">${icon(a.brain?.paused ? 'play' : 'pause')}</button>` : ''}
         ${debugBtn('agent', a.id)}
       </div>
     </div>
@@ -2247,9 +2264,13 @@ function renderAgent() {
       <div class="meta">
         <h2>${esc(a.name)} <span class="lvl" title="${esc(t('level.title'))}">${esc(t('level.short', { n: levelOf(a.stats?.done) }))}</span></h2>
         <div class="sub" style="font-size:12px;color:var(--ink-soft)">${esc(classTitle(a))}</div>
-        ${features.engine && SECTORS[a.id] ? `<button class="link sector-link" data-action="engine-open">💰 ${esc(t(`sector.${a.id}`))}</button>` : ''}
+        ${features.engine && SECTORS[a.id] ? `<button class="link sector-link" data-action="engine-open">${icon('engine')} ${esc(t(`sector.${a.id}`))}</button>` : ''}
         <div class="xp"><span style="width:${xp(a.stats?.done).pct}%"></span></div>
       </div>
+    </div>
+    <div class="studio-entry">
+      <button data-edit-person>${icon('person')} ${esc(t('wardrobe.edit'))}</button>
+      ${game.view3d ? `<button data-desk>${icon('localai')} ${esc(t('wardrobe.desk'))}</button>` : ''}
     </div>
     <div id="agent-live"></div>
     ${a.brain?.paused ? `<p class="note" style="margin-top:4px">💤 ${esc(t('rest.note', { name: a.name }))}</p>` : ''}
@@ -5461,7 +5482,7 @@ const debugKey = (section, agentId) => (section === 'agent' ? `agent:${agentId}`
 // The "Debug with AI" button of a screen.
 function debugBtn(section, agentId = '') {
   if (!features.debugger) return '';
-  return `<button type="button" class="ghost debug-btn" data-debug="${section}"${agentId ? ` data-agent-id="${esc(agentId)}"` : ''} title="${esc(t('dbg.button.hint'))}">🐞 <span>${esc(t('debug.button'))}</span></button>`;
+  return `<button type="button" class="ghost debug-btn" data-debug="${section}"${agentId ? ` data-agent-id="${esc(agentId)}"` : ''} title="${esc(t('dbg.button.hint'))}">${icon('research')} <span>${esc(t('debug.button'))}</span></button>`;
 }
 
 function debugTitle(section, agentId) {
@@ -6756,6 +6777,52 @@ function replaceAgent(view) {
   game.setAgents(state.agents);
   updateGameLabels();
 }
+
+function openWardrobe(index, create = false) {
+  const agent = state.agents[index];
+  if (!agent) return;
+  const draft = startDesign(agent, index, create);
+  const old = state.view.draft;
+  if (state.view.name === 'wardrobe' && old?.slot === -1 && draft.slot === -1) {
+    // The creator may choose the role after styling the character.
+    for (const key of ['name','look','tab','angle','close']) draft[key] = old[key];
+  }
+  const from = state.view.name === 'agent' ? state.view : state.view.from;
+  state.view = { name: 'wardrobe', id: agent.id, draft, from };
+  game.select(agent.id);
+  if (document.body.dataset.sheet === 'collapsed') setSheet('normal');
+  renderPanel();
+}
+
+function showWardrobe() {
+  const view = state.view;
+  const exit = () => view.from ? openAgent(view.from.id, view.from.tab) : backToTeam();
+  renderWardrobe(panel, view.draft, state.agents, {
+    exit, change: openWardrobe,
+    save: async body => {
+      try {
+        const updated = await api(`/api/agents/${view.id}/config`, { method: 'PUT', body });
+        replaceAgent(updated);
+        toast(t('wardrobe.applied'));
+        if (state.view === view) openAgent(view.id);
+      } catch (err) {
+        toast(t(err.message));
+      }
+    },
+  });
+}
+
+panel.addEventListener('click', e => {
+  const b = e.target.closest('[data-edit-person], [data-create-person], [data-desk]');
+  if (!b) return;
+  const a = agentById(state.view.id) || state.agents[0];
+  if (b.hasAttribute('data-desk')) {
+    if (game.followId) game.follow(null);
+    game.view3d?.deskView(a.office);
+    return;
+  }
+  openWardrobe(state.agents.indexOf(a), b.hasAttribute('data-create-person'));
+});
 
 // ---------- panel clicks ----------
 
@@ -12213,6 +12280,7 @@ panel.addEventListener('submit', async (e) => {
 function renderPanel() {
   const render = () => {
     if (state.view.name === 'team') renderTeam();
+    else if (state.view.name === 'wardrobe') showWardrobe();
     else if (state.view.name === 'agent') renderAgent();
     else if (state.view.name === 'task') renderTask();
     else if (state.view.name === 'questlog') renderQuestLog();
@@ -12238,7 +12306,7 @@ function renderPanel() {
     render();
     restoreInputs(saved);
   } else {
-    if (shownView) viewDrafts.set(shownView, captureInputs());
+    if (shownView && !shownView.startsWith('wardrobe:')) viewDrafts.set(shownView, captureInputs());
     shownView = key;
     render();
     const saved = viewDrafts.get(key);

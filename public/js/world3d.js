@@ -140,7 +140,7 @@ export class World3D {
     c.enableDamping = true;
     c.dampingFactor = 0.09;
     c.screenSpacePanning = false;
-    c.minDistance = 4;
+    c.minDistance = 1.45;
     c.maxDistance = 120;
     c.minPolarAngle = 0.12;
     // (never lower than the neighbours' roofs allow: they're kept under this line of sight)
@@ -285,7 +285,7 @@ export class World3D {
     const surface = (s, o = {}) => m({ map: s.map, normalMap: s.normalMap, ...o });
     // the floors: each kind of room its own, with relief
     const floors = {
-      office: planks({ base: '#b88f62', seed: 3 }),
+      office: planks({ base: '#bfaa90', seed: 3 }),
       library: planks({ base: '#6e4a2c', seed: 5, rows: 10 }),
       hall: slabs({ base: '#e7e3dc', seed: 11, n: 2, metres: 2.4, veins: 22, grain: 0.05, joint: '#bdb7ae', speck: 2500 }),
       treasury: slabs({ base: '#2d2f34', seed: 12, n: 2, metres: 2.4, veins: 26, grain: 0.08, joint: '#18191c', speck: 2500 }),
@@ -298,13 +298,13 @@ export class World3D {
     this.floorMetres = Object.fromEntries(Object.entries(floors).map(([k, s]) => [k, s.metres]));
     const floorRough = { office: 0.5, library: 0.48, hall: 0.22, treasury: 0.2, tavern: 0.38, warroom: 0.95, vault: 0.45, forge: 0.3, hallway: 0.34 };
     this.floorMats = Object.fromEntries(Object.entries(floors).map(([k, s]) => [k, surface(s, { roughness: floorRough[k], normalScale: new THREE.Vector2(0.6, 0.6) })]));
-    const oakV = planks({ base: '#bd9467', seed: 9, rows: 2, size: 512, metres: 1.2 });
-    const walnutV = planks({ base: '#6b4528', seed: 6, rows: 2, size: 512, metres: 1.2 });
+    const oakV = planks({ base: '#c7aa86', seed: 9, rows: 2, size: 512, metres: 1.2 });
+    const walnutV = planks({ base: '#654538', seed: 6, rows: 2, size: 512, metres: 1.2 });
     const metalN = brushed().normalMap;
-    const fabricCool = weave({ base: '#8b929b', seed: 31 });
-    const fabricWarm = weave({ base: '#b8916c', seed: 32 });
+    const fabricCool = weave({ base: '#606e70', seed: 31 });
+    const fabricWarm = weave({ base: '#af7855', seed: 32 });
     const fabricLight = weave({ base: '#d9d4cb', seed: 33 });
-    const slatsS = planks({ base: '#7a5233', seed: 21, rows: 28, size: 512, metres: 1.2 });
+    const slatsS = planks({ base: '#795744', seed: 21, rows: 28, size: 512, metres: 1.2 });
     const greenWall = hedge({ seed: 63, base: '#3d6b30', metres: 0.8 });
     return {
       oak: surface(oakV, { roughness: 0.5 }),
@@ -333,7 +333,7 @@ export class World3D {
       soil: m({ color: '#3b2b20', roughness: 1 }),
       leaf: this.leafMaterial('#3f7d3a'),
       leafDark: this.leafMaterial('#2d5e2e'),
-      glass: new THREE.MeshPhysicalMaterial({ color: '#e3eef3', roughness: 0.04, metalness: 0, transparent: true, opacity: 0.12, envMapIntensity: 0.9, specularIntensity: 0.8, depthWrite: false, side: THREE.DoubleSide }),
+      glass: new THREE.MeshPhysicalMaterial({ color: '#bed9e1', roughness: 0.04, metalness: 0, transparent: true, opacity: 0.16, envMapIntensity: 1.25, specularIntensity: 0.8, depthWrite: false, side: THREE.DoubleSide }),
       frosted: new THREE.MeshPhysicalMaterial({ color: '#f1f4f6', roughness: 0.85, transparent: true, opacity: 0.3, envMapIntensity: 0.5, depthWrite: false, side: THREE.DoubleSide }),
       screenOff: m({ color: '#0b0d12', roughness: 0.12, metalness: 0.2 }),
       gold: m({ color: '#d4a537', roughness: 0.28, metalness: 1 }),
@@ -565,7 +565,7 @@ export class World3D {
     }
     // between rooms: glass partitions with a frosted band and slim frames
     place(len / 2, WALL_H / 2, len, WALL_H, 0.02, this.mats.glass, { shadow: false, radius: 0 });
-    place(len / 2, 1.25, len, 0.32, 0.025, this.mats.frosted, { shadow: false, radius: 0 });
+    place(len / 2, 1.25, len, 0.095, 0.025, this.mats.frosted, { shadow: false, radius: 0 });
     place(len / 2, WALL_H, len, 0.06, 0.07, this.mats.alu, { radius: 0.012 });
     place(len / 2, 0.03, len, 0.06, 0.07, this.mats.alu, { radius: 0.012 });
     for (const at of [0, len]) place(at, WALL_H / 2, 0.06, WALL_H, 0.07, this.mats.alu, { radius: 0.012 });
@@ -736,6 +736,49 @@ export class World3D {
     }
     // the lobby's painting over the armchair, with its picture light
     this.painting(0.13, 1.85, 13.0, 1.5, 1.05, 'west', 2024);
+    this.buildInteriors();
+  }
+
+  buildInteriors() {
+    const m = this.mats;
+    const warm = m.light('#ffdbab', 2.4);
+    for (const z of [7,15]) {
+      for (const edge of [-.82,.82]) {
+        this.box(18,.006,z+edge,35.9,.009,.045,m.bronze,{shadow:false,radius:0});
+        for (let i=0;i<6;i++) this.box(i*6+2,.012,z+edge,3.8,.008,.021,warm,{shadow:false,radius:0});
+      }
+    }
+    // Brushed rings with separately lit diffusers, suspended over shared tables.
+    for (const [x,z,r,y,stretch] of [[8,11,.77,2.52,1.8],[21,10.7,.98,2.7,1.55],[14.5,11.5,.57,2.43,1],[2.25,11,.59,2.7,1]]) {
+      for (const [off,rad,mat] of [[0,.047,m.bronze],[-.04,.024,warm]]) {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(r,rad,8,72),mat);
+        ring.rotation.x=Math.PI/2;
+        ring.position.set(x,y+off,z);
+        ring.scale.x=stretch;
+        this.static.add(ring);
+      }
+      for (const s of [-1,1]) this.cyl(x+s*r*stretch,(y+3.1)/2,z,.006,.006,3.1-y,m.darkMetal,{seg:8,shadow:false});
+    }
+    // Acoustic walnut fins and low planters along the side of each suite.
+    for (const room of rooms.filter(r=>r.kind==='office')) {
+      const {x,y:z,office} = room;
+      const light = this.lampMat(room.id);
+      this.box(x+.072,1.18,z+1.49,.065,2.36,2.8,m.walnut,{radius:0});
+      for (let k=0;k<23;k++) this.box(x+.126,1.18,z+.19+k*.118,.05,2.36,.068,m.oak,{radius:.005});
+      this.box(x+.156,2.33,z+1.49,.021,.029,2.78,light,{shadow:false});
+      this.box(x+1.02,.068,z+1.966,1.38,.026,.026,light,{shadow:false});
+      this.plant(x+1.28,z+2.36,.39,183+office,false,.59);
+      if (z>0) {
+        this.box(x+2.27,1.14,z+.072,1.37,2.28,.074,m.plaster);
+        this.box(x+2.27,1.14,z+.119,1.13,1.68,.04,m.walnut);
+        this.box(x+2.27,1.14,z+.148,1.06,1.61,.028,m.linen);
+        for (const [dy,dx,r,mat] of [[.27,-.11,.32,m.sofaWarm],[-.25,.1,.36,m.sofa]]) {
+          const disk = this.cyl(x+2.27+dx,1.14+dy,z+.17+dx*.02,r,r,.009,mat,{shadow:false});
+          disk.rotation.x=Math.PI/2;
+        }
+        this.box(x+2.27,2.117,z+.185,1.16,.025,.05,light,{shadow:false});
+      }
+    }
   }
 
   // The room's light group a point is in ('office3', 'hall', …).
@@ -800,7 +843,7 @@ export class World3D {
   make_rug(it) {
     const [x, z] = this.center(it);
     const look = it.data.office !== undefined ? this.lookOf[it.data.office] : null;
-    const color = look?.color || it.data.color || (it.data.runes ? '#1c3b55' : '#6b6f78');
+    const color = look ? ['#6a7979','#998574','#807974','#758796','#606f69'][it.data.office % 5] : it.data.grand ? '#836555' : '#687876';
     if (it.data.runes) {
       // the server room's ring of light, on the floor round the AI core
       const ring = new THREE.Mesh(new THREE.RingGeometry(1.05, 1.22, 96), this.mats.light('#57d6ff', 1.6));
@@ -822,6 +865,47 @@ export class World3D {
     for (const [bx, bz, bw, bd] of [[x, z - it.d / 2 + 0.12, it.w - 0.2, 0.05], [x, z + it.d / 2 - 0.12, it.w - 0.2, 0.05], [x - it.w / 2 + 0.12, z, 0.05, it.d - 0.2], [x + it.w / 2 - 0.12, z, 0.05, it.d - 0.2]]) this.box(bx, 0.0145, bz, bw, 0.002, bd, border, { shadow: false, radius: 0 });
   }
 
+  // A single shared texture for the companion editor, so only the live
+  // terminal needs to upload pixels as an agent works.
+  editorScreen() {
+    if (this.editorMat) return this.editorMat;
+    const canvas = makeCanvas(512, 288);
+    const g = canvas.getContext('2d');
+    g.fillStyle = '#141824';
+    g.fillRect(0, 0, 512, 288);
+    g.fillStyle = '#242c40';
+    g.fillRect(0, 0, 512, 36);
+    g.fillRect(0, 36, 104, 252);
+    g.font = '16px monospace';
+    g.fillStyle = '#92b7ff';
+    g.fillText('HQ', 14, 24);
+    g.fillText('JS   scene.js', 125, 24);
+    g.fillStyle = '#bec5d8';
+    ['src/', ' sky.js', ' city.js', ' scene.js', ' tests/'].forEach((line,i) => g.fillText(line, 9, 66 + i*25));
+    const lines = [
+      ['#b2a1ff','import { Scene } from "three"'],
+      ['#7bd5e7','const hq = new Scene()'],
+      ['#8895ad','// Morning light'],
+      ['#9ec2ff','function sunrise(hour) {'],
+      ['#dce4ed','  sky.update(hour)'],
+      ['#ffb68f','  hq.add(sky.sun)'],
+      ['#9ec2ff','}'],
+      ['#8ad6b8','sunrise(8)'],
+    ];
+    lines.forEach(([color,line], i) => {
+      g.fillStyle = '#77839c';
+      g.fillText(String(i + 1), 122, 66 + i*25);
+      g.fillStyle = color;
+      g.fillText(line, 152, 66 + i*25);
+    });
+    g.fillStyle = '#405987';
+    g.fillRect(0, 264, 512, 24);
+    g.fillStyle = '#f2f4ff';
+    g.fillText('main                         JavaScript   UTF-8', 12, 281);
+    this.editorMat = new THREE.MeshStandardMaterial({ color: '#000000', emissive: '#ffffff', emissiveMap: toTexture(canvas), emissiveIntensity: 1.15, roughness: .2 });
+    return this.editorMat;
+  }
+
   // the desk: oak top, black steel frame, two screens, keyboard, a lamp; its screens show the agent's work
   make_desk(it) {
     const [x, z] = this.center(it);
@@ -835,7 +919,7 @@ export class World3D {
     }
     this.box(x, top - 0.09, z - it.d / 2 + 0.07, it.w - 0.2, 0.12, 0.02, this.mats.darkMetal, { radius: 0.008 });
     // the screens (one canvas each office, drawn as the agent works)
-    const canvas = makeCanvas(256, 144);
+    const canvas = makeCanvas(512, 288);
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     const mat = new THREE.MeshStandardMaterial({ color: '#000000', emissive: '#ffffff', emissiveMap: tex, emissiveIntensity: 0.9, roughness: 0.15 });
@@ -848,28 +932,44 @@ export class World3D {
       this.static.add(g);
       const frame = this.add(g, new THREE.Mesh(roundedBox(0.62, 0.37, 0.025, 0.01), this.mats.blackPlastic));
       frame.position.set(0, 0.37, 0);
-      const face = new THREE.Mesh(new THREE.PlaneGeometry(0.595, 0.345), mat);
+      const face = new THREE.Mesh(new THREE.PlaneGeometry(0.595, 0.345), dx < 0 ? mat : this.editorScreen());
       face.position.set(0, 0.37, 0.0135);
       g.add(face);
       face.userData.dynamic = true;
       this.add(g, new THREE.Mesh(roundedBox(0.035, 0.2, 0.035, 0.012), this.mats.alu)).position.set(0, 0.1, -0.02);
       this.add(g, new THREE.Mesh(roundedCylinder(0.09, 0.012, 0.005, 32), this.mats.alu)).position.set(0, 0.008, -0.02);
     }
-    this.box(x, top + 0.026, z + 0.08, 0.42, 0.014, 0.13, this.mats.whitePlastic, { radius: 0.005 });
-    this.box(x + 0.32, top + 0.024, z + 0.1, 0.06, 0.02, 0.1, this.mats.whitePlastic, { radius: 0.009 });
+    const m = this.mats;
+    this.box(x,top-.026,z+.32,1.54,.014,.025,this.lampMat('office'+office),{shadow:false});
+    this.box(x+.06,top+.021,z+.15,.93,.005,.4,m.leather,{shadow:false,radius:.002});
+    this.box(x,top+.032,z+.18,.42,.015,.135,m.linen,{radius:.006});
+    for (let row=0; row<5; row++) {
+      for (let col=0; col<15; col++) {
+        if (row===4 && col>3 && col<10) continue;
+        const space = row===4 && col===3;
+        this.box(x+(col-7)*.026+(space?.078:0),top+.042,z+.13+row*.025,space?.18:.023,.006,.021,m.blackPlastic,{radius:0,shadow:false});
+      }
+    }
+    this.box(x-.69,top+.025,z+.19,.09,.013,.17,m.alu,{rotY:-.14,shadow:false});
+    this.box(x-.69,top+.033,z+.19,.083,.004,.161,m.screenOff,{rotY:-.14,shadow:false});
+    this.cyl(x+.62,top+.112,z-.05,.032,.032,.004,m.leather,{seg:20,shadow:false});
+    const handle = new THREE.Mesh(new THREE.TorusGeometry(.025,.005,6,16),m.ceramic);
+    handle.position.set(x+.658,top+.069,z-.05);
+    this.static.add(handle);
+    this.box(x + 0.32, top + 0.034, z + 0.18, 0.06, 0.02, 0.1, this.mats.whitePlastic, { radius: 0.009 });
     // a desk lamp: an arm and a shade, lit with the office's lights
-    const lx = x - it.w / 2 + 0.2;
-    this.cyl(lx, top + 0.026, z - 0.16, 0.07, 0.07, 0.016, this.mats.darkMetal, { soft: 0.006, seg: 32 });
-    const arm = this.cyl(lx + 0.05, top + 0.22, z - 0.16, 0.009, 0.009, 0.4, this.mats.darkMetal, { seg: 16 });
-    arm.rotation.z = -0.25;
+    const lx = x - it.w / 2 + 0.09;
+    this.cyl(lx, top + 0.026, z - 0.06, 0.07, 0.07, 0.016, this.mats.darkMetal, { soft: 0.006, seg: 32 });
+    const arm = this.cyl(lx + 0.013, top + 0.22, z - 0.06, 0.009, 0.009, 0.4, this.mats.darkMetal, { seg: 16 });
+    arm.rotation.z = -0.065;
     const shadeGeo = lathe([[0.012, 0.06], [0.05, 0.04], [0.075, 0.0], [0.072, -0.004], [0.0, -0.004]], 32);
     const lampShade = new THREE.Mesh(shadeGeo, this.lampMat(`office${office}`));
-    lampShade.position.set(lx + 0.12, top + 0.39, z - 0.16);
+    lampShade.position.set(lx + 0.026, top + 0.39, z - 0.06);
     lampShade.rotation.z = -0.5;
     lampShade.castShadow = false;
     this.static.add(lampShade);
     // a mug and papers
-    this.cyl(x + 0.62, top + 0.065, z - 0.05, 0.036, 0.032, 0.09, this.mats.paint(look.color, { roughness: 0.35 }), { seg: 32 });
+    this.cyl(x + 0.62, top + 0.065, z - 0.05, 0.036, 0.032, 0.09, this.mats.ceramic, { seg: 32 });
     this.box(x - 0.45, top + 0.02, z + 0.12, 0.21, 0.004, 0.3, this.mats.paper, { shadow: false, rotY: 0.2, radius: 0 });
   }
 
@@ -906,13 +1006,14 @@ export class World3D {
   // the agent's rest: an upholstered day bed in its office (the 2.5D hall's bed)
   make_bed(it) {
     const [x, z] = this.center(it);
-    const look = this.lookOf[it.data.office] || { color: '#7d8794' };
+    this.box(x, .104, z, it.w-.16, .15, it.d-.16, this.mats.walnut);
+    for (const dx of [-.42,.43]) this.box(x+dx,.51,z-.57,.49,.24,.31,this.mats.linen,{radius:.1,rotY:dx*.28});
     this.box(x, 0.2, z, it.w, 0.24, it.d, this.mats.sofa, { radius: 0.06 });
     this.box(x + 0.02, 0.37, z, it.w - 0.1, 0.12, it.d - 0.08, this.mats.linen, { radius: 0.05 });
     this.box(x - it.w / 2 + 0.1, 0.48, z, 0.18, 0.46, it.d, this.mats.sofa, { radius: 0.07 });
     this.box(x + 0.08, 0.48, z - it.d / 2 + 0.3, 0.58, 0.13, 0.32, this.mats.paint('#f2efe8', { roughness: 0.9 }), { radius: 0.055 });
     // a throw at the foot, in the agent's colour
-    const throwMat = this.mats.paint(`#${new THREE.Color(look.color).lerp(new THREE.Color('#8f8a82'), 0.35).getHexString()}`, { roughness: 0.95 });
+    const throwMat = it.data.office % 2 ? this.mats.sofaWarm : this.mats.sofa;
     this.box(x + 0.05, 0.44, z + it.d / 2 - 0.35, it.w - 0.16, 0.03, 0.5, throwMat, { radius: 0.012 });
     for (const [dx, dz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) this.cyl(x + dx * (it.w / 2 - 0.08), 0.04, z + dz * (it.d / 2 - 0.08), 0.02, 0.016, 0.08, this.mats.walnut, { seg: 16 });
   }
@@ -1504,14 +1605,15 @@ export class World3D {
     label.position.set(0, 2.0, 0);
     root.add(label);
     this.scene.add(root);
-    this.residents.set(r.id, { r, root, body: person.body, chest: person.chest, head: person.head, arms: person.arms, legs: person.legs, mesh: person.mesh, hit, tag, label, heading: 0, last: { x: r.x, y: r.y }, tagKey: '' });
+    this.residents.set(r.id, { r, design: a.brain?.wardrobe?.[0]?.look, root, body: person.body, chest: person.chest, head: person.head, arms: person.arms, legs: person.legs, mesh: person.mesh, hit, tag, label, heading: 0, last: { x: r.x, y: r.y }, tagKey: '' });
   }
 
   // the rooms' names, on the floor by their doors (game.labels3d: set by the interface)
   updateRoomLabels() {
     const labels = this.game.labels3d || this.game.labels || {};
     // (from far away on a small screen they would cover each other)
-    const near = this.camera.position.distanceTo(this.controls.target) < Math.max(30, this.canvas.clientWidth * 0.075);
+    const distance = this.camera.position.distanceTo(this.controls.target);
+    const near = distance > 4 && distance < Math.min(37, this.canvas.clientWidth * .034);
     if (labels === this.roomLabelsFor && near === this.roomLabelsNear) return;
     this.roomLabelsFor = labels;
     this.roomLabelsNear = near;
@@ -1598,7 +1700,7 @@ export class World3D {
       if (!this.lightGroups.has(group)) this.lightGroups.set(group, { pools: [], value: 0, target: 0 });
       this.lightGroups.get(group).pools.push({ x, z, r, color, a });
     };
-    const warm = [255, 214, 165];
+    const warm = [255, 221, 186];
     for (const room of rooms) {
       const cx = room.x + room.w / 2;
       const cz = room.y + room.h / 2;
@@ -1617,6 +1719,7 @@ export class World3D {
     for (const it of items) {
       const [x, z] = this.center(it);
       const group = this.groupAt(x, z);
+      if (it.kind === 'desk') add(group, x+.2, z+.32, 1.08, [135,200,255],.52);
       if (it.kind === 'desk') add(group, x - it.w / 2 + 0.35, z, 1.35, [255, 220, 170], 0.85);
       if (it.kind === 'candelabra') add(group, x, z, 1.6, [255, 208, 150], 0.8);
       if (it.kind === 'readingdesk') add(group, x, z, 1.5, [255, 214, 160], 0.8);
@@ -1690,7 +1793,7 @@ export class World3D {
       const room = rooms.find((x) => x.id === id);
       if (id === 'core') want = 1;
       else if (id === 'fire') want = 1;
-      else if (room?.kind === 'office') want = asleep.has(id) ? 0.1 : inRoom.get(id) ? 1 : 0;
+      else if (room?.kind === 'office') want = asleep.has(id) ? 0.14 : inRoom.get(id) ? 1 : 0.28;
       else if (room?.kind === 'warroom' || room?.kind === 'library') want = inRoom.get(id) ? 1 : 0;
       else if (room?.kind === 'forge') want = inRoom.get(id) ? 1 : 0.2;
       else if (room?.kind === 'tavern') want = inRoom.get(id) ? 1 : 0.35;
@@ -1713,7 +1816,7 @@ export class World3D {
       this.drawNightLights();
     }
     for (const mat of [...Object.values(this.floorMats), ...this.rugMats]) mat.lightMapIntensity = 4.2;
-    this.indoor.intensity = dark * 0.12;
+    this.indoor.intensity = dark * 0.52;
     // (each ceiling lamp as bright as the offices round it are lit: the corridors keep a little)
     for (const l of this.ceiling) {
       const near = rooms.filter((r) => r.kind === 'office' && Math.abs(r.x + r.w / 2 - l.position.x) < 10 && Math.abs(r.y + r.h / 2 - l.position.z) < 6);
@@ -1746,13 +1849,46 @@ export class World3D {
     if (this.composer) this.composer.render(dt);
     else this.renderer.render(this.scene, this.camera);
     this.labelRenderer.render(this.scene, this.camera);
+    this.spaceNames();
     this.adapt(dt);
+  }
+
+  // Project in the same camera as the labels. Avoid a DOM layout read on
+  // every frame when two people pass each other in the corridors.
+  spaceNames() {
+    const placed = [];
+    const point = new THREE.Vector3();
+    const w = this.canvas.clientWidth / 2, h = this.canvas.clientHeight / 2;
+    for (const p of this.residents.values()) {
+      point.setFromMatrixPosition(p.label.matrixWorld).project(this.camera);
+      const x = point.x * w;
+      let y = point.y * h;
+      const base = y;
+      const width = 25 + p.r.data.name.length * 7;
+      while (placed.some(q => Math.abs(q.x-x) < (q.width+width)/2 && Math.abs(q.y-y) < 22)) y += 23;
+      placed.push({ x, y, width });
+      const offset = y === base ? '' : '0 ' + (base-y) + 'px';
+      if (p.tag.style.translate !== offset) p.tag.style.translate = offset;
+    }
   }
 
   // where an agent is, and how it stands, walks, sits, types or rests
   updatePerson(p, dt, t) {
     const r = p.r;
     if (!this.game.residents.has(r.id)) return;
+    const design = r.data.brain?.wardrobe?.[0]?.look;
+    if (p.design !== design) {
+      if (JSON.stringify(p.design) !== JSON.stringify(design)) {
+        const next = makePerson(r.index, r.data);
+        p.root.remove(p.mesh);
+        p.mesh.geometry.dispose();
+        p.mesh.material.dispose();
+        p.mesh.skeleton.dispose();
+        p.root.add(next.mesh);
+        for (const key of ['mesh', 'body', 'chest', 'head', 'arms', 'legs']) p[key] = next[key];
+      }
+      p.design = design;
+    }
     const moving = Boolean(r.path?.length);
     const dx = r.x - p.last.x;
     const dz = r.y - p.last.y;
@@ -1795,7 +1931,7 @@ export class World3D {
       body.position.y = 0.95 + Math.abs(Math.cos(ph)) * 0.03;
       chest.rotation.y = s * 0.06;
     } else if (pose === 'sit') {
-      body.position.set(0, seat + 0.06, 0.05);
+      body.position.set(0, (seat + 0.06) / p.mesh.scale.y, 0.05);
       for (const l of legs) {
         l.hip.rotation.set(-1.5, 0, l.side * 0.05);
         l.knee.rotation.set(1.45, 0, 0);
@@ -1803,15 +1939,18 @@ export class World3D {
       const typing = tag === 'desk' && WORKING.has(r.status);
       for (const a of arms) {
         if (typing) {
-          a.shoulder.rotation.set(-0.75 + Math.sin(t * 14 + a.side) * 0.04, 0, a.side * 0.12);
-          a.elbow.rotation.set(-0.95, 0, 0);
+          a.shoulder.rotation.set(-0.52 + Math.sin(t * 13 + a.side) * 0.024, -a.side * 0.25, -a.side * 0.1);
+          a.elbow.rotation.set(-1.04 + Math.sin(t * 17 + a.side) * 0.035, 0, 0);
         } else {
           a.shoulder.rotation.set(-0.35, 0, a.side * 0.1);
           a.elbow.rotation.set(-0.9, 0, 0);
         }
       }
       chest.rotation.x = typing ? 0.06 : -0.05;
-      if (typing) head.rotation.x = 0.08;
+      if (typing) {
+        head.rotation.x = .085 + .035 * Math.sin(t * 1.8);
+        head.rotation.y = Math.tanh(Math.sin(t*.68+r.index)*3)*.2;
+      }
     } else if (pose === 'sleep') {
       // lying on the day bed: the head to the north, on the pillow
       p.root.position.set(r.x + 0.05, 0, r.y + 0.32);
@@ -1840,6 +1979,7 @@ export class World3D {
       }
       head.rotation.y = Math.sin(t * 0.4 + r.index * 2) * 0.25;
     }
+    if (pose !== 'sleep') chest.rotation.x += .009 * Math.sin(t * 1.8 + r.index);
     body.position.y += jump;
     this.updateTag(p, t);
   }
@@ -1871,38 +2011,45 @@ export class World3D {
       const r = [...this.game.residents.values()].find((x) => x.data.office === s.office);
       const status = r?.status || 'idle';
       const busy = WORKING.has(status);
-      if (!busy && s.status === status && s.at >= 0) continue;
+      if (!busy && s.status === status && s.name === r?.data.name && s.at >= 0) continue;
+      s.name = r?.data.name;
       if (busy && t - s.at < 0.35) continue;
       s.at = t;
       s.status = status;
       const g = s.ctx;
       const { width: w, height: h } = s.canvas;
-      g.fillStyle = busy ? '#0e1420' : '#101521';
-      g.fillRect(0, 0, w, h);
-      if (busy) {
-        g.font = '11px monospace';
-        const lines = 11;
-        for (let k = 0; k < lines; k++) {
-          const len = 30 + ((k * 37 + Math.floor(t * 3)) % 140);
-          g.fillStyle = k % 4 === 0 ? s.color : k % 3 === 0 ? '#8bd5ff' : '#c9d4e5';
-          g.globalAlpha = 0.85;
-          g.fillRect(12 + (k % 3) * 10, 10 + k * 12, len, 5);
-        }
-        g.globalAlpha = 1;
-        g.fillStyle = s.color;
-        g.fillRect(0, h - 6, (t * 40) % w, 6);
-      } else {
-        const grad = g.createLinearGradient(0, 0, w, h);
-        grad.addColorStop(0, shade(s.color, 0.35));
-        grad.addColorStop(1, '#0b0f18');
-        g.fillStyle = grad;
-        g.fillRect(0, 0, w, h);
-        g.fillStyle = status === 'error' ? '#ff6b6b' : status === 'done' ? '#7dffb0' : 'rgba(255,255,255,0.75)';
-        g.font = 'bold 22px sans-serif';
-        g.fillText(r?.data.name || '', 16, h - 20);
+      // Only public scene state goes onto the displays, never a prompt or file.
+      g.fillStyle = '#14151b';
+      g.fillRect(0,0,w,h);
+      g.fillStyle = '#262831';
+      g.fillRect(0,0,w,32);
+      for (const [i,c] of ['#ff7266','#ffc260','#60d893'].entries()) {
+        g.fillStyle=c;
+        g.beginPath();
+        g.arc(16+i*18,16,5,0,Math.PI*2);
+        g.fill();
       }
+      g.font = '16px monospace';
+      g.fillStyle = '#d1d1dd';
+      g.fillText('~/workspace  —  agent-hq',140,22);
+      g.fillStyle = '#ff9977';
+      g.font = 'bold 34px monospace';
+      g.fillText('✳ Claude Code',22,83);
+      g.fillStyle = '#e0e2ea';
+      g.font = '20px monospace';
+      g.fillText('> '+ (s.name || 'HQ') + '  /  '+status,22,126,460);
+      g.font = '17px monospace';
+      g.fillStyle = '#a1b7ce';
+      g.fillText('  src/   components/   tests/',22,162);
+      g.fillStyle = '#85d7bd';
+      g.fillText(busy ? '  '+['◒','◐','◓','◑'][Math.floor(t*3)%4]+'  Working…' : '  $ _',22,202);
+      g.fillStyle = '#333646';
+      g.fillRect(22,229,w-44,2);
+      g.fillStyle = s.color;
+      g.fillRect(22,229,busy ? (w-44)*((t*.16)%1) : 26,3);
+      g.fillText('main  •  '+String(s.office+1).padStart(2,'0'),22,264);
       s.tex.needsUpdate = true;
-      s.mat.emissiveIntensity = busy ? 1.6 : 0.55;
+      s.mat.emissiveIntensity = busy ? 1.45 : .98;
     }
     // the lobby's task screen: who waits for your answer
     const q = this.questBoard;
@@ -2158,6 +2305,17 @@ export class World3D {
     c.update();
   }
 
+  deskView(office) {
+    const desk = items.find(it => it.kind === 'desk' && it.data.office === office);
+    if (!desk) return;
+    const [x,z] = this.center(desk);
+    this.userMoved = true;
+    this.camGoal = null;
+    this.controls.target.set(x,1.08,z-.12);
+    this.camera.position.copy(this.controls.target).add(new THREE.Vector3(.79,.92,1.92));
+    this.controls.update();
+  }
+
   focus(id) {
     const p = this.residents.get(id);
     if (!p) return;
@@ -2290,6 +2448,7 @@ export class World3D {
     this.sky?.dispose();
     this.city?.dispose();
     this.scene.traverse((o) => {
+      o.skeleton?.dispose();
       o.geometry?.dispose?.();
       for (const m of [o.material].flat()) {
         if (!m) continue;

@@ -221,6 +221,10 @@ AgentHQ/
 
 ## 4. What has been done (history)
 
+### Glass interface and character studio
+
+The shared chrome uses `public/glass.css` and offline line icons. Team and agent panels open the wardrobe in place. The selected character is the first entry in the role's bounded `wardrobe` array, stored through the existing agent config endpoint. `characters.js` validates the fields on both sides. `studio-preview.js` renders only on demand. The office replaces a changed mesh while retaining its location, label and current task. Desk view shows a simulated terminal, with no change to execution. Run `node scripts/check-3d.js --wardrobe` with Playwright for the optional visual and persistence test. Set `HQ_BROWSER_CHANNEL=chrome` for installed Chrome and `HQ_SHOTS` to a scratch directory to keep screenshots.
+
 | Version / commit | What |
 |---|---|
 | **1.0.0** (release) | Guild hall, 10 agents, Ollama host, Brain 1 coach, our own AI (learning, instincts), bunker mode, missions, money engine, research lab, earnings, training, achievements, 8 looks, iPad/LAN mode with QR + access token, backups, PDF and documents, voice, pictures (ComfyUI / SD WebUI), Windows package |

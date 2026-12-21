@@ -18,6 +18,14 @@ When agents are idle they wander: they warm up by the fire, have an ale in the t
 | 💻 Byte | Artificer | Engineer | | 📰 Scout | Ranger | News scout |
 | 📣 Echo | Herald | Marketer | | 🗂️ Hermes | Courier | Personal assistant |
 
+## Character studio
+
+In **Team**, choose **Create character**, select a role, give the character a name and choose **Save**. Each of the ten roles keeps up to twelve named designs. Select a saved name and save again to put that character back in the office. Jobs, model settings and permissions stay with the role.
+
+Open an agent and choose **Edit character** to change their face, hair, glasses, clothes and proportions in the side panel. Drag the preview to turn it and switch between face and full body. On a phone the controls use the existing bottom sheet. The 3D office and preview use the same local model. Without WebGL, the studio shows a simplified portrait.
+
+In 3D, **Desk view** zooms in on the workstation. The Claude Code terminal artwork reflects the agent's activity without displaying private task contents, launching a shell or changing which service runs the work. Use the map's recenter button to return to the whole building.
+
 ## 🧭 Getting around
 
 The screen is a command centre laid over the guild hall:
