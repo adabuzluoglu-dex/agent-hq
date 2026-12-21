@@ -617,7 +617,7 @@
   "engine.open": "Aç",
   "engine.stop": "Durdur",
   "engine.now": "Hepsini şimdi çalıştır",
-  "engine.hint": "Her ajan kendi programıyla bir internet geliri alanında çalışır ve sana hazır işler çıkarır: satılacak ürünler, ilanlar, yazılar, sosyal medya gönderileri, müşteri teklifleri ve her sabah Sage'den neyi yayımlayacağın, paylaşacağın ya da göndereceğin bir yapılacaklar listesi. Yayımlayan, satan ve parayı alan sensin; ajanlar asla senin paranı harcamaz ya da bir yere kaydolmaz.",
+  "engine.hint": "Her ajan kendi programıyla bir internet geliri alanında çalışır ve sana hazır işler çıkarır: satılacak ürünler, ilanlar, yazılar, sosyal medya gönderileri, müşteri teklifleri ve her sabah Sage'den neyi yayımlayacağın, paylaşacağın ya da göndereceğin bir yapılacaklar listesi. Yayımlayan, satan ve parayı alan sensin; bu işler asla senin paranı harcamaz ya da bir yere kaydolmaz (yalnızca 🤖 otonom ekip harcayabilir, o da sen izin verirsen).",
   "engine.hintWeb": "Her ajan bir internet geliri alanında çalışır ve sana hazır işler çıkarır: satılacak ürünler, ilanlar, yazılar, sosyal medya gönderileri, müşteri teklifleri ve Sage'in yapılacaklar listesi. Bu sürümde bir tık, sayfa açıkken her alanda bir tur çalıştırır; sonraki tur için yarın tekrar Başlat'a dokun.",
   "engine.running": "Çalışıyor: {n} iş · {next}",
   "engine.idle": "Henüz çalışmıyor.",

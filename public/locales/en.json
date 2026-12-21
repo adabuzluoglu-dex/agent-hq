@@ -617,7 +617,7 @@
   "engine.open": "Open",
   "engine.stop": "Stop",
   "engine.now": "Run all now",
-  "engine.hint": "Each agent works one online-income sector on its own schedule and prepares finished work for you: products to sell, listings, articles, social posts, client proposals, and every morning Sage's to-do list of what to publish, post or send. You publish, sell and get paid; the agents never spend your money or sign up for anything.",
+  "engine.hint": "Each agent works one online-income sector on its own schedule and prepares finished work for you: products to sell, listings, articles, social posts, client proposals, and every morning Sage's to-do list of what to publish, post or send. You publish, sell and get paid; these jobs never spend your money or sign up for anything (only the 🤖 autonomous team may spend, and only if you allow it).",
   "engine.hintWeb": "Each agent works one online-income sector and prepares finished work for you: products to sell, listings, articles, social posts, client proposals and Sage's to-do list. In this version one click runs one round of every sector while the page is open; tap Start again tomorrow for the next round.",
   "engine.running": "Running: {n} jobs · {next}",
   "engine.idle": "Not running yet.",

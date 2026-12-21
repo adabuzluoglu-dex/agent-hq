@@ -7272,6 +7272,7 @@ async function setLanguage(code) {
   await loadLanguage(code);
   updateGameLabels();
   renderTop();
+  renderFeed(); // (the live bar is outside the panel: it kept the language it was first drawn in)
   renderPanel();
 }
 

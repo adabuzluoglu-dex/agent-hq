@@ -590,6 +590,7 @@ The user wrote (Turkish): *"let Brain 1 have an effort choice"*. Built:
   - Brain 1's chat header has the same choice (`[data-chat-b1-effort]`). A change from either place redraws the other (`coachEvent`).
   - Locales: `coach.effort*`, `b1.effort*`.
 - **Tests** in check-chat 6c (the chat on auto sends no level; with a level, Claude gets it fitted and Gemini gets `thinkingLevel`) and 6h (`fitEffort`, `geminiLevel`, `cleanCoach`; a real `Coach` against a pretend Claude and Gemini: auto keeps each job's level, the owner's level for every job fitted to the model, an unknown model gets it as chosen, Gemini on auto sends none, Max is Gemini's high, a 2.5 model that refuses the level is asked again without it and that is remembered).
+- **Looked over with the glass design (`5ae3c82`) afterwards:** no class or id of the design clashes with the autonomous team's or Brain 1's; every screen of both was looked at in light and dark, at 1440 and 400 px; and both features were clicked through in a real browser on a pretend Gemini (questions, brief, permissions, start, a request allowed, an answer, pause/resume, the two-tap stop, the effort from both places). Fixed on the way: the live bar (`renderFeed`, outside the panel) stayed in English after the language switched (`setLanguage` draws it again now), and the engine's hint no longer says nobody ever spends money (the autonomous team may, when the owner allows it).
 
 ## 5. Current state (where things stand)
 
