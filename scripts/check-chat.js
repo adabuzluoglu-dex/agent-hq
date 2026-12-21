@@ -462,6 +462,13 @@ const waitFor = async (fn, ms = 10_000) => {
   for (let t = 0; t < 400 && withB1.get(chat.id).busy; t++) await pause(50);
   const again = claudeSeen.at(-2).messages;
   ok(again[0].role === 'user' && again[0].content[0].text === "What's going on?" && again[1].role === 'assistant' && again[1].content[0].text.includes('All is well') && again[2].content[0].text === 'And now?', 'the earlier turn is read back');
+  ok(!claudeSeen.at(-1).output_config, 'Brain 1 on auto: its chat asks no level (the model decides)');
+  // the owner chose a level: its chat thinks at it too, fitted to the model
+  brain1.coach.effortFor = () => ({ level: 'xhigh', explicit: true });
+  brain1.coach.caps = () => ({ efforts: ['low', 'medium', 'high', 'max'] });
+  withB1.send(chat.id, { text: 'Think hard', fromThisPc: true });
+  for (let t = 0; t < 400 && withB1.get(chat.id).busy; t++) await pause(50);
+  ok(claudeSeen.at(-1).output_config?.effort === 'high' && claudeSeen.at(-1).thinking?.type === 'adaptive', `Brain 1's level in its chat, fitted to the model (${JSON.stringify(claudeSeen.at(-1).output_config)})`);
   // Gemini: the account's newest Flash model, its tool, the answer
   withB1.update(chat.id, { model: 'gemini:' });
   b1config.data.coachGeminiKey = 'gm-key';
@@ -470,6 +477,7 @@ const waitFor = async (fn, ms = 10_000) => {
   reply = withB1.get(chat.id).messages.at(-1);
   ok(reply.status === 'done' && reply.model === 'gemini:gemini-3-flash' && /gemini-3-flash:generateContent/.test(geminiSeen[0].path) && reply.parts.some((p) => p.name === 'hq_tasks' && p.status === 'done') && reply.parts.at(-1).text === 'Two tasks failed: the local AI was down.', `Gemini looked and answered (${reply.status} ${reply.error || ''} ${reply.detail || ''} ${reply.model})`);
   ok(calls.at(-1).name === 'hq_tasks' && calls.at(-1).args.status === 'failed' && geminiSeen[1].data.contents.at(-2).parts[0].thoughtSignature === 's1', "the tool got Gemini's arguments; Gemini's own turn went back with its signature");
+  ok(geminiSeen[0].data.generationConfig?.thinkingConfig?.thinkingLevel === 'high', `Brain 1's level reaches Gemini in its chat (${JSON.stringify(geminiSeen[0].data.generationConfig)})`);
   // no key: said
   b1config.data.coachGeminiKey = '';
   withB1.send(chat.id, { text: 'Again?', fromThisPc: true });
@@ -753,6 +761,68 @@ const waitFor = async (fn, ms = 10_000) => {
   await finished(chat.id);
   ok(!(seen.ollama.at(-1).tools || []).some((x) => x.function?.name === 'make_picture'), 'nothing can make pictures: none offered');
   chats.pictures = null;
+}
+
+// 6h) How hard Brain 1 thinks: one level for all its work and its chat (auto: each job its own)
+{
+  const { Coach, fitEffort, geminiLevel } = await import('../server/coach.js');
+  const { cleanCoach } = await import('../server/config.js');
+  ok(fitEffort('xhigh', ['low', 'medium', 'high', 'max']) === 'high' && fitEffort('max', ['low', 'medium', 'high']) === 'high' && fitEffort('low', ['medium', 'high']) === 'medium' && fitEffort('max', []) === 'max', 'effort: a model gets the nearest level it has');
+  ok(geminiLevel('xhigh') === 'high' && geminiLevel('max') === 'high' && geminiLevel('medium') === 'medium' && geminiLevel('low') === 'low', 'effort: Gemini thinks at low, medium or high');
+  ok(cleanCoach({ effort: 'max' }).effort === 'max' && cleanCoach({ effort: 'huge' }).effort === 'auto' && cleanCoach({}, { effort: 'low' }).effort === 'low', 'effort: kept, and only a known level');
+  // a pretend Claude (plain answers), and a pretend Gemini whose 2.5 model takes no thinking level
+  const seenC = [];
+  const claude = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const c of req) raw += c;
+    const data = JSON.parse(raw);
+    seenC.push(data);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ id: 'm', type: 'message', role: 'assistant', model: data.model, content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 5, output_tokens: 2 } }));
+  });
+  const seenG = [];
+  const gemini = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const c of req) raw += c;
+    const data = raw ? JSON.parse(raw) : {};
+    seenG.push({ path: req.url, data });
+    const send = (o, status = 200) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(o));
+    };
+    if (data.generationConfig?.thinkingConfig?.thinkingLevel && /2\.5/.test(req.url)) return send({ error: { code: 400, message: 'Thinking level is not supported for this model.', status: 'INVALID_ARGUMENT' } }, 400);
+    send({ candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 2 } });
+  });
+  const CL = await listen(claude);
+  const GM = await listen(gemini);
+  const cfg = { data: { coachClaudeKey: 'sk-test', coachGeminiKey: 'gm-key', offline: false, coach: cleanCoach({ provider: 'claude', model: 'claude-x' }) } };
+  const coach = new Coach({ config: cfg, store: { growth: {}, save() {} }, env: { HQ_CLAUDE_URL: CL, HQ_GEMINI_URL: GM } });
+  await coach.ask({ job: 'checkup', system: 's', prompt: 'p', effort: 'high' });
+  ok(seenC.at(-1).output_config?.effort === 'high', `auto: the job's own level (${JSON.stringify(seenC.at(-1).output_config)})`);
+  cfg.data.coach = cleanCoach({ effort: 'xhigh' }, cfg.data.coach);
+  coach.lists.claude = { at: Date.now(), key: 'sk-test', models: [{ id: 'claude-x', name: 'X', effort: true, efforts: ['low', 'medium', 'high', 'max'], json: true }] };
+  await coach.ask({ job: 'reviews', system: 's', prompt: 'p', effort: 'medium' });
+  ok(seenC.at(-1).output_config?.effort === 'high', `the owner's level for every job, fitted to what the model takes (${JSON.stringify(seenC.at(-1).output_config)})`);
+  ok(coach.view().effort === 'xhigh' && coach.view().models[0].efforts.join() === 'low,medium,high,max', 'the screen gets the level and what each model takes');
+  coach.lists.claude.models[0].efforts = [];
+  cfg.data.coach = cleanCoach({ effort: 'max' }, cfg.data.coach);
+  await coach.ask({ job: 'debug', system: 's', prompt: 'p' });
+  ok(seenC.at(-1).output_config?.effort === 'max', 'a model whose levels are not known gets the one chosen');
+  // Gemini: on auto the model decides; a level when chosen; a model that refuses it is asked without, and remembered
+  cfg.data.coach = cleanCoach({ provider: 'gemini', model: 'gemini-3-flash', effort: 'auto' }, cfg.data.coach);
+  await coach.ask({ job: 'checkup', system: 's', prompt: 'p', effort: 'high' });
+  ok(!seenG.at(-1).data.generationConfig?.thinkingConfig, 'Gemini on auto: the model decides, as before');
+  cfg.data.coach = cleanCoach({ effort: 'max' }, cfg.data.coach);
+  await coach.ask({ job: 'checkup', system: 's', prompt: 'p' });
+  ok(seenG.at(-1).data.generationConfig?.thinkingConfig?.thinkingLevel === 'high', 'Gemini: Max is its high');
+  cfg.data.coach = cleanCoach({ model: 'gemini-2.5-flash' }, cfg.data.coach);
+  const before = seenG.length;
+  const out = await coach.ask({ job: 'checkup', system: 's', prompt: 'p' });
+  ok(out.text === 'ok' && seenG.length === before + 2 && seenG.at(-2).data.generationConfig?.thinkingConfig?.thinkingLevel === 'high' && !seenG.at(-1).data.generationConfig?.thinkingConfig, 'a model that takes no thinking level is asked again without it');
+  await coach.ask({ job: 'checkup', system: 's', prompt: 'p' });
+  ok(seenG.length === before + 3 && !seenG.at(-1).data.generationConfig?.thinkingConfig, '…and that is remembered');
+  claude.close();
+  gemini.close();
 }
 
 // 7) Local Web: the AI searches the downloaded articles, reads a page, and answers from it

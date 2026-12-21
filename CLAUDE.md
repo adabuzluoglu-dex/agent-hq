@@ -92,10 +92,15 @@ Where things live:
    - The loop: ideas (`propose_venture`) → ventures with owner agents → plans and steps (`venture_step`), numbers (`venture_update`), Sage's review; lessons into each agent's memory and the team's.
    - Nobody is asked: `runtime.approve` answers its tasks from the permissions; a refusal is a request the owner allows with one click; questions go on the owner's list (`note_for_owner`, `ask_user` doesn't wait).
    - UI: the Money engine's first tab, 🤖 Autonomous. Brain 1 reads it (`hq_autonomy`). Tests in `check-studio.js`. Details in `HANDOFF.md` §4.
-8. **What could come next in the same spirit** (only if the user wants it):
+8. **Then 🧠 Brain 1's effort** (also on `main`, not released; the user: "beyin 1 efor seçme gelsin"):
+   - `config.coach.effort`: auto or low…max.
+   - On auto each job keeps its own level. Otherwise the level applies to all of Brain 1's work and its chat.
+   - Claude gets the nearest level its model has (`fitEffort`, the Models API's levels). Gemini gets low, medium or high (`thinkingLevel`).
+   - It is set in the Brain 1 window (step 4) and in Brain 1's chat header. Tests are in check-chat 6c and 6h.
+9. **What could come next in the same spirit** (only if the user wants it):
    - Agents running on Brain 3.
    - Split GGUF files.
-9. **Not tested with real accounts or keys:** signing in to real Gmail or Instagram in Agent HQ's Chrome, posting on the real Instagram/TikTok/YouTube, and real Gemini/Claude keys for the studio were never tried. The browser and studio parts are tested against pages and APIs served by the tests.
+10. **Not tested with real accounts or keys:** signing in to real Gmail or Instagram in Agent HQ's Chrome, posting on the real Instagram/TikTok/YouTube, and real Gemini/Claude keys for the studio were never tried. The browser and studio parts are tested against pages and APIs served by the tests.
 
 ## Running things on this computer
 

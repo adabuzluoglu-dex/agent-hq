@@ -32,7 +32,7 @@
 // model's results and numbers (check-up), and what a screen or a task shows
 // (debug). API keys, uploaded files and the agents' memories are not sent.
 
-import { CLAUDE_MODEL, COACH_PROVIDERS, cleanCoach } from './config.js';
+import { CLAUDE_MODEL, COACH_EFFORTS, COACH_PROVIDERS, cleanCoach } from './config.js';
 
 // The official Claude SDK is loaded the first time Claude is asked (most
 // starts of Agent HQ never need it).
@@ -49,6 +49,30 @@ const TIMEOUT_MS = 4 * 60_000;
 export const REDO_BELOW = 5; // work scored this or lower goes back once
 export const CHECKUP_EVERY_MS = 7 * 86400_000;
 const NOTES_MAX = 6;
+
+// ---------- how hard Brain 1 thinks ----------
+
+// Claude's effort levels, lowest first (output_config.effort).
+export const EFFORT_LEVELS = COACH_EFFORTS.filter((e) => e !== 'auto');
+
+// The level a model can take: the one asked for when it has it, else the
+// nearest below it, else its lowest. A model whose levels aren't known gets
+// the one asked for (an older model that refuses it is asked the plain way).
+export function fitEffort(level, efforts) {
+  if (!Array.isArray(efforts) || !efforts.length || efforts.includes(level)) return level;
+  const at = EFFORT_LEVELS.indexOf(level);
+  const below = efforts.filter((e) => EFFORT_LEVELS.indexOf(e) <= at).sort((a, b) => EFFORT_LEVELS.indexOf(b) - EFFORT_LEVELS.indexOf(a));
+  return below[0] || [...efforts].sort((a, b) => EFFORT_LEVELS.indexOf(a) - EFFORT_LEVELS.indexOf(b))[0];
+}
+
+// Gemini thinks at low, medium or high (thinkingLevel); Claude's two
+// highest levels are its high.
+export function geminiLevel(level) {
+  return level === 'low' ? 'low' : level === 'medium' ? 'medium' : 'high';
+}
+
+// Gemini models that took no thinking level (older ones count a budget instead): asked without it from then on
+const noLevel = new Set();
 
 export class CoachError extends Error {
   constructor(key, detail = '', { transient = false } = {}) {
@@ -89,7 +113,7 @@ async function askClaude({ apiKey, baseURL, model, system, prompt, schema, effor
   const full = () => {
     // how deep it thinks, and (for a check) an answer that is always the JSON asked for
     const output = {};
-    if (caps?.effort !== false) output.effort = effort;
+    if (caps?.effort !== false) output.effort = fitEffort(effort, caps?.efforts);
     if (schema && caps?.json !== false) output.format = { type: 'json_schema', schema };
     const params = { ...plain, ...(Object.keys(output).length ? { output_config: output } : {}) };
     // a request the model's safety checks decline is answered by the model
@@ -124,7 +148,15 @@ async function claudeModels({ apiKey, baseURL, signal }) {
   const out = [];
   try {
     for await (const m of client.models.list({ limit: 100 }, { signal })) {
-      out.push({ id: m.id, name: m.display_name || m.id, effort: m.capabilities?.effort?.supported !== false, json: m.capabilities?.structured_outputs?.supported !== false });
+      const effort = m.capabilities?.effort;
+      out.push({
+        id: m.id,
+        name: m.display_name || m.id,
+        effort: effort?.supported !== false,
+        // (the levels it takes, when the service says: [] = not known)
+        efforts: effort?.supported === false ? [] : EFFORT_LEVELS.filter((l) => effort?.[l]?.supported === true),
+        json: m.capabilities?.structured_outputs?.supported !== false,
+      });
       if (out.length >= 200) break;
     }
   } catch (err) {
@@ -184,17 +216,34 @@ async function geminiOnce(url, { apiKey, body, signal }) {
 export const geminiBase = (baseURL) => String(baseURL || GEMINI_URL).replace(/\/+$/, '');
 export const GEMINI_DECLINED = ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII', 'RECITATION'];
 
-async function askGemini({ apiKey, baseURL, model, system, prompt, schema, signal }) {
+async function askGemini({ apiKey, baseURL, model, system, prompt, schema, effort, explicit = false, signal }) {
   const id = String(model).replace(/^models\//, '');
   const url = `${geminiBase(baseURL)}/v1beta/models/${encodeURIComponent(id)}:generateContent`;
   const plain = { systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: prompt }] }] };
+  // the JSON asked for (a check), and how hard it thinks (only when the
+  // owner chose a level: else the model decides, as it always did)
+  let json = Boolean(schema) && !plainOnly.has(id);
+  let level = explicit && !noLevel.has(id) ? geminiLevel(effort) : '';
+  const body = () => {
+    const config = { ...(json ? { responseMimeType: 'application/json' } : {}), ...(level ? { thinkingConfig: { thinkingLevel: level } } : {}) };
+    return Object.keys(config).length ? { ...plain, generationConfig: config } : plain;
+  };
   let data;
-  try {
-    data = await geminiCall(url, { apiKey, signal, body: schema && !plainOnly.has(id) ? { ...plain, generationConfig: { responseMimeType: 'application/json' } } : plain });
-  } catch (err) {
-    if (err.key !== 'coach.request' || !schema || plainOnly.has(id)) throw err;
-    data = await geminiCall(url, { apiKey, signal, body: plain });
-    plainOnly.add(id);
+  for (;;) {
+    try {
+      data = await geminiCall(url, { apiKey, signal, body: body() });
+      break;
+    } catch (err) {
+      if (err.key !== 'coach.request') throw err;
+      // a model that takes no thinking level, or no JSON mode: asked again without it, and remembered
+      if (level && /think/i.test(err.detail)) {
+        noLevel.add(id);
+        level = '';
+      } else if (json) {
+        plainOnly.add(id);
+        json = false;
+      } else throw err;
+    }
   }
   if (data.promptFeedback?.blockReason) throw new CoachError('coach.refused', data.promptFeedback.blockReason);
   const first = data.candidates?.[0];
@@ -491,12 +540,20 @@ export class Coach {
     return (this.lists[provider]?.models || []).find((m) => m.id === model) || null;
   }
 
-  async send({ provider, key, model, system, prompt, schema, effort, signal }) {
-    const args = { apiKey: key, baseURL: this.urls[provider], model, system, prompt, schema, effort, signal, caps: this.caps(provider, model) };
+  async send({ provider, key, model, system, prompt, schema, effort, explicit = false, signal }) {
+    const args = { apiKey: key, baseURL: this.urls[provider], model, system, prompt, schema, effort, explicit, signal, caps: this.caps(provider, model) };
     return provider === 'claude' ? askClaude(args) : askGemini(args);
   }
 
+  // How hard Brain 1 thinks: the owner's level for everything, or (auto)
+  // the job's own. -> { level, explicit }
+  effortFor(jobLevel = 'medium') {
+    const chosen = this.settings.effort;
+    return chosen && chosen !== 'auto' ? { level: chosen, explicit: true } : { level: jobLevel, explicit: false };
+  }
+
   // One question to Brain 1. With a schema the answer comes back as data.
+  // effort: the job's own level, used when the owner left it on auto.
   async ask({ job, system, prompt, schema = null, effort = 'medium', signal }) {
     const why = this.problem(job);
     if (why) throw new CoachError(why);
@@ -505,7 +562,8 @@ export class Coach {
     this.active += 1;
     this.count({ calls: 1 });
     try {
-      const out = await this.send({ provider, key: this.key(), model, system, prompt, schema, effort, signal });
+      const { level, explicit } = this.effortFor(effort);
+      const out = await this.send({ provider, key: this.key(), model, system, prompt, schema, effort: level, explicit, signal });
       this.count({ input: out.input, output: out.output });
       const data = schema ? jsonIn(out.text) : null;
       if (schema && !data) throw new CoachError('coach.badAnswer', out.text.slice(0, 200));
@@ -597,6 +655,7 @@ export class Coach {
     return {
       provider: s.provider,
       model: s.model,
+      effort: s.effort || 'auto',
       jobs: s.jobs,
       perDay: s.perDay,
       keys: { claude: Boolean(this.key('claude')), gemini: Boolean(this.key('gemini')) },
@@ -610,7 +669,7 @@ export class Coach {
       notes: st.notes,
       checkups: st.checkups.slice(0, 6),
       checkupDueIn: this.checkupDue(),
-      models: (this.lists[s.provider]?.models || []).map(({ id, name }) => ({ id, name })),
+      models: (this.lists[s.provider]?.models || []).map(({ id, name, efforts }) => ({ id, name, ...(efforts ? { efforts } : {}) })),
       fallbacks: s.provider === 'claude' && CLAUDE_FALLBACKS.test(s.model),
       redoBelow: REDO_BELOW,
     };

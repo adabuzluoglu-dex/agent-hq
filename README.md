@@ -430,6 +430,14 @@ Agent HQ can have two brains:
 
 Brain 1 is optional and off until you connect it: **🎓 Training** › **Connect Claude or Gemini** (or ⚙️ Settings › **Brain 1**). Pick the service, paste your API key ([console.anthropic.com](https://console.anthropic.com) for Claude, [aistudio.google.com](https://aistudio.google.com) for Gemini), pick a model from the list your key can use (Claude Opus 5.5 unless you choose another; for Gemini the newest Flash model, quick and cheap enough to read every answer), and press **Test and connect**: it asks the model one short question first and saves only when that works. The key is kept on your PC (in `data/config.json`) and goes only to that service; it never comes back to the screen.
 
+**🧠 How hard it thinks (effort).** Step 4 of the Brain 1 window: **Auto**, **Low**, **Medium**, **High**, **Extra high** or **Max**.
+
+- **Auto** (the default): each job thinks as much as it needs. Check-ups think hardest, checks and debugging medium, our own AI's lessons lightly. In its chat the model decides.
+- **Any other level** applies to all of Brain 1's work and to its chat. Higher thinks deeper and catches more, but it's slower and uses more tokens.
+- **Claude** gets the nearest level its model has: Max on a model that stops at High is High. The window says when that happens.
+- **Gemini** thinks at low, medium or high: Extra high and Max are its high. A Gemini model that takes no level is asked without one.
+- **🧠 Effort** at the top of Brain 1's chat changes the same setting.
+
 What Brain 1 does (each can be switched off in its window):
 
 - **✅ Checks every answer before you see it.** When an agent finishes, Brain 1 reads the task and the local model's answer and scores it 1–10: what was good, what would make it better, and one lesson that goes into the agent's memory. The agent shows *🧠 Brain 1 is checking*, the result shows the score, and the scores go into the same history as the agents' own reviews.
@@ -925,6 +933,7 @@ Pick **🧠 Brain 1** at the top of 💬 Chat and you talk to Agent HQ's own bra
 - It can act through the team: give an agent a task, see the team's tasks and read a result (the same 👥 team tools as the chat).
 - **It does things too, each one asked first**: try a failed task again (`hq_retry_task`), cancel one (`hq_cancel_task`), let an agent rest or wake it (`hq_agent_rest`), start, stop or run the Money engine now (`hq_engine`), have a studio channel make a video (`hq_studio_video`), and choose who does the team's work (`hq_default_worker`). Each shows as a card with the question (*"Try Quill's task again?"*) and **Allow** / **Don't**; only this PC can answer, and a message from another device gets no such tools.
 - **📰 Morning report**: tick **Every morning** under the Brain 1 picker and choose the hour. Each day at that time Brain 1 writes a short report (what was done, what failed and why, money and the studio, what waits for you, what to do today) in its own chat, *Brain 1's reports*, and sends its first lines to your phone when phone notifications are set up. It never acts by itself in it.
+- **🧠 Effort** next to *Full report*: how hard Brain 1 thinks, the same setting as in its window (see *Two brains* above).
 - Each step counts in Brain 1's day. Without a key it says where to add one; the local AI's chat offers **🧠 Brain 1** when one is there.
 
 ### 🌐 Local Web

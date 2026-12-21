@@ -15,8 +15,9 @@ import { claudeError, geminiError } from './providers.js';
 
 let sdk = null;
 export const claudeSdk = async () => (sdk ||= (await import('@anthropic-ai/sdk')).default);
-// Claude models that took no adaptive thinking: asked without it from then on
+// Claude models that took no adaptive thinking, or no effort: asked without it from then on
 const noThinking = new Set();
+const noEffort = new Set();
 
 export class CloudError extends Error {
   constructor(key, detail = '') {
@@ -45,7 +46,8 @@ function markCache(messages) {
 // A tool's answer as Claude takes it: its text, and a picture after it when there is one.
 const claudeResult = (out) => (out.image ? [{ type: 'text', text: out.content || '(empty)' }, { type: 'image', source: { type: 'base64', media_type: out.image.mime || 'image/png', data: out.image.base64 } }] : out.content || '(empty)');
 
-export async function claudeReply({ apiKey, baseURL = '', model, system, messages, tools = [], think = true, maxTokens = 16_000, steps = 16, signal, reply, emit, emitSoon = emit, run, count = () => {} }) {
+// effort: how hard it thinks ('' = the model's own default).
+export async function claudeReply({ apiKey, baseURL = '', model, system, messages, tools = [], think = true, effort = '', maxTokens = 16_000, steps = 16, signal, reply, emit, emitSoon = emit, run, count = () => {} }) {
   const Anthropic = await claudeSdk();
   const client = new Anthropic({ apiKey, ...(baseURL ? { baseURL } : {}), timeout: 10 * 60_000, maxRetries: 2 });
   const specs = tools.map((t) => ({ name: t.name, description: String(t.description || '').slice(0, 4000), input_schema: t.schema || t.parameters || { type: 'object', properties: {} } }));
@@ -61,6 +63,7 @@ export async function claudeReply({ apiKey, baseURL = '', model, system, message
       messages,
       ...(specs.length ? { tools: specs, ...(final ? { tool_choice: { type: 'none' } } : {}) } : {}),
       ...(thinking ? { thinking } : {}),
+      ...(effort && !noEffort.has(model) ? { output_config: { effort } } : {}),
     };
     let thought = null;
     let text = null;
@@ -84,6 +87,13 @@ export async function claudeReply({ apiKey, baseURL = '', model, system, message
       res = await stream.finalMessage();
     } catch (err) {
       if (signal?.aborted) throw err;
+      // a model that takes no effort level: this step again, without it
+      if (params.output_config && err instanceof Anthropic.BadRequestError && /effort/i.test(err.message)) {
+        noEffort.add(model);
+        for (const p of [thought, text]) if (p) reply.parts.splice(reply.parts.indexOf(p), 1);
+        step--;
+        continue;
+      }
       // a model that takes no adaptive thinking: this step again, without it
       if (thinking && err instanceof Anthropic.BadRequestError && /thinking/i.test(err.message)) {
         noThinking.add(model);
@@ -128,14 +138,15 @@ export async function claudeReply({ apiKey, baseURL = '', model, system, message
   return usage;
 }
 
-export async function geminiReply({ apiKey, baseURL = '', model, system, contents, tools = [], think = true, steps = 16, signal, reply, emit, run, count = () => {} }) {
+// level: how hard it thinks ('low' | 'medium' | 'high'; '' = the model decides).
+export async function geminiReply({ apiKey, baseURL = '', model, system, contents, tools = [], think = true, level = '', steps = 16, signal, reply, emit, run, count = () => {} }) {
   const usage = { input: 0, output: 0, steps: 0 };
   for (let step = 0; step < steps; step++) {
     const final = step === steps - 1;
     shrinkGemini(contents);
     let res;
     try {
-      res = await geminiStep({ apiKey, baseURL, model, system, contents, tools, final, thinking: think, signal });
+      res = await geminiStep({ apiKey, baseURL, model, system, contents, tools, final, thinking: think, level, signal });
     } catch (err) {
       if (signal?.aborted) throw err;
       throw geminiError(err);

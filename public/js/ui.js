@@ -5228,6 +5228,29 @@ state.coach = null; // the server's coach view (no keys)
 let coachForm = null; // what the user typed in the Brain 1 window: { provider, key, model, models, testing, result, error }
 const SERVICE = { claude: 'Claude', gemini: 'Gemini' };
 const COACH_JOBS = ['reviews', 'redo', 'playbooks', 'checkup', 'debug', 'teach'];
+// How hard Brain 1 thinks (config.js COACH_EFFORTS): auto = each job its own
+const COACH_EFFORTS = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
+const COACH_LEVELS = COACH_EFFORTS.slice(1);
+// The level a Claude model takes (coach.js fitEffort): the one chosen, else the nearest below, else its lowest.
+function fitEffortUi(level, efforts) {
+  if (!Array.isArray(efforts) || !efforts.length || efforts.includes(level)) return level;
+  const at = COACH_LEVELS.indexOf(level);
+  const below = efforts.filter((e) => COACH_LEVELS.indexOf(e) <= at).sort((a, b) => COACH_LEVELS.indexOf(b) - COACH_LEVELS.indexOf(a));
+  return below[0] || [...efforts].sort((a, b) => COACH_LEVELS.indexOf(a) - COACH_LEVELS.indexOf(b))[0];
+}
+// What the chosen level means for Brain 1's service and model, in one line.
+function coachEffortNote(v) {
+  const e = v.effort || 'auto';
+  if (e === 'auto') return t('coach.effort.autoHint');
+  const parts = [t('coach.effortHint')];
+  if (v.provider === 'gemini' && ['xhigh', 'max'].includes(e)) parts.push(t('coach.effortGemini'));
+  if (v.provider === 'claude') {
+    const m = (v.models || []).find((x) => x.id === v.model);
+    const fit = fitEffortUi(e, m?.efforts);
+    if (fit !== e) parts.push(t('coach.effortFits', { model: coachModelName(v), level: t(`coach.effort.${fit}`) }));
+  }
+  return parts.join(' ');
+}
 
 const coachModelName = (v, id = v?.model) => (v?.models || []).find((m) => m.id === id)?.name || id || '';
 
@@ -5237,6 +5260,7 @@ function coachEvent(data) {
   if (state.growth && state.coach) state.growth.coach = { ...state.coach };
   if (state.view.name === 'training') renderGrowth();
   if ($('#coach')?.open) renderCoach();
+  if (state.view.name === 'chat') renderChatParts();
 }
 
 // Brain 1's check of a result, on the result itself.
@@ -5351,6 +5375,9 @@ function renderCoach() {
       <p class="note">${esc(t(`coach.modelHint.${f.provider}`))}</p>
       <div class="row" style="margin-top:8px"><span>${result}</span><button type="button" class="primary" data-coach="connect" ${f.testing ? 'disabled' : ''}>${esc(f.testing ? t('coach.connecting') : t('coach.connect', { service }))}</button></div>
       ${v.provider === 'claude' && v.fallbacks ? `<p class="note">🛟 ${esc(t('coach.fallbacks'))}</p>` : ''}
+      <h3>4. ${esc(t('coach.effort'))}</h3>
+      <div class="coach-efforts" role="radiogroup" aria-label="${esc(t('coach.effort'))}">${COACH_EFFORTS.map((e) => `<label><input type="radio" name="effort" value="${e}" ${(v.effort || 'auto') === e ? 'checked' : ''} /><span>${esc(t(`coach.effort.${e}`))}</span></label>`).join('')}</div>
+      <p class="note">${esc(coachEffortNote(v))}</p>
       <h3>${esc(t('coach.jobs'))}</h3>
       <div class="gx-settings" id="coach-jobs">${COACH_JOBS.map((k) => `<label class="ability"><input type="checkbox" name="job-${k}" ${v.jobs?.[k] !== false ? 'checked' : ''} /><span>${esc(t(`coach.job.${k}`))}<small>${esc(t(`coach.job.${k}.hint`, { n: v.redoBelow || 5 }))}</small></span></label>`).join('')}</div>
       <div class="row" style="margin-top:8px;flex-wrap:wrap;align-items:flex-end">
@@ -5441,6 +5468,16 @@ document.addEventListener('change', async (e) => {
       } catch (err) {
         toast(t(err.message));
       }
+    }
+    return;
+  }
+  if (e.target.name === 'effort') {
+    try {
+      state.coach = await api('/api/coach/settings', { method: 'PUT', body: { effort: e.target.value } });
+      toast(t('coach.effortSaved', { level: t(`coach.effort.${state.coach.effort || 'auto'}`) }));
+      renderCoach();
+    } catch (err) {
+      toast(t(err.message));
     }
     return;
   }
@@ -9221,6 +9258,9 @@ function chatPickersHtml() {
         ${!known && s.model ? `<option value="${esc(`${s.url}|${s.model}`)}" selected>${esc(b1Label(s.model))}</option>` : ''}${options}
       </select></label>
       <button type="button" class="primary small" data-chat="b1-report" title="${esc(t('b1.reportTip'))}">📊 ${esc(t('b1.report'))}</button>
+      <label class="chat-ai-term b1-effort" title="${esc(t('b1.effortTip'))}"><span aria-hidden="true">🧠</span><select data-chat-b1-effort aria-label="${esc(t('b1.effort'))}" ${chat.here ? '' : 'disabled'}>
+        ${COACH_EFFORTS.map((e) => `<option value="${e}" ${(state.coach?.effort || 'auto') === e ? 'selected' : ''}>${esc(t(`coach.effort.${e}`))}</option>`).join('')}
+      </select></label>
       <label class="chat-ai-term b1-daily" title="${esc(t('b1.dailyTip'))}"><input type="checkbox" data-chat-b1-daily ${state.settings?.brain1Report?.on ? 'checked' : ''} ${chat.here ? '' : 'disabled'} /><span>📰 ${esc(t('b1.daily'))}</span>
         <input type="time" data-chat-b1-time value="${esc(state.settings?.brain1Report?.time || '08:00')}" aria-label="${esc(t('b1.dailyTime'))}" ${chat.here ? '' : 'disabled'} /></label>`;
   }
@@ -9573,6 +9613,16 @@ panel.addEventListener('input', (e) => {
   e.target.style.height = `${Math.min(220, e.target.scrollHeight)}px`;
 });
 panel.addEventListener('change', async (e) => {
+  // how hard Brain 1 thinks (the same setting as in its window)
+  if (e.target.matches?.('[data-chat-b1-effort]')) {
+    try {
+      state.coach = await api('/api/coach/settings', { method: 'PUT', body: { effort: e.target.value } });
+      toast(t('coach.effortSaved', { level: t(`coach.effort.${state.coach.effort || 'auto'}`) }));
+    } catch (err) {
+      toast(t(err.message));
+    }
+    return;
+  }
   // Brain 1's morning report: on or off, and its time
   if (e.target.matches?.('[data-chat-b1-daily], [data-chat-b1-time]')) {
     const box = e.target.closest('.b1-daily');

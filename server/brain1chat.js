@@ -12,7 +12,7 @@
 // that limit is for the checks Brain 1 does by itself.
 
 import { CLAUDE_MODEL } from './config.js';
-import { geminiDefault } from './coach.js';
+import { fitEffort, geminiDefault, geminiLevel } from './coach.js';
 import { geminiError } from './providers.js';
 import { CloudError, claudeReply, cloudModel, geminiReply } from './cloudloop.js';
 
@@ -177,12 +177,15 @@ export class Brain1Chat {
     const history = this.history(chat, reply);
     const signal = turn.controller.signal;
     const run = (call, step) => this.tool(chat, reply, turn, step, call.name, call.args, emit, call.id);
+    // how hard it thinks: Brain 1's level when the owner chose one (on auto, the model decides)
+    const { level, explicit } = this.coach.effortFor?.('medium') || { level: 'medium', explicit: false };
     if (provider === 'claude') {
       const messages = history.map((h) => ({ role: h.role, content: [{ type: 'text', text: h.text }] }));
-      await claudeReply({ apiKey: this.config.data.coachClaudeKey, baseURL: this.coach.urls.claude, model, system, messages, tools, maxTokens: MAX_TOKENS, steps: STEPS, signal, reply, emit, emitSoon, run, count });
+      const effort = explicit ? fitEffort(level, this.coach.caps?.('claude', model)?.efforts) : '';
+      await claudeReply({ apiKey: this.config.data.coachClaudeKey, baseURL: this.coach.urls.claude, model, system, messages, tools, effort, maxTokens: MAX_TOKENS, steps: STEPS, signal, reply, emit, emitSoon, run, count });
     } else {
       const contents = history.map((h) => ({ role: h.role === 'assistant' ? 'model' : 'user', parts: [{ text: h.text }] }));
-      await geminiReply({ apiKey: this.config.data.coachGeminiKey, baseURL: this.coach.urls.gemini, model, system, contents, tools, steps: STEPS, signal, reply, emit, run, count });
+      await geminiReply({ apiKey: this.config.data.coachGeminiKey, baseURL: this.coach.urls.gemini, model, system, contents, tools, level: explicit ? geminiLevel(level) : '', steps: STEPS, signal, reply, emit, run, count });
     }
     reply.stats = { ms: Date.now() - started, input: usage.input, output: usage.output, tps: 0, turns: usage.steps };
   }

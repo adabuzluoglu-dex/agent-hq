@@ -83,34 +83,44 @@ export const geminiTools = (tools) => (tools.length ? [{ functionDeclarations: t
 
 // ---------- one answer (with tools) ----------
 
-// What fields a model refused (an older model and thinking): asked again without them.
-const refuses = new Map(); // model -> Set('thinking')
+// What fields a model refused (an older model and thinking, or a thinking level): asked again without them.
+const refuses = new Map(); // model -> Set('thinking' | 'level')
 
 // One generateContent call. `contents` is the conversation in Gemini's own
 // form (the model's turns are kept as they came, with their thought
 // signatures, which newer models need back). Returns the model's turn and
 // what it holds.
-export async function geminiStep({ apiKey, baseURL, model, system, contents, tools = [], final = false, maxTokens = 16_000, thinking = true, signal }) {
+// level: how hard it thinks ('low' | 'medium' | 'high'; '' = the model decides).
+export async function geminiStep({ apiKey, baseURL, model, system, contents, tools = [], final = false, maxTokens = 16_000, thinking = true, level = '', signal }) {
   const id = String(model).replace(/^models\//, '');
   const refused = refuses.get(id) || new Set();
   refuses.set(id, refused);
   const decl = geminiTools(tools);
-  const body = (withThinking) => ({
+  const body = (withThinking, withLevel) => ({
     ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
     contents,
     ...(decl ? { tools: decl, ...(final ? { toolConfig: { functionCallingConfig: { mode: 'NONE' } } } : {}) } : {}),
-    generationConfig: { maxOutputTokens: maxTokens, ...(withThinking ? { thinkingConfig: { includeThoughts: true } } : {}) },
+    generationConfig: { maxOutputTokens: maxTokens, ...(withThinking ? { thinkingConfig: { includeThoughts: true, ...(withLevel ? { thinkingLevel: level } : {}) } } : {}) },
   });
   const url = `${geminiBase(baseURL)}/v1beta/models/${encodeURIComponent(id)}:generateContent`;
   let data;
-  const useThinking = thinking && !refused.has('thinking');
-  try {
-    data = await geminiCall(url, { apiKey, signal, body: body(useThinking) });
-  } catch (err) {
-    // a model that doesn't think: asked again without it, and remembered
-    if (!useThinking || err.key !== 'coach.request' || !/think/i.test(err.detail)) throw err;
-    refused.add('thinking');
-    data = await geminiCall(url, { apiKey, signal, body: body(false) });
+  let useThinking = thinking && !refused.has('thinking');
+  let useLevel = useThinking && Boolean(level) && !refused.has('level');
+  for (;;) {
+    try {
+      data = await geminiCall(url, { apiKey, signal, body: body(useThinking, useLevel) });
+      break;
+    } catch (err) {
+      // a model that takes no thinking level, or doesn't think at all: asked again without it, and remembered
+      if (err.key !== 'coach.request' || !/think/i.test(err.detail)) throw err;
+      if (useLevel) {
+        refused.add('level');
+        useLevel = false;
+      } else if (useThinking) {
+        refused.add('thinking');
+        useThinking = false;
+      } else throw err;
+    }
   }
   if (data.promptFeedback?.blockReason) throw new CoachError('coach.refused', data.promptFeedback.blockReason);
   const first = data.candidates?.[0];

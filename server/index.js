@@ -2467,6 +2467,7 @@ async function api(req, res, url) {
       const body = await readJson(req);
       const patch = {};
       if (typeof body.model === 'string') patch.model = body.model;
+      if (typeof body.effort === 'string') patch.effort = body.effort;
       if (body.jobs && typeof body.jobs === 'object') patch.jobs = body.jobs;
       if (body.perDay !== undefined) patch.perDay = body.perDay;
       config.update({ coach: patch });

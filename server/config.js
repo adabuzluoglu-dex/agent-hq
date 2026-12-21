@@ -71,7 +71,8 @@ const DEFAULTS = {
   // Brain 1 (coach.js): Agent HQ's own brain on Claude or Gemini, which only
   // checks and improves the local AI (provider '' = not connected). Its keys
   // are coachClaudeKey and coachGeminiKey.
-  coach: { provider: '', model: '', jobs: { reviews: true, redo: true, playbooks: true, checkup: true, debug: true, teach: true }, perDay: 100 },
+  // effort: how hard Brain 1 thinks ('auto' = each job its own level, coach.js)
+  coach: { provider: '', model: '', effort: 'auto', jobs: { reviews: true, redo: true, playbooks: true, checkup: true, debug: true, teach: true }, perDay: 100 },
   coachClaudeKey: '',
   coachGeminiKey: '',
   // our own AI (own/index.js): a small model of our own that learns on this PC.
@@ -173,6 +174,11 @@ function cleanImprove(raw) {
 // Brain 1 (coach.js): the online service it's on, its model, its jobs and the
 // most questions it gets a day.
 export const COACH_PROVIDERS = ['claude', 'gemini'];
+// Brain 1's effort: 'auto' (each job its own: check-ups high, reviews and
+// debugging medium, lessons for our own AI low) or one level for all of it
+// and its chat. Claude takes the five levels (a model gets the nearest it
+// has); Gemini takes low, medium or high (coach.js geminiLevel).
+export const COACH_EFFORTS = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
 export const COACH_JOBS = ['reviews', 'redo', 'playbooks', 'checkup', 'debug', 'teach'];
 
 export function cleanCoach(raw, before = {}) {
@@ -188,6 +194,7 @@ export function cleanCoach(raw, before = {}) {
   return {
     provider,
     model: /^[\w.:/-]*$/.test(model) ? model : '',
+    effort: COACH_EFFORTS.includes(pick('effort')) ? pick('effort') : 'auto',
     jobs: Object.fromEntries(COACH_JOBS.map((k) => [k, on(k)])),
     perDay: Number.isFinite(perDay) && pick('perDay') !== '' && pick('perDay') !== null ? Math.round(Math.min(2000, Math.max(5, perDay))) : 100,
   };
