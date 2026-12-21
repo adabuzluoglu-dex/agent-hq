@@ -308,6 +308,8 @@ export class Autonomy extends EventEmitter {
       lastIdeasAt: Number(raw.lastIdeasAt) || 0,
       lastReviewAt: Number(raw.lastReviewAt) || 0,
       lastReportAt: Number(raw.lastReportAt) || 0,
+      failStreak: Number(raw.failStreak) || 0,
+      holdUntil: Number(raw.holdUntil) || 0,
       stepsSinceReview: Number(raw.stepsSinceReview) || 0,
       status: { state: 'off', why: '' },
     };
@@ -333,9 +335,10 @@ export class Autonomy extends EventEmitter {
 
   // ---------- who, what, how much ----------
 
+  // Who takes part: the agents the owner chose, except those sent to rest.
   participants() {
     const want = this.data.perms.agents;
-    return AGENTS.map((a) => a.id).filter((a) => !want.length || want.includes(a));
+    return AGENTS.map((a) => a.id).filter((a) => (!want.length || want.includes(a)) && !this.config.agent?.(a)?.paused);
   }
 
   nameOf(agentId) {
@@ -347,6 +350,8 @@ export class Autonomy extends EventEmitter {
     if (!this.data.brief.ready) return 'auto.why.brief';
     const problem = this.runtime.cloudProblem(this.data.perms.brain);
     if (problem) return `auto.why.${problem.split('.')[1]}`;
+    // (several tasks failed in a row, a wrong key or a broken AI: a pause, not a loop)
+    if (this.data.holdUntil > Date.now()) return 'auto.why.failing';
     if (this.runtime.store?.paused) return 'auto.why.paused';
     if (this.data.perms.hours === 'team' && this.runtime.hoursOpen === false) return 'auto.why.hours';
     return '';
@@ -467,6 +472,8 @@ export class Autonomy extends EventEmitter {
     if (problem && !problem.endsWith('.limit')) throw new AutonomyError(`auto.why.${problem.split('.')[1]}`);
     this.data.on = true;
     this.data.startedAt = Date.now();
+    this.data.failStreak = 0;
+    this.data.holdUntil = 0;
     // (the first review comes after a day's work, or enough steps)
     this.data.lastReviewAt ||= Date.now();
     this.event('Autonomous work started');
@@ -525,6 +532,13 @@ export class Autonomy extends EventEmitter {
     const busy = new Set(going.map((t) => t.agentId));
     const people = this.participants();
     let created = 0;
+    if (!people.length) return;
+    // a venture whose owner no longer takes part gets a new one
+    for (const v of this.active()) {
+      if (people.includes(v.owner)) continue;
+      v.owner = people.includes(LEAD) ? LEAD : people[0];
+      created++;
+    }
     const add = (opts) => {
       if (busy.has(opts.agentId)) return null;
       const task = this.queue(opts);
@@ -845,8 +859,18 @@ export class Autonomy extends EventEmitter {
     const summary = task.digest?.summary || '';
     if (ok) {
       this.data.stats.done += 1;
+      this.data.failStreak = 0;
       this.learn(task.agentId, lessonsFrom(task.result), v);
-    } else this.data.stats.failed += 1;
+    } else {
+      this.data.stats.failed += 1;
+      // three failures in a row: the team waits 5, 10, 20… up to 60 minutes before trying again
+      this.data.failStreak += 1;
+      if (this.data.failStreak >= 3) {
+        const mins = Math.min(60, 5 * 2 ** (this.data.failStreak - 3));
+        this.data.holdUntil = Date.now() + mins * 60_000;
+        this.event(`${this.data.failStreak} tasks failed in a row (${clip(task.error || 'an error', 80)}): the team waits ${mins} min`);
+      }
+    }
     if (a.kind === 'step' || a.kind === 'plan') this.data.stepsSinceReview += 1;
     if (a.kind === 'review' && ok) {
       this.data.stepsSinceReview = 0;

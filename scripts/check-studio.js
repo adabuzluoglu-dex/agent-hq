@@ -804,12 +804,20 @@ else {
     auto.taskEnded(t);
   }
   ok(pv.status === 'paused' && pv.fails === 3, `autonomy: three failed steps in a row pause the venture (${pv.status}, ${pv.fails})`);
+  ok(auto.blocked() === 'auto.why.failing' && auto.data.failStreak === 3 && auto.data.events.some((e) => /3 tasks failed in a row/.test(e.text)), 'autonomy: failures in a row make the team wait, not loop');
   auto.ventureAction(pv.id, 'resume');
   ok(pv.status === 'active' && !pv.fails, 'autonomy: the owner resumes it');
   ok(fails(() => auto.ventureAction(pv.id, 'resume')) === 'auto.err.badAction', 'autonomy: only what makes sense');
   auto.tick(Date.now(), { force: true });
   const waiting = going().filter((t) => t.status === 'queued').length;
   ok(waiting > 0 && auto.stop() === waiting && !going().length, 'autonomy: stopping cancels the waiting work');
+  auto.start();
+  ok(!auto.data.failStreak && !auto.blocked(), 'autonomy: starting again tries again at once');
+  auto.stop();
+  auto.setPerms({ agents: ['scout', 'sage', 'pixel'] });
+  auto.start();
+  ok(pv.owner === 'sage', `autonomy: a venture whose owner left the team gets a new one (${pv.owner})`);
+  auto.stop();
   const again = new Autonomy({ dataDir, config: { data: {} }, runtime, memory });
   ok(!again.data.on && again.data.ventures.length === 2 && again.data.brief.ready && again.data.perms.browser === 'act' && again.data.stats.done === 2, `autonomy: everything kept on disk (${JSON.stringify(again.data.stats)})`);
 }

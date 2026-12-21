@@ -3871,6 +3871,7 @@
   "auto.why.limit": "Today's steps are used up: the work goes on tomorrow (or raise the limit below).",
   "auto.why.paused": "The whole team is paused.",
   "auto.why.hours": "Outside the team's work hours (you chose work hours only).",
+  "auto.why.failing": "Several tasks failed in a row: the team waits a little before trying again. Check the AI's key in the permissions.",
   "auto.start": "Start the autonomous team",
   "auto.stop": "Stop",
   "auto.started": "The team is on it: ideas first, then ventures.",

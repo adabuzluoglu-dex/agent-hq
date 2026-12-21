@@ -3871,6 +3871,7 @@
   "auto.why.limit": "Bugünün adımları bitti: iş yarın sürer (ya da aşağıdan sınırı yükselt).",
   "auto.why.paused": "Tüm ekip duraklatılmış.",
   "auto.why.hours": "Ekibin çalışma saatleri dışında (sadece çalışma saatlerini seçtin).",
+  "auto.why.failing": "Üst üste birkaç görev başarısız oldu: ekip tekrar denemeden önce biraz bekliyor. İzinlerden yapay zekânın anahtarını kontrol et.",
   "auto.start": "Otonom ekibi başlat",
   "auto.stop": "Durdur",
   "auto.started": "Ekip işe koyuldu: önce fikirler, sonra girişimler.",
