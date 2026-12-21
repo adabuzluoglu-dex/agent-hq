@@ -1119,19 +1119,22 @@ export class Browser {
   // The tab of one task or chat, with what may be done there (the tools call
   // these). approve(question, info) → true/false: the user's yes for a click
   // that sends, posts, buys or deletes (asked in the task or the chat).
-  session(owner, { label = '', approve = null } = {}) {
+  // policy: this owner's own instead of the user's setting (the autonomous
+  // team's tasks, whose permissions are set in one place: autonomy.js)
+  session(owner, { label = '', approve = null, policy = null } = {}) {
     const o = { label };
+    const p = { approve, policy };
     return {
       owner,
       open: (url) => this.open(owner, url, o),
       read: (opts = {}) => this.read(owner, { ...opts, ...o }),
-      click: (ref) => this.click(owner, ref, { ...o, approve }),
-      type: (ref, text, submit = false) => this.type(owner, ref, text, { ...o, submit, approve }),
-      press: (key) => this.press(owner, key, { ...o, approve }),
+      click: (ref) => this.click(owner, ref, { ...o, ...p }),
+      type: (ref, text, submit = false) => this.type(owner, ref, text, { ...o, ...p, submit }),
+      press: (key) => this.press(owner, key, { ...o, ...p }),
       scroll: (direction) => this.scroll(owner, direction, o),
       back: () => this.back(owner, o),
       screenshot: () => this.screenshot(owner, o),
-      upload: (ref, file) => this.upload(owner, ref, file, { ...o, approve }),
+      upload: (ref, file) => this.upload(owner, ref, file, { ...o, ...p }),
       close: () => this.release(owner),
     };
   }
@@ -1171,8 +1174,9 @@ export class Browser {
     });
   }
 
-  async click(owner, ref, { approve = null, label = '' } = {}) {
-    if (this.settings.policy === 'read') throw new BrowserError('browser.err.readOnly', 'The user lets the team only read pages in the browser (no clicking or typing). Tell the user what you would click.');
+  async click(owner, ref, { approve = null, label = '', policy = null } = {}) {
+    const pol = policy || this.settings.policy;
+    if (pol === 'read') throw new BrowserError('browser.err.readOnly', 'The user lets the team only read pages in the browser (no clicking or typing). Tell the user what you would click.');
     return this.run(owner, { label }, async (tab) => {
       const t = await this.evaluate(tab, pageTarget, Number(ref));
       if (!t || t.error) throw new BrowserError('browser.err.ref', `There's no [${ref}] on the page now. Read the page again (browser_read) and use the new numbers.`);
@@ -1181,7 +1185,7 @@ export class Browser {
         const why = (await urlProblem(t.href, { allowLocal: this.settings.allowLocal, hqPort: this.hqPort })) || (this.guard ? this.guard(t.href) : '');
         if (why) throw new BrowserError('browser.err.blocked', why);
       }
-      if (this.settings.policy === 'ask' && importantAction(t)) {
+      if (pol === 'ask' && importantAction(t)) {
         const ok = approve ? await approve(`Click "${t.label || t.tag.toLowerCase()}" on ${hostOf(tab.url)}?`, { action: 'click', label: t.label, url: tab.url }) : false;
         if (!ok) throw new BrowserError('browser.err.denied', `The user did not allow clicking "${t.label}". Don't do it; say in your answer what you would have done.`);
       }
@@ -1200,8 +1204,9 @@ export class Browser {
     });
   }
 
-  async type(owner, ref, text, { submit = false, clear = true, approve = null, label = '' } = {}) {
-    if (this.settings.policy === 'read') throw new BrowserError('browser.err.readOnly', 'The user lets the team only read pages in the browser (no clicking or typing). Tell the user what you would type.');
+  async type(owner, ref, text, { submit = false, clear = true, approve = null, label = '', policy = null } = {}) {
+    const pol = policy || this.settings.policy;
+    if (pol === 'read') throw new BrowserError('browser.err.readOnly', 'The user lets the team only read pages in the browser (no clicking or typing). Tell the user what you would type.');
     return this.run(owner, { label }, async (tab) => {
       const t = await this.evaluate(tab, pageTarget, Number(ref));
       if (!t || t.error) throw new BrowserError('browser.err.ref', `There's no [${ref}] on the page now. Read the page again (browser_read) and use the new numbers.`);
@@ -1214,7 +1219,7 @@ export class Browser {
         if (r?.error === 'option') throw new BrowserError('browser.err.option', `No option like "${value}" in [${ref}]. Its options: ${(r.options || []).join(', ')}`);
         return this.describe(tab, { note: `Chose "${r?.chosen}" in [${ref}].` });
       }
-      if (submit && this.settings.policy === 'ask' && !t.searchField && !t.searchForm) {
+      if (submit && pol === 'ask' && !t.searchField && !t.searchForm) {
         const ok = approve ? await approve(`Type "${value.slice(0, 200)}" and send it on ${hostOf(tab.url)}?`, { action: 'type', label: t.label, url: tab.url }) : false;
         if (!ok) throw new BrowserError('browser.err.denied', "The user did not allow sending it. Don't send it; say in your answer what you would have sent.");
       }
@@ -1234,12 +1239,13 @@ export class Browser {
     });
   }
 
-  async press(owner, name, { approve = null, label = '' } = {}) {
+  async press(owner, name, { approve = null, label = '', policy = null } = {}) {
+    const pol = policy || this.settings.policy;
     const k = KEYS[String(name || '').toLowerCase().replace(/[\s_-]/g, '')];
     if (!k) throw new BrowserError('browser.err.key', `Unknown key "${name}". Keys: ${KEY_NAMES.join(', ')}.`);
-    if (this.settings.policy === 'read' && !['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'Escape'].includes(k[0])) throw new BrowserError('browser.err.readOnly', 'The user lets the team only read pages in the browser.');
+    if (pol === 'read' && !['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'Escape'].includes(k[0])) throw new BrowserError('browser.err.readOnly', 'The user lets the team only read pages in the browser.');
     return this.run(owner, { label }, async (tab) => {
-      if (k[0] === 'Enter' && this.settings.policy === 'ask') {
+      if (k[0] === 'Enter' && pol === 'ask') {
         // Enter in a field that isn't a search: it may send something
         const focused = await this.evaluate(tab, () => {
           const el = document.activeElement;
@@ -1328,15 +1334,16 @@ export class Browser {
   // The caller has checked that the file is one the agent may upload; a file
   // leaves this PC with it, so it's asked first like a click that sends (a
   // studio post the user approved isn't asked again: runtime.js approve).
-  async upload(owner, ref, file, { label = '', approve = null } = {}) {
-    if (this.settings.policy === 'read') throw new BrowserError('browser.err.readOnly', 'The user lets the team only read pages in the browser (no clicking, typing or uploading).');
+  async upload(owner, ref, file, { label = '', approve = null, policy = null } = {}) {
+    const pol = policy || this.settings.policy;
+    if (pol === 'read') throw new BrowserError('browser.err.readOnly', 'The user lets the team only read pages in the browser (no clicking, typing or uploading).');
     if (!fs.existsSync(file)) throw new BrowserError('browser.err.noFile', `There's no file ${path.basename(file)}.`);
     const ext = path.extname(file).slice(1).toLowerCase();
     const mime = { mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf' }[ext] || 'application/octet-stream';
     return this.run(owner, { label }, async (tab) => {
       const r = await this.cdp.send('Runtime.evaluate', { expression: `(${pageFileInput.toString()})(${Number(ref) || 0}, ${JSON.stringify(mime)}, ${JSON.stringify(ext)})`, returnByValue: false }, tab.sessionId);
       if (!r.result?.objectId || r.result.subtype === 'null') throw new BrowserError('browser.err.noFileBox', `There's no place to upload a file on this page now. Click the page's own button for it ("Select from computer", "Upload", "Select file") and call browser_upload again.`);
-      if (this.settings.policy === 'ask') {
+      if (pol === 'ask') {
         const ok = approve ? await approve(`Upload ${path.basename(file)} to ${hostOf(tab.url)}?`, { action: 'upload', label: path.basename(file), url: tab.url, file }) : false;
         if (!ok) throw new BrowserError('browser.err.denied', `The user did not allow uploading ${path.basename(file)} here. Don't do it; say in your answer what you would have done.`);
       }

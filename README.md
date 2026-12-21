@@ -624,20 +624,56 @@ The agents read it too: Ledger and Sage get the whole picture for the money repo
 
 What to expect:
 
-- **The agents prepare; you publish and get paid.** They write the products, listings, posts and proposals, but they don't spend your money, open accounts, or send anything in your name, except through the publishing automation or apps you connected for that. Nobody can promise income: what you earn depends on you publishing, selling and following up.
+- **The agents prepare; you publish and get paid.** They write the products, listings, posts and proposals, but they don't spend your money, open accounts, or send anything in your name, except through the publishing automation or apps you connected for that, or what you allow the 🤖 autonomous team (below). Nobody can promise income: what you earn depends on you publishing, selling and following up.
 - **It's free per task**: the local AI on your PC does the work (see *The local AI* above). The Money engine screen shows the runs per day; if your PC is slow, untick a few sectors or use **🕘 Work hours** so the team works while you don't need the PC.
 - **Honest work only.** The agents are told to stay legal and within platform rules: no spam, fake reviews, copied content or misleading claims, and affiliate links are marked.
 
 ### 📊 The Money engine's screen: overview, each job your way
 
-The 💰 Money screen has five tabs:
+The 💰 Money screen has six tabs:
 
+- **🤖 Autonomous**: the team that starts and runs ventures by itself (below).
 - **📊 Overview**: whether the engine runs, and tiles for this month's income against the goal, the jobs going, the results this week, the videos posted this week (and their views) and the online AI used today. **Waiting for you** lists what needs you: an agent's question, a video to watch and approve. Below are the newest results.
 - **🧭 Sectors**: every agent's job with its schedule. **⚙️** opens the job's own settings: **on or off** (a job that is off never starts; switched off while it runs, it stops), **who does it** (the agent's own choice, the local AI, Claude or Gemini), **its own schedule** (daily, weekdays or weekly, at the time you choose) and **notes for the agent** (*only Etsy and Gumroad*, *in Turkish*, *my niche is home fitness*), which go into the job's task every time. Jobs already going follow the change at once.
 - **🎬 Studio**: short videos for Instagram, TikTok and YouTube Shorts (below).
 - **💵 Earnings** and **👤 About you**: the tracker and what the agents know about you.
 
 The tab you were on is remembered.
+
+### 🤖 The autonomous team: the agents start and run ventures by themselves
+
+The first tab of 💰 Money, **🤖 Autonomous**, hands the whole job to the team. The agents look for ways to make you money, start them as ventures, run them, learn from what works and what doesn't, and keep going around the clock, on **Claude** or **Gemini** (never quietly on the local AI). Nobody asks you each time: you answer the questions once, set the permissions once, and the team decides.
+
+1. **① Questions.** 21 questions about you:
+   - who you are and what you can do, your languages, your market and currency
+   - the money you can put in, and what the team may spend a month
+   - your time, your income goal and the risk you accept
+   - the accounts you have, whether you can invoice, and how you get paid
+   - the topics you know and those to avoid, whether your face or voice may appear, what you can make, physical products or not, what you already have
+   - the kinds of income you like, what the team must **never** do, how often you want a report, and anything else
+
+   Five are needed (who, market, goal, risk, time). **✨ Next** has Claude or Gemini read your answers and ask the 6 to 10 follow-ups that matter most for you.
+2. **② Your brief.** Claude or Gemini writes it from your answers, and you can edit it. Every task of the team reads it.
+3. **③ Permissions**, all in one card:
+   - **Who does the work:** Claude or Gemini (its key can be added right there), and **how many steps a day** at most. Each step is one answer of the AI, so this is what limits the cost.
+   - **The team:** who takes part (all ten or some), **how many ventures at once** (1 to 6), and **around the clock** or only in the work hours.
+   - **Your Chrome and accounts:** don't use them, read only, or use them.
+   - **Without asking you:** post and publish, write to people, change things through your API keys, run commands on this PC, spend money (up to a monthly limit).
+
+   These apply only to the autonomous work; your other settings stay as they are. Whatever is allowed, the team never types passwords or card numbers, deletes things, runs risky commands, spams, writes fake reviews, or breaks laws or platform rules.
+4. **▶ Start.** Then the loop runs by itself:
+   - **Ideas:** an agent (Scout first) researches what people pay for right now and proposes 4 to 6 ventures that fit you. Each comes with how it makes money, its first steps, the cost, the time to the first income, the risk and an honest score.
+   - **Ventures:** the best ideas become ventures, as many as you allow at once, each with an owner agent. The owner plans it and takes the first step, then queues the next steps for itself or the teammate best at each; free teammates help. A venture has at most three steps going, and each agent does one task at a time.
+   - **Numbers:** the agents report what really happened: money received, costs, views, followers, sales, and the status. Money received also goes in your earnings.
+   - **Review:** Sage looks at every venture each day (or after 14 steps) and keeps, pivots or drops each one, then writes the team's lessons. Three failed steps in a row pause a venture until the review or you look at it. With phone notifications on, the review also comes to your phone as the team's report, daily or weekly (your answer).
+   - **Learning and memory:** every task ends with its lessons. They go into the agent's own memory (the notebook every one of its tasks reads) and into the team's lessons, which every next idea and step reads. Your answers go into the asking agent's memory too.
+5. **When you have a moment.** Nobody waits for you:
+   - An agent's question goes on your list and the work goes on with a stated assumption; your answer reaches the team.
+   - An action the permissions don't allow is skipped and shows up as a request. **✅ Allow** turns that permission on from then on.
+
+You can pause, resume or stop any venture, start an idea now or drop it, and **⏹ Stop** the whole team (what waits is cancelled; what runs finishes). Brain 1 in the Chat sees the autonomous work too (`hq_autonomy`) and puts it in its reports. Changes are made only on the PC Agent HQ runs on (or by an admin, when that's allowed).
+
+Nothing is guaranteed: real income depends on the market, your accounts and your time. An online AI costs money per step, so the daily step limit is your budget.
 
 ### 🎬 The studio: videos for Instagram, TikTok and YouTube Shorts
 

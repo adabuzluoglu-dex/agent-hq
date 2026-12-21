@@ -209,7 +209,13 @@ async function publishContent(input, ctx) {
     image_prompt: String(input.image_prompt || '').slice(0, 2000),
     schedule_at: String(input.schedule_at || ''),
   };
-  if (target.mode !== 'auto') {
+  // the autonomous team's work: its post permission answers (autonomy.js), nobody is asked
+  if (ctx.autonomy) {
+    if (!ctx.autonomy.may('post')) {
+      ctx.autonomy.request(ctx.agent.id, ctx.task, 'post', `Publish on ${post.channel}: ${post.title || post.text.slice(0, 160)}`);
+      return "Your autonomy permissions don't allow posting, so it was NOT published: the owner sees it as a request. Save the finished content with save_note so it's ready to post, and carry on.";
+    }
+  } else if (target.mode !== 'auto') {
     const preview = `${post.title ? `${post.title}\n` : ''}${post.text.slice(0, 600)}${post.text.length > 600 ? '…' : ''}`;
     const answer = await ctx.askUser(`Publish this on ${post.channel}?\n\n${preview}`, ['Publish', "Don't publish"]);
     if (answer === null) return "The user didn't approve it in time, so it was NOT published. Say so in your answer and include the content so they can post it themselves.";
@@ -730,6 +736,8 @@ const DEFINITIONS = {
       required: ['question'],
     },
     run: async ({ question, options }, ctx) => {
+      // (the autonomous work never waits: the question goes on the owner's list)
+      if (ctx.autonomy) return ctx.autonomy.ask(ctx.agent.id, question, ctx.task);
       const choices = Array.isArray(options) ? options.map((o) => String(o).trim().slice(0, 120)).filter(Boolean).slice(0, 4) : [];
       const answer = await ctx.askUser(String(question).trim().slice(0, 2000), choices);
       if (answer === null) return `The user didn't answer within ${ctx.askTimeoutHours} hours. Continue on your own: make the most sensible choice and state clearly what you assumed.`;
@@ -941,6 +949,75 @@ const DEFINITIONS = {
     },
     run: (input, ctx) => (ctx.studio ? ctx.studio.stats(String(input.video_id), input, ctx.task?.id || '') : 'The studio is not here.'),
   },
+  // ---------- the autonomous team's work (autonomy.js): only on its own tasks ----------
+  propose_venture: {
+    ability: 'autonomy',
+    status: 'writing',
+    description: "Propose a money-making venture for the owner: specific (a product, a service, a channel), something that can start with what they have. Score it honestly 1-10 (fit, speed to income, cost, risk). The team starts the best ideas.",
+    schema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'A short, specific name' },
+        idea: { type: 'string', description: 'What it is, for whom, and why it can work now (with the numbers you found)' },
+        money: { type: 'string', description: 'How it makes money: who pays, how much, how often' },
+        first_steps: { type: 'array', items: { type: 'string' }, description: 'The first 3 to 5 steps' },
+        cost: { type: 'string', description: 'What it costs to start' },
+        first_income: { type: 'string', description: 'How long until the first income' },
+        risk: { type: 'string', description: 'The main risk' },
+        needs: { type: 'string', description: 'What it needs from the owner (accounts, time, money), if anything' },
+        owner: { type: 'string', description: 'The agent id best placed to own it' },
+        score: { type: 'number', description: '1 to 10' },
+      },
+      required: ['title', 'idea', 'money', 'score'],
+    },
+    run: (input, ctx) => (ctx.autonomy ? ctx.autonomy.propose(ctx.agent.id, input, ctx.task) : 'Only in the autonomous work.'),
+  },
+  venture_step: {
+    ability: 'autonomy',
+    status: 'writing',
+    description: "Queue the next step of a venture for yourself or a teammate (the one best at it). It starts by itself when they are free. One concrete piece of work per step.",
+    schema: {
+      type: 'object',
+      properties: {
+        venture_id: { type: 'string', description: "The venture's id, e.g. from [ab12cd34]" },
+        task: { type: 'string', description: 'The step: what to do and what finished looks like' },
+        agent: { type: 'string', description: 'Who does it: an agent id (empty: you)' },
+        why: { type: 'string', description: 'Why this step now (optional)' },
+      },
+      required: ['venture_id', 'task'],
+    },
+    run: (input, ctx) => (ctx.autonomy ? ctx.autonomy.step(ctx.agent.id, input, ctx.task) : 'Only in the autonomous work.'),
+  },
+  venture_update: {
+    ability: 'autonomy',
+    status: 'writing',
+    description: "Report on a venture: what happened, money really received (income) or spent (cost), a number worth tracking (metric: views, followers, leads, sales), a status change (active, paused, done, dropped) and a lesson. Only true numbers.",
+    schema: {
+      type: 'object',
+      properties: {
+        venture_id: { type: 'string' },
+        note: { type: 'string', description: 'What happened, in one or two sentences' },
+        income: { type: 'number', description: 'Money really received now (optional)' },
+        cost: { type: 'number', description: 'Money spent now (optional)' },
+        metric: { type: 'string', description: 'e.g. "312 views, 4 sign-ups" (optional)' },
+        status: { type: 'string', enum: ['active', 'paused', 'done', 'dropped'], description: 'Only when it changes (optional)' },
+        lesson: { type: 'string', description: 'What to do differently next time (optional)' },
+      },
+      required: ['venture_id', 'note'],
+    },
+    run: (input, ctx) => (ctx.autonomy ? ctx.autonomy.update(ctx.agent.id, input, ctx.task) : 'Only in the autonomous work.'),
+  },
+  note_for_owner: {
+    ability: 'autonomy',
+    status: 'asking',
+    description: "Put a question or a needed decision on the owner's list. Nobody waits for the answer: carry on with a stated assumption; the answer reaches the team later.",
+    schema: {
+      type: 'object',
+      properties: { question: { type: 'string', description: 'One short, clear question' } },
+      required: ['question'],
+    },
+    run: ({ question }, ctx) => (ctx.autonomy ? ctx.autonomy.ask(ctx.agent.id, question, ctx.task) : 'Only in the autonomous work.'),
+  },
   // ---------- the user's accounts (accounts.js) ----------
   accounts_list: {
     ability: 'accounts',
@@ -1111,8 +1188,8 @@ export function featureTool(available) {
 // - only: the tools of one ability (what use_feature turns on).
 export function toolsFor({ delegated = false, apps = [], abilities = ALL_ON, publishing = false, only = '' } = {}) {
   const tools = Object.entries(DEFINITIONS)
-    // (the studio's tools are only for its own tasks: runtime.js adds them there)
-    .filter(([, d]) => d.ability && (only ? d.ability === only : d.ability !== 'studio' && abilities[d.ability] !== false))
+    // (the studio's and the autonomous work's tools are only for their own tasks: runtime.js adds them there)
+    .filter(([, d]) => d.ability && (only ? d.ability === only : d.ability !== 'studio' && d.ability !== 'autonomy' && abilities[d.ability] !== false))
     .filter(([name]) => name !== 'publish' || publishing)
     .filter(([name]) => !delegated || !['delegate_task', 'wait_for_teammates'].includes(name))
     .filter(([name]) => name !== 'run_app')

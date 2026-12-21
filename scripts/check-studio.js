@@ -1,7 +1,9 @@
 // Checks of Gemini doing the team's work and making media (server/gemini.js,
-// providers.js runGemini), and of the Money engine's studio: videos for
+// providers.js runGemini), of the Money engine's studio: videos for
 // Instagram, TikTok and YouTube Shorts, made, posted and followed by the team
-// (server/studio.js, server/media.js).
+// (server/studio.js, server/media.js), and of its autonomous team: ventures
+// found, started and run by the agents within the owner's permissions
+// (server/autonomy.js).
 //
 // Gemini is a pretend Gemini API here (HQ_GEMINI_URL in the whole server);
 // the videos are made with this computer's ffmpeg when it has one (the
@@ -681,9 +683,227 @@ else {
   }
 }
 
+// ---------- 🤖 the autonomous team (autonomy.js): its rules, its loop, its learning ----------
+{
+  const { Autonomy, PERM_DEFAULTS, answersText, cleanPerms, lessonsFrom, parseQuestions, verdict } = await import('../server/autonomy.js');
+  const { Memory } = await import('../server/memory.js');
+  // the permissions, safe by default and cleaned
+  const p0 = cleanPerms({});
+  ok(p0.brain === 'claude' && p0.browser === 'read' && !p0.post && !p0.message && !p0.spend && !p0.terminal && p0.ventures === 3 && p0.hours === 'always', 'autonomy: safe permissions by default');
+  const p1 = cleanPerms({ brain: 'gemini', ventures: 99, browser: 'nope', spendLimit: -5, agents: ['nova', 'nobody', 'nova'] });
+  ok(p1.brain === 'gemini' && p1.ventures === 6 && p1.browser === 'read' && p1.spendLimit === 0 && p1.agents.join() === 'nova', `autonomy: the permissions cleaned (${JSON.stringify(p1)})`);
+  // what each action needs
+  const all = { ...PERM_DEFAULTS, browser: 'act', post: true, message: true, api: true, terminal: true, spend: true, spendLimit: 50 };
+  const none = { ...PERM_DEFAULTS };
+  const v = (perms, info) => {
+    const r = verdict(perms, info);
+    return r.ok ? 'ok' : `no:${r.perm}`;
+  };
+  const share = { action: 'click', label: 'Share', url: 'https://www.instagram.com/' };
+  ok(v(none, { action: 'command', command: 'ls' }) === 'no:terminal' && v(all, { action: 'command', command: 'ls' }) === 'ok' && v(all, { action: 'command', command: 'rm -rf /' }) === 'no:', 'autonomy: commands need the terminal permission, risky ones never run');
+  ok(v(none, { action: 'api', method: 'POST' }) === 'no:api' && v(all, { action: 'api', method: 'POST' }) === 'ok' && v(all, { action: 'api', method: 'DELETE' }) === 'no:', 'autonomy: changes through API keys need their permission, deletes never');
+  ok(v(none, share) === 'no:browser' && v({ ...none, browser: 'act' }, share) === 'no:post' && v(all, share) === 'ok', 'autonomy: posting needs Chrome to act and the post permission');
+  ok(v({ ...all, message: false }, { action: 'click', label: 'Send', url: 'https://mail.google.com/mail/u/0/' }) === 'no:message' && v({ ...all, message: false }, { action: 'enter', url: 'https://www.instagram.com/direct/t/1' }) === 'no:message', 'autonomy: writing to people needs the message permission');
+  ok(v({ ...all, spendLimit: 0 }, { action: 'click', label: 'Buy now', url: 'https://shop.example/' }) === 'no:spend' && v(all, { action: 'click', label: 'Buy now', url: 'https://shop.example/' }) === 'ok' && v(all, { action: 'click', label: 'Delete post', url: 'https://x.com/' }) === 'no:', 'autonomy: buying needs a monthly limit, deleting never');
+  ok(v({ ...all, post: false }, { action: 'upload', label: 'v.mp4', url: 'https://www.tiktok.com/upload' }) === 'no:post' && v(all, { action: 'something' }) === 'no:', 'autonomy: an upload is a post; an unknown action never');
+  // the answers, the follow-ups, the lessons
+  ok(lessonsFrom('Done.\n\n## Lessons\n- Etsy buyers want printables\n- **Short** titles sell\n\n## Next\n- not this').join('|') === 'Etsy buyers want printables|Short titles sell', 'autonomy: the lessons at the end of an answer');
+  ok(lessonsFrom('## Dersler\n1. Kısa başlıklar satar').join() === 'Kısa başlıklar satar' && !lessonsFrom('no lessons here').length, 'autonomy: lessons in Turkish too, none when there are none');
+  ok(parseQuestions('Sure: {"questions": ["Do you have an Etsy shop?", "How much can you spend?"]}').length === 2 && parseQuestions('1. Do you have a PayPal account?\n2. Can you ship abroad?\nThanks').length === 2, 'autonomy: the follow-up questions, as JSON or as lines');
+  ok(/Income goal: 1000 USD a month/.test(answersText({ goal: '1000 USD a month' })) && /Risk they accept: bold, experimental/.test(answersText({ risk: 'bold' })), 'autonomy: the answers as the AI reads them');
+
+  // the loop with a pretend team
+  const tasks = new Map();
+  let n = 0;
+  const runtime = {
+    store: { tasks, paused: false },
+    hoursOpen: true,
+    problem: '',
+    cloudProblem() {
+      return this.problem;
+    },
+    async cloudThink({ system }) {
+      return { text: /follow-up questions/.test(system) ? '{"questions": ["Do you have an Etsy shop?", "Can you take payments by PayPal?"]}' : '# The owner\nA designer in Türkiye.' };
+    },
+    cloudView: () => ({ perDay: 300, left: 300, keySet: true, problem: '' }),
+    addTask(opts) {
+      const t = { id: `t${++n}`, status: 'queued', runs: 0, result: '', ...opts };
+      tasks.set(t.id, t);
+      return t;
+    },
+    cancelTask(id) {
+      const t = tasks.get(id);
+      if (t) t.status = 'cancelled';
+    },
+    nameOf: (id) => id,
+    languageName: () => 'English',
+  };
+  const memory = new Memory(path.join(tmp, 'auto-memory'));
+  const dataDir = path.join(tmp, 'auto');
+  const auto = new Autonomy({ dataDir, config: { data: {} }, runtime, memory });
+  const fails = (fn) => {
+    try {
+      fn();
+      return '';
+    } catch (e) {
+      return e.key;
+    }
+  };
+  const going = () => [...tasks.values()].filter((t) => t.status === 'queued' || t.status === 'running');
+  ok(fails(() => auto.start()) === 'auto.err.noBrief', 'autonomy: it never starts without the owner brief');
+  auto.setAnswers({ who: 'A designer', market: 'Türkiye, TRY', goal: '20,000 TRY a month', risk: 'balanced', time: 'few', accounts: ['etsy', 'nope'] });
+  ok(!auto.missing().length && auto.data.brief.answers.accounts.join() === 'etsy', 'autonomy: the answers kept (only known options)');
+  await auto.followups();
+  ok(auto.data.brief.followups.length === 2 && auto.data.brief.followups[0].q === 'Do you have an Etsy shop?', 'autonomy: the AI asks its follow-ups');
+  await auto.finishBrief(['Yes, a small one', '']);
+  ok(auto.data.brief.ready && /designer/.test(auto.data.brief.summary) && auto.data.brief.followups[0].a === 'Yes, a small one', 'autonomy: the brief written');
+  runtime.problem = 'claude.noKey';
+  ok(fails(() => auto.start()) === 'auto.why.noKey', 'autonomy: no key, no start');
+  runtime.problem = '';
+  auto.setPerms({ agents: ['scout', 'nova', 'sage', 'pixel'], ventures: 2 });
+  auto.start();
+  const ideas = going().find((t) => t.autonomy.kind === 'ideas');
+  ok(ideas?.agentId === 'scout' && ideas.brain === 'claude' && going().length === 1, `autonomy: it starts with ideas (${JSON.stringify(going().map((t) => t.autonomy.kind))})`);
+  ok(/Proposed "Printable planners"/.test(auto.propose('scout', { title: 'Printable planners', idea: 'On Etsy', money: '5 USD each', score: 8, owner: 'nova' }, ideas)), 'autonomy: an idea proposed');
+  auto.propose('scout', { title: 'Logo packs', idea: 'Fiverr gigs', money: '30 USD a gig', score: 6, owner: 'pixel' }, ideas);
+  auto.propose('scout', { title: 'Low idea', idea: 'x', money: 'y', score: 2 }, ideas);
+  ok(/already has/.test(auto.propose('scout', { title: 'printable PLANNERS', idea: 'x', money: 'y', score: 9 })), 'autonomy: the same idea twice is refused');
+  Object.assign(ideas, { status: 'done', runs: 1, result: 'Proposed three.\n\n## Lessons\n- Printables need no stock' });
+  auto.taskEnded(ideas);
+  ok(memory.lessons('scout')[0] === 'Printables need no stock' && auto.data.lessons.length === 1, "autonomy: the lessons go into the agent's memory and the team's");
+  auto.tick(Date.now(), { force: true });
+  const ventures = auto.data.ventures;
+  ok(ventures.length === 2 && ventures[0].title === 'Printable planners' && ventures[0].owner === 'nova' && ventures[1].owner === 'pixel', `autonomy: the best ideas become ventures with their owners (${ventures.map((x) => x.title)})`);
+  const plans = going().filter((t) => t.autonomy.kind === 'plan');
+  ok(plans.length === 2 && plans.every((t) => t.agentId === auto.venture(t.autonomy.ventureId).owner) && !going().some((t) => ['sage', 'scout'].includes(t.agentId)), 'autonomy: the owners plan first, the helpers wait for the plan');
+  const plan = plans.find((t) => t.agentId === 'nova');
+  const pv = auto.venture(plan.autonomy.ventureId);
+  ok(/Queued for sage/.test(auto.step('nova', { venture_id: pv.id, task: 'Write 5 listings', agent: 'sage' }, plan)), 'autonomy: a step queued for a teammate');
+  auto.step('nova', { venture_id: pv.id, task: 'Make the covers' }, plan);
+  ok(/already has 3 steps/.test(auto.step('nova', { venture_id: pv.id, task: 'One too many' }, plan)), 'autonomy: a venture has at most three steps going');
+  auto.update('nova', { venture_id: pv.id, note: 'First sale', income: '12.5', metric: '40 views, 1 sale', lesson: 'Bundles sell better' }, plan);
+  ok(pv.income === 12.5 && pv.metrics[0].text === '40 views, 1 sale' && memory.lessons('nova')[0] === 'Bundles sell better', 'autonomy: real numbers and a lesson recorded');
+  ok(/doesn't wait/.test(auto.ask('nova', 'Can I use your shop name?', plan)) && auto.data.questions.length === 1, 'autonomy: a question for the owner, and nobody waits');
+  auto.answer(auto.data.questions[0].id, 'Yes');
+  ok(/The owner answered "Can I use your shop name\?": Yes/.test(memory.read('nova')), "autonomy: the owner's answer reaches the agent's memory");
+  ok(auto.verdict('nova', plan, { action: 'click', label: 'Publish', url: 'https://www.etsy.com/your/shops/me/listing-editor' }, 'Click "Publish" on etsy.com?') === false && auto.data.requests[0]?.perm === 'browser', 'autonomy: Chrome only reads: the click refused, a request made');
+  auto.settleRequest(auto.data.requests[0].id, true);
+  ok(auto.data.perms.browser === 'act' && !auto.data.requests.length, 'autonomy: allowing the request lets Chrome act');
+  ok(auto.verdict('nova', plan, { action: 'click', label: 'Publish', url: 'https://www.etsy.com/x' }, 'q') === false && auto.data.requests[0]?.perm === 'post', 'autonomy: posting still needs its own permission');
+  ok(fails(() => auto.settleRequest(auto.data.requests[0].id, false)) === '' && !auto.data.requests.length && !auto.data.perms.post, 'autonomy: a request dismissed');
+  ok(fails(() => auto.settleRequest('nope', true)) === 'auto.err.noRequest', 'autonomy: an unknown request');
+  // the plan done: the helpers join; three failed steps in a row pause a venture
+  Object.assign(plan, { status: 'done', runs: 1, result: 'Plan made.' });
+  auto.taskEnded(plan);
+  auto.tick(Date.now(), { force: true });
+  ok(pv.planned && going().some((t) => t.agentId === 'scout' && t.autonomy.ventureId === pv.id), 'autonomy: once planned, a free teammate helps');
+  const p = auto.promptFor({ ...plan, autonomy: { kind: 'step', ventureId: pv.id, by: 'nova' }, prompt: 'Write 5 listings' });
+  ok(/## Autonomous work/.test(p) && /A designer in Türkiye/.test(p) && /Post and publish on their accounts .*: no/.test(p) && /Bundles sell better/.test(p) && /\(nova asked you to do this\.\)/.test(p) && /## Lessons/.test(p), 'autonomy: a task reads the goal, the brief, the permissions, the lessons and its job');
+  for (const t of going().filter((x) => x.autonomy.ventureId === pv.id)) {
+    Object.assign(t, { status: 'failed', runs: 1, error: 'err.x' });
+    auto.taskEnded(t);
+  }
+  ok(pv.status === 'paused' && pv.fails === 3, `autonomy: three failed steps in a row pause the venture (${pv.status}, ${pv.fails})`);
+  auto.ventureAction(pv.id, 'resume');
+  ok(pv.status === 'active' && !pv.fails, 'autonomy: the owner resumes it');
+  ok(fails(() => auto.ventureAction(pv.id, 'resume')) === 'auto.err.badAction', 'autonomy: only what makes sense');
+  auto.tick(Date.now(), { force: true });
+  const waiting = going().filter((t) => t.status === 'queued').length;
+  ok(waiting > 0 && auto.stop() === waiting && !going().length, 'autonomy: stopping cancels the waiting work');
+  const again = new Autonomy({ dataDir, config: { data: {} }, runtime, memory });
+  ok(!again.data.on && again.data.ventures.length === 2 && again.data.brief.ready && again.data.perms.browser === 'act' && again.data.stats.done === 2, `autonomy: everything kept on disk (${JSON.stringify(again.data.stats)})`);
+}
+
+// ---------- the autonomous team in the whole server, on a pretend Gemini, with no local AI ----------
+{
+  const seenTools = {};
+  const gemini = await fakeGemini((body) => {
+    const system = (body.systemInstruction?.parts || []).map((x) => x.text).join('');
+    const user = (body.contents[0]?.parts || []).map((x) => x.text || '').join('');
+    const done = body.contents.flatMap((c) => c.parts).filter((x) => x.functionResponse).length;
+    if (/follow-up questions/.test(system)) return { text: '{"questions": ["Do you have an Etsy shop?", "Can you take payments by PayPal?"]}' };
+    if (/Write the owner's brief/.test(system)) return { text: '# The owner\nA designer in Türkiye who sells printables.' };
+    if (/Your job now: new ideas/.test(user)) {
+      seenTools.ideas ||= (body.tools?.[0]?.functionDeclarations || []).map((d) => d.name);
+      seenTools.prompt ||= user;
+      return done ? { text: 'Proposed two.\n\n## Lessons\n- People pay for printables' } : { calls: [{ name: 'propose_venture', args: { title: 'Printable planners', idea: 'Etsy printables', money: '5 USD each', score: 8, owner: 'nova' } }, { name: 'propose_venture', args: { title: 'Logo packs', idea: 'Fiverr gigs', money: '30 USD a gig', score: 5, owner: 'sage' } }] };
+    }
+    const start = user.match(/Your job now: start "[^"]+" \[(\w+)\]/);
+    if (start) {
+      if (!done) return { calls: [{ name: 'venture_step', args: { venture_id: start[1], task: 'Write 5 listings', agent: 'sage' } }, { name: 'venture_update', args: { venture_id: start[1], note: 'First sale', income: 12, metric: '40 views, 1 sale' } }, { name: 'note_for_owner', args: { question: 'Can I use your shop name?' } }, { name: 'run_command', args: { command: 'echo hi', why: 'a test' } }] };
+      return { text: '# Plan\nMade.\n\n## Lessons\n- Bundles sell better' };
+    }
+    return { text: 'Done.\n\n## Lessons\n- Short titles sell' };
+  });
+  const data = path.join(tmp, 'auto-server');
+  fs.mkdirSync(data, { recursive: true });
+  // (no local AI at all: the agents work on Gemini only)
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({
+    localUrl: 'http://127.0.0.1:9', defaultModel: '', theme: 'classic', language: 'en', autoSetup: false, autoSetupAt: 1, localAutoStart: false, localPreload: false,
+    own: { on: false }, training: { on: false, perDay: 1 }, improve: { speed: false, reviews: false, playbooks: false, exams: false, tune: false },
+    coachGeminiKey: 'gm-key',
+  }));
+  const port = 6300 + Math.floor(Math.random() * 300);
+  const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js'), '--no-open'], { env: { ...process.env, PORT: String(port), DATA_DIR: data, HQ_OWN: 'off', AGENTHQ_NO_AUTOSETUP: '1', HQ_CLAUDE_URL: 'http://127.0.0.1:9', HQ_GEMINI_URL: gemini.url }, stdio: ['ignore', 'ignore', 'inherit'] });
+  const HQ = `http://127.0.0.1:${port}`;
+  const api = async (p, { method = 'GET', body } = {}) => {
+    const r = await fetch(`${HQ}${p}`, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    let json = null;
+    try {
+      json = await r.json();
+    } catch {
+      // (not JSON)
+    }
+    return { status: r.status, json };
+  };
+  const view = async () => (await api('/api/autonomy')).json;
+  try {
+    ok(await until(async () => (await api('/api/autonomy').catch(() => ({}))).status === 200, 20_000), 'autonomy: the server answers');
+    let r = await view();
+    ok(r.status.state === 'off' && r.missing.join() === 'who,market,goal,risk,time' && r.questions.length === 21 && r.here === true, `autonomy: off, with its questions (${r.missing})`);
+    r = await api('/api/autonomy/start', { method: 'POST', body: {} });
+    ok(r.status === 400 && r.json.error === 'auto.err.noBrief', 'autonomy: no start without the brief');
+    r = await api('/api/autonomy/followups', { method: 'POST', body: { answers: { who: 'A designer', market: 'Türkiye, TRY', goal: '20,000 TRY a month', risk: 'balanced', time: 'few' } } });
+    ok(r.status === 200 && r.json.brief.followups.length === 2, `autonomy: Gemini's follow-up questions (${r.status} ${JSON.stringify(r.json)?.slice(0, 200)})`);
+    r = await api('/api/autonomy/brief', { method: 'POST', body: { followups: ['Yes', 'Yes, PayPal'] } });
+    ok(r.status === 200 && r.json.brief.ready && /printables/.test(r.json.brief.summary), 'autonomy: Gemini writes the brief');
+    r = await api('/api/autonomy/settings', { method: 'PUT', body: { perms: { brain: 'gemini', agents: ['scout', 'nova', 'sage'], ventures: 1, browser: 'off' }, perDay: 200 } });
+    ok(r.status === 200 && r.json.perms.brain === 'gemini' && r.json.perms.ventures === 1 && r.json.cloud.perDay === 200, 'autonomy: the permissions and the day\'s steps saved');
+    r = await api('/api/autonomy/start', { method: 'POST', body: {} });
+    ok(r.status === 200 && r.json.on, `autonomy: started (${r.status} ${r.json?.error || ''})`);
+    // the ideas, a venture, its plan with a step, numbers, a question and a command it may not run
+    ok(await until(async () => (await view()).ventures.some((x) => x.planned), 60_000, 300), 'autonomy: an idea became a venture and its owner planned it, on Gemini without a local AI');
+    r = await view();
+    const pv = r.ventures[0];
+    ok(pv?.title === 'Printable planners' && pv.owner === 'nova' && pv.income === 12 && pv.metrics[0]?.text === '40 views, 1 sale', `autonomy: the venture's numbers (${JSON.stringify(pv)?.slice(0, 300)})`);
+    ok(r.ownerQuestions[0]?.text === 'Can I use your shop name?' && r.requests.some((x) => x.perm === 'terminal' && /echo hi/.test(x.text)), `autonomy: a question for the owner, and the command shown as a request (${JSON.stringify(r.requests)})`);
+    ok(seenTools.ideas?.includes('propose_venture') && seenTools.ideas.includes('venture_update') && !seenTools.ideas.some((x) => x.startsWith('browser_')) && /## Autonomous work/.test(seenTools.prompt) && /sells printables/.test(seenTools.prompt), `autonomy: the task's tools and prompt (${seenTools.ideas?.length})`);
+    ok(/Bundles sell better/.test(fs.readFileSync(path.join(data, 'memory', 'nova.md'), 'utf8')) && /People pay for printables/.test(fs.readFileSync(path.join(data, 'memory', 'scout.md'), 'utf8')), "autonomy: the lessons in the agents' memories");
+    const state = (await api('/api/state')).json;
+    const planTask = state.tasks.find((x) => x.autonomy?.kind === 'plan');
+    const full = (await api(`/api/tasks/${planTask?.id}`)).json;
+    ok(full?.log?.some((l) => /Not allowed by your autonomy permissions/.test(l.text)) && !full.unread, 'autonomy: the command refused by the permissions, nobody asked; no unread flag');
+    // the owner allows it; then stops the work
+    const req = r.requests.find((x) => x.perm === 'terminal');
+    r = await api(`/api/autonomy/requests/${req.id}`, { method: 'POST', body: { allow: true } });
+    ok(r.status === 200 && r.json.perms.terminal === true && !r.json.requests.some((x) => x.perm === 'terminal'), 'autonomy: the request allowed');
+    r = await api(`/api/autonomy/questions/${(await view()).ownerQuestions[0].id}`, { method: 'POST', body: { answer: 'Yes' } });
+    ok(r.status === 200 && r.json.ownerQuestions[0].answer === 'Yes', 'autonomy: the owner answers');
+    r = await api('/api/autonomy/stop', { method: 'POST', body: {} });
+    const left = (await api('/api/state')).json.tasks.filter((x) => x.autonomy && x.status === 'queued');
+    ok(r.status === 200 && !r.json.on && !left.length, `autonomy: stopped, nothing waits (${left.length})`);
+  } catch (err) {
+    failures++;
+    console.error(`FAILED: the autonomous team in the whole server: ${err.stack || err.message}`);
+  } finally {
+    server.kill();
+    gemini.close();
+  }
+}
+
 if (failures) {
   console.error(`${failures} studio check(s) failed`);
   process.exit(1);
 }
-console.log('OK: Gemini (its tools, the day\'s limit, a model that doesn\'t think, a wrong key; pictures, a voice, a Veo clip); the studio (channels, scripts, ffmpeg found and installed, videos made, posting, numbers, the autopilot); the engine\'s job settings');
+console.log('OK: Gemini (its tools, the day\'s limit, a model that doesn\'t think, a wrong key; pictures, a voice, a Veo clip); the studio (channels, scripts, ffmpeg found and installed, videos made, posting, numbers, the autopilot); the engine\'s job settings; the autonomous team (its permissions, questions, brief, ventures, steps, requests, lessons and memory, on Gemini without a local AI)');
 process.exit(0);

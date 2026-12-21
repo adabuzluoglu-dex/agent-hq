@@ -1113,14 +1113,18 @@ function jobSchedule(job) {
 // The Money engine's page: an overview, the sectors (each job's settings),
 // the studio (videos for Instagram, TikTok, YouTube Shorts), the earnings
 // and what the agents know about the user.
-const ENGINE_TABS = [['overview', '📊'], ['sectors', '🧭'], ['studio', '🎬'], ['earnings', '💵'], ['profile', '👤']];
-const eng = { tab: stored('hq-engine-tab', ENGINE_TABS.map(([k]) => k)) || 'overview', editJob: '', studio: null, studioLoading: false, filter: 'all', editChannel: '', adding: false };
+const ENGINE_TABS = [['auto', '🤖'], ['overview', '📊'], ['sectors', '🧭'], ['studio', '🎬'], ['earnings', '💵'], ['profile', '👤']];
+const eng = {
+  tab: stored('hq-engine-tab', ENGINE_TABS.map(([k]) => k)) || 'auto', editJob: '', studio: null, studioLoading: false, filter: 'all', editChannel: '', adding: false,
+  // the autonomous team's page: its view, the parts left open or closed, the forms with unsaved input
+  auto: null, autoLoading: false, autoOpen: {}, autoDirty: new Set(), autoEditBrief: false,
+};
 
 function renderEngine() {
   panel.innerHTML = `
     <div class="topnav"><button class="ghost" data-action="team">${esc(t('agent.back'))}</button>${debugBtn('engine')}</div>
     <h2 style="margin-top:8px">💰 ${esc(t('engine.title'))}</h2>
-    <p class="hint">${esc(t(features.schedule ? 'engine.hint' : 'engine.hintWeb'))}</p>
+    <p class="hint" id="eng-hint"></p>
     <div class="tabs eng-tabs" role="tablist">${ENGINE_TABS.filter(([k]) => k !== 'studio' || features.accounts).map(([k, icon]) => `<button role="tab" data-eng-tab="${k}" aria-selected="${eng.tab === k}" class="${eng.tab === k ? 'active' : ''}">${icon} ${esc(t(`eng.tab.${k}`))}</button>`).join('')}</div>
     <div id="eng-body"></div>`;
   renderEngineTab();
@@ -1130,11 +1134,21 @@ function renderEngineTab() {
   const body = $('#eng-body');
   if (!body) return;
   const tab = eng.tab === 'studio' && !features.accounts ? 'overview' : eng.tab;
+  // (the autonomous team has its own words: it may spend and post when the owner allows it)
+  const hint = $('#eng-hint');
+  if (hint) hint.textContent = t(tab === 'auto' ? 'auto.hint' : features.schedule ? 'engine.hint' : 'engine.hintWeb');
+  if (tab === 'auto') {
+    body.innerHTML = `<div id="auto">${eng.auto ? '' : `<p class="empty">${esc(t('local.checking'))}</p>`}</div>`;
+    eng.autoDirty.clear();
+    if (eng.auto) renderAutonomy();
+    loadAutonomy();
+  }
   if (tab === 'overview') {
     body.innerHTML = '<div id="engine-live"></div><div id="eng-kpis"></div><div id="eng-waiting"></div><div id="eng-latest"></div>';
     renderEngineLive();
     if (!state.earnings) fetchEarnings();
     if (features.accounts && !eng.studio) loadStudio();
+    if (!eng.auto) loadAutonomy();
   }
   if (tab === 'sectors') {
     body.innerHTML = `<div id="engine-live"></div><h3>${esc(t('engine.sectors'))}</h3><div id="engine-sectors"></div><p class="note">${esc(t(features.files ? 'engine.howto' : 'engine.howtoWeb'))}</p>`;
@@ -1203,11 +1217,14 @@ function engineOverviewHtml() {
     tile('📜', t('eng.kpi.results'), String(results.length), t('eng.kpi.unread', { n: results.filter((x) => x.unread).length })),
     ...(features.accounts ? [tile('🎬', t('eng.kpi.videos'), String(vids.filter((v) => v.status === 'posted' && v.postedAt > week).length), t('eng.kpi.videosSub', { ready: vids.filter((v) => v.status === 'ready' || v.status === 'approved').length, views: compactNumber(views) }))] : []),
     ...(cloud.length ? [tile('☁️', t('eng.kpi.cloud'), cloud.map((v) => `${v.today?.steps || 0}/${v.perDay}`).join(' · '), cloud.map((v) => (v === state.claude ? 'Claude' : 'Gemini')).join(' · '))] : []),
+    ...(eng.auto ? [tile('🤖', t('auto.kpi.tile'), t(`auto.state.${eng.auto.status?.state || 'off'}`), t('auto.kpi.tileSub', { n: eng.auto.stats?.active || 0, money: autoMoney(eng.auto.stats?.income) }))] : []),
   ].join('');
   // what waits for the user: questions of the engine's and studio's tasks first, videos to approve
   const asking = [...state.tasks.values()].filter((x) => x.question && !x.question.answer && x.status !== 'done').sort((a, b) => Number(Boolean(b.engine || b.studio)) - Number(Boolean(a.engine || a.studio)));
   const toApprove = vids.filter((v) => v.status === 'ready');
+  const autoWaits = (eng.auto?.requests?.length || 0) + (eng.auto?.ownerQuestions || []).filter((q) => !q.answer).length;
   const waiting = [
+    ...(autoWaits ? [`<li><span>🤖 ${esc(t('auto.waitsN', { n: autoWaits }))}</span><button type="button" class="small" data-eng-tab="auto">${esc(t('auto.open'))}</button></li>`] : []),
     ...asking.slice(0, 6).map((x) => `<li><span>❓ <b>${esc(agentById(x.agentId)?.name || x.agentId)}</b>: ${esc(String(x.question.text).slice(0, 160))}</span><button type="button" class="small" data-task="${esc(x.id)}">${esc(t('eng.answer'))}</button></li>`),
     ...toApprove.slice(0, 6).map((v) => `<li><span>🎬 ${esc(t('eng.toApprove', { title: v.title || v.id }))}</span><button type="button" class="small" data-studio-v="watch" data-id="${esc(v.id)}">▶ ${esc(t('studio.watch'))}</button><button type="button" class="small primary" data-studio-v="approve" data-id="${esc(v.id)}">✅ ${esc(t('studio.approve'))}</button></li>`),
   ];
@@ -1421,6 +1438,401 @@ function studioWatch(v) {
       </div>
     </div>`);
 }
+
+// ---------- 🤖 the autonomous team (the Money engine's first tab) ----------
+//
+// The agents find, start and run money-making ventures by themselves on
+// Claude or Gemini (server/autonomy.js). The owner answers the questions
+// first, sets every permission in one card, then follows the ventures,
+// answers the team's questions when they like and allows what was refused.
+// A form being edited isn't drawn again under the owner's fingers: each
+// part of the page is drawn on its own, and a part with unsaved input waits.
+
+const AUTO_PERMS = [['post', '📣'], ['message', '✉️'], ['api', '🔌'], ['terminal', '⌨️'], ['spend', '💳']];
+const AUTO_KIND = { ideas: '💡', plan: '🗺️', step: '🛠️', review: '🧭' };
+const AUTO_STATUS = { active: '🟢', paused: '⏸️', done: '🏁', dropped: '🗑️' };
+
+async function loadAutonomy() {
+  if (eng.autoLoading) return;
+  eng.autoLoading = true;
+  try {
+    eng.auto = await api('/api/autonomy');
+  } catch (err) {
+    if ($('#auto')) $('#auto').innerHTML = `<p class="note">${esc(t(err.message))}</p>`;
+    return;
+  } finally {
+    eng.autoLoading = false;
+  }
+  if (state.view.name !== 'engine') return;
+  if (eng.tab === 'auto') renderAutonomy();
+  if (eng.tab === 'overview') renderEngineLive();
+}
+
+const autoName = (id) => {
+  const a = agentById(id);
+  return a ? `${a.emoji || '🤖'} ${a.name}` : id;
+};
+const autoMoney = (v) => (Math.round((Number(v) || 0) * 100) / 100).toLocaleString(document.documentElement.lang || undefined, { maximumFractionDigits: 2 });
+
+// A <details> that stays as the owner left it when the page is drawn again.
+function autoDetails(key, open, summary, body, cls = '') {
+  const isOpen = eng.autoOpen[key] ?? open;
+  return `<details class="auto-part ${cls}" data-auto-open="${key}" ${isOpen ? 'open' : ''}><summary>${summary}</summary><div class="auto-part-body">${body}</div></details>`;
+}
+
+function renderAutonomy() {
+  const box = $('#auto');
+  const a = eng.auto;
+  if (!box || !a) return;
+  if (!box.querySelector('#auto-head')) {
+    box.innerHTML = '<div id="auto-head"></div><div id="auto-wait"></div><div id="auto-s-questions"></div><div id="auto-s-brief"></div><div id="auto-s-perms"></div><div id="auto-ventures"></div><div id="auto-ideas"></div><div id="auto-learn"></div><div id="auto-feed"></div>';
+  }
+  $('#auto-head').innerHTML = autoHeadHtml(a);
+  // (a part with unsaved input is left as it is)
+  const dirty = (...k) => k.some((x) => eng.autoDirty.has(x));
+  if (!dirty('wait')) $('#auto-wait').innerHTML = autoWaitHtml(a);
+  const setup = autoSetupParts(a);
+  if (!dirty('answers', 'followups')) $('#auto-s-questions').innerHTML = setup.questions;
+  if (!dirty('brief')) $('#auto-s-brief').innerHTML = setup.brief;
+  if (!dirty('perms')) $('#auto-s-perms').innerHTML = setup.perms;
+  $('#auto-ventures').innerHTML = autoVenturesHtml(a);
+  $('#auto-ideas').innerHTML = autoIdeasHtml(a);
+  $('#auto-learn').innerHTML = autoLearnHtml(a);
+  $('#auto-feed').innerHTML = autoFeedHtml(a);
+}
+
+// The state, the switch, the numbers, and who does what right now.
+function autoHeadHtml(a) {
+  const s = a.status || { state: 'off' };
+  const ready = a.brief?.ready && !a.missing.length;
+  const icon = s.state === 'working' ? '🟢' : s.state === 'waiting' ? '⏳' : '⚪';
+  const title = s.state === 'working' ? t('auto.state.working') : s.state === 'waiting' ? t('auto.state.waiting') : t('auto.state.off');
+  const why = s.why ? t(s.why) : !ready ? t('auto.why.brief') : '';
+  const c = a.cloud || {};
+  const brain = a.perms.brain === 'gemini' ? '✦ Gemini' : '✳️ Claude';
+  const steps = ['questions', 'brief', 'perms', 'run'];
+  const at = !a.missing.length ? (a.brief?.ready ? (a.on ? 4 : 3) : 2) : 1;
+  const tile = (label, value, sub = '') => `<div class="eng-kpi"><small>${esc(label)}</small><b>${esc(value)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}</div>`;
+  const work = (a.work || []).map((w) => `<li>${AUTO_KIND[w.kind] || '🛠️'} <b>${esc(autoName(w.agentId))}</b> <small>${esc(t(`auto.kind.${w.kind}`))}${w.status === 'running' ? ` · ${esc(t('auto.now'))}` : ''}</small><span>${esc(w.prompt)}</span></li>`).join('');
+  return `<div class="box auto-head auto-${esc(s.state)}">
+    <div class="auto-head-top">
+      <div class="auto-state"><span class="auto-dot">${icon}</span><div><b>${esc(title)}</b>${why ? `<small>${esc(why)}</small>` : `<small>${esc(t('auto.goal'))}</small>`}</div></div>
+      <div class="auto-switch">${a.on
+        ? `<button type="button" class="ghost" data-auto="stop">⏹ ${esc(t('auto.stop'))}</button>`
+        : `<button type="button" class="primary" data-auto="start" ${ready && a.here ? '' : 'disabled'}>▶ ${esc(t('auto.start'))}</button>`}</div>
+    </div>
+    <ol class="auto-steps">${steps.map((k, i) => `<li class="${i + 1 < at ? 'done' : i + 1 === at ? 'now' : ''}">${i + 1 < at ? '✓' : `${i + 1}.`} ${esc(t(`auto.step.${k}`))}</li>`).join('')}</ol>
+    <div class="eng-kpis">
+      ${tile(`🚀 ${t('auto.kpi.ventures')}`, String(a.stats.active || 0), t('auto.kpi.ideas', { n: a.ideas.length }))}
+      ${tile(`🛠️ ${t('auto.kpi.steps')}`, String(a.stats.done || 0), t('auto.kpi.failed', { n: a.stats.failed || 0 }))}
+      ${tile(`💵 ${t('auto.kpi.income')}`, autoMoney(a.stats.income), t('auto.kpi.cost', { n: autoMoney(a.stats.cost) }))}
+      ${tile(`${brain}`, `${c.today?.steps || 0} / ${c.perDay || 0}`, t(c.keySet ? 'auto.kpi.stepsToday' : 'auto.kpi.noKey'))}
+    </div>
+    ${work ? `<h4>${esc(t('auto.working'))}</h4><ul class="auto-work">${work}</ul>` : ''}
+    ${a.here ? '' : `<p class="note">${esc(t('auto.onlyHere'))}</p>`}
+  </div>`;
+}
+
+// What waits for the owner: the requests (allow with one click) and the team's questions.
+function autoWaitHtml(a) {
+  const reqs = a.requests || [];
+  const open = (a.ownerQuestions || []).filter((q) => !q.answer);
+  if (!reqs.length && !open.length) return '';
+  const perm = (p) => (p ? t(`auto.perm.${p}`) : t('auto.perm.never'));
+  return `<h3>⏳ ${esc(t('auto.waitTitle'))}</h3><ul class="eng-waiting auto-wait">
+    ${reqs.map((r) => `<li><span>🔓 <b>${esc(autoName(r.agentId))}</b> ${esc(t('auto.req.wanted'))}: ${esc(r.text)}${r.count > 1 ? ` <small>×${r.count}</small>` : ''}<br /><small>${esc(t('auto.req.needs', { perm: perm(r.perm) }))}</small></span>
+      ${r.perm && a.here ? `<button type="button" class="small primary" data-auto="allow" data-id="${esc(r.id)}">✅ ${esc(t('auto.req.allow'))}</button>` : ''}
+      ${a.here ? `<button type="button" class="small ghost" data-auto="dismiss" data-id="${esc(r.id)}">${esc(t('auto.req.dismiss'))}</button>` : ''}</li>`).join('')}
+    ${open.map((q) => `<li><span>❓ <b>${esc(autoName(q.agentId))}</b>: ${esc(q.text)}<br /><small>${esc(t('auto.q.noWait'))}</small></span>
+      ${a.here ? `<form class="auto-answer" data-auto-answer="${esc(q.id)}"><input name="answer" maxlength="1200" placeholder="${esc(t('auto.q.answerPh'))}" aria-label="${esc(t('auto.q.answerPh'))}" /><button type="submit" class="small primary">${esc(t('eng.answer'))}</button></form>` : ''}</li>`).join('')}
+  </ul>`;
+}
+
+// ① the questions ② the brief ③ the permissions
+function autoSetupParts(a) {
+  const answers = a.brief?.answers || {};
+  const ready = a.brief?.ready;
+  const disabled = a.here ? '' : 'disabled';
+  const field = (q) => {
+    const label = `<b>${esc(t(`auto.q.${q.id}`))}</b>${q.required ? ' <span class="auto-req" aria-hidden="true">*</span>' : ''}`;
+    if (q.kind === 'text') return `<li><label for="aq-${q.id}">${label}</label><textarea id="aq-${q.id}" name="${q.id}" rows="2" maxlength="1200" placeholder="${esc(t(`auto.q.${q.id}.ph`))}" ${q.required ? 'required' : ''} ${disabled}>${esc(answers[q.id] || '')}</textarea></li>`;
+    const multi = q.kind === 'multi';
+    const chosen = multi ? answers[q.id] || [] : [answers[q.id]];
+    // (a group, not a fieldset: its legend would leave the list's number beside the options)
+    return `<li><div role="group" aria-labelledby="aq-${q.id}"><span class="auto-ql" id="aq-${q.id}">${label}</span><div class="auto-opts">${q.options.map((o) => `<label class="auto-opt"><input type="${multi ? 'checkbox' : 'radio'}" name="${q.id}" value="${o}" ${chosen.includes(o) ? 'checked' : ''} ${disabled} /><span>${esc(t(`auto.q.${q.id}.o.${o}`))}</span></label>`).join('')}</div></div></li>`;
+  };
+  const answered = a.questions.filter((q) => answers[q.id] !== undefined).length;
+  const questions = `<form data-auto-form="answers" class="auto-form" autocomplete="off">
+      <p class="note">${esc(t('auto.q.hint'))}</p>
+      <ol class="auto-questions">${a.questions.map(field).join('')}</ol>
+      ${a.here ? `<div class="auto-acts"><button type="submit" value="save" class="ghost">💾 ${esc(t('auto.q.save'))}</button><button type="submit" value="brief" class="ghost">📝 ${esc(t('auto.q.skip'))}</button><button type="submit" value="followups" class="primary">✨ ${esc(t('auto.q.next'))}</button></div>` : ''}
+    </form>`;
+  const fu = a.brief?.followups || [];
+  const followups = fu.length ? `<form data-auto-form="followups" class="auto-form" autocomplete="off">
+      <p class="note">${esc(t('auto.f.hint'))}</p>
+      <ol class="auto-questions">${fu.map((f, i) => `<li><label for="af-${i}"><b>${esc(f.q)}</b></label><textarea id="af-${i}" name="f${i}" rows="2" maxlength="1200" ${disabled}>${esc(f.a || '')}</textarea></li>`).join('')}</ol>
+      ${a.here ? `<div class="auto-acts"><button type="submit" value="brief" class="primary">📝 ${esc(t('auto.f.write'))}</button></div>` : ''}
+    </form>` : '';
+  const brief = ready
+    ? (eng.autoEditBrief
+      ? `<form data-auto-form="brief" class="auto-form"><textarea name="summary" rows="14" maxlength="6000">${esc(a.brief.summary)}</textarea><div class="auto-acts"><button type="button" class="ghost" data-auto="brief-cancel">${esc(t('eng.close'))}</button><button type="submit" class="primary">💾 ${esc(t('settings.save'))}</button></div></form>`
+      : `<div class="md auto-brief">${markdown(a.brief.summary)}</div>${a.here ? `<div class="auto-acts"><button type="button" class="ghost small" data-auto="brief-edit">✏️ ${esc(t('auto.b.edit'))}</button></div>` : ''}`)
+    : `<p class="empty">${esc(t('auto.b.none'))}</p>`;
+  return {
+    questions: autoDetails('questions', !ready, `① ${esc(t('auto.step.questions'))} <small>${esc(t('auto.q.count', { n: answered, of: a.questions.length }))}</small>`, questions + followups),
+    brief: autoDetails('brief', false, `② ${esc(t('auto.step.brief'))} <small>${esc(ready ? t('auto.b.ready') : t('auto.b.notYet'))}</small>`, brief),
+    perms: autoDetails('perms', ready && !a.on, `③ ${esc(t('auto.step.perms'))} <small>${esc(t('auto.p.sub'))}</small>`, autoPermsHtml(a), 'auto-perms-part'),
+  };
+}
+
+// Every permission of the autonomous work, in one card.
+function autoPermsHtml(a) {
+  const p = a.perms;
+  const disabled = a.here ? '' : 'disabled';
+  // (the chosen AI's numbers come with this page, fresh; the other one's from the snapshot)
+  const cloud = (k) => (p.brain === k ? a.cloud : state[k]);
+  const brainOpt = (k, name) => {
+    const c = cloud(k);
+    const sub = c?.keySet ? t('auto.p.usage', { n: c.today?.steps || 0, of: c.perDay }) : t('auto.p.noKey');
+    return `<label class="choice"><input type="radio" name="brain" value="${k}" ${p.brain === k ? 'checked' : ''} ${disabled} /><span><strong>${name}</strong><small>${esc(sub)}</small></span></label>`;
+  };
+  const chosen = cloud(p.brain);
+  const agents = state.agents.map((ag) => `<label class="auto-opt"><input type="checkbox" name="agents" value="${ag.id}" ${!p.agents.length || p.agents.includes(ag.id) ? 'checked' : ''} ${disabled} /><span>${esc(ag.emoji)} ${esc(ag.name)}</span></label>`).join('');
+  const radio = (name, value, label, sub = '') => `<label class="choice"><input type="radio" name="${name}" value="${value}" ${p[name] === value ? 'checked' : ''} ${disabled} /><span><strong>${label}</strong>${sub ? `<small>${esc(sub)}</small>` : ''}</span></label>`;
+  return `<form data-auto-form="perms" class="auto-form auto-perms" autocomplete="off">
+    <p class="note">${esc(t('auto.p.hint'))}</p>
+    <fieldset><legend>🧠 ${esc(t('auto.p.brain'))}</legend>
+      <div class="auto-choices">${brainOpt('claude', '✳️ Claude')}${brainOpt('gemini', '✦ Gemini')}</div>
+      ${chosen?.keySet ? '' : `<div class="auto-key"><input type="password" name="key" autocomplete="off" placeholder="${esc(t('auto.p.keyPh', { name: p.brain === 'gemini' ? 'Gemini' : 'Claude' }))}" aria-label="${esc(t('auto.p.keyPh', { name: p.brain === 'gemini' ? 'Gemini' : 'Claude' }))}" ${disabled} /><button type="button" class="small" data-auto="key" ${disabled}>🔑 ${esc(t('auto.p.connect'))}</button></div>`}
+      <label class="auto-inline"><span>${esc(t('auto.p.perDay'))}</span><input type="number" name="perDay" min="10" max="5000" step="10" value="${esc(String(chosen?.perDay || a.cloud?.perDay || 300))}" ${disabled} /></label>
+      <p class="note">${esc(t('auto.p.perDayHint'))}</p>
+    </fieldset>
+    <fieldset><legend>👥 ${esc(t('auto.p.team'))}</legend>
+      <div class="auto-opts">${agents}</div>
+      <label class="auto-inline"><span>${esc(t('auto.p.ventures'))}</span><input type="number" name="ventures" min="1" max="6" value="${esc(String(p.ventures))}" ${disabled} /></label>
+      <div class="auto-choices">${radio('hours', 'always', `🌙 ${esc(t('auto.p.always'))}`)}${radio('hours', 'team', `🕘 ${esc(t('auto.p.teamHours'))}`)}</div>
+    </fieldset>
+    <fieldset><legend>🌐 ${esc(t('auto.p.browser'))}</legend>
+      <div class="auto-choices">${radio('browser', 'off', `🚫 ${esc(t('auto.p.browser.off'))}`)}${radio('browser', 'read', `👀 ${esc(t('auto.p.browser.read'))}`)}${radio('browser', 'act', `🖱️ ${esc(t('auto.p.browser.act'))}`)}</div>
+    </fieldset>
+    <fieldset><legend>✅ ${esc(t('auto.p.free'))}</legend>
+      ${AUTO_PERMS.map(([k, icon]) => `<label class="ability"><input type="checkbox" name="${k}" ${p[k] ? 'checked' : ''} ${disabled} /><span>${icon} ${esc(t(`auto.perm.${k}`))}<small>${esc(t(`auto.perm.${k}.hint`))}</small></span></label>`).join('')}
+      <label class="auto-inline"><span>💳 ${esc(t('auto.p.spendLimit'))}</span><input type="number" name="spendLimit" min="0" max="1000000" value="${esc(String(p.spendLimit))}" ${disabled} /></label>
+    </fieldset>
+    <p class="note auto-never">🚫 ${esc(t('auto.p.never'))}</p>
+    ${a.here ? `<div class="auto-acts"><button type="submit" class="primary">💾 ${esc(t('auto.p.save'))}</button></div>` : ''}
+  </form>`;
+}
+
+function autoVenturesHtml(a) {
+  const list = a.ventures || [];
+  if (!list.length) return `<h3>🚀 ${esc(t('auto.v.title'))}</h3><p class="empty">${esc(t(a.on ? 'auto.v.soon' : 'auto.v.none'))}</p>`;
+  const card = (v) => {
+    const last = v.metrics?.at(-1);
+    const log = (v.log || []).slice().reverse().map((l) => `<li class="${l.ok === false ? 'bad' : ''}"><small>${esc(relTime(l.at))} · ${esc(autoName(l.agentId))}</small> ${l.kind && AUTO_KIND[l.kind] ? AUTO_KIND[l.kind] : '📝'} ${esc(l.text)}</li>`).join('');
+    const acts = a.here ? [
+      v.status === 'active' ? `<button type="button" class="small ghost" data-auto="pause" data-id="${esc(v.id)}">⏸️ ${esc(t('auto.v.pause'))}</button>` : '',
+      v.status === 'paused' ? `<button type="button" class="small primary" data-auto="resume" data-id="${esc(v.id)}">▶ ${esc(t('auto.v.resume'))}</button>` : '',
+      v.status === 'active' || v.status === 'paused' ? `<button type="button" class="small ghost" data-auto="drop" data-id="${esc(v.id)}">🗑️ ${esc(t('auto.v.drop'))}</button>` : '',
+    ].join('') : '';
+    return `<article class="auto-venture ${esc(v.status)}">
+      <div class="auto-v-head"><b>${esc(v.title)}</b><span class="auto-badge ${esc(v.status)}">${AUTO_STATUS[v.status] || ''} ${esc(t(`auto.v.${v.status}`))}</span></div>
+      <small>${esc(t('auto.v.owner', { who: autoName(v.owner) }))} · ${esc(t('auto.v.steps', { n: v.steps || 0 }))}${v.pending ? ` · ${esc(t('auto.v.going', { n: v.pending }))}` : ''}${v.planned ? '' : ` · ${esc(t('auto.v.planning'))}`}</small>
+      <div class="auto-v-money"><span>💵 ${esc(autoMoney(v.income))}</span><span>💸 ${esc(autoMoney(v.cost))}</span>${last ? `<span>📈 ${esc(last.text)}</span>` : ''}</div>
+      ${v.idea ? `<p>${esc(v.idea)}</p>` : ''}
+      ${v.money ? `<small>💰 ${esc(v.money)}</small>` : ''}
+      ${v.reason ? `<small class="auto-reason">ℹ️ ${esc(v.reason)}</small>` : ''}
+      ${v.lessons?.length ? `<small>🎓 ${esc(v.lessons.slice(-3).join(' · '))}</small>` : ''}
+      ${log ? autoDetails(`log-${v.id}`, false, `${esc(t('auto.v.log'))} (${v.log.length})`, `<ul class="auto-log">${log}</ul>`) : ''}
+      ${acts ? `<div class="auto-acts">${acts}</div>` : ''}
+    </article>`;
+  };
+  return `<h3>🚀 ${esc(t('auto.v.title'))}</h3><div class="auto-grid">${list.map(card).join('')}</div>`;
+}
+
+function autoIdeasHtml(a) {
+  const ideas = a.ideas || [];
+  if (!ideas.length) return '';
+  const card = (i) => `<article class="auto-idea">
+      <div class="auto-v-head"><b>${esc(i.title)}</b><span class="auto-score" title="${esc(t('auto.i.score'))}">${esc(String(i.score))}/10</span></div>
+      <small>${esc(t('auto.i.by', { who: autoName(i.by) }))}${i.owner ? ` · ${esc(t('auto.i.owner', { who: autoName(i.owner) }))}` : ''}</small>
+      ${i.idea ? `<p>${esc(i.idea)}</p>` : ''}
+      ${i.money ? `<small>💰 ${esc(i.money)}</small>` : ''}
+      <small>${[i.cost && `💸 ${i.cost}`, i.firstIncome && `⏱️ ${i.firstIncome}`, i.risk && `⚠️ ${i.risk}`].filter(Boolean).map(esc).join(' · ')}</small>
+      ${i.needs ? `<small>🙋 ${esc(i.needs)}</small>` : ''}
+      ${a.here ? `<div class="auto-acts"><button type="button" class="small ghost" data-auto="idea-drop" data-id="${esc(i.id)}">${esc(t('auto.i.drop'))}</button><button type="button" class="small primary" data-auto="idea-start" data-id="${esc(i.id)}">▶ ${esc(t('auto.i.start'))}</button></div>` : ''}
+    </article>`;
+  return `<h3>💡 ${esc(t('auto.i.title'))}</h3><p class="note">${esc(t('auto.i.hint'))}</p><div class="auto-grid">${ideas.map(card).join('')}</div>`;
+}
+
+// What the team learned, and each agent's memory of it.
+function autoLearnHtml(a) {
+  const lessons = a.lessons || [];
+  const mem = Object.entries(a.memory || {}).filter(([, l]) => l.length);
+  if (!lessons.length && !mem.length) return '';
+  const team = lessons.length ? `<ul class="auto-lessons">${lessons.slice(0, 12).map((l) => `<li>🎓 ${esc(l.text)} <small>${esc(autoName(l.agentId))} · ${esc(relTime(l.at))}</small></li>`).join('')}</ul>` : '';
+  const agents = mem.length ? `<div class="auto-memory">${mem.map(([id, l]) => `<div class="auto-mem"><b>${esc(autoName(id))}</b><ul>${l.slice(0, 4).map((x) => `<li>${esc(x)}</li>`).join('')}</ul><button type="button" class="small ghost" data-auto="memory" data-id="${esc(id)}">🧠 ${esc(t('auto.l.open'))}</button></div>`).join('')}</div>` : '';
+  return `<h3>🎓 ${esc(t('auto.l.title'))}</h3><p class="note">${esc(t('auto.l.hint'))}</p>${team}${agents ? autoDetails('memory', false, `🧠 ${esc(t('auto.l.memory'))}`, agents) : ''}`;
+}
+
+function autoFeedHtml(a) {
+  const events = a.events || [];
+  const answered = (a.ownerQuestions || []).filter((q) => q.answer);
+  const feed = events.length ? `<ul class="auto-feed">${events.slice(0, 30).map((e) => `<li><small>${esc(relTime(e.at))}</small> ${esc(e.text)}</li>`).join('')}</ul>` : '';
+  const qa = answered.length ? `<ul class="auto-feed">${answered.slice(0, 20).map((q) => `<li>❓ ${esc(q.text)}<br />↪ <b>${esc(q.answer)}</b> <small>${esc(autoName(q.agentId))} · ${esc(relTime(q.answeredAt))}</small></li>`).join('')}</ul>` : '';
+  return `${feed ? autoDetails('feed', false, `📡 ${esc(t('auto.feed'))}`, feed) : ''}${qa ? autoDetails('answered', false, `💬 ${esc(t('auto.answered'))}`, qa) : ''}`;
+}
+
+// The answers in a form, as the server takes them.
+function autoAnswersOf(form) {
+  const out = {};
+  for (const q of eng.auto?.questions || []) {
+    if (q.kind === 'multi') out[q.id] = [...form.querySelectorAll(`[name="${q.id}"]:checked`)].map((x) => x.value);
+    else if (q.kind === 'choice') out[q.id] = form.querySelector(`[name="${q.id}"]:checked`)?.value || '';
+    else out[q.id] = form.querySelector(`[name="${q.id}"]`)?.value || '';
+  }
+  return out;
+}
+
+function autoPermsOf(form) {
+  const checked = [...form.querySelectorAll('[name="agents"]:checked')].map((x) => x.value);
+  return {
+    perms: {
+      brain: form.querySelector('[name="brain"]:checked')?.value || 'claude',
+      agents: checked.length === state.agents.length ? [] : checked,
+      ventures: Number(form.ventures.value) || 3,
+      hours: form.querySelector('[name="hours"]:checked')?.value || 'always',
+      browser: form.querySelector('[name="browser"]:checked')?.value || 'read',
+      ...Object.fromEntries(AUTO_PERMS.map(([k]) => [k, form[k].checked])),
+      spendLimit: Number(form.spendLimit.value) || 0,
+    },
+    perDay: Number(form.perDay.value) || 0,
+  };
+}
+
+async function autoSend(path, body, method = 'POST') {
+  eng.auto = await api(`/api/autonomy${path}`, { method, body });
+  renderAutonomy();
+  return eng.auto;
+}
+
+panel.addEventListener('toggle', (e) => {
+  const d = e.target.closest?.('[data-auto-open]');
+  if (d) eng.autoOpen[d.dataset.autoOpen] = d.open;
+}, true);
+
+panel.addEventListener('input', (e) => {
+  const f = e.target.closest?.('[data-auto-form]');
+  if (f) eng.autoDirty.add(f.dataset.autoForm);
+  if (e.target.closest?.('[data-auto-answer]')) eng.autoDirty.add('wait');
+});
+
+panel.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-auto]');
+  if (!b || !panel.contains(b)) return;
+  const what = b.dataset.auto;
+  const id = b.dataset.id ? encodeURIComponent(b.dataset.id) : '';
+  try {
+    if (what === 'start') {
+      await autoSend('/start', {});
+      toast(`🤖 ${t('auto.started')}`);
+    } else if (what === 'stop') {
+      if (!armed('auto-stop', b)) return;
+      await autoSend('/stop', {});
+      toast(t('auto.stopped'));
+    } else if (what === 'allow' || what === 'dismiss') {
+      await autoSend(`/requests/${id}`, { allow: what === 'allow' });
+      if (what === 'allow') toast(`✅ ${t('auto.req.allowed')}`);
+    } else if (what === 'pause' || what === 'resume') {
+      await autoSend(`/ventures/${id}`, { action: what });
+    } else if (what === 'drop') {
+      if (!armed(`auto-drop-${id}`, b)) return;
+      await autoSend(`/ventures/${id}`, { action: 'drop' });
+    } else if (what === 'idea-start' || what === 'idea-drop') {
+      await autoSend(`/ideas/${id}`, { action: what === 'idea-start' ? 'start' : 'drop' });
+      if (what === 'idea-start') toast(`🚀 ${t('auto.i.started')}`);
+    } else if (what === 'brief-edit' || what === 'brief-cancel') {
+      eng.autoEditBrief = what === 'brief-edit';
+      eng.autoDirty.delete('brief');
+      eng.autoOpen.brief = true;
+      $('#auto-s-brief').innerHTML = autoSetupParts(eng.auto).brief;
+    } else if (what === 'memory') {
+      openAgent(b.dataset.id, 'brain');
+    } else if (what === 'key') {
+      // the online AI's key, saved when it works (the same as Accounts › Who does it)
+      const form = b.closest('form');
+      const provider = form.querySelector('[name="brain"]:checked')?.value || 'claude';
+      const key = form.key.value.trim();
+      if (!key) return toast(t('coach.noKey'));
+      b.disabled = true;
+      await api('/api/coach/key', { method: 'POST', body: { provider, key } });
+      toast(`🔑 ${t('auto.p.keySaved')}`);
+      eng.autoDirty.delete('perms');
+      await loadAutonomy();
+    }
+  } catch (err) {
+    b.disabled = false;
+    toast(`${t(err.message)}${err.detail ? ` (${err.detail})` : ''}`);
+  }
+});
+
+panel.addEventListener('submit', async (e) => {
+  const answer = e.target.closest('[data-auto-answer]');
+  const form = e.target.closest('[data-auto-form]');
+  if (!answer && !form) return;
+  e.preventDefault();
+  const button = e.submitter || form?.querySelector('[type="submit"]');
+  try {
+    if (answer) {
+      const text = answer.answer.value.trim();
+      if (!text) return;
+      eng.autoDirty.delete('wait');
+      await autoSend(`/questions/${encodeURIComponent(answer.dataset.autoAnswer)}`, { answer: text });
+      return toast(t('auto.q.thanks'));
+    }
+    const kind = form.dataset.autoForm;
+    const act = e.submitter?.value || '';
+    if (button) button.disabled = true;
+    if (kind === 'answers') {
+      const answers = autoAnswersOf(form);
+      if (act === 'save') {
+        eng.autoDirty.delete('answers');
+        await autoSend('/answers', { answers }, 'PUT');
+        toast(t('auto.q.saved'));
+      } else {
+        toast(`✨ ${t(act === 'brief' ? 'auto.b.writing' : 'auto.f.asking')}`);
+        if (act === 'brief') eng.autoOpen.brief = true;
+        eng.autoDirty.delete('answers');
+        await autoSend(act === 'brief' ? '/brief' : '/followups', { answers });
+        if (act === 'brief') eng.autoOpen.questions = false;
+      }
+    }
+    if (kind === 'followups') {
+      const list = [...form.querySelectorAll('textarea')].map((x) => x.value);
+      toast(`✨ ${t('auto.b.writing')}`);
+      eng.autoDirty.delete('followups');
+      eng.autoOpen.questions = false;
+      eng.autoOpen.brief = true;
+      eng.autoOpen.perms = true;
+      await autoSend('/brief', { followups: list });
+    }
+    if (kind === 'brief') {
+      eng.autoEditBrief = false;
+      eng.autoDirty.delete('brief');
+      await autoSend('/brief', { summary: form.summary.value }, 'PUT');
+      toast(t('settings.saved'));
+    }
+    if (kind === 'perms') {
+      eng.autoDirty.delete('perms');
+      await autoSend('/settings', autoPermsOf(form), 'PUT');
+      toast(`🔐 ${t('auto.p.saved')}`);
+    }
+  } catch (err) {
+    toast(`${t(err.message)}${err.detail ? ` (${err.detail})` : ''}`);
+  } finally {
+    if (button) button.disabled = false;
+  }
+});
 
 panel.addEventListener('click', async (e) => {
   const tab = e.target.closest('[data-eng-tab]');
@@ -1881,7 +2293,7 @@ function taskRow(task, { who = false } = {}) {
   const a = agentById(task.agentId);
   // a finished task shows what it delivered; the task text is in its tooltip
   const delivered = task.digest && task.result && (task.status === 'done' || (task.status === 'queued' && task.lastDoneAt));
-  const from = task.from === 'you' ? '' : `<span>${esc(t('task.from', { who: agentById(task.from)?.name || task.from }))}</span>`;
+  const from = task.autonomy ? `<span>🤖 ${esc(t('auto.badge'))}</span>` : task.from === 'you' ? '' : `<span>${esc(t('task.from', { who: agentById(task.from)?.name || task.from }))}</span>`;
   const sched = scheduleLabel(task);
   const kind = task.team ? `<span>👥 ${esc(t('team.badge'))}</span>` : task.chainLength ? `<span>⛓️ ${esc(t('chain.step', { n: task.chainStep, of: task.chainLength }))}</span>` : task.followUpOf ? `<span>↩️ ${esc(t('followup.badge'))}</span>` : '';
   const when = task.status === 'queued' && task.nextRunAt > Date.now() ? relTime(task.nextRunAt) : relTime(task.createdAt);
@@ -8869,7 +9281,7 @@ function chatPartHtml(m, p, i, live) {
 
 // A step in the user's Chrome (or with their accounts): what it does, where
 // it is, the question when it asks first, the page as the AI read it.
-const BROWSER_ICONS = { browser_open: '🧭', browser_read: '📖', browser_click: '👆', browser_type: '⌨️', browser_press: '⌨️', browser_scroll: '🖱️', browser_back: '↩️', accounts_list: '🔑', account_api: '🔌', team_task: '📝', team_tasks: '👥', team_result: '📬', hq_overview: '🔭', hq_screen: '🖥️', hq_tasks: '📋', hq_task: '📄', hq_activity: '📡', hq_studio: '🎬' , hq_retry_task: '🔁', hq_cancel_task: '⏹', hq_agent_rest: '😴', hq_engine: '💰', hq_studio_video: '🎬', hq_default_worker: '🧠' };
+const BROWSER_ICONS = { browser_open: '🧭', browser_read: '📖', browser_click: '👆', browser_type: '⌨️', browser_press: '⌨️', browser_scroll: '🖱️', browser_back: '↩️', accounts_list: '🔑', account_api: '🔌', team_task: '📝', team_tasks: '👥', team_result: '📬', hq_overview: '🔭', hq_screen: '🖥️', hq_tasks: '📋', hq_task: '📄', hq_activity: '📡', hq_studio: '🎬', hq_autonomy: '🤖', hq_retry_task: '🔁', hq_cancel_task: '⏹', hq_agent_rest: '😴', hq_engine: '💰', hq_studio_video: '🎬', hq_default_worker: '🧠' };
 function browserPartHtml(p, key) {
   const a = p.args || {};
   const what = {
@@ -8888,6 +9300,7 @@ function browserPartHtml(p, key) {
     hq_task: () => t('b1.br.task', { id: a.task_id || '' }),
     hq_activity: () => t('b1.br.activity'),
     hq_studio: () => t('b1.br.studio'),
+    hq_autonomy: () => t('b1.br.autonomy'),
     hq_retry_task: () => t('b1.br.retry', { id: a.task_id || '' }),
     hq_cancel_task: () => t('b1.br.cancel', { id: a.task_id || '' }),
     hq_agent_rest: () => t(a.rest ? 'b1.br.rest' : 'b1.br.wake', { name: agentById(a.agent_id)?.name || a.agent_id || '' }),
@@ -12137,6 +12550,9 @@ function connect() {
         break;
       case 'studio':
         if (state.view.name === 'engine' && (eng.tab === 'studio' || eng.tab === 'overview')) loadStudio();
+        break;
+      case 'autonomy':
+        if (state.view.name === 'engine' && (eng.tab === 'auto' || eng.tab === 'overview')) loadAutonomy();
         break;
       case 'health':
         state.health = data.health;

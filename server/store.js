@@ -96,6 +96,7 @@ export class Store {
     agentId, prompt, repeatMinutes = 0, schedule = null, startAt = 0, from = 'you', parentId = null, team = false,
     followUpOf = null, priority = 'normal', then = [], handoffFrom = null, chainStep = 0, chainLength = 0, engine = '', study = false,
     training = false, research = null, after = [], maxSteps = 0, mission = null, attached = [], box = '', brain = '', browser = false, studio = null,
+    autonomy = null,
   }) {
     const now = Date.now();
     const task = {
@@ -132,6 +133,8 @@ export class Store {
       browser: Boolean(browser),
       // the studio's (studio.js): posting a video or reading its numbers: { kind, videoId, channelId, files, trusted }
       ...(studio && typeof studio === 'object' ? { studio } : {}),
+      // the autonomous team's (autonomy.js): { kind: 'ideas' | 'plan' | 'step' | 'review', ventureId, why, by }
+      ...(autonomy && typeof autonomy === 'object' ? { autonomy } : {}),
       nextRunAt: Math.max(now, Number(startAt) || 0),
       createdAt: now,
       startedAt: null,

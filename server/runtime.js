@@ -338,10 +338,17 @@ export class Runtime extends EventEmitter {
     // while the model's speed is being measured it's loaded in different ways: tasks start right after
     if (this.improving?.kind === 'speed') return;
     for (const agent of AGENTS) {
-      if (this.running.has(agent.id) || this.agentProblem(agent.id)) continue;
+      if (this.running.has(agent.id)) continue;
+      // (an agent without a local model still does the tasks given to Claude or Gemini)
+      const problem = this.agentProblem(agent.id);
+      if (problem === 'resting') continue;
       // (a task Claude does doesn't wait for the local AI)
       const waits = Boolean(this.hostWait(agent.id));
-      const allowed = !open || waits ? (t) => (open || this.startsAnytime(t)) && (!waits || !this.hostWait(agent.id, t)) : null;
+      const hours = !open || waits ? (t) => (open || this.startsAnytime(t)) && (!waits || !this.hostWait(agent.id, t)) : null;
+      // (the autonomous team's tasks run only on their online AI: they wait while it can't, autonomy.js)
+      const allowed = problem || hours || this.autonomy
+        ? (t) => (!hours || hours(t)) && (!problem || isCloud(this.brainFor(agent.id, t).provider)) && (!t.autonomy || !this.cloudProblem(t.brain || 'claude'))
+        : null;
       const task = this.store.nextDue(agent.id, allowed);
       if (task) this.run(agent, task).catch((err) => console.error(`${agent.id}: unexpected error while running a task:`, err));
     }
@@ -1231,6 +1238,12 @@ export class Runtime extends EventEmitter {
     if (more.length && this.config.data.anyFeature !== false && !isCloud(brain?.provider)) tools.push(featureTool(more));
     // a studio task (posting a video, reading its numbers) tells the studio with its own tools
     if (task?.studio) tools.push(...toolsFor({ only: 'studio' }));
+    // the autonomous team's: ideas, steps, updates, questions for the owner
+    if (task?.autonomy && this.autonomy) {
+      tools.push(...toolsFor({ only: 'autonomy' }));
+      // (the owner's Chrome only when its permission says so)
+      if (this.autonomy.data.perms.browser === 'off') return tools.filter((t) => !t.name.startsWith('browser_'));
+    }
     return tools;
   }
 
@@ -1238,6 +1251,13 @@ export class Runtime extends EventEmitter {
   // sends or buys, a request that changes something, a command): asked in
   // the task, in the user's language.
   async approve(agent, task, controller, question, info = {}) {
+    // the autonomous team's work: its permissions answer (one place, set
+    // beforehand), nobody is asked; what isn't allowed becomes a request
+    if (task.autonomy && this.autonomy) {
+      const ok = this.autonomy.verdict(agent.id, task, info, question);
+      this.log(task, 'info', ok ? `Allowed by your autonomy permissions: ${question}` : `Not allowed by your autonomy permissions (shown to you as a request): ${question}`);
+      return ok;
+    }
     // a studio post the user approved (or a channel set to post by itself):
     // its video's upload and its share click on that site aren't asked
     // again; nothing else is let through
@@ -1276,7 +1296,8 @@ export class Runtime extends EventEmitter {
   async teamCommand(agent, task, controller, { command, why = '' }) {
     const cmd = String(command || '').trim().slice(0, 16_000);
     if (!cmd) return 'Give the command to run.';
-    if (this.config.data.teamCommands !== 'free' || risky(cmd)) {
+    // (the autonomous team's commands: always through approve, where its terminal permission answers)
+    if (task.autonomy || this.config.data.teamCommands !== 'free' || risky(cmd)) {
       const ok = await this.approve(agent, task, controller, `Run on your PC: ${cmd}`, { action: 'command', command: cmd, why: String(why || '').slice(0, 300) });
       if (!ok) return 'The user did not allow this command, so it did not run. Continue without it, or say in your answer what you wanted to run.';
     }
@@ -1398,7 +1419,9 @@ export class Runtime extends EventEmitter {
   // Outside work hours only urgent tasks start, and the parts of a task that
   // is already running (its lead would otherwise wait for them all night).
   startsAnytime(task) {
-    return task.priority === 'urgent' || (Boolean(task.parentId) && this.store.tasks.get(task.parentId)?.status === 'running');
+    return task.priority === 'urgent' || (Boolean(task.parentId) && this.store.tasks.get(task.parentId)?.status === 'running')
+      // (the autonomous work, when the owner chose around the clock)
+      || (Boolean(task.autonomy) && Boolean(this.autonomy?.anytime()));
   }
 
   // "Try again": a failed or stopped task goes back in the queue, now.
@@ -1865,7 +1888,7 @@ export class Runtime extends EventEmitter {
 
   notifyUser(event, task) {
     const { notifyUrl, notifyOn } = this.config.data;
-    if (!notifyUrl || !notifyOn?.[event] || task.parentId) return;
+    if (!notifyUrl || !notifyOn?.[event] || task.parentId || task.autonomy) return;
     const name = this.config.agent(task.agentId).name || getAgent(task.agentId)?.name || task.agentId;
     sendNotification(notifyUrl, taskMessage(event, task, name)).catch((err) => console.warn(`Notification failed: ${err.message}`));
   }
@@ -1945,7 +1968,7 @@ export class Runtime extends EventEmitter {
   }
 
   taskPrompt(task) {
-    const from = task.from === 'you' ? 'the user' : `your teammate ${this.nameOf(task.from)}`;
+    const from = task.from !== 'you' ? `your teammate ${this.nameOf(task.from)}` : task.autonomy ? 'the autonomous work (no one waits for you)' : 'the user';
     const now = new Date().toString();
     let prompt = `Task from ${from} (assigned ${now}):\n\n${task.prompt}`;
     const earlier = task.followUpOf && this.store.tasks.get(task.followUpOf);
@@ -1999,6 +2022,8 @@ export class Runtime extends EventEmitter {
     if (task.rating < 0 && task.feedback) {
       prompt += `\n\nThe user's feedback on your last result: ${task.feedback}`;
     }
+    // the autonomous work: the goal, the owner's brief, the permissions, the ventures and lessons
+    if (task.autonomy && this.autonomy) prompt += `\n\n${this.autonomy.promptFor(task)}`;
     return prompt;
   }
 
@@ -2154,6 +2179,17 @@ export class Runtime extends EventEmitter {
       }
       if (!brain.model) brain = { ...this.config.resolveBrain(agent.id), fellBack: 'gemini.noModel' };
     }
+    // the autonomous team works only on Claude or Gemini (autonomy.js): when
+    // neither can take it now (no model for the key…), it waits, never going
+    // to the local AI by itself
+    if (task.autonomy && !isCloud(brain.provider)) {
+      this.running.delete(agent.id);
+      task.nextRunAt = Date.now() + 30 * 60_000;
+      this.log(task, 'info', `Waits 30 min: the autonomous work runs only on Claude or Gemini, and it can't now (${brain.fellBack || 'no online AI'})`);
+      this.store.save();
+      this.emit('task', this.store.summary(task));
+      return;
+    }
     const claude = isCloud(brain.provider); // (Claude or Gemini: an online brain)
     const cloudName = brain.provider === 'gemini' ? 'Gemini' : 'Claude';
     const library = this.libraryFor();
@@ -2188,6 +2224,7 @@ export class Runtime extends EventEmitter {
     const hint = (await this.own?.before(task, { files: attachments.length, web: abilities.web }).catch(() => null)) || {};
     let lastDraft = 0;
     let lastProgress = 0;
+    const auto = task.autonomy ? this.autonomy || null : null;
     const ctx = {
       agent,
       task,
@@ -2223,13 +2260,17 @@ export class Runtime extends EventEmitter {
       tools: this.taskTools(agent, task, focus, abilities, brain),
       focus,
       // the user's Chrome: this task's own tab; accounts; Local Web; the terminal
-      chrome: this.browser ? this.browser.session(`task:${task.id}`, { label: `${agent.emoji || '🤖'} ${this.nameOf(agent.id)}: ${String(task.prompt).slice(0, 40)}`, approve: (q, info) => this.approve(agent, task, controller, q, info) }) : null,
+      // (the autonomous team's tasks: their permissions decide, never the usual
+      // browser setting: 'act' sends every click that sends, posts or buys
+      // through approve, where autonomy.js answers; else the tab only reads)
+      chrome: this.browser ? this.browser.session(`task:${task.id}`, { label: `${agent.emoji || '🤖'} ${this.nameOf(agent.id)}: ${String(task.prompt).slice(0, 40)}`, approve: (q, info) => this.approve(agent, task, controller, q, info), policy: auto ? (auto.data.perms.browser === 'act' ? 'ask' : 'read') : null }) : null,
       accounts: this.accounts,
       // the studio (studio.js): its tools on its own tasks; the files a page may get (browser_upload)
       studio: task.studio ? this.studio : null,
+      autonomy: auto,
       uploadable: (file) => this.uploadable(agent, task, file),
       localWeb: this.localWeb,
-      policy: this.browser?.settings.policy || 'ask',
+      policy: auto ? 'ask' : this.browser?.settings.policy || 'ask',
       approve: (q, info) => this.approve(agent, task, controller, q, info),
       runCommand: this.terminal ? (input) => this.teamCommand(agent, task, controller, input) : null,
       // Claude's or Gemini's steps of the day (its limit), counted as they go
@@ -2348,7 +2389,7 @@ export class Runtime extends EventEmitter {
       // a new result to look at, unless it's a part for a teammate or the
       // middle step of a hand-off chain (their final result is what counts)
       // (a training is the agent's own: it shows on the Training page instead)
-      task.unread = !task.parentId && !task.then?.length && !task.training;
+      task.unread = !task.parentId && !task.then?.length && !task.training && !task.autonomy;
       task.status = 'done';
       task.lastOutcome = 'done';
       task.lastDoneAt = Date.now();
@@ -2411,7 +2452,7 @@ export class Runtime extends EventEmitter {
           task.status = 'failed';
           task.lastOutcome = 'failed';
           task.attempts = 0;
-          task.unread = !task.parentId && !task.training;
+          task.unread = !task.parentId && !task.training && !task.autonomy;
           if (task.training) this.failedTraining(task);
           this.store.bumpStat(agent.id, 'failed');
           this.store.countOutcome('failed');

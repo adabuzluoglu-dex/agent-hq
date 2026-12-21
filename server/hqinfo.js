@@ -34,7 +34,7 @@ export function hqActionSpecs({ studio = false } = {}) {
   ];
 }
 
-export function hqToolSpecs({ studio = false } = {}) {
+export function hqToolSpecs({ studio = false, autonomy = false } = {}) {
   const agents = AGENTS.map((a) => a.id);
   return [
     { name: 'hq_overview', description: "Agent HQ at a glance, right now: each agent and what it does, the tasks (running, waiting, failed and done lately), the local AI, Brain 1, Claude's and Gemini's work today, the Money engine and its earnings, the studio, the browser and accounts, the server.", schema: { type: 'object', properties: {} } },
@@ -43,6 +43,7 @@ export function hqToolSpecs({ studio = false } = {}) {
     { name: 'hq_task', description: 'One task in full: its text, state, agent, AI model, steps, tokens and time, its log (the newest lines), its result or its error, and its question to the user if it asks one.', schema: { type: 'object', properties: { task_id: { type: 'string' } }, required: ['task_id'] } },
     { name: 'hq_activity', description: "The newest steps across the whole team (the live feed): when, who, and what (tools, notes, errors).", schema: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 200 } } } },
     ...(studio ? [{ name: 'hq_studio', description: "The Money engine's studio: its channels (Instagram, TikTok, YouTube), the videos it planned, made and posted, their numbers (views, likes, comments) and what works best.", schema: { type: 'object', properties: {} } }] : []),
+    ...(autonomy ? [{ name: 'hq_autonomy', description: "The autonomous team: the ventures the agents started and run by themselves (their numbers, steps and log), the ideas waiting, what waits for the owner (permissions, questions), the permissions and what the team learned.", schema: { type: 'object', properties: {} } }] : []),
   ];
 }
 
@@ -102,6 +103,7 @@ export class HqInfo {
     const going = runtime.engineTasks?.() || [];
     lines.push('', '## Money', `Money engine jobs going: ${going.length}.`, earningsText(store.earnings, { goal: config.data.incomeGoal }) || 'No income recorded yet.');
     if (studio) lines.push('', studio.overviewText());
+    if (this.hq.autonomy) lines.push('', this.hq.autonomy.overviewText());
     if (browser) lines.push('', '## Browser and accounts', `${browser.connected ? `Chrome connected, ${browser.tabs.size} tabs in use` : 'Chrome not connected'}.`);
     if (accounts) {
       const v = accounts.view();
@@ -257,6 +259,7 @@ export class HqInfo {
       return text ? { content: text } : { content: `There is no screen "${args.screen}". Screens: ${SECTIONS.join(', ')}.`, isError: true };
     }
     if (name === 'hq_studio') return this.hq.studio ? { content: this.hq.studio.reportText() } : { content: 'The studio is not set up.', isError: true };
+    if (name === 'hq_autonomy') return this.hq.autonomy ? { content: this.hq.autonomy.reportText() } : { content: 'The autonomous team is not here.', isError: true };
     return null;
   }
 }

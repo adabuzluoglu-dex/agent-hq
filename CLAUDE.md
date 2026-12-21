@@ -2,7 +2,7 @@
 
 Claude Code reads this file by itself when it opens this folder. It is the short version. **Read `HANDOFF.md` next**: it has the whole history, a map of the code, every feature's details, the gotchas and the release recipe.
 
-Last updated 2026-12-19: Gemini, Brain 1's chat, the Money engine 2.0, the 🎬 studio, Claude everywhere, and five features on top (chat pictures, rescue, Brain 1 acts, morning report, topic list). (The work moved from a cloud session to the user's own computer on 2026-12-17.)
+Last updated 2026-12-21: Gemini, Brain 1's chat, the Money engine 2.0, the 🎬 studio, Claude everywhere, five features on top (chat pictures, rescue, Brain 1 acts, morning report, topic list), the 3D headquarters' second version, and the 🤖 autonomous team. (The work moved from a cloud session to the user's own computer on 2026-12-17.)
 
 ---
 
@@ -55,7 +55,7 @@ Where things live:
   - Every POST sends `Content-Type: application/json`. The server refuses others: this is the CSRF guard.
   - The terminal, and the Chat's Chrome, work only from this PC (`here`). Other devices see the browser's settings, never its tabs.
 
-## Where things stand (2026-12-19)
+## Where things stand (2026-12-21)
 
 1. **v0.14.0 is released.** It contains:
    - the 3D headquarters
@@ -87,10 +87,15 @@ Where things live:
 4. **Then "every feature can use Claude"** (also on `main`, not released): Claude and Gemini in the Chat with all the chat's tools (`cloudloop.js`, url `cloud`); **the team's default** (`defaultWorker`: everything on Claude in one click, Accounts › Who does it); "Who does it" in the Research Lab and missions; Debug with AI on the default Claude/Gemini; the console's `/ai claude` and `agent run claude`.
 5. **Then five features built on those** (also on `main`, not released): 🖼️ pictures in the Chat (`make_picture`, `server/pictures.js`: the PC's image AI, else Gemini); 🛟 Claude rescue (`config.rescue`: a task the local AI fails goes once to Claude or Gemini); 🧠 Brain 1 acts (`HQ_ACTIONS` in `hqinfo.js`, each asked first, only from this PC); 📰 Brain 1's morning report (`server/reports.js`, `config.brain1Report`); 🎬 the studio's topic list (`channel.topics`, `studio_topics`, weekly trend search). Details in `HANDOFF.md` §4.
 6. **Then the 3D headquarters' second version** (also on `main`, not released): a ground-level glass pavilion on its own block with streets, trees, traffic lights and a few cars (`world3d-city.js`, `world3d-plan.js`), the sun where it really is from the PC's clock and time zone (`sun.js`, `world3d-sky.js`), lights that switch room by room at night, soft edges everywhere, sliding doors, art, one skinned mesh per person (`world3d-people.js`), painted surfaces with relief (`world3d-kit.js`), faster drawing. The 2.5D hall is untouched. Details in `HANDOFF.md` §4.
-7. **What could come next in the same spirit** (only if the user wants it):
+7. **Then 🤖 the autonomous team** (also on `main`, not released; the user: the agents set up and run money-making work by themselves on the Claude or Gemini API, after many questions, with every permission in one place, nonstop, learning from mistakes, memory in every agent):
+   - `server/autonomy.js`: 21 questions → Claude/Gemini follow-ups → the owner's brief; one permissions card (the AI and steps a day, who, ventures at once, hours, Chrome off/read/act, post, message, API, terminal, spend + monthly limit).
+   - The loop: ideas (`propose_venture`) → ventures with owner agents → plans and steps (`venture_step`), numbers (`venture_update`), Sage's review; lessons into each agent's memory and the team's.
+   - Nobody is asked: `runtime.approve` answers its tasks from the permissions; a refusal is a request the owner allows with one click; questions go on the owner's list (`note_for_owner`, `ask_user` doesn't wait).
+   - UI: the Money engine's first tab, 🤖 Autonomous. Brain 1 reads it (`hq_autonomy`). Tests in `check-studio.js`. Details in `HANDOFF.md` §4.
+8. **What could come next in the same spirit** (only if the user wants it):
    - Agents running on Brain 3.
    - Split GGUF files.
-8. **Not tested with real accounts or keys:** signing in to real Gmail or Instagram in Agent HQ's Chrome, posting on the real Instagram/TikTok/YouTube, and real Gemini/Claude keys for the studio were never tried. The browser and studio parts are tested against pages and APIs served by the tests.
+9. **Not tested with real accounts or keys:** signing in to real Gmail or Instagram in Agent HQ's Chrome, posting on the real Instagram/TikTok/YouTube, and real Gemini/Claude keys for the studio were never tried. The browser and studio parts are tested against pages and APIs served by the tests.
 
 ## Running things on this computer
 
@@ -136,6 +141,7 @@ git push origin main
   - `claudecode.js`, `hq-mcp.js` and `manifesto.js` are Claude Code in the Chat.
   - `browser.js` and `accounts.js` are Chrome and the accounts.
   - `studio.js` and `media.js` are the Money engine's 🎬 studio (videos, posting, the autopilot; ffmpeg).
+  - `autonomy.js` is the 🤖 autonomous team (the questions, the permissions, ventures, lessons).
   - Others: `tools.js` (the team's tools), `config.js`, `store.js`, `access.js`, `tls.js`, `gateway.js`, `pool.js`, `lend.js`, `monitor.js`, `local.js`, `host.js`, `own/` (our own AI), `bunker/`.
 - **`public/`:**
   - `js/ui.js` is all the panels.

@@ -77,6 +77,7 @@ import { BRAIN1, Brain1Chat } from './brain1chat.js';
 import { HQ_ACTIONS, HqInfo, hqActionSpecs, hqToolSpecs } from './hqinfo.js';
 import { DailyReport } from './reports.js';
 import { Studio, StudioError } from './studio.js';
+import { Autonomy, AutonomyError } from './autonomy.js';
 import { MediaError } from './media.js';
 import { runTool, toolSpecs } from './tools.js';
 
@@ -239,12 +240,52 @@ setInterval(() => {
   }
 }, 60_000).unref();
 
+// The autonomous team (autonomy.js): the agents find, start and run
+// money-making ventures by themselves on Claude or Gemini, within the
+// permissions the owner set in one place (the Money engine's 🤖 tab).
+const autonomy = new Autonomy({ dataDir: DATA_DIR, config, runtime, memory });
+runtime.autonomy = autonomy;
+hqInfo.hq.autonomy = autonomy;
+let autonomyTimer = null;
+autonomy.on('changed', () => {
+  if (autonomyTimer) return;
+  autonomyTimer = setTimeout(() => {
+    autonomyTimer = null;
+    broadcast('autonomy', {});
+  }, 400);
+  autonomyTimer.unref?.();
+});
+// (its results go to the ventures' logs and the agents' memories)
+runtime.on('task', (t) => {
+  if (t?.autonomy && !t.deleted) autonomy.taskEnded(store.tasks.get(t.id) || t);
+});
+// a question for the owner reaches their phone too, when notifications are on for questions
+autonomy.on('question', ({ agentId, text }) => {
+  const { notifyUrl, notifyOn } = config.data;
+  if (!notifyUrl || !notifyOn?.question) return;
+  const name = config.agent(agentId).name || getAgent(agentId)?.name || agentId;
+  sendNotification(notifyUrl, { event: 'question', title: `🤖 ${name} asks you`, text: `${text}\n\n(The work goes on meanwhile. Answer in Agent HQ: Money engine › Autonomous.)` }).catch((err) => console.warn(`Notification failed: ${err.message}`));
+});
+// …and the lead's review, as the owner's report (daily or weekly, their choice)
+autonomy.on('report', ({ title, summary }) => {
+  const { notifyUrl, notifyOn } = config.data;
+  if (!notifyUrl || !notifyOn?.done) return;
+  sendNotification(notifyUrl, { event: 'done', title: `🤖 The autonomous team's report: ${String(title).slice(0, 120)}`, text: `${summary}\n\n(Agent HQ: Money engine › Autonomous.)` }).catch((err) => console.warn(`Notification failed: ${err.message}`));
+});
+setInterval(() => {
+  try {
+    autonomy.tick();
+  } catch (err) {
+    console.warn(`Autonomy: ${err.message}`);
+  }
+}, 5000).unref();
+
 chats.brain1 = new Brain1Chat({
   config,
   coach,
   languageName: () => runtime.languageName(),
   overview: () => hqInfo.overview(),
-  tools: () => [...hqToolSpecs({ studio: Boolean(hqInfo.hq.studio) }), ...hqActionSpecs({ studio: Boolean(hqInfo.hq.studio) }), ...mcpTools().filter((t) => TEAM_TOOLS.includes(t.name)).map((t) => ({ name: t.name, description: t.description, schema: t.inputSchema }))],
+  tools: () => [...hqToolSpecs({ studio: Boolean(hqInfo.hq.studio), autonomy: Boolean(hqInfo.hq.autonomy) }), ...hqActionSpecs({ studio: Boolean(hqInfo.hq.studio) }), ...mcpTools().filter((t) => TEAM_TOOLS.includes(t.name)).map((t) => ({ name: t.name, description: t.description, schema: t.inputSchema }))],
   call: async (name, args) => (await hqInfo.call(name, args)) || (TEAM_TOOLS.includes(name) ? mcpCall({ tool: name, input: args }) : { content: `There is no tool "${name}".`, isError: true }),
   // its actions (retry a task, rest an agent, the Money engine…): the owner is asked first
   asks: (name) => HQ_ACTIONS.includes(name),
@@ -925,6 +966,76 @@ async function studioRoute(req, res, parts, may) {
   return send(res, 404, { error: 'Not found' });
 }
 
+// The autonomous team (autonomy.js): the questions, the brief, the
+// permissions, the ventures and ideas, the team's questions and requests.
+// Everyone who may read sees it; changes only from this PC (or an admin,
+// when that's allowed), as they decide what the team may do on the
+// owner's accounts and money.
+async function autonomyRoute(req, res, parts, may) {
+  const [, b, c] = parts;
+  const method = req.method;
+  const view = () => ({ ...autonomy.view(), here: may });
+  if (!b && method === 'GET') return send(res, 200, view());
+  if (!may) return send(res, 403, { error: 'term.onlyHere' });
+  const body = method === 'GET' || method === 'DELETE' ? {} : await readJson(req);
+  // the permissions, and the online AI's steps a day (the same setting as Accounts › Who does it)
+  if (b === 'settings' && method === 'PUT') {
+    if (body.perms) autonomy.setPerms(body.perms);
+    const perDay = Number(body.perDay);
+    if (Number.isFinite(perDay) && perDay > 0) config.update({ [autonomy.data.perms.brain === 'gemini' ? 'geminiWork' : 'claudeWork']: { perDay } });
+    autonomy.tick(Date.now(), { force: true });
+    return send(res, 200, view());
+  }
+  if (b === 'answers' && method === 'PUT') {
+    autonomy.setAnswers(body.answers);
+    return send(res, 200, view());
+  }
+  // Claude or Gemini asks the follow-up questions, then writes the brief
+  if (b === 'followups' && method === 'POST') {
+    if (body.answers) autonomy.setAnswers(body.answers);
+    await autonomy.followups();
+    return send(res, 200, view());
+  }
+  if (b === 'brief' && method === 'POST') {
+    if (body.answers) autonomy.setAnswers(body.answers);
+    await autonomy.finishBrief(Array.isArray(body.followups) ? body.followups : [], { ai: body.ai !== false });
+    return send(res, 200, view());
+  }
+  if (b === 'brief' && method === 'PUT') {
+    autonomy.setSummary(body.summary);
+    return send(res, 200, view());
+  }
+  if (b === 'start' && method === 'POST') {
+    autonomy.start();
+    return send(res, 200, view());
+  }
+  if (b === 'stop' && method === 'POST') {
+    autonomy.stop();
+    return send(res, 200, view());
+  }
+  if (b === 'questions' && c && method === 'POST') {
+    autonomy.answer(c, body.answer);
+    return send(res, 200, view());
+  }
+  if (b === 'requests' && c && method === 'POST') {
+    autonomy.settleRequest(c, body.allow === true);
+    autonomy.tick(Date.now(), { force: true });
+    return send(res, 200, view());
+  }
+  if (b === 'ventures' && c && method === 'POST') {
+    autonomy.ventureAction(c, String(body.action || ''));
+    autonomy.tick(Date.now(), { force: true });
+    return send(res, 200, view());
+  }
+  if (b === 'ideas' && c && method === 'POST') {
+    if (body.action === 'start') autonomy.startIdea(c);
+    else if (body.action === 'drop') autonomy.dropIdea(c);
+    else return send(res, 400, { error: 'auto.err.badAction' });
+    return send(res, 200, view());
+  }
+  return send(res, 404, { error: 'Not found' });
+}
+
 // A file with HTTP ranges (the video player seeks with them).
 function sendRanged(req, res, file, type) {
   const size = fs.statSync(file).size;
@@ -1261,6 +1372,15 @@ async function api(req, res, url) {
       return await studioRoute(req, res, parts, mayCommand(req));
     } catch (err) {
       if (err instanceof StudioError || err instanceof MediaError) return send(res, 400, { error: err.key, detail: err.detail || '' });
+      throw err;
+    }
+  }
+  // the autonomous team (the Money engine's 🤖 tab)
+  if (a === 'autonomy') {
+    try {
+      return await autonomyRoute(req, res, parts, mayCommand(req));
+    } catch (err) {
+      if (err instanceof AutonomyError) return send(res, 400, { error: err.key, detail: err.detail || '' });
       throw err;
     }
   }
