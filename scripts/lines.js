@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SKIP = new Set(['node_modules', 'vendor', 'models', 'dist', 'data', '.git']);
+const SKIP = new Set(['node_modules', 'vendor', 'models', 'build', 'dist', 'data', '.git']);
 const CODE = new Set(['.js', '.mjs', '.cjs', '.css', '.html', '.py', '.sh', '.ps1', '.cmd', '.bat', '.command', '.yml']);
 const PARTS = [
   ['Server', (f) => f.startsWith('server/')],
