@@ -245,7 +245,9 @@ The shared chrome uses `public/glass.css` and offline line icons. Team and agent
 | **0.12.0** (`3bfc843`) | The user asked for "version 0.12", so the numbering went from 1.1 to 0.12. Changes: no visible windows (hidden server and hidden Ollama console); clean folder (only *Start Agent HQ*, *Check the local AI*, *READ ME*, `app/`); **macOS and Linux packages**; CI on 3 OS; release with 5 packages |
 | **0.13.0** (`791dc22`) | See below |
 | **0.14.0** (released 2026-12-17) | Everything below that says "on main": the tutor and Brain 3, the .gguf import, Claude Code in the Chat, the 3D headquarters and the graphics picker, the `agent` command and any model, the server and ⚡ Power, the engine work, the looks' shapes, files with tasks and chats, Chrome and the accounts. New website sections and screenshots, release notes. The sections below keep their old "(on main, not released)" titles: all of it is in 0.14.0 |
-The newest release is **v0.14.0**, so `releases/latest` serves 0.14.0. There are older tags v0.13.0, v0.12.0, v1.0.0 and v1.1.0.
+| **0.2.1** (released 2026-12-22) | The user chose the number ("not v0.15 but v0.2.1, I'm skipping versions"): it comes after 0.14.0 although it sorts below it. Nothing in the app compares versions, and the release workflow marks the newest one itself (`make_latest`). In it: everything from "The polish round after 0.14" down: Gemini, Brain 1's chat with its actions, report and effort, the Money engine 2.0 and the 🎬 studio, Claude everywhere, pictures in the Chat, rescue, the character studio and the glass interface, the 3D headquarters' second and third versions, the 🤖 autonomous team |
+
+The newest release is **v0.2.1**, so `releases/latest` serves 0.2.1. There are older tags v0.14.0, v0.13.0, v0.12.0, v1.0.0 and v1.1.0.
 
 ### 0.13.0 (`791dc22`)
 
@@ -497,7 +499,7 @@ The user wrote (Turkish): *"add connecting Chrome and connecting all internet ac
 
 ---
 
-### The polish round after 0.14 (on main, **not released**)
+### The polish round after 0.14 (in 0.2.1)
 
 The user asked (Turkish) to go over every new system, check how it works with the older ones, and make every feature usable from everywhere it makes sense. Found and built:
 
@@ -506,7 +508,7 @@ The user asked (Turkish) to go over every new system, check how it works with th
 - **The console window**: `/task <agent> <what> --claude | --local | --browser`.
 - Checked and already joined up: the team's tasks reach every feature (`use_feature`, all abilities on by default), files go with tasks and chats (Claude Code too), Claude or the local AI per agent/task (follow-ups, sub-tasks and chains keep it), Claude Code has Chrome/accounts/Local Web/documents/library/team, missions and research run through the same runtime.
 
-### `224727e`: ✦ Gemini does the team's work; 🧠 Brain 1 gets a chat (on main, **not released**)
+### `224727e`: ✦ Gemini does the team's work; 🧠 Brain 1 gets a chat (in 0.2.1)
 
 The user asked (Turkish): *"update the money engine and make it very advanced; let it make special videos for Instagram, TikTok and the like, autonomously, and post and manage them on the signed-in accounts; add a Brain 1 chat to the Chat that analyses and reports everything going on; and add the Gemini API"*. This commit is the Gemini and Brain 1 half:
 
@@ -516,7 +518,7 @@ The user asked (Turkish): *"update the money engine and make it very advanced; l
 - **Fixed on the way**: new chats ignored the draft's 👥 team switch (now sent in the create body).
 - **Test**: `scripts/check-studio.js` (new, 20th suite): geminiSchema, pcmToWav, runGemini against a pretend Gemini API (tools, the signature back, a picture after a tool, steps counted, the limit → NONE, a model that refuses thinking, a wrong key / no key), mediaModels, geminiImage (Gemini and Imagen), geminiSpeech, geminiVideo. check-chat.js 6c: Brain 1 with a pretend Claude (SSE) and Gemini.
 
-### The Money engine 2.0 and 🎬 studio commit (on main, **not released**)
+### The Money engine 2.0 and 🎬 studio commit (in 0.2.1)
 
 The other half of the same request:
 
@@ -530,7 +532,7 @@ The other half of the same request:
 - **Fixed on the way**: the client's SSE `EVENTS` list lacked `browser` and `accounts`, so the Accounts page never got its live updates (transport.js).
 - **Test** (check-studio.js): cleanChannel, countOf (English and Turkish), scoreOf, cleanScript, overlayHtml, composeArgs (inputs, fades, voices, music, a held clip, silence), ffmpegCandidates / ffmpegBuild / h264Of, the engine's job settings, `installFfmpeg` from a pretend host (the Windows zip, a bad checksum, none; a real tar.xz on Linux); with ffmpeg: two real videos (Gemini pictures and voices, a Veo clip, silence), posting (not approved → back as it was; approved → trusted; links), numbers, the next script knowing the best, `hq_studio`, a deleted post task; the autopilot (two at a time, its time, a failed post waits, once a day, four a day, paused). With ffmpeg and Chrome, the whole server: a channel, a video with Chrome's words, the player's ranges, the cover, a post not approved (the upload asks, a no), approved (posted without asking on a pretend site that receives the MP4 and the caption), the numbers read, the engine's notes / off / switched off. CI's Linux job installs ffmpeg for it.
 
-### "Every feature can use Claude" (on main, **not released**)
+### "Every feature can use Claude" (in 0.2.1)
 
 The user wrote (Turkish): *"and let every feature be able to use Claude"*. An inventory found where only the local AI could work: the Chat (only local AIs, Claude Code and Brain 1), the Research Lab and missions (no choice), "Debug with AI" (Brain 1 or local), the console and `agent run`. Built:
 
@@ -543,7 +545,7 @@ The user wrote (Turkish): *"and let every feature be able to use Claude"*. An in
 - **Fixed on the way**: on a phone the Chat's model list was squeezed to an 18 px sliver (local chats too): it has a row of its own now.
 - **Tests**: check-chat 6d (a Claude chat: the command asks, runs, its result back with its id; the next turn reads the call and result back as blocks; a "no"; another device: no terminal, earlier calls as text; a picture as an image block; Gemini's call, signature and text history; no key; offline), check-browser (the default worker in config; through the server: a task with no choice goes to the default, without a key the local AI does it; research and missions choose), check-cli (`onlineModel`; `agent run claude` against a pretend Claude through the server; Gemini without its key).
 
-### Five features built on the new systems (on main, **not released**)
+### Five features built on the new systems (in 0.2.1)
 
 The user wrote (Turkish): *"suggest new features based on these and add them"*. Five were proposed and built:
 
@@ -555,7 +557,7 @@ The user wrote (Turkish): *"suggest new features based on these and add them"*. 
 - **Fixed on the way**: the tool validator (`tools.js validate`) only accepted text for required fields, so a required list (`studio_topics`' `topics`) was always refused; lists are checked as lists now (one line of text is accepted too).
 - **Tests**: check-chat 6b/6d (pictures on a local AI and on Claude), 6e (Brain 1's actions: asked, allowed, refused, another device, Turkish questions), 6f (the report: when due, cleaned, summary, run, phone, its chat made again), 6g (a local chat's picture: jpg, wide, read back, none offered when not ready); check-studio (the topic list, `findTopics`, one at a time, `studio_topics`, the autopilot finds topics once a week; in the whole server, a task the local AI answers empty is rescued by Gemini, and fails with rescue off).
 
-### The 3D headquarters, second version (on main, **not released**)
+### The 3D headquarters, second version (in 0.2.1)
 
 The user wrote (Turkish): *"we'll make the design 3D again, keeping the 2.5D; as realistic as it can possibly look, hyperrealistic, but optimised; don't forget the artistic designs; soft edges, avoid the hexagon look; everything in its place and orderly; a day-night cycle equal to the real clock, the lights adjusting and switching off; add cars, not many, but some"*. The 2.5D hall and its looks are untouched. Built:
 
@@ -572,7 +574,7 @@ The user wrote (Turkish): *"we'll make the design 3D again, keeping the 2.5D; as
 - **Tests:** check-3d (the new modules are used; shadows redrawn by level; the camera's lowest angle; Istanbul's sunrise and sunset in December and June; noon in the south; long southern summer days; an unknown zone's guess; neighbours under the line of sight; the HQ inside its block; evening windows; the traffic lights never green both ways). `--browser` passes as before.
 - **How it was looked at:** a harness page with a pretend game (agents at desks, asleep, on the sofa, in the meeting room) rendered in headless Chromium with `page.clock.setFixedTime` and `timezoneId: 'Europe/Istanbul'`: day, sunset, night, close-ups, the street, the entrance, the lobby, a phone.
 
-### The 3D headquarters, third version: real people, real rooms (on main, **not released**)
+### The 3D headquarters, third version: real people, real rooms (in 0.2.1)
 
 The user wrote (Turkish), with a zip of a glass design and character studio (`5ae3c82`): *"we'll make a new design: take the design in the file I sent, more hyperrealistic and detailed; items everywhere should be interactive; let us give the characters jobs; we'll design something game-like; smoother graphics, a Cyberpunk 2077 feel in terms of graphics, not in terms of design; make the characters human; tidy up everywhere"*. Only the rendering quality is the reference: nothing of that game is copied. The 2.5D hall is untouched.
 
@@ -589,7 +591,7 @@ The user wrote (Turkish), with a zip of a glass design and character studio (`5a
 - **Gotchas:** a patch that uses `vHqPos` must come after `WORLD(s)` (its varying is declared before `#include <common>`). Never `dispose()` a geometry that shares its attributes with another: three.js drops the shared buffers. The pack's address carries `props.json`'s `v`: rebuild with `scripts/world` so it changes. SwiftShader needs ~3 s a frame at Full. The Node checks can't see whether the view starts: after any change to a `world3d*.js` run `node scripts/check-3d.js --browser` before pushing (one push went out with a view that didn't start).
 - **Tests** (check-3d): the pack is whole, nothing asked for is missing and nothing in it is unused; every extra stands on the floor and in nothing else; a way from everywhere to everywhere that goes through no furniture; every vendored addon is used. Every piece of the plan is a thing or plainly not one, every act leads somewhere, every card is drawn whole in both languages (WorldCard runs in Node with a stub element), and the agents do as asked (sent, seated, gathered, called back by work) in a `Game` without a page.
 
-### 🤖 The autonomous team (on main, **not released**)
+### 🤖 The autonomous team (in 0.2.1)
 
 The user wrote (Turkish): *"now I want the agents to work on their own and set up work for themselves without asking permission; they'll run on the Claude or Gemini API; they need to ask a lot of questions beforehand; gather the needed permissions in one section you can set; there the agents work nonstop with the single goal of making me money; they'll generate and find ideas for me and carry them out, learn from their mistakes and do better; every agent will have memory"*. Built:
 
@@ -604,7 +606,7 @@ The user wrote (Turkish): *"now I want the agents to work on their own and set u
 - **UI** (`ui.js`, the Money engine's first tab `auto`): the state card (start/stop, the steps ①–④, ventures, steps, income, the AI's steps today, who works on what now), *When you have a moment* (requests with Allow/Dismiss, questions with an answer box), ① the questions (+ the follow-ups), ② the brief (edit), ③ the permissions card (with the key and steps a day), the ventures (log, numbers, lessons, pause/resume/stop), the ideas (start now/drop), the lessons and each agent's memory, the activity and answered questions. Each part is drawn on its own and a form with unsaved input isn't redrawn (`eng.autoDirty`); `<details>` stay as left (`eng.autoOpen`). The tab has its own hint (the engine's says the agents never spend). The overview has a 🤖 tile and a line in *Waiting for you*; a task card shows 🤖. Brain 1: `hq_autonomy` and a part in `hq_overview`. Locales `auto.*`, `eng.tab.auto`, `b1.br.autonomy`.
 - **Tests:** check-studio (the permissions, every verdict, lessons, questions, answers; the loop with a pretend team: no start without the brief or a key, ideas first, ventures by score with their owners, plans before helpers, the three-step limit, numbers, a question and its answer in memory, a request allowed and one dismissed, three failures pause, resume, stop cancels, kept on disk; and the whole server on a pretend Gemini **with no local AI**: follow-ups, the brief, the permissions and steps a day, start, an idea → a venture → its plan with a step, numbers, a question and a command refused into a request, the tools and the prompt the AI got, the lessons in the memory files, allow, answer, stop).
 
-### 🧠 Brain 1's effort (on main, **not released**)
+### 🧠 Brain 1's effort (in 0.2.1)
 
 The user wrote (Turkish): *"let Brain 1 have an effort choice"*. Built:
 
@@ -623,10 +625,10 @@ The user wrote (Turkish): *"let Brain 1 have an effort choice"*. Built:
 
 ## 5. Current state (where things stand)
 
-- **v0.14.0 is released** (2026-12-17; tag on `4940119`): 5 packages, all the work in §4 up to and including "The Chrome and accounts commit". `package.json` is 0.14.0.
-- **On `main` after it, not released:** the polish round, `CLAUDE.md`, Gemini + Brain 1's chat (`224727e`), the Money engine 2.0 + 🎬 studio (`4f0fd8d`), "every feature can use Claude", and the five features after it (chat pictures, Claude rescue, Brain 1 acts, the morning report, the studio's topic list), the second version of the 3D headquarters (the pavilion on its block, real-time sun, lights that switch, a few cars; §4), the 🤖 autonomous team, and Brain 1's effort choice (§4). All 20 suites passed before each push.
+- **v0.2.1 is released** (2026-12-22): 5 packages, all the work in §4. `package.json` is 0.2.1.
+- **v0.14.0** was released on 2026-12-17 (tag on `4940119`).
 - **Not tried with real accounts or keys:** posting on the real Instagram, TikTok and YouTube (their upload pages change; the steps in `postPrompt` follow them as they were known), and real Gemini/Claude keys for the studio's media. Everything is tested against pretend sites and APIs.
-- **The website** (`site/`) shows v0.14 with new sections: 🏙️ the 3D headquarters (`assets/hq3d.jpg`, also `og.jpg`), 🧭 Chrome and accounts (`accounts.jpg`, `who-does-it.jpg`, `chat-chrome.jpg`), 🛰️ Server and Power (`server.jpg`) with the `agent` command, and new FAQ answers (Claude, accounts, other devices). How the pictures were made is in `site/README.md`.
+- **The website** (`site/`) shows v0.2.1: 🏙️ the headquarters with three pictures (`hq3d.jpg`, also `og.jpg`; `hq-card.jpg`; `hq-walk.jpg`), a new 💰 Money section with the 🤖 autonomous team (`autonomous.jpg`) and the 🎬 studio (`studio.jpg`), Gemini in *Who does it* (`who-does-it.jpg`), and new FAQ answers. The other pictures are from 0.13 and 0.14. How they were made is in `site/README.md`.
 - The README starts with the website link and the 3D picture.
 - **The repo's "About" text on GitHub** still says "2.5D guild hall": the cloud session wasn't allowed to change repository settings. Suggested text (the user may set it in ⚙️ About): *A local AI host and manager with a 3D headquarters: ten AI agents work on your tasks 24/7 on your own PC, in a real Chrome with your accounts, on the local AI or on Claude.*
 - **The work moved to the user's own computer** on 2026-12-17. Nothing is left in the old cloud session: everything is in this repo.
@@ -640,16 +642,15 @@ The user wrote (Turkish): *"let Brain 1 have an effort choice"*. Built:
 
 ### When the user says "release" (they said they'll say so every 5–6 requests)
 
-1. Bump the version in `package.json` and `package-lock.json` with `npm version 0.15.0 --no-git-tag-version`. Use whatever number the user wants; the scheme so far is 0.12 → 0.13 → 0.14 → 0.15. ("githubı ve siteyi güncelle" meant this whole recipe for 0.14.)
-2. Add a "New in 0.15" section on top of `.github/release-notes.md` for what came after 0.14.
+1. Bump the version in `package.json` and `package-lock.json` with `npm version X.Y.Z --no-git-tag-version`. The user names the number; so far: 1.1 → 0.12 → 0.13 → 0.14 → 0.2.1. Ask when they don't say one. ("githubı ve siteyi güncelle" meant this whole recipe for 0.14.)
+2. Add a "New in X.Y.Z" section on top of `.github/release-notes.md` for what came after the last release.
 3. Update `site/index.html` (English) and `site/site.js` (Turkish) in the same places as before:
    - the version (`<span class="ver">`)
    - the release pill
    - the eyebrow
-   - the links to the release tag
    - the rows in the "What's new" list
-4. Commit and push, then wait for CI to pass.
-5. Make the release by running the **Packages** workflow by hand with input `release=v0.15.0` (`gh api -X POST repos/adabuzluoglu-dex/agent-hq/actions/workflows/packages.yml/dispatches -f ref=main -f "inputs[release]=v0.15.0"`), or by pushing tag `v0.15.0`. The `release` job rebuilds all 5 packages and publishes them with the notes.
+4. Commit and push, then wait for CI to pass. The site's links go to `releases/latest`, so they work before and after the release; the version it shows is live a minute after the push.
+5. Make the release by running the **Packages** workflow by hand with input `release=vX.Y.Z` (`gh api -X POST repos/adabuzluoglu-dex/agent-hq/actions/workflows/packages.yml/dispatches -f ref=main -f "inputs[release]=vX.Y.Z"`), or by pushing tag `vX.Y.Z`. The `release` job rebuilds all 5 packages and publishes them with the notes.
 
 ### Ideas discussed but not built (only if the user wants them)
 

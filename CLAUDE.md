@@ -2,7 +2,7 @@
 
 Claude Code reads this file by itself when it opens this folder. It is the short version. **Read `HANDOFF.md` next**: it has the whole history, a map of the code, every feature's details, the gotchas and the release recipe.
 
-Last updated 2026-12-22: Gemini, Brain 1's chat, the Money engine 2.0, the 🎬 studio, Claude everywhere, five features on top (chat pictures, rescue, Brain 1 acts, morning report, topic list), the 3D headquarters' second and third versions, and the 🤖 autonomous team. (The work moved from a cloud session to the user's own computer on 2026-12-17.)
+Last updated 2026-12-22, with v0.2.1: Gemini, Brain 1's chat, the Money engine 2.0, the 🎬 studio, Claude everywhere, five features on top (chat pictures, rescue, Brain 1 acts, morning report, topic list), the 3D headquarters' second and third versions, and the 🤖 autonomous team. (The work moved from a cloud session to the user's own computer on 2026-12-17.)
 
 ---
 
@@ -18,7 +18,7 @@ Where things live:
 
 - **Repo:** `adabuzluoglu-dex/agent-hq` (public), branch `main`.
 - **Website:** https://adabuzluoglu-dex.github.io/agent-hq/, built from `site/` on every push.
-- **Releases:** https://github.com/adabuzluoglu-dex/agent-hq/releases. The newest is **v0.14.0**, with 5 packages: Windows x64, macOS arm64/x64, Linux x64/arm64.
+- **Releases:** https://github.com/adabuzluoglu-dex/agent-hq/releases. The newest is **v0.2.1**, with 5 packages: Windows x64, macOS arm64/x64, Linux x64/arm64.
 - **Stack:**
   - Node.js 22, ES modules, plain `node:http` with no framework.
   - Vanilla JS front end with three.js r170 vendored in `public/vendor/three/`, and no bundler.
@@ -32,10 +32,10 @@ Where things live:
 - **Push straight to `main`.** No pull requests and no branches.
   - Commit messages: a clear body saying what changed and why.
   - Never put a model name in code, docs or commits.
-- **No GitHub release and no version bump unless the user says so.** They say it every 5–6 requests. For 0.14 it was "githubı ve siteyi güncelle". The recipe is in `HANDOFF.md` §6.
+- **No GitHub release and no version bump unless the user says so.** They say it every 5–6 requests. For 0.14 it was "githubı ve siteyi güncelle", for 0.2.1 "güncelle ve zip at". The user names the number ("v0.15 değil de v0.2.1 yap, sürüm atlıyorum"), so 0.2.1 comes after 0.14; ask for the next one. The recipe is in `HANDOFF.md` §6.
 - **A zip after every update** (standing request). At the end of every round of Agent HQ changes, once it's pushed:
   1. Build the Windows package: `node scripts/build-package.js --os windows --arch x64`.
-  2. Give the user `dist/AgentHQ-Windows-x64.zip` (about 35 MB). Say where it is, or open the folder.
+  2. Give the user `dist/AgentHQ-Windows-x64.zip` (about 52 MB). Say where it is, or open the folder.
   3. "zip dosyasını ver" means the same.
 - **Privacy:** never put the user's personal details (email, name) in commits, files or requests to outside services.
 - **Before every push:**
@@ -55,9 +55,11 @@ Where things live:
   - Every POST sends `Content-Type: application/json`. The server refuses others: this is the CSRF guard.
   - The terminal, and the Chat's Chrome, work only from this PC (`here`). Other devices see the browser's settings, never its tabs.
 
-## Where things stand (2026-12-21)
+## Where things stand (2026-12-22)
 
-1. **v0.14.0 is released.** It contains:
+**v0.2.1 is released**: everything below, points 1 to 9, is in it. Nothing waits for a release.
+
+1. **v0.14.0** contained:
    - the 3D headquarters
    - Chrome and accounts
    - Claude or the local AI for each agent and each task
@@ -71,33 +73,33 @@ Where things live:
    - our own AI's tutor and Brain 3
 
    The website and README were updated for it, with new screenshots.
-2. **After the release, the "polish" commit is on `main`, not released.** The user asked to check every new system against the old ones and make every feature reachable from everywhere it makes sense:
+2. **In 0.2.1, the "polish" round.** The user asked to check every new system against the old ones and make every feature reachable from everywhere it makes sense:
    - **Chat → team:** the local AI's chat can give agents tasks (`team_task`, `team_tasks`, `team_result`; the 👥 Team chip, on by default).
    - **`agent task` options:** `--claude`, `--local`, `--browser` and `--file PATH` (repeatable).
    - **New `agent` commands:** `agent chrome [start|stop]` and `agent accounts`.
    - **Console window:** `/task … --claude | --local | --browser`.
    - Tests are in `check-chat.js` (6b) and `check-cli.js`.
    - Details are in `HANDOFF.md` §4, "The polish round after 0.14".
-3. **Then, also on `main` and not released** (the user's request: a much better Money engine, videos for Instagram/TikTok made and posted on the signed-in accounts by themselves, a Brain 1 chat that analyses everything, the Gemini API):
+3. **Then** (the user's request: a much better Money engine, videos for Instagram/TikTok made and posted on the signed-in accounts by themselves, a Brain 1 chat that analyses everything, the Gemini API):
    - **✦ Gemini** as a third worker next to the local AI and Claude, everywhere a brain is chosen (`server/gemini.js`, `runGemini`), plus its media: pictures, voices, Veo clips. Its key is added on Accounts › Who does it.
    - **🧠 Brain 1 in the Chat** (`brain1chat.js`, `hqinfo.js`): Claude or Gemini with Agent HQ's own read tools (`hq_*`) and the team tools; **📊 Full report**.
    - **💰 Money engine 2.0**: tabs (overview, sectors, studio, earnings, about you); each job on/off, its brain, its schedule and notes (`config.engineJobs`).
    - **🎬 The studio** (`studio.js`, `media.js`): channels → scripts → pictures, voice, Chrome's words, ffmpeg → a 1080×1920 MP4 → approve → an agent posts it in Chrome (`browser_upload`, `studio_posted`) → its numbers (`studio_stats`) → the next scripts learn from the best. Autopilot per channel. An upload asks first unless the user approved that video.
    - Details and every rule are in `HANDOFF.md` §4.
-4. **Then "every feature can use Claude"** (also on `main`, not released): Claude and Gemini in the Chat with all the chat's tools (`cloudloop.js`, url `cloud`); **the team's default** (`defaultWorker`: everything on Claude in one click, Accounts › Who does it); "Who does it" in the Research Lab and missions; Debug with AI on the default Claude/Gemini; the console's `/ai claude` and `agent run claude`.
-5. **Then five features built on those** (also on `main`, not released): 🖼️ pictures in the Chat (`make_picture`, `server/pictures.js`: the PC's image AI, else Gemini); 🛟 Claude rescue (`config.rescue`: a task the local AI fails goes once to Claude or Gemini); 🧠 Brain 1 acts (`HQ_ACTIONS` in `hqinfo.js`, each asked first, only from this PC); 📰 Brain 1's morning report (`server/reports.js`, `config.brain1Report`); 🎬 the studio's topic list (`channel.topics`, `studio_topics`, weekly trend search). Details in `HANDOFF.md` §4.
-6. **Then the 3D headquarters' second version** (also on `main`, not released): a ground-level glass pavilion on its own block with streets, trees, traffic lights and a few cars (`world3d-city.js`, `world3d-plan.js`), the sun where it really is from the PC's clock and time zone (`sun.js`, `world3d-sky.js`), lights that switch room by room at night, soft edges everywhere, sliding doors, art, one skinned mesh per person (`world3d-people.js`), painted surfaces with relief (`world3d-kit.js`), faster drawing. The 2.5D hall is untouched. Details in `HANDOFF.md` §4.
-7. **Then 🤖 the autonomous team** (also on `main`, not released; the user: the agents set up and run money-making work by themselves on the Claude or Gemini API, after many questions, with every permission in one place, nonstop, learning from mistakes, memory in every agent):
+4. **Then "every feature can use Claude"**: Claude and Gemini in the Chat with all the chat's tools (`cloudloop.js`, url `cloud`); **the team's default** (`defaultWorker`: everything on Claude in one click, Accounts › Who does it); "Who does it" in the Research Lab and missions; Debug with AI on the default Claude/Gemini; the console's `/ai claude` and `agent run claude`.
+5. **Then five features built on those**: 🖼️ pictures in the Chat (`make_picture`, `server/pictures.js`: the PC's image AI, else Gemini); 🛟 Claude rescue (`config.rescue`: a task the local AI fails goes once to Claude or Gemini); 🧠 Brain 1 acts (`HQ_ACTIONS` in `hqinfo.js`, each asked first, only from this PC); 📰 Brain 1's morning report (`server/reports.js`, `config.brain1Report`); 🎬 the studio's topic list (`channel.topics`, `studio_topics`, weekly trend search). Details in `HANDOFF.md` §4.
+6. **Then the 3D headquarters' second version**: a ground-level glass pavilion on its own block with streets, trees, traffic lights and a few cars (`world3d-city.js`, `world3d-plan.js`), the sun where it really is from the PC's clock and time zone (`sun.js`, `world3d-sky.js`), lights that switch room by room at night, soft edges everywhere, sliding doors, art, one skinned mesh per person (`world3d-people.js`), painted surfaces with relief (`world3d-kit.js`), faster drawing. The 2.5D hall is untouched. Details in `HANDOFF.md` §4.
+7. **Then 🤖 the autonomous team** (the user: the agents set up and run money-making work by themselves on the Claude or Gemini API, after many questions, with every permission in one place, nonstop, learning from mistakes, memory in every agent):
    - `server/autonomy.js`: 21 questions → Claude/Gemini follow-ups → the owner's brief; one permissions card (the AI and steps a day, who, ventures at once, hours, Chrome off/read/act, post, message, API, terminal, spend + monthly limit).
    - The loop: ideas (`propose_venture`) → ventures with owner agents → plans and steps (`venture_step`), numbers (`venture_update`), Sage's review; lessons into each agent's memory and the team's.
    - Nobody is asked: `runtime.approve` answers its tasks from the permissions; a refusal is a request the owner allows with one click; questions go on the owner's list (`note_for_owner`, `ask_user` doesn't wait).
    - UI: the Money engine's first tab, 🤖 Autonomous. Brain 1 reads it (`hq_autonomy`). Tests in `check-studio.js`. Details in `HANDOFF.md` §4.
-8. **Then 🧠 Brain 1's effort** (also on `main`, not released; the user: "beyin 1 efor seçme gelsin"):
+8. **Then 🧠 Brain 1's effort** (the user: "beyin 1 efor seçme gelsin"):
    - `config.coach.effort`: auto or low…max.
    - On auto each job keeps its own level. Otherwise the level applies to all of Brain 1's work and its chat.
    - Claude gets the nearest level its model has (`fitEffort`, the Models API's levels). Gemini gets low, medium or high (`thinkingLevel`).
    - It is set in the Brain 1 window (step 4) and in Brain 1's chat header. Tests are in check-chat 6c and 6h.
-9. **Then the 3D headquarters' third version** (also on `main`, not released; the user: a more hyperrealistic, detailed, game-like headquarters on the glass design they uploaded, items one can use everywhere, giving characters jobs in the world, human characters, smoother graphics):
+9. **Then the 3D headquarters' third version** (the user: a more hyperrealistic, detailed, game-like headquarters on the glass design they uploaded, items one can use everywhere, giving characters jobs in the world, human characters, smoother graphics):
    - Real people (`models/people`, `scripts/people`), photographed surfaces and real furniture (`models/world`, `scripts/world`), all CC0.
    - New modules: `world3d-rooms.js`, `-props.js`, `-light.js`, `-picture.js`, `-nav.js`, `-items.js`, `-walk.js`, `-fx.js`, `world-things.js` (what every thing is for), `world-card.js` (the card in the world).
    - Click any thing or person for its card (tasks, places, switches, sending people); 🚶 walks about the building.

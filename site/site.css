@@ -321,6 +321,7 @@ kbd, .kbd-ic {
 .copy .eyebrow { margin-bottom: 0; }
 .copy.wide { max-width: 760px; margin-bottom: clamp(28px, 4vw, 44px); }
 .copy > .muted { font-size: var(--t-lede); max-width: 38em; }
+.copy > .small.muted { font-size: var(--t-small); }
 .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: clamp(32px, 5vw, 72px); align-items: center; }
 .split.flip > .copy { order: 2; }
 @media (max-width: 900px) {
@@ -472,3 +473,9 @@ td:nth-child(2) { font-family: var(--f-mono); font-size: 0.86rem; }
 .cli .c-p { color: #f4b740; } /* the code panel is dark in both themes */
 .cli .c-c { color: #8a90a6; }
 .ticks + .looks { margin-top: clamp(40px, 6vw, 64px); }
+
+/* the headquarters' two smaller pictures, and the studio under the autonomous team */
+.shots-2.tight { margin-top: 0; }
+.studio-row { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: clamp(24px, 4vw, 56px); align-items: center; margin-top: clamp(44px, 6vw, 80px); }
+.studio-row .copy { min-width: 0; }
+@media (max-width: 900px) { .studio-row { grid-template-columns: minmax(0, 1fr); } .studio-row .copy { order: -1; } }

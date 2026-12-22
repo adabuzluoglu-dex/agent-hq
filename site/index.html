@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Agent HQ</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<meta name="description" content="Agent HQ: ten AI agents in a 3D headquarters on your own computer. They work in a real Chrome with your accounts, on the local AI or on Claude, and you chat with any local AI or Claude Code. A server for your other devices, and other PCs can lend their power. For Windows, macOS and Linux.">
+<meta name="description" content="Agent HQ: ten AI agents in a 3D headquarters you can walk into, on your own computer. They work in a real Chrome with your accounts, on the local AI, Claude or Gemini, find their own work within your permissions, and make videos. You chat with any local AI, Claude, Gemini or Claude Code. For Windows, macOS and Linux.">
 <meta property="og:title" content="Agent HQ">
-<meta property="og:description" content="Your AI team, on your own PC: ten agents in a 3D headquarters, working in a real Chrome with your accounts, on the local AI or on Claude.">
+<meta property="og:description" content="Your AI team, on your own PC: ten agents in a 3D headquarters you can walk into, working on the local AI, Claude or Gemini.">
 <meta property="og:image" content="assets/og.jpg">
 <meta name="theme-color" content="#0a0c14">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2 30 16 16 30 2 16Z' fill='%23f4b740'/%3E%3Cpath d='M16 8 24 16 16 24 8 16Z' fill='%230a0c14'/%3E%3Cpath d='M16 12 20 16 16 20 12 16Z' fill='%2345d6c6'/%3E%3C/svg%3E">
@@ -22,11 +22,12 @@
     <a class="brand" href="#top" aria-label="Agent HQ">
       <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2 30 16 16 30 2 16Z" fill="var(--gold-btn)"/><path d="M16 8 24 16 16 24 8 16Z" fill="var(--bg)"/><path d="M16 12 20 16 16 20 12 16Z" fill="var(--teal)"/></svg>
       <span>Agent HQ</span>
-      <span class="ver">0.14</span>
+      <span class="ver">0.2.1</span>
     </a>
     <nav class="links" aria-label="Sections">
       <a href="#new" data-i18n="nav.new">What's new</a>
       <a href="#hq" data-i18n="nav.hq">3D HQ</a>
+      <a href="#money" data-i18n="nav.money">Money</a>
       <a href="#chrome" data-i18n="nav.chrome">Chrome</a>
       <a href="#chat" data-i18n="nav.chat">Chat</a>
       <a href="#server" data-i18n="nav.server">Server</a>
@@ -49,11 +50,11 @@
 <section class="hero" id="top">
   <div class="wrap hero-grid">
     <div class="hero-copy">
-      <a class="release-pill" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.14.0">
-        <span class="tag">v0.14.0</span><span data-i18n="hero.pill">A 3D headquarters, Chrome and your accounts</span><span aria-hidden="true">→</span>
+      <a class="release-pill" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/latest">
+        <span class="tag">v0.2.1</span><span data-i18n="hero.pill">A headquarters you can walk into</span><span aria-hidden="true">→</span>
       </a>
       <h1><span data-i18n="hero.h1a">Talk to the AI on your own PC.</span> <em data-i18n="hero.h1b">Watch it think.</em></h1>
-      <p class="lede" data-i18n="hero.lede">Agent HQ gives you a chat with the local AI of your choice, and a team of ten agents in a 3D headquarters. Its thinking shows as it thinks, it runs commands in your PC's terminal when you say so, and the team works in a real Chrome with the accounts you signed in to, on the local AI or on Claude. It runs on your own computer, on Windows, macOS and Linux.</p>
+      <p class="lede" data-i18n="hero.lede">Agent HQ gives you a chat with the local AI of your choice, and a team of ten agents in a 3D headquarters. Its thinking shows as it thinks, it runs commands in your PC's terminal when you say so, and the team works in a real Chrome with the accounts you signed in to, on the local AI, Claude or Gemini. It runs on your own computer, on Windows, macOS and Linux.</p>
       <div class="cta-row">
         <a class="btn btn-gold" id="hero-dl" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Windows-x64.zip">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 19h16"/></svg>
@@ -63,9 +64,9 @@
       </div>
       <ul class="facts" aria-label="About the download">
         <li data-i18n="hero.f1">Windows, macOS and Linux</li>
-        <li data-i18n="hero.f2">About 40 MB, Node.js included</li>
-        <li data-i18n="hero.f3">Free, nothing to pay per task</li>
-        <li data-i18n="hero.f4">Nothing leaves your PC</li>
+        <li data-i18n="hero.f2">50 to 65 MB, Node.js included</li>
+        <li data-i18n="hero.f3">Free on the local AI</li>
+        <li data-i18n="hero.f4">On the local AI, everything stays on your PC</li>
       </ul>
     </div>
 
@@ -110,73 +111,94 @@
 <section class="band" id="new">
   <div class="wrap new-grid">
     <div class="new-head">
-      <p class="eyebrow mono">v0.14.0</p>
+      <p class="eyebrow mono">v0.2.1</p>
       <h2 data-i18n="new.h2">What's new</h2>
       <p class="muted" data-i18n="new.p">The newest first. All of it runs on your own computer; the places in the app have their own button in the rail on the left, and most have a key.</p>
-      <a class="text-link" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.14.0" data-i18n="new.notes">Release notes on GitHub →</a>
+      <a class="text-link" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/latest" data-i18n="new.notes">Release notes on GitHub →</a>
     </div>
     <ol class="changes" role="list">
       <li>
         <a href="#hq">
           <span class="ic" aria-hidden="true">🏙️</span>
-          <span class="ch-name"><b data-i18n="new.hq">A 3D headquarters</b><span class="new-tag" data-i18n="new.tag">New</span></span>
-          <span class="ch-text" data-i18n="new.hqText">Graphics: High shows the team in a realistic 3D office floor with a city view, day and night. A PC without a graphics card keeps the 2.5D hall.</span>
+          <span class="ch-name"><b data-i18n="new.hq2">A headquarters you can use</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-text" data-i18n="new.hq2Text">Real people, real rooms, real light. Click anything in the building to see what it does, click a person to give them a task, or walk about yourself.</span>
+        </a>
+      </li>
+      <li>
+        <a href="#money">
+          <span class="ic" aria-hidden="true">🤖</span>
+          <span class="ch-name"><b data-i18n="new.auto">The autonomous team</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-text" data-i18n="new.autoText">Answer the questions and set the permissions once: the agents find ideas, start ventures and work on them around the clock, on Claude or Gemini.</span>
+        </a>
+      </li>
+      <li>
+        <a href="#money">
+          <span class="ic" aria-hidden="true">🎬</span>
+          <span class="ch-name"><b data-i18n="new.studio">A video studio</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-text" data-i18n="new.studioText">Scripts, pictures, a voice and words on screen become upright videos for Instagram, TikTok and YouTube Shorts. You approve, an agent posts.</span>
+        </a>
+      </li>
+      <li>
+        <a href="#chrome">
+          <span class="ic" aria-hidden="true">✦</span>
+          <span class="ch-name"><b data-i18n="new.gemini">Gemini, next to Claude</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-text" data-i18n="new.geminiText">Three kinds of brains for every agent and every task: the free local AI, Claude or Gemini. Gemini makes pictures, voices and clips too.</span>
+        </a>
+      </li>
+      <li>
+        <a href="#chat">
+          <span class="ic" aria-hidden="true">🧠</span>
+          <span class="ch-name"><b data-i18n="new.brain1">Brain 1 in the chat</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-text" data-i18n="new.brain1Text">Ask what’s going on: it reads the whole headquarters and reports, acts when you say yes, and can write to you every morning. You choose how hard it thinks.</span>
+        </a>
+      </li>
+      <li>
+        <a href="#chat">
+          <span class="ic" aria-hidden="true">🖼️</span>
+          <span class="ch-name"><b data-i18n="new.pics">Pictures in the chat</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-text" data-i18n="new.picsText">Ask for a picture and it’s made by the image AI on your PC, or by Gemini. The chat can hand work to the team as well.</span>
+        </a>
+      </li>
+      <li>
+        <a href="#hq">
+          <span class="ic" aria-hidden="true">👤</span>
+          <span class="ch-name"><b data-i18n="new.studio3d">A character studio</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-text" data-i18n="new.studio3dText">Give the ten agents their own faces, hair, glasses, clothes and proportions, and keep several designs for each role.</span>
         </a>
       </li>
       <li>
         <a href="#chrome">
           <span class="ic" aria-hidden="true">🧭</span>
-          <span class="ch-name"><b data-i18n="new.chrome">Chrome and your accounts</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-name"><b data-i18n="new.chrome">Chrome and your accounts</b></span>
           <span class="ch-text" data-i18n="new.chromeText">The team, the chat and Claude Code use a real Chrome: they open sites, read them, click and type, in the accounts you signed in to. Buying, sending or deleting asks you first.</span>
-        </a>
-      </li>
-      <li>
-        <a href="#chrome">
-          <span class="ic" aria-hidden="true">✳️</span>
-          <span class="ch-name"><b data-i18n="new.claude">Claude or the local AI</b><span class="new-tag" data-i18n="new.tag">New</span></span>
-          <span class="ch-text" data-i18n="new.claudeText">Choose who does the work for each agent and each task: the free local AI, or Claude with your own key, within a limit of steps a day.</span>
         </a>
       </li>
       <li>
         <a href="#chat">
           <span class="ic" aria-hidden="true">💬</span>
-          <span class="ch-name"><b data-i18n="new.cc">Claude Code in the chat</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-name"><b data-i18n="new.cc">Claude Code in the chat</b></span>
           <span class="ch-text" data-i18n="new.ccText">Pick Claude Code in the chat: it writes code and works on your PC, sees the system first, and asks before it acts if you want.</span>
         </a>
       </li>
       <li>
         <a href="#server">
           <span class="ic" aria-hidden="true">🛰️</span>
-          <span class="ch-name"><b data-i18n="new.server">A server for your devices</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-name"><b data-i18n="new.server">A server for your devices</b></span>
           <span class="ch-text" data-i18n="new.serverText">People with their own sign-in, API keys, HTTPS, an OpenAI- and Ollama-style model API, a security check-up, invite links and alerts.</span>
         </a>
       </li>
       <li>
         <a href="#server">
           <span class="ic" aria-hidden="true">⚡</span>
-          <span class="ch-name"><b data-i18n="new.power">Power from your other PCs</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-name"><b data-i18n="new.power">Power from your other PCs</b></span>
           <span class="ch-text" data-i18n="new.powerText">Other computers lend their power: the agents run on the fastest PC that has the model, and a PC that drops out hands its work back.</span>
         </a>
       </li>
       <li>
         <a href="#server">
           <span class="ic" aria-hidden="true">⌨️</span>
-          <span class="ch-name"><b data-i18n="new.cli">The agent command, any model</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-name"><b data-i18n="new.cli">The agent command, any model</b></span>
           <span class="ch-text" data-i18n="new.cliText">agent run, agent pull and the rest, as you know them from Ollama. Add any model: an Ollama name, a Hugging Face repo or a .gguf file.</span>
-        </a>
-      </li>
-      <li>
-        <a href="#chat">
-          <span class="ic" aria-hidden="true">📎</span>
-          <span class="ch-name"><b data-i18n="new.files">Files with tasks and chats</b><span class="new-tag" data-i18n="new.tag">New</span></span>
-          <span class="ch-text" data-i18n="new.filesText">Drop files on a task or a chat message: the agents read them, and models that see read the pictures too.</span>
-        </a>
-      </li>
-      <li>
-        <a href="#faq">
-          <span class="ic" aria-hidden="true">🌱</span>
-          <span class="ch-name"><b data-i18n="new.own">Our own AI grows up</b><span class="new-tag" data-i18n="new.tag">New</span></span>
-          <span class="ch-text" data-i18n="new.ownText">Agent HQ’s own small AI learns from a tutor while the team is idle, and after 10 million tokens it answers like any local AI. Export it and bring it back.</span>
         </a>
       </li>
     </ol>
@@ -188,15 +210,25 @@
   <div class="wrap">
     <div class="copy wide">
       <p class="eyebrow"><span class="kbd-ic" aria-hidden="true">🏙️</span><span data-i18n="hq.eyebrow">The headquarters</span></p>
-      <h2 data-i18n="hq.h2">Ten agents, at work in a 3D office.</h2>
-      <p class="muted" data-i18n="hq.p">They research, write, plan and build on the AI on your PC, around the clock. Each sits in its own office with its task on the screen; ask one something and it walks over. Missions, research, the money engine, training and the Bunker's offline library are all here.</p>
+      <h2 data-i18n="hq.h2">Ten agents, in a building you can walk into.</h2>
+      <p class="muted" data-i18n="hq.p">They research, write, plan and build on the AI on your PC, around the clock. Each has an office of its own, and everything in the building is there to be used: click the telescope to ask for research, the shelves for the team's library, a lamp to switch it off.</p>
     </div>
     <figure class="shot hall">
-      <img src="assets/hq3d.jpg" width="2160" height="1350" loading="lazy" alt="The Agent HQ headquarters in 3D at night: an office floor high above a lit city, eight agents at their desks with their tasks in speech bubbles, and the team list on the right." data-i18n-alt="hq.alt">
-      <figcaption data-i18n="hq.cap">Graphics: High. The sun, the lamps and the city's windows follow the clock.</figcaption>
+      <img src="assets/hq3d.jpg" width="2160" height="1350" loading="lazy" alt="The Agent HQ headquarters in 3D on a winter afternoon: glass offices round a lobby, a café and a server room, eight agents at their desks with their tasks above them, and the team list on the right." data-i18n-alt="hq.alt">
+      <figcaption data-i18n="hq.cap">Graphics: High. The sun stands where it stands outside your window now.</figcaption>
     </figure>
+    <div class="shots-2 tight">
+      <figure class="shot">
+        <img src="assets/hq-card.jpg" width="1384" height="865" loading="lazy" alt="The telescope in Nova's office, outlined, with its card open: a box to ask for research, the ten agents' faces to choose from, and a button." data-i18n-alt="hq.alt2">
+        <figcaption data-i18n-html="hq.c2"><b>Click anything.</b> 143 things have a card with what they're for. The task goes to the agent whose tool it is, or to anyone you pick.</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="assets/hq-walk.jpg" width="800" height="500" loading="lazy" alt="Walking about the headquarters in the evening: the café with globe lamps over a marble table, an agent at the coffee bar, and the meeting room behind glass." data-i18n-alt="hq.alt3">
+        <figcaption data-i18n-html="hq.c3"><b>Or go in.</b> W A S D and the mouse, or your thumbs on a phone. Doors open, lights come on, and people look up when you come close.</figcaption>
+      </figure>
+    </div>
     <ul class="ticks" role="list">
-      <li data-i18n-html="hq.t1"><b>Real light</b>: soft shadows, glass and steel, a city that lights up at night</li>
+      <li data-i18n-html="hq.t1"><b>Real light</b>: lamps light the room they stand in, floors reflect, and the sky follows your clock</li>
       <li data-i18n-html="hq.t2"><b>Any PC</b>: Auto picks 3D with a graphics card, the 2.5D hall without one, and steps down when frames slow</li>
       <li data-i18n-html="hq.t3"><b>Every look sets the shape</b>: the panels' sizes, type and controls change with it</li>
     </ul>
@@ -216,8 +248,42 @@
   </div>
 </section>
 
+<!-- ============ the money engine: the autonomous team and the studio ============ -->
+<section class="feature band" id="money">
+  <div class="wrap">
+    <div class="split">
+      <div class="copy">
+        <p class="eyebrow"><span class="kbd-ic" aria-hidden="true">🤖</span><span data-i18n="money.eyebrow">The Money engine</span></p>
+        <h2 data-i18n="money.h2">A team that finds its own work.</h2>
+        <p class="muted" data-i18n="money.p">Tell the team about yourself once: what you know, what you have, what you want and what it must never do. Then it looks for ideas, starts the best ones and works on them around the clock, on Claude or Gemini with your own key.</p>
+        <ul class="points" role="list">
+          <li data-i18n-html="money.l1"><b>Every permission in one card.</b> Which AI and how many steps a day, Chrome off, read or act, posting, messages, commands, and spending up to a monthly limit.</li>
+          <li data-i18n-html="money.l2"><b>Nobody waits for you.</b> What isn't allowed is skipped and becomes a request you can allow with one click. Questions go on a list you answer when you like.</li>
+          <li data-i18n-html="money.l3"><b>It learns.</b> Every step ends with what it taught; each agent keeps its own memory, and the next ideas start from there.</li>
+          <li data-i18n-html="money.l4"><b>Some things never happen</b>: passwords or card numbers, deleting, risky commands, spam and fake reviews, whatever you allow.</li>
+        </ul>
+        <p class="small muted" data-i18n="money.note">The work costs money on your key, and nobody can promise it will earn any. You set the limits, and one button stops it.</p>
+      </div>
+      <figure class="shot">
+        <img src="assets/autonomous.jpg" width="1600" height="1790" loading="lazy" alt="The autonomous team's permissions: Claude or Gemini and the steps a day, who takes part, Chrome off, read only or use, and what may be done without asking." data-i18n-alt="money.alt">
+      </figure>
+    </div>
+    <div class="studio-row">
+      <figure class="shot">
+        <img src="assets/studio.jpg" width="1600" height="1076" loading="lazy" alt="The studio: a channel called Balcony Garden with its topic list, and three finished upright videos waiting for approval." data-i18n-alt="money.alt2">
+      </figure>
+      <div class="copy">
+        <h3 data-i18n="studio.h3">🎬 The studio: from an idea to a posted video</h3>
+        <p class="muted" data-i18n="studio.p">Set up a channel for Instagram, TikTok or YouTube Shorts. The team writes the script, makes the pictures and the voice, puts the words on screen and builds a 1080 × 1920 video on your PC.</p>
+        <p class="muted" data-i18n="studio.p2">You watch it and approve; an agent posts it in Chrome on the account you signed in to, reads its numbers a day later, and the next scripts learn from what did best. A channel can also run on autopilot.</p>
+        <p class="small muted" data-i18n="studio.p3">Posting follows each site's pages, which change often: watch the first post on each account.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
 <!-- ============ chrome and accounts ============ -->
-<section class="feature band" id="chrome">
+<section class="feature" id="chrome">
   <div class="wrap">
     <div class="split">
       <div class="copy">
@@ -238,8 +304,8 @@
     </div>
     <div class="shots-2">
       <figure class="shot">
-        <img src="assets/who-does-it.jpg" width="1600" height="969" loading="lazy" alt="Who does it: the agent's own choice, the local AI (free and private) or Claude (better on real websites, on your own key), with a limit of 300 steps a day." data-i18n-alt="chrome.alt2">
-        <figcaption data-i18n-html="chrome.c2"><b>Claude or the local AI</b>, for each agent and each task. Claude costs money on your own key, within a limit of steps a day; when it's used up, the local AI carries on.</figcaption>
+        <img src="assets/who-does-it.jpg" width="1600" height="713" loading="lazy" alt="Who does it: the team's default, the local AI (free and private), Claude or Gemini, each with its key and its steps a day." data-i18n-alt="chrome.alt2">
+        <figcaption data-i18n-html="chrome.c2"><b>The local AI, Claude or Gemini</b>, for the whole team, each agent or a single task. Claude and Gemini cost money on your own key, within a limit of steps a day; when it's used up, the local AI carries on.</figcaption>
       </figure>
       <figure class="shot">
         <img src="assets/chat-chrome.jpg" width="1600" height="583" loading="lazy" alt="A chat with the local AI using Chrome: it opened Hacker News and listed the three AI stories on the front page." data-i18n-alt="chrome.alt3">
@@ -250,7 +316,7 @@
 </section>
 
 <!-- ============ chat ============ -->
-<section class="feature" id="chat">
+<section class="feature band" id="chat">
   <div class="wrap split">
     <div class="copy">
       <p class="eyebrow"><kbd>Q</kbd><span data-i18n="chat.eyebrow">Chat</span></p>
@@ -261,7 +327,8 @@
         <li data-i18n-html="chat.l2"><b>Commands with your OK.</b> Ask about your PC and it can run a command in the terminal. You see the command and why first: <i>Allow</i>, <i>Always allow in this chat</i> or <i>Don't run</i>. Risky ones, like deleting or formatting, ask every time.</li>
         <li data-i18n-html="chat.l3"><b>Any local AI.</b> Ollama, LM Studio, llama.cpp, Jan, LocalAI, vLLM, and anything else that speaks the OpenAI API.</li>
         <li data-i18n-html="chat.l4"><b>Or Claude Code.</b> Pick it in the list: it writes code and works on your PC with your Claude key, after reading a short guide to Agent HQ. You choose whether it asks before each step.</li>
-        <li data-i18n-html="chat.l5"><b>Files and pictures.</b> Drop or paste files into a message; a model that sees reads the pictures too.</li>
+        <li data-i18n-html="chat.l6"><b>Or Claude, Gemini and Brain 1.</b> The first two with all the chat's tools. Brain 1 reads the whole headquarters and tells you how things stand.</li>
+        <li data-i18n-html="chat.l5"><b>Files and pictures.</b> Drop or paste files into a message, and ask for a picture: the image AI on your PC makes it, or Gemini.</li>
       </ul>
     </div>
     <figure class="shot tall">
@@ -271,7 +338,7 @@
 </section>
 
 <!-- ============ local web ============ -->
-<section class="feature band" id="web">
+<section class="feature" id="web">
   <div class="wrap">
     <div class="copy wide">
       <p class="eyebrow"><kbd>Z</kbd><span data-i18n="web.eyebrow">Local Web</span></p>
@@ -301,7 +368,7 @@
 </section>
 
 <!-- ============ terminal ============ -->
-<section class="feature" id="terminal">
+<section class="feature band" id="terminal">
   <div class="wrap split flip">
     <div class="copy">
       <p class="eyebrow"><kbd>X</kbd><span data-i18n="term.eyebrow">Terminal</span></p>
@@ -321,7 +388,7 @@
 </section>
 
 <!-- ============ server and power ============ -->
-<section class="feature band" id="server">
+<section class="feature" id="server">
   <div class="wrap">
     <div class="split flip">
       <div class="copy">
@@ -356,7 +423,7 @@
 </section>
 
 <!-- ============ search this PC ============ -->
-<section class="feature" id="find">
+<section class="feature band" id="find">
   <div class="wrap split">
     <div class="copy">
       <p class="eyebrow"><span class="kbd-ic" aria-hidden="true">🔍</span><span data-i18n="find.eyebrow">Search this PC</span></p>
@@ -387,7 +454,7 @@
 </section>
 
 <!-- ============ setup ============ -->
-<section class="feature band" id="setup">
+<section class="feature" id="setup">
   <div class="wrap">
     <div class="copy wide">
       <p class="eyebrow"><span class="kbd-ic" aria-hidden="true">✨</span><span data-i18n="setup.eyebrow">First start</span></p>
@@ -435,10 +502,10 @@
 
 
 <!-- ============ download ============ -->
-<section class="feature" id="download">
+<section class="feature band" id="download">
   <div class="wrap dl-grid">
     <div class="copy">
-      <p class="eyebrow mono">v0.14.0</p>
+      <p class="eyebrow mono">v0.2.1</p>
       <h2 data-i18n="dl.h2">Get Agent HQ</h2>
       <p class="muted" data-i18n="dl.p">For Windows, macOS and Linux. Free, with Node.js inside: nothing else to install.</p>
       <ol class="dl-steps" role="list">
@@ -470,7 +537,7 @@
           <a class="btn btn-line" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Linux-arm64.tar.gz" data-i18n="dl.linuxArm">ARM (Raspberry Pi 5)</a>
         </div>
       </div>
-      <a class="text-link" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.14.0" data-i18n="dl.notes">Release notes, and the SHA-256 of every file →</a>
+      <a class="text-link" href="https://github.com/adabuzluoglu-dex/agent-hq/releases/latest" data-i18n="dl.notes">Release notes, and the SHA-256 of every file →</a>
       <dl class="reqs">
         <div><dt data-i18n="dl.memory">Memory</dt><dd data-i18n="dl.memoryV">8 GB, 16 GB or more is better</dd></div>
         <div><dt data-i18n="dl.disk">Disk</dt><dd data-i18n="dl.diskV">6 GB free for a small model</dd></div>
@@ -481,13 +548,13 @@
 </section>
 
 <!-- ============ FAQ ============ -->
-<section class="feature band" id="faq">
+<section class="feature" id="faq">
   <div class="wrap faq-grid">
     <h2 data-i18n="faq.h2">Questions</h2>
     <div class="faq">
       <details>
         <summary data-i18n="faq.q1">Does anything leave my PC?</summary>
-        <p data-i18n="faq.a1">Not unless you choose so. The local AI runs on your PC, and your chats, documents and results stay in Agent HQ's folder. The internet is used to download Ollama and models, for web research and Chrome when you give an agent that ability, and for Claude when you pick it for an agent, a task or a chat: then that work goes to Anthropic on your own key.</p>
+        <p data-i18n="faq.a1">Not unless you choose so. The local AI runs on your PC, and your chats, documents and results stay in Agent HQ's folder. The internet is used to download Ollama and models, for web research and Chrome when you give an agent that ability, and for Claude or Gemini when you pick one for an agent, a task or a chat: then that work goes to Anthropic or Google on your own key.</p>
       </details>
       <details>
         <summary data-i18n="faq.q2">Can the chat's AI harm my PC?</summary>
@@ -495,11 +562,11 @@
       </details>
       <details>
         <summary data-i18n="faq.q3">Is it free?</summary>
-        <p data-i18n="faq.a3">Yes. Agent HQ and Ollama are free, and there's nothing to pay per task or per message.</p>
+        <p data-i18n="faq.a3">Yes. Agent HQ and Ollama are free, and on the local AI there's nothing to pay per task or per message. Only Claude and Gemini cost money, on your own key, if you use them.</p>
       </details>
       <details>
         <summary data-i18n="faq.q4">Do I need a graphics card?</summary>
-        <p data-i18n="faq.a4">No. The processor can run the model; a graphics card with 8 GB of memory or more makes it many times faster. Agent HQ checks your PC and says which model fits.</p>
+        <p data-i18n="faq.a4">No. The processor can run the model; a graphics card with 8 GB of memory or more makes it many times faster. The 3D headquarters does want a graphics card; without one you get the 2.5D hall. Agent HQ checks your PC and says which model fits.</p>
       </details>
       <details>
         <summary data-i18n="faq.q5">I already use LM Studio, llama.cpp or Jan.</summary>
@@ -522,8 +589,12 @@
         <p data-i18n="faq.a9">You choose which signed-in sites the team may use; sites with money are off until you turn them on. Buying, paying, deleting, sending and posting ask you first, and it never types into password or card fields. It works in Agent HQ's own Chrome profile, so your everyday Chrome stays as it is, and only this PC can use the browser.</p>
       </details>
       <details>
-        <summary data-i18n="faq.q10">What does Claude cost?</summary>
-        <p data-i18n="faq.a10">Only what Anthropic charges on your own key, for the work you give it. Agent HQ keeps to a limit of steps a day that you set (300 to start with) and then carries on with the local AI. Without a key, everything runs on the local AI for free.</p>
+        <summary data-i18n="faq.q10">What do Claude and Gemini cost?</summary>
+        <p data-i18n="faq.a10">Only what Anthropic or Google charges on your own key, for the work you give them. Agent HQ keeps to a limit of steps a day that you set (300 to start with) and then carries on with the local AI. Without a key, everything runs on the local AI for free.</p>
+      </details>
+      <details>
+        <summary data-i18n="faq.q12">Will the autonomous team make me money?</summary>
+        <p data-i18n="faq.a12">Nobody can promise that. It researches, tries real ideas within your permissions, drops what doesn't work and keeps an honest count of income and costs. Start with a small number of steps a day, read what it did, and widen its permissions when you trust it.</p>
       </details>
       <details>
         <summary data-i18n="faq.q11">Can I use it from my phone, or from another PC?</summary>

@@ -2,7 +2,7 @@
 
 **[Website](https://adabuzluoglu-dex.github.io/agent-hq/) · [Download 0.2.1](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest) · English and Türkçe · Windows, macOS, Linux**
 
-![The Agent HQ headquarters in 3D at night: the agents at their desks on an office floor above a lit city, each with its task in a speech bubble, and the team list on the right.](site/assets/hq3d.jpg)
+![The Agent HQ headquarters in 3D on a winter afternoon: glass offices round a lobby, a café and a server room, the agents at their desks with their tasks above them, and the team list on the right.](site/assets/hq3d.jpg)
 
 **A local AI host and manager, with a guild hall to watch it work.** Agent HQ runs AI models on your own PC (with [Ollama](https://ollama.com), or LM Studio, llama.cpp, Jan…), keeps them running, and puts **10 AI agents** to work on your tasks around the clock: research, writing, plans, products to sell, code. There's no API key, nothing to pay per task, and what the agents read and write never leaves your PC (only their web searches go out, and **Offline mode** stops those too). With **bunker mode** they keep working when the internet is gone, from an offline library of Wikipedia, medical and survival guides on a drive of yours (see [🛡️ Bunker mode](#️-bunker-mode-ready-for-the-internet-going-away)). If you want, you can give Agent HQ a second brain on Claude or Gemini whose only job is to check the local AI's work and make the local AI better (see [🧠 Two brains](#-two-brains-brain-1-checks-and-coaches-the-local-ai)); it never does your tasks.
 
