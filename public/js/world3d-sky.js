@@ -217,7 +217,9 @@ export class Sky {
       sun.color.set('#a9bde6');
     }
     sun.intensity = intensity;
-    sun.position.set(this.center.x + d.x * 120, this.center.y + d.y * 120, this.center.z + d.z * 120);
+    // (where its shadow camera stands is up to the view: world3d-light.js aimSun)
+    this.lightDir = new THREE.Vector3(d.x, d.y, d.z);
+    sun.position.copy(this.center).addScaledVector(this.lightDir, 120);
     sun.target.position.copy(this.center);
     this.hemi.color.copy(k.hemiSky);
     this.hemi.groundColor.copy(k.hemiGround);

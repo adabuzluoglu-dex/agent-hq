@@ -166,18 +166,24 @@ public/
   js/game.js      the agents' behaviour, camera, minimap; draws the 2.5D hall or hands each
                   frame to the 3D view (Graphics '3d')
   js/world.js     the floor plan both views share (rooms, items, spots, walls, pathfinding)
-  js/world3d.js   the 3D headquarters (class World3D): build steps, materials, the floor (baked
-                  shade + night light maps), envelope, glass walls, sliding doors, furniture per
-                  item kind (make_<kind>), night lights per room, labels (CSS2D), effects, camera
+  js/world3d.js   the 3D headquarters (class World3D): build steps, merging, lights per group,
+                  screens, labels (CSS2D), people's states, camera. Mixes in world3d-rooms.js
+  js/world3d-rooms.js  `Rooms`: materials(), box/cyl/pipe/put(prop), floors, walls, ceiling, doors,
+                       furniture per item kind (make_<kind>) and the 3D-only extras (extra_<kind>)
+  js/world3d-props.js  loadWorld(): models/world; surface(name, { like, tint, rough }), prop(name, { far })
+  js/world3d-light.js  RoomLight (a volume of light per lamp group), FloorMirror, aimSun + soft shadows,
+                       slabs() (tiles without repeats), natural() (ground without repeats)
+  js/world3d-picture.js  Picture: MSAA scene → AO → join → TAA → bloom → meter → film; levels 2, 1, 0
+  js/world3d-nav.js    pure: the walking map (furniture where it really stands), walkPath, slide
   js/world3d-sky.js    Sky: sun/moon light + shadows, sky dome shader (clouds, stars), fog, PMREM env
-  js/world3d-city.js   City: ground, the HQ's lot, streets + markings, neighbours (facade shader),
-                       trees, lamps, traffic lights, cars + traffic, the ground's night light map
-  js/world3d-people.js makePerson(): one SkinnedMesh per agent (bones named body/chest/head/…)
-  js/world3d-kit.js    painted surfaces (planks, slabs, pavers, asphalt, grass, hedge, leaves, bark,
-                       weave) with normal maps; roundedBox/roundedCylinder/lathe; UV helpers
-  js/world3d-plan.js   pure numbers: street grid, maxHeight (line of sight), litShare, signalAt
+  js/world3d-city.js   City: ground, the HQ's lot, streets + markings, neighbours (facade shader with
+                       rooms behind the windows), trees, lamps, traffic lights, cars + traffic
+  js/world3d-people.js, world3d-motion.js   real people (models/people) and how they move
+  js/world3d-kit.js    roundedBox/lathe/cushion/drape/bookRow, solidUV (real-size textures), leafCard
+  js/world3d-plan.js   pure numbers: street grid, maxHeight (line of sight), litShare, signalAt, EXTRAS
   js/sun.js            pure: placeOf(timezone), sunAt(date, lat, lon), sunTimes, sunDirection
-  vendor/three/   three.js r170 + the addons used (OrbitControls, GTAO, bloom, ShaderPass…)
+  models/world/, models/people/   the 3D view's CC0 packs (built by scripts/world and scripts/people)
+  vendor/three/   three.js r170 + the addons used (OrbitControls, CSS2DRenderer, RoundedBoxGeometry…)
 scripts/
   launch.js       start/stop/status/check/restart/uninstall; missingFiles() check of app/files.txt
   console.js      the "Agent HQ window" REPL (talk to the local AI, /task, /stop, /background…)
@@ -559,6 +565,20 @@ The user wrote (Turkish): *"we'll make the design 3D again, keeping the 2.5D; as
 - **Speed:** static meshes merged per material (glass too; small things cast no shadow), instances for the city, one draw per person; `renderer.shadowMap.autoUpdate = false` and a redraw every frame on Full, every 2nd on Balanced, every 3rd on Fast; the composer always runs (MSAA 4, or 2 on Fast: edges are smooth at every level); bloom and the vignette from Balanced, GTAO and clouds-free sky details by level. About 1.1M triangles a frame on Balanced in the test scene. The build is still in steps with a frame between them (canvas textures ~1.4 s in the test container).
 - **Tests:** check-3d (the new modules are used; shadows redrawn by level; the camera's lowest angle; Istanbul's sunrise and sunset in December and June; noon in the south; long southern summer days; an unknown zone's guess; neighbours under the line of sight; the HQ inside its block; evening windows; the traffic lights never green both ways). `--browser` passes as before.
 - **How it was looked at:** a harness page with a pretend game (agents at desks, asleep, on the sofa, in the meeting room) rendered in headless Chromium with `page.clock.setFixedTime` and `timezoneId: 'Europe/Istanbul'`: day, sunset, night, close-ups, the street, the entrance, the lobby, a phone.
+
+### The 3D headquarters, third version: real people, real rooms (on main, **not released**)
+
+The user wrote (Turkish), with a zip of a glass design and character studio (`5ae3c82`): *"we'll make a new design: take the design in the file I sent, more hyperrealistic and detailed; items everywhere should be interactive; let us give the characters jobs; we'll design something game-like; smoother graphics, a Cyberpunk 2077 feel in terms of graphics, not in terms of design; make the characters human; tidy up everywhere"*. Only the rendering quality is the reference: nothing of that game is copied. The 2.5D hall is untouched.
+
+- **People** (`world3d-people.js`, `world3d-motion.js`, `scripts/people`, `models/people`): MakeHuman's CC0 data made into a pack: a woman's and a man's body on a 54-joint skeleton, 7 outfits, 14 cuts, beards, glasses, 8 face shapes, sliders for the proportions, three levels of detail. `characters.js` holds the looks (`appearance`, `fits`, `dressed`). `Motion` moves the joints itself (walk, sit, type, read, hold a mug, wave, sleep…), no animation files.
+- **Surfaces and furniture** (`world3d-props.js`, `scripts/world`, `models/world`, 11 MB): 21 photographed surfaces and 41 models from Poly Haven and ambientCG (CC0). `surface(name, { like: '#rrggbb' })` gives a surface that colour on average, whatever its photograph's; the ones with `tint: 1` are neutral. `prop(name, { far })` gives a model's parts; `Rooms.put()` collects them and `buildProps()` draws each kind as two InstancedMeshes (near and far, `placeProps()` re-sorts them a few times a second).
+- **Rooms** (`world3d-rooms.js`, mixed into `World3D` with `Object.assign`): every `make_<kind>` rebuilt in real sizes and materials; `EXTRAS` (world3d-plan.js) is furniture the 2.5D hall doesn't have. Three static groups: `static`, `inside` (the ceiling, the front walls' upper part: only when walking about) and `above` (their cut edges: only from above); `setIndoors()`. `thing(kind, item, make)` notes every mesh and prop a piece adds; `mergeStatic()` then knows which stretch of which merged mesh belongs to it (`thing.parts`, `thing.box`): that's what pointing and lighting up use.
+- **Light** (`world3d-light.js`): `RoomLight` replaces the floor's night light map and the point lights: lamps belong to groups (`office3`, `hall`, `fire`, `core`, `screen3`, `always`…), each baked once into a grid of half a metre (light and its direction); `set()` adds the groups by how bright they are now into three small 3D textures every lit material reads (`light(mat)`, also people's). `FloorMirror` draws the scene from under the floor at half size with mip levels; the floors mix it in by their roughness (Full only). `aimSun()` moves the sun's shadow camera to what's looked at, in whole texels; the PCF chunk of three.js is replaced by one that searches for what casts the shadow and widens with the distance (two numbers ride in `shadow.radius`: the frame, and the metres the map covers).
+- **Picture** (`world3d-picture.js`) replaces EffectComposer, GTAO, bloom and output passes: one scene render into a half-float target with MSAA and a depth texture; ambient occlusion from the depth alone (half size, bilateral); optional light shafts; TAA (Halton jitter, YCoCg variance clipping, Catmull-Rom history); a mip-chain bloom without a threshold; exposure from a 1×1 meter; ACES curve, a light grade, grain that hides banding.
+- **Outside:** photographed asphalt, paving and grass (`natural()` mixes a second scale in patches), clear water over a tiled floor, new leaf cards, light through leaves, and a facade shader with openings that have depth and a room behind every pane (interior mapping), curtains, sills, brick and plaster.
+- **Walking** (`world3d-nav.js`): in 3D the agents use `walkPath` (A* on quarter metres, straightened, rounded corners) at a walking pace instead of the tile path; the 2.5D hall keeps `findPath`.
+- **Gotchas:** a patch that uses `vHqPos` must come after `WORLD(s)` (its varying is declared before `#include <common>`). Never `dispose()` a geometry that shares its attributes with another: three.js drops the shared buffers. The pack's address carries `props.json`'s `v`: rebuild with `scripts/world` so it changes. SwiftShader needs ~3 s a frame at Full.
+- **Tests** (check-3d): the pack is whole, nothing asked for is missing and nothing in it is unused; every extra stands on the floor and in nothing else; a way from everywhere to everywhere that goes through no furniture; every vendored addon is used.
 
 ### 🤖 The autonomous team (on main, **not released**)
 

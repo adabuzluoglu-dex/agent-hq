@@ -13,7 +13,9 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { areaUV, asphalt, bark, concrete, grass, hedge, leafCard, makeCanvas, matrixAt, pavers, placed, planarUV, ripples, rng, roundedBox, roundedCylinder, slabs, spotTexture, toTexture } from './world3d-kit.js';
+import { areaUV, bark, hedge, leafCard, makeCanvas, matrixAt, placed, planarUV, ripples, rng, roundedBox, roundedCylinder, spotTexture, toTexture } from './world3d-kit.js';
+import { natural, slabs } from './world3d-light.js';
+import { metresOf, picture, surface } from './world3d-props.js';
 import { FLOOR, GROUND, ROAD, STREET, WALK, blockOuter, inset, litShare, maxHeight, roadX, roadZ, signalAt } from './world3d-plan.js';
 import { H, W } from './world.js';
 
@@ -25,11 +27,13 @@ const FAR_Z = 13;
 // ---------- materials ----------
 
 // The city's buildings: one box each, the windows drawn by the shader along
-// the facade (by the metre, so every building has windows of a real size),
-// lit at night by chance, more of them in the evening than at 3 a.m.
+// the facade (by the metre, so every building has windows of a real size).
+// Behind each pane there is a room: the shader follows the eye's line into
+// it, to its back wall, side, floor or ceiling, so it has real depth as you
+// pass. Lit at night by chance, more of them in the evening than at 3 a.m.
 function facadeMaterial(kind) {
-  const mat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: kind ? 0.25 : 0.86, metalness: kind ? 0.3 : 0 });
-  const uniforms = { uNight: { value: 0 }, uLit: { value: 0.4 }, uStreet: { value: ROAD } };
+  const mat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: kind ? 0.25 : 0.9, metalness: 0 });
+  const uniforms = { uNight: { value: 0 }, uLit: { value: 0.4 }, uDay: { value: 1 }, uStreet: { value: ROAD }, tBrick: { value: picture('s-brick-c', true) }, tPlaster: { value: picture('s-plaster-c', true) } };
   mat.userData.uniforms = uniforms;
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
@@ -51,7 +55,29 @@ function facadeMaterial(kind) {
       vHqWorld = (modelMatrix * hqW).xyz; vHqTop = (modelMatrix * hqTopP).y; vHqNormal = normalize(mat3(modelMatrix) * hqN);`,
     );
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${decl}\nuniform float uNight; uniform float uLit; uniform float uStreet;\nfloat hqHash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 15731.743); }\nfloat hqWin = 0.0; float hqRand = 1.0; float hqShop = 0.0;`)
+      .replace('#include <common>', `#include <common>
+${decl}
+uniform float uNight; uniform float uLit; uniform float uDay; uniform float uStreet; uniform sampler2D tBrick; uniform sampler2D tPlaster;
+float hqWin = 0.0; vec3 hqGlow = vec3(0.0);
+float hqHash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 15731.743); }
+// a room behind the glass: p where the eye's line comes in (metres in the cell), d which way it goes (along, up, in)
+vec3 hqRoomAt(vec2 p, vec2 cell, vec3 d, float s, float deep) {
+  vec3 k = vec3((d.x > 0.0 ? cell.x - p.x : p.x) / max(abs(d.x), 1e-4), (d.y > 0.0 ? cell.y - p.y : p.y) / max(abs(d.y), 1e-4), deep / max(d.z, 1e-4));
+  float t = min(k.x, min(k.y, k.z)); vec3 at = vec3(p, 0.0) + d * t;
+  vec3 wall = mix(vec3(0.66, 0.60, 0.52), mix(vec3(0.42, 0.50, 0.55), vec3(0.62, 0.42, 0.33), step(0.6, fract(s * 9.7))), fract(s * 7.3) * 0.8);
+  vec3 c;
+  if (t == k.y) c = d.y > 0.0 ? vec3(0.82) : mix(vec3(0.40, 0.28, 0.18), vec3(0.36), step(0.5, fract(s * 3.1)));
+  else if (t == k.z) {
+    c = wall;
+    // on the back wall: a picture or a shelf, a door
+    vec2 q = vec2(at.x / cell.x, at.y / cell.y); vec2 e = abs(q - vec2(0.3 + 0.4 * fract(s * 5.7), 0.55));
+    if (e.x < 0.14 && e.y < 0.13) c = mix(vec3(0.75, 0.70, 0.60), vec3(0.25, 0.32, 0.4), fract(s * 13.0));
+    if (abs(q.x - fract(s * 17.0)) < 0.09 && q.y < 0.66) c *= 0.62;
+  } else c = wall * 0.78;
+  // furniture stands low against the back; it's darker deep inside
+  float low = step(at.y, 0.55 + 0.5 * hqHash(vec2(floor(at.x * 1.4), s))) * step(deep * 0.45, at.z); c *= 1.0 - 0.6 * low;
+  return c * mix(1.0, 0.5, at.z / deep) * (0.72 + 0.28 * at.y / cell.y);
+}`)
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
@@ -59,64 +85,72 @@ function facadeMaterial(kind) {
         if (hqNrm.y > 0.5) {
           // the roof: a grey membrane in patches
           float hqN = hqHash(floor(vHqWorld.xz * 0.6));
-          diffuseColor.rgb = vec3(0.30, 0.31, 0.32) * (0.9 + 0.18 * hqN);
+          diffuseColor.rgb = vec3(0.16, 0.165, 0.17) * (0.9 + 0.18 * hqN);
         } else if (hqNrm.y > -0.5) {
-          float hqU = abs(hqNrm.x) > 0.5 ? vHqWorld.z : vHqWorld.x;
-          float hqV = vHqWorld.y - uStreet;
-          float hqTopH = vHqTop - uStreet;
+          bool hqAlongZ = abs(hqNrm.x) > 0.5;
+          float hqU = hqAlongZ ? vHqWorld.z : vHqWorld.x; float hqV = vHqWorld.y - uStreet; float hqTopH = vHqTop - uStreet;
+          vec3 hqD = normalize(vHqWorld - cameraPosition);
+          hqD = vec3(hqAlongZ ? hqD.z : hqD.x, hqD.y, max(dot(hqD, -hqNrm), 0.02));
+          float hqFar = smoothstep(260.0, 90.0, distance(vHqWorld, cameraPosition));
+          vec2 hqCell; vec2 hqAt; vec2 hqId; vec4 hqHole; float hqShop = 0.0; float hqIn = 0.16;
+          bool hqGlazed = true;
           ${kind
-            ? `float hqCx = hqU / 1.55; float hqFx = fract(hqCx);
-          float hqFl = floor(hqV / 3.7); float hqFy = fract(hqV / 3.7);
-          float hqFrame = max(step(hqFx, 0.035) + step(0.965, hqFx), step(hqFy, 0.15));
-          hqWin = (1.0 - clamp(hqFrame, 0.0, 1.0)) * step(hqV, hqTopH - 1.2);
-          hqRand = hqHash(vec2(floor(hqCx / 4.0), hqFl) + vHqSeed * 13.0);
-          vec3 hqGlass = diffuseColor.rgb * 0.34;
-          diffuseColor.rgb = mix(vec3(0.22, 0.23, 0.25), hqGlass, hqWin);`
-            : `float hqWinW = 2.3 + vHqSeed * 1.1; float hqFh = 3.15 + fract(vHqSeed * 7.0) * 0.35;
+            ? `// a glass tower: panes from floor to floor, slim frames
+          hqCell = vec2(1.55, 3.7); hqId = floor(vec2(hqU, hqV) / hqCell); hqAt = vec2(hqU, hqV) - hqId * hqCell; hqHole = vec4(0.05, 0.42, 1.5, 3.66); hqIn = 0.05;
+          if (hqV > hqTopH - 1.2) hqGlazed = false;
+          vec3 hqWall = vec3(0.10, 0.105, 0.115);`
+            : `// masonry: windows in their openings, shops along the street, a parapet
+          vec2 hqTex = vec2(hqU, hqV) / 2.2; vec3 hqRough = texture2D(tPlaster, hqTex * 0.8).rgb * 2.0;
+          float hqRed = step(1.55, diffuseColor.r / max(diffuseColor.g, 0.01)); vec3 hqWall = diffuseColor.rgb * hqRough;
+          if (hqRed > 0.5) hqWall = texture2D(tBrick, hqTex).rgb * mix(vec3(1.0), diffuseColor.rgb * 3.0, 0.5);
           if (hqV < 4.3) {
-            float hqCx = hqU / 4.6; float hqFx = fract(hqCx);
-            hqWin = step(0.07, hqFx) * step(hqFx, 0.93) * step(0.05, hqV / 4.3) * step(hqV / 4.3, 0.8);
-            hqRand = hqHash(vec2(floor(hqCx), 1.0) + vHqSeed * 91.7);
-            hqShop = 1.0;
-            diffuseColor.rgb *= 0.72;
-          } else if (hqV < hqTopH - 0.9) {
-            float hqCx = hqU / hqWinW; float hqFx = fract(hqCx);
-            float hqFl = floor((hqV - 4.3) / hqFh); float hqFy = fract((hqV - 4.3) / hqFh);
-            hqWin = step(0.2, hqFx) * step(hqFx, 0.8) * step(0.24, hqFy) * step(hqFy, 0.84);
-            hqRand = hqHash(vec2(floor(hqCx), hqFl) + vHqSeed * 37.1);
-            diffuseColor.rgb *= 1.0 - (1.0 - step(0.05, hqFy)) * 0.14;
+            hqCell = vec2(4.6, 4.3); hqId = vec2(floor(hqU / 4.6), 0.0); hqAt = vec2(hqU - hqId.x * 4.6, hqV); hqHole = vec4(0.3, 0.45, 4.3, 3.35); hqShop = 1.0; hqIn = 0.3;
+            hqWall *= 0.8;
+            // the shop's sign over its window
+            if (hqV > 3.45 && hqV < 3.95 && hqAt.x > 0.3 && hqAt.x < 4.3) hqWall = mix(vec3(0.05, 0.06, 0.07), vec3(0.22, 0.10, 0.07), step(0.6, hqHash(hqId + vHqSeed)));
           } else {
-            diffuseColor.rgb *= 1.07;
+            hqCell = vec2(2.3 + vHqSeed * 1.1, 3.15 + fract(vHqSeed * 7.0) * 0.35); vec2 hqP = vec2(hqU, hqV - 4.3); hqId = floor(hqP / hqCell); hqAt = hqP - hqId * hqCell; hqId.y += 1.0;
+            hqHole = vec4(hqCell.x * 0.2, hqCell.y * 0.24, hqCell.x * 0.8, hqCell.y * 0.84);
+            if (hqV > hqTopH - 0.9) { hqGlazed = false; hqWall *= hqV > hqTopH - 0.16 ? 1.25 : 1.05; }
+            // a band at every floor, a sill under every window
+            if (hqAt.y < 0.1) hqWall *= 1.12;
+            if (hqAt.y > hqHole.y - 0.12 && hqAt.y < hqHole.y && hqAt.x > hqHole.x - 0.08 && hqAt.x < hqHole.z + 0.08) hqWall = vec3(0.55, 0.53, 0.49);
           }
-          vec3 hqGlass = vec3(0.06, 0.075, 0.09) + 0.035 * hqRand;
-          diffuseColor.rgb = mix(diffuseColor.rgb, hqGlass, hqWin);`}
+          // (rain and years: a little darker under the sills and at the foot)
+          hqWall *= 0.9 + 0.1 * smoothstep(0.0, 1.4, hqV);`}
+          diffuseColor.rgb = hqWall;
+          if (hqGlazed && hqAt.x > hqHole.x && hqAt.x < hqHole.z && hqAt.y > hqHole.y && hqAt.y < hqHole.w) {
+            // the window sits back in the wall: from the side you see the opening's own edge
+            vec2 hqP2 = hqAt + hqD.xy / hqD.z * hqIn;
+            if (hqFar > 0.0 && (hqP2.x < hqHole.x || hqP2.x > hqHole.z || hqP2.y < hqHole.y || hqP2.y > hqHole.w)) diffuseColor.rgb = hqWall * 0.62;
+            else {
+              hqP2 = clamp(hqP2, hqHole.xy, hqHole.zw);
+              vec2 hqEdge = min(hqP2 - hqHole.xy, hqHole.zw - hqP2); float hqMid = abs(hqP2.x - (hqHole.x + hqHole.z) * 0.5);
+              bool hqBar = min(hqEdge.x, hqEdge.y) < 0.055 ${kind ? '' : '|| (hqShop < 0.5 && hqMid < 0.03)'};
+              float hqRand = hqHash(hqId ${kind ? '* vec2(0.25, 1.0) ' : ''}+ vHqSeed * 37.1);
+              if (hqBar) diffuseColor.rgb = ${kind ? 'vec3(0.05, 0.053, 0.06)' : 'mix(vec3(0.6, 0.58, 0.54), vec3(0.07, 0.075, 0.08), max(hqShop, step(0.5, fract(vHqSeed * 3.7))))'};
+              else {
+                hqWin = 1.0;
+                vec3 hqSeen = hqRoomAt(hqP2, hqCell, hqD, hqRand, hqShop > 0.5 ? 6.0 : 3.4 + hqRand * 1.6);
+                float hqOn = step(hqRand, hqShop > 0.5 ? min(1.0, uLit + 0.3) : uLit) * uNight;
+                vec3 hqWarm = mix(vec3(1.0, 0.70, 0.40), vec3(1.0, 0.86, 0.68), fract(hqRand * 7.31)); vec3 hqCool = vec3(0.82, 0.9, 1.0);
+                vec3 hqLamp = ${kind ? 'mix(hqCool, hqWarm, step(0.75, fract(hqRand * 3.7)))' : 'mix(hqWarm, hqCool, step(0.82, fract(hqRand * 5.3)))'};
+                // curtains: drawn to the sides, or a blind half down
+                float hqDrape = fract(hqRand * 19.0); float hqW2 = (hqP2.x - hqHole.x) / (hqHole.z - hqHole.x); float hqH2 = (hqP2.y - hqHole.y) / (hqHole.w - hqHole.y);
+                bool hqCloth = hqShop < 0.5 && ((hqDrape < 0.45 && abs(hqW2 - 0.5) > 0.27 + hqDrape * 0.3) || (hqDrape > 0.72 && hqH2 > 1.5 - hqDrape));
+                if (hqCloth) hqSeen = mix(vec3(0.78, 0.74, 0.66), vec3(0.6, 0.62, 0.64), fract(hqRand * 23.0)) * (0.82 + 0.18 * sin(hqW2 * 90.0));
+                hqGlow = hqSeen * (uDay * (hqCloth ? 0.34 : 0.13) + hqLamp * hqOn * (hqShop > 0.5 ? 0.62 : 0.8));
+                diffuseColor.rgb = ${kind ? 'diffuseColor.rgb * 0.02' : 'vec3(0.012, 0.015, 0.018)'};
+              }
+            }
+          }
         }`,
       )
-      .replace(
-        '#include <roughnessmap_fragment>',
-        `#include <roughnessmap_fragment>
-        roughnessFactor = mix(roughnessFactor, ${kind ? '0.07' : '0.14'}, hqWin);`,
-      )
-      .replace(
-        '#include <metalnessmap_fragment>',
-        `#include <metalnessmap_fragment>
-        metalnessFactor = mix(metalnessFactor, ${kind ? '0.55' : '0.0'}, hqWin);`,
-      )
-      .replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        if (hqWin > 0.5 && uNight > 0.0) {
-          float share = hqShop > 0.5 ? min(1.0, uLit + 0.3) : uLit;
-          if (hqRand < share) {
-            vec3 warm = mix(vec3(1.0, 0.74, 0.45), vec3(1.0, 0.9, 0.75), fract(hqRand * 7.31));
-            vec3 cool = vec3(0.82, 0.9, 1.0);
-            vec3 c = ${kind ? 'mix(cool, warm, step(0.75, fract(hqRand * 3.7)))' : 'mix(warm, cool, step(0.82, fract(hqRand * 5.3)))'};
-            totalEmissiveRadiance += c * uNight * (hqShop > 0.5 ? 1.5 : 1.05) * (0.7 + 0.3 * fract(hqRand * 11.0));
-          }
-        }`,
-      );
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n        roughnessFactor = mix(roughnessFactor, 0.05, hqWin);')
+      .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>\n        metalnessFactor = mix(metalnessFactor, ${kind ? '0.12' : '0.0'}, hqWin);`)
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n        totalEmissiveRadiance += hqGlow;');
   };
-  mat.customProgramCacheKey = () => `hq-facade-${kind}`;
+  mat.customProgramCacheKey = () => `hq-facade2-${kind}`;
   return mat;
 }
 
@@ -142,6 +176,11 @@ function foliageMaterial(map, uniforms) {
     );
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace(/normal \*= faceDirection;/g, ''))
+      // against the sun, light comes through the leaves, yellower
+      .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>
+        #if NUM_DIR_LIGHTS > 0
+          reflectedLight.directDiffuse += directLight.color * diffuseColor.rgb * vec3(0.30, 0.34, 0.06) * pow(saturate(dot(-geometryViewDir, directLight.direction) * 0.5 + 0.5), 3.0);
+        #endif`)
       // far away the texture's smaller copies average the leaves' edges away and
       // the crowns would thin out to holes: their alpha is raised with the distance
       .replace(
@@ -379,21 +418,16 @@ export class City {
 
   materials() {
     const m = (o) => new THREE.MeshStandardMaterial(o);
-    const tex = (s, extra = {}) => ({ map: s.map, normalMap: s.normalMap, ...extra });
-    const paver = pavers({ seed: 21 });
-    const asph = asphalt({ seed: 31 });
-    const granite = slabs({ base: '#c9c5bd', seed: 23, n: 4, metres: 3.6, grain: 0.22, joint: '#8d8981', speck: 30000 });
-    const lawn = grass({ seed: 51 });
-    const hedgeS = hedge({ seed: 61 });
-    const conc = concrete({ base: '#b3afa8', seed: 43, metres: 3, joints: true });
-    this.metres = { paver: paver.metres, asphalt: asph.metres, granite: granite.metres, grass: lawn.metres, hedge: hedgeS.metres, concrete: conc.metres };
+    const S = (name, o) => surface(name, { key: 'city', ...o });
+    const hedgeS = hedge({ seed: 61, base: '#3c5230' });
+    this.metres = { paver: metresOf('pavement'), asphalt: metresOf('asphalt'), granite: metresOf('slab'), grass: metresOf('grass'), hedge: hedgeS.metres, concrete: metresOf('concrete') };
     this.mats = {
-      paver: m(tex(paver, { roughness: 0.82 })),
-      asphalt: m(tex(asph, { roughness: 0.9 })),
-      granite: m(tex(granite, { roughness: 0.55 })),
-      grass: m(tex(lawn, { roughness: 0.95 })),
-      hedge: m(tex(hedgeS, { roughness: 0.9 })),
-      concrete: m(tex(conc, { roughness: 0.8 })),
+      paver: natural(S('pavement', { like: '#a19a8f' }), { vary: 0.09, far: 0 }),
+      asphalt: natural(S('asphalt', { like: '#4d4f52', rough: 1.25 }), { vary: 0.16 }),
+      granite: slabs(S('slab', { like: '#bfb8ac', rough: 0.85 }), { size: 1.2, across: 0.6, joint: 0.007, color: '#746e64', vary: 0.07, off: 0.5 }),
+      grass: natural(S('grass', { like: '#5f7440', rough: 3.2 }), { vary: 0.24 }),
+      hedge: m({ map: hedgeS.map, normalMap: hedgeS.normalMap, roughness: 0.9 }),
+      concrete: natural(S('concrete', { like: '#a39e95', rough: 1.3 }), { vary: 0.1 }),
       lot: m({ color: '#a9a59e', roughness: 0.9 }),
       far: m({ color: '#3e4044', roughness: 0.95 }),
       farLot: m({ color: '#8f8c86', roughness: 0.92 }),
@@ -403,9 +437,20 @@ export class City {
       yellow: m({ color: '#e0b43c', roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
       darkMetal: m({ color: '#2b2e33', roughness: 0.45, metalness: 0.75 }),
       steel: m({ color: '#c9ced4', roughness: 0.12, metalness: 1 }),
-      wood: m({ color: '#9a6b43', roughness: 0.6 }),
-      stone: m({ color: '#d6d1c7', roughness: 0.6 }),
-      water: new THREE.MeshPhysicalMaterial({ color: '#27505c', roughness: 0.03, metalness: 0.35, normalMap: ripples(), normalScale: new THREE.Vector2(0.15, 0.15), clearcoat: 1, clearcoatRoughness: 0.02, emissive: '#1d7a86', emissiveIntensity: 0 }),
+      wood: S('oak', { like: '#94704e' }),
+      stone: m({ color: '#c6bdae', roughness: 0.7 }),
+      pool: slabs(S('slab', { like: '#4f6c70', rough: 0.6 }), { size: 0.6, across: 0.3, joint: 0.006, color: '#2b3b3e', vary: 0.16, off: 0.5 }),
+      // clear water: you see the pool's floor from above, the sky at a flat angle
+      water: (() => {
+        const w = new THREE.MeshStandardMaterial({ color: '#0b2a30', roughness: 0.04, normalMap: ripples(), normalScale: new THREE.Vector2(0.16, 0.16), transparent: true, depthWrite: false, envMapIntensity: 1.1, emissive: '#1d7a86', emissiveIntensity: 0 });
+        w.onBeforeCompile = (sh) => {
+          sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', `#include <opaque_fragment>
+  float hqF = pow( 1.0 - abs( dot( normalize( normal ), normalize( vViewPosition ) ) ), 3.0 );
+  gl_FragColor.a = clamp( 0.34 + 0.6 * hqF + dot( reflectedLight.directSpecular, vec3( 0.3 ) ), 0.0, 0.97 );`);
+        };
+        w.customProgramCacheKey = () => 'hq-water';
+        return w;
+      })(),
     };
     
     this.lampLens = new THREE.MeshStandardMaterial({ color: '#e8e4da', emissive: '#ffd9a6', emissiveIntensity: 0, roughness: 0.4 });
@@ -598,6 +643,7 @@ export class City {
     hedgeRun(lot.x0 + 0.6, 17.8, lot.x0 + 1.3, lot.z1 - 0.6);
     // two long reflecting pools on the south lawn, in stone rims, either side of the path
     const waters = [];
+    const floors = [];
     for (const pool of [{ x0: 4.5, x1: 15.6, z0: 26.1, z1: 29.1 }, { x0: 20.4, x1: 31.5, z0: 26.1, z1: 29.1 }]) {
       for (const [ax, az, bx, bz] of [[pool.x0 - 0.35, pool.z0 - 0.35, pool.x1 + 0.35, pool.z0], [pool.x0 - 0.35, pool.z1, pool.x1 + 0.35, pool.z1 + 0.35], [pool.x0 - 0.35, pool.z0, pool.x0, pool.z1], [pool.x1, pool.z0, pool.x1 + 0.35, pool.z1]]) {
         const g = roundedBox(bx - ax, 0.34, bz - az, 0.04);
@@ -609,7 +655,9 @@ export class City {
       wg.translate((pool.x0 + pool.x1) / 2, y + 0.26, (pool.z0 + pool.z1) / 2);
       planarUV(wg, 3);
       waters.push(placed(wg, new THREE.Matrix4(), ['position', 'normal', 'uv']));
+      floors.push(placed(this.flat(pool.x0, pool.z0, pool.x1, pool.z1, y + 0.05, null, this.metres.granite), new THREE.Matrix4(), ['position', 'normal', 'uv']));
     }
+    this.addMerged(floors, this.mats.pool, { receive: true });
     this.water = this.addMerged(waters, this.mats.water, { receive: true });
     // the path across the south lawn to the street, between the pools and the hedges
     granite.push(this.flat(16.5, 24.6, 19.5, lot.z1, y + 0.035, null, this.metres.granite));
@@ -1004,18 +1052,18 @@ export class City {
 
   buildTrees() {
     const leaves = leafCard({ seed: 71 });
-    const leavesWarm = leafCard({ seed: 73, greens: ['#3a5a24', '#4d7030', '#61853a', '#728f42', '#86a04c', '#34512a'] });
+    const leavesWarm = leafCard({ seed: 73, greens: ['#465c2c', '#566e35', '#69803f', '#798c48', '#8c9a52', '#3d5229'] });
     const barkS = bark();
     const barkMat = new THREE.MeshStandardMaterial({ map: barkS.map, normalMap: barkS.normalMap, roughness: 0.95 });
     barkS.map.repeat.set(2, 2);
     this.foliage = [foliageMaterial(leaves, this.uniforms), foliageMaterial(leavesWarm, this.uniforms)];
     this.foliageMeshes = []; // (the ambient occlusion pass skips them: it can't see through their cut-out leaves)
     const kinds = {
-      round: treeGeometry({ seed: 3, rx: 2.6, ry: 2.0, cards: 170, card: 1.05 }),
-      tall: treeGeometry({ seed: 5, trunkH: 2.2, crownY: 5.2, rx: 1.5, ry: 2.6, cards: 130, card: 0.95 }),
-      small: treeGeometry({ seed: 9, trunkH: 1.5, trunkR: 0.1, crownY: 2.9, rx: 1.55, ry: 1.3, cards: 90, card: 0.8 }),
+      round: treeGeometry({ seed: 3, rx: 2.6, ry: 2.0, cards: 250, card: 1.0 }),
+      tall: treeGeometry({ seed: 5, trunkH: 2.2, crownY: 5.2, rx: 1.5, ry: 2.6, cards: 190, card: 0.9 }),
+      small: treeGeometry({ seed: 9, trunkH: 1.5, trunkR: 0.1, crownY: 2.9, rx: 1.55, ry: 1.3, cards: 130, card: 0.75 }),
       far: treeGeometry({ seed: 11, rx: 2.6, ry: 2.0, cards: 48, card: 1.6 }),
-      bush: treeGeometry({ seed: 13, trunkH: 0, crownY: 0.5, rx: 0.85, ry: 0.55, cards: 46, card: 0.55, trunk: false }),
+      bush: treeGeometry({ seed: 13, trunkH: 0, crownY: 0.5, rx: 0.85, ry: 0.55, cards: 70, card: 0.55, trunk: false }),
     };
     const r = rng(4242);
     const plant = { round: [], tall: [], small: [], far: [], bush: [] };
@@ -1297,6 +1345,7 @@ export class City {
     const on = sky.lightsOn;
     for (const f of this.facades) {
       f.userData.uniforms.uNight.value = sky.windows;
+      f.userData.uniforms.uDay.value = 0.04 + sky.daylight * 0.96;
       f.userData.uniforms.uLit.value = litShare(hour);
     }
     this.lampLens.emissiveIntensity = on * 4;

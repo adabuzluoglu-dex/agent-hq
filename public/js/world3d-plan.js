@@ -19,6 +19,24 @@ export const roadZ = (j) => -19 + PITCH_Z * j; // the east-west streets' middles
 export const blockOuter = (i, j) => ({ x0: roadX(i) + STREET / 2, x1: roadX(i + 1) - STREET / 2, z0: roadZ(j) + STREET / 2, z1: roadZ(j + 1) - STREET / 2 });
 export const inset = (r, d) => ({ x0: r.x0 + d, x1: r.x1 - d, z0: r.z0 + d, z1: r.z1 - d });
 
+// Which way a direction of the plan (world.js) points: [x, z].
+export const FACE = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+
+// Furniture only the 3D headquarters has, on the plan like world.js's items
+// (world3d-rooms.js builds it, world3d-nav.js leads people round it).
+const extra = (kind, x, y, w, d) => ({ kind, x, y, w, d });
+export const EXTRAS = [
+  extra('coffeetable', 1.98, 10.4, 0.62, 1.2), // the lobby, between the sofa and the fire: a chess set on it
+  extra('sidetable', 1.8, 12.95, 0.44, 0.36), // beside the armchair
+  extra('loungechair', 34.3, 4.75, 0.9, 0.9), // the library's quiet corner
+  extra('loungetable', 35.25, 5.4, 0.5, 0.5),
+  extra('chesterfield', 30.85, 13.02, 1.8, 0.8), // the treasury
+  extra('steelshelf', 30.08, 20.45, 0.46, 1.46), // the maker lab
+  extra('cubes', 23.06, 15.6, 1.08, 0.36), // the south corridor
+  extra('plant', 29.1, 13.15, 0.4, 0.4),
+  extra('plant', 18.25, 13.1, 0.4, 0.4),
+];
+
 // the floor's own rectangle
 export const FLOOR = { x0: 0, x1: W, z0: 0, z1: H };
 // how far a rectangle is from the floor (metres, on the ground)

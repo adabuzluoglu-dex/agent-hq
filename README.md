@@ -70,19 +70,21 @@ With **Graphics: High** (the default on a PC with a graphics card) the agents wo
 | Forge | the **maker lab**: an industrial 3D printer, a robot arm, benches |
 | Library | the **library**: tall shelves, a reading desk, a hologram |
 
-The agents are people with smooth, natural shapes in their own colours (each with its own haircut, some with glasses): they walk the halls, sit and type at their desks while they work, chat on the sofa, rest on their daybed at night, and jump for joy when a task is done. Above each one floats its name tag with its level, what it is doing right now (and how far), what it says, ❗ when it needs you and 📜 for results you haven't seen. Glass doors slide open as someone comes.
+The agents are real people: faces, skin, hair and clothes made from photographs and body scans, each their own person (and yours to change, see the character studio). They look around, blink, talk with their hands; they walk the halls, sit and type at their desks while they work, chat on the sofa, rest on their daybed at night, and jump for joy when a task is done. Above each one floats its name tag with its level, what it is doing right now (and how far), what it says, ❗ when it needs you and 📜 for results you haven't seen. Glass doors slide open as someone comes.
 
 **Outside:** an entrance plaza with a steel sculpture under the canopy, two long reflecting pools, lawns with clipped hedges and rows of trees that sway a little in the wind, garden lights; sidewalks with street trees and lamps, streets with lanes and crossings, traffic lights at the four corners, and **a few cars** that drive by, stop at red and go at green (never many). Across the streets stand low-rise neighbours with shops and garden courts, a park to the east, and farther off the city's skyline. The neighbours are kept low enough that they never stand between the camera and the floor.
 
 **Day and night follow your real clock.** The sun stands where it really stands now: its height and direction are worked out from the PC's date and time at a place guessed from its time zone (the time zone's main city; nothing is asked for or sent), so it rises and sets at the right local time with the season's day length. The sky goes from midday blue through sunset to a starry night with slow clouds, and the reflections follow it. In the evening the street lamps, the city's windows (more lit at 8 p.m. than at 3 a.m.), the cars' headlights, the garden lights and the pools' underwater lights come on, and off again in the morning. Inside, each room's light switches by itself: an office's lamps are on while its agent is in it and awake, dim to a night light while it sleeps and go off when it leaves; the meeting room and the library light up when someone is there; the corridors and the lobby stay lit, dimmer after midnight.
 
-The light does the realism: a sky that lights and is reflected, a soft-shadowed sun, surfaces with relief (oak planks, marble, paving, asphalt, wool), soft shadows baked into the floor under the furniture, ambient occlusion, a glow on screens and lights, filmic colours. Every edge is soft (rounded furniture, smooth round things, nothing faceted). Everything is made in code (no downloads). It's also built to run well: the furniture is merged into a few meshes per material, the city's buildings, trees, lamps and cars are instances (a few draws for all of them), each person is one skinned mesh, small things cast no shadow, and the shadows are redrawn every frame only on Full.
+**Real materials, real light.** The oak, marble, terrazzo, wool, leather, brick and grass are photographed surfaces with their own relief and polish, and the armchairs, lamps, plants, vases, the chess set and the croissants on the bar are real pieces, scanned or modelled in detail (all CC0, from Poly Haven and ambientCG; the people from MakeHuman). They come with Agent HQ, so nothing is downloaded and it works offline. Every lamp, screen and fire lights the room round it and the faces near it; polished floors mirror the room; the sun's shadows are sharp where a thing touches the floor and softer farther away; behind the neighbours' windows there are rooms. The camera works like a real one: it joins many frames into one smooth picture (no jagged edges, no shimmering leaves), its exposure follows the light as an eye does, bright things glow a little, and the picture is developed like film.
+
+It's also built to run well: the furniture is merged into a few meshes per material, repeated pieces, the city's buildings, trees, lamps and cars are instances (simpler ones when they're far), each person is one skinned mesh with lighter versions for a distance, small things cast no shadow, and the shadows are drawn finer only near what you look at.
 
 **Moving around:** drag to move, right-drag (or two fingers) to turn, scroll or pinch to zoom, double-click to look somewhere; the 🎯 ＋ − buttons, the keyboard and the minimap work as before. A click on an agent (or on its office) opens its panel; *Follow* keeps the camera on it.
 
 **Switching to 3D** is smooth: the 2.5D hall stays on screen while the 3D building is put together a step at a time (a note on the map says how far it is), its shaders are compiled in the background, and it fades in once it's whole. Choosing another setting meanwhile stops it; choosing 3D again starts it again. If the browser takes the graphics card away (a driver update, the PC waking from sleep, too many 3D pages open), the 2.5D hall shows for a moment and the 3D view comes back by itself; the third time in a minute, the 2.5D hall stays.
 
-**3D detail** (under High in Settings › Graphics): **Full** (every effect at the screen's sharpness), **Balanced** (no ambient occlusion, a little less sharp, smaller shadow maps redrawn every other frame), **Fast** (no glow or clouds, one pixel per pixel, edges still smoothed) or **Auto**, which starts at Full and steps down while the frames are slow; if even Fast is slow, Auto graphics switches to the 2.5D hall. A browser without WebGL 2 gets the 2.5D hall, and the picker says why.
+**3D detail** (under High in Settings › Graphics): **Full** (every effect at the screen's sharpness, floors that reflect), **Balanced** (no reflections in the floors, a little less sharp, smaller shadow maps redrawn every other frame), **Fast** (no glow, clouds or soft corner shadows, one pixel per pixel, edges still smoothed) or **Auto**, which starts at Full and steps down while the frames are slow; if even Fast is slow, Auto graphics switches to the 2.5D hall. A browser without WebGL 2 gets the 2.5D hall, and the picker says why.
 
 ### 🖼️ Graphics: smooth without a graphics card
 
@@ -1235,13 +1237,20 @@ server/
 public/
   js/world.js   Floor plan: rooms, doors, furniture, hangout spots, pathfinding
   js/world3d.js The realistic 3D headquarters (Graphics: High): the same floor plan as a glass pavilion,
-                its furniture, doors, lights that switch room by room, the camera; made in code with three.js
+                its doors, its screens, lights that switch room by room, the camera; drawn with three.js
+  js/world3d-rooms.js  The rooms: floors, glass walls, ceilings and every piece of furniture
+  js/world3d-props.js  Loads the photographed surfaces and the real furniture (models/world)
+  js/world3d-light.js  The lamps' light in the rooms, the floors that reflect, the sun's soft shadows
+  js/world3d-picture.js  The camera: many frames joined into one, corner shadows, glow, exposure, film
+  js/world3d-nav.js    Where one can walk: people go round the furniture where it really stands
   js/world3d-sky.js    The sky, the sun and the moon where they are now, clouds, stars, the reflections
   js/world3d-city.js   The block, the streets, trees, lamps, traffic lights, the neighbours and a few cars
-  js/world3d-people.js The agents as people: one skinned mesh each
-  js/world3d-kit.js    Surfaces painted in code (with relief), soft-edged shapes
+  js/world3d-people.js, world3d-motion.js  The agents as real people, and how they move
+  js/world3d-kit.js    Soft-edged shapes, cushions, books, leaves; a few surfaces painted in code
   js/world3d-plan.js   The city plan in numbers (streets, how tall a neighbour may be, the lights' cycle)
   js/sun.js            Where the sun is, from the PC's clock and a place guessed from its time zone
+  models/world/  The 3D view's surfaces and furniture (CC0; made by scripts/world)
+  models/people/ The people's bodies, clothes and hair (CC0; made by scripts/people)
   vendor/three/ three.js r170 and the addons the 3D view uses (MIT licence), loaded through the page's import map
   js/iso.js     Isometric geometry and drawing helpers
   js/art-room.js   Floors, stone walls, rugs, banners, torches

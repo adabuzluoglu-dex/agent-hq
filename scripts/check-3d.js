@@ -64,24 +64,51 @@ const walk = (file) => {
 };
 walk(path.join(PUBLIC, 'js', 'world3d.js'));
 const vendored = [...seen].filter((f) => f.includes(`${path.sep}vendor${path.sep}`));
-ok(vendored.length >= 15, `the 3D view uses the vendored three.js and its addons (${vendored.length} files)`);
+ok(vendored.length >= 6, `the 3D view uses the vendored three.js and its addons (${vendored.length} files)`);
+const addons = fs.readdirSync(path.join(PUBLIC, 'vendor', 'three', 'addons'), { recursive: true }).map(String).filter((f) => f.endsWith('.js'));
+const usedElsewhere = fs.readdirSync(path.join(PUBLIC, 'js')).map((f) => fs.readFileSync(path.join(PUBLIC, 'js', f), 'utf8')).join('\n');
+for (const f of addons) ok(usedElsewhere.includes(`three/addons/${f.split(path.sep).join('/')}`), `the addon ${f} is used`);
 ok(fs.existsSync(path.join(PUBLIC, 'vendor', 'three', 'LICENSE')), "three.js's licence is kept with it");
 const vendorBytes = vendored.reduce((s, f) => s + fs.statSync(f).size, 0);
 ok(vendorBytes < 1.5 * 1024 * 1024, `three.js and the addons used stay small (${(vendorBytes / 1024).toFixed(0)} KB)`);
 
 // ---- every piece of furniture has a 3D model ----
 const world3d = fs.readFileSync(path.join(PUBLIC, 'js', 'world3d.js'), 'utf8');
-for (const kind of new Set(items.map((it) => it.kind))) ok(world3d.includes(`make_${kind}(it)`), `a 3D model for "${kind}"`);
+const rooms3d = fs.readFileSync(path.join(PUBLIC, 'js', 'world3d-rooms.js'), 'utf8');
+for (const kind of new Set(items.map((it) => it.kind))) ok(rooms3d.includes(`make_${kind}(it)`), `a 3D model for "${kind}"`);
 ok(!/DEBUG|__dbg|debugger/.test(world3d), 'no debugging hooks left in the 3D view');
 
 // ---- the new headquarters: its sky, its city, its people, its lights ----
 const readJs = (f) => fs.readFileSync(path.join(PUBLIC, 'js', f), 'utf8');
-for (const f of ['world3d-sky.js', 'world3d-city.js', 'world3d-people.js', 'world3d-motion.js', 'world3d-kit.js', 'world3d-plan.js', 'sun.js']) ok(seen.has(path.join(PUBLIC, 'js', f)), `the 3D view uses ${f}`);
+for (const f of ['world3d-sky.js', 'world3d-city.js', 'world3d-people.js', 'world3d-motion.js', 'world3d-kit.js', 'world3d-plan.js', 'world3d-rooms.js', 'world3d-props.js', 'world3d-light.js', 'world3d-picture.js', 'sun.js']) ok(seen.has(path.join(PUBLIC, 'js', f)), `the 3D view uses ${f}`);
 ok(/new Sky\(/.test(world3d) && /new City\(/.test(world3d) && /makePerson\(/.test(world3d), 'the 3D view builds its sky, its city and its people');
 ok(/shadowMap\.autoUpdate = false/.test(world3d) && /shadowMap\.needsUpdate = true/.test(world3d), 'the shadows are redrawn by the level of detail, not always');
 ok(/maxPolarAngle = Math\.PI \/ 2 - MIN_ELEVATION/.test(world3d), "the camera never looks lower than the neighbours' roofs allow");
-ok(/updateNightLights/.test(world3d) && /buildDoors/.test(world3d) && /bakeFloorShade/.test(world3d), 'lights that switch room by room, sliding doors, shadows baked into the floor');
+ok(/updateLights\(dt, sky\)/.test(world3d) && /this\.buildDoors\(\)/.test(world3d) && /bakeFloorShade/.test(world3d), 'lights that switch room by room, sliding doors, shadows baked into the floor');
+ok(/this\.mirror\.render\(/.test(world3d) && /this\.roomLight\.bake\(\)/.test(world3d) && /aimSun\(/.test(world3d), "polished floors that reflect, the lamps' light in the air of each room, the sun's soft shadows");
 ok(/SkinnedMesh/.test(readJs('world3d-people.js')) && /makeFar/.test(readJs('world3d-people.js')), 'people hang on a skeleton, with a light version for when they are far');
+
+// the pack of real surfaces and furniture: whole, and everything the rooms and the city ask for is in it
+const WORLD = path.join(PUBLIC, 'models', 'world');
+const props = JSON.parse(fs.readFileSync(path.join(WORLD, 'props.json'), 'utf8'));
+const surfaces = JSON.parse(fs.readFileSync(path.join(WORLD, 'surfaces.json'), 'utf8'));
+ok(fs.statSync(path.join(WORLD, 'props.bin')).size === props.bytes && /^[0-9a-f]{10}$/.test(props.v), "the furniture's numbers are whole, and stamped");
+for (const [name, parts] of Object.entries(props.props)) {
+  ok(parts.length && parts.every((p) => p.lod.length === 2 && p.lod.every(([at, count]) => count > 0 && count % 3 === 0 && at + count * 2 <= props.bytes) && p.pos + p.n * 6 <= props.bytes && p.uv + p.n * 4 <= props.bytes && props.mats[p.mat]), `"${name}": near and far shapes inside the pack`);
+}
+for (const [key, m] of Object.entries(props.mats)) for (const k of ['c', 'n', 'r']) if (m[k]) ok(fs.existsSync(path.join(WORLD, `p-${key}-${k}.webp`)), `the picture p-${key}-${k}`);
+for (const [name, s] of Object.entries(surfaces)) ok(s.metres > 0 && s.mean.length === 3 && ['c', 'n', 'r'].every((k) => fs.existsSync(path.join(WORLD, `s-${name}-${k}.webp`))), `the surface "${name}" with its colour, relief and polish`);
+const cityJs = readJs('world3d-city.js');
+const asked = [...`${rooms3d}\n${cityJs}`.matchAll(/(?:\bS|surface|floor|metresOf)\('([a-z-]+)'/g)].map((m) => m[1]);
+ok(asked.length > 40 && asked.every((n) => surfaces[n]), `every surface the 3D view asks for is there (${asked.filter((n) => !surfaces[n]).join() || asked.length})`);
+const things = [...rooms3d.matchAll(/this\.put\('([a-z-]+)'|this\.potted\([^']*'([a-z-]+)'/g)].map((m) => m[1] || m[2]);
+ok(things.length > 40 && things.every((n) => props.props[n]), `every real thing the rooms put is there (${things.filter((n) => !props.props[n]).join() || things.length})`);
+const unusedProps = Object.keys(props.props).filter((n) => !new RegExp(`'${n}'`).test(rooms3d));
+ok(!unusedProps.length, `nothing in the pack is unused (${unusedProps.join() || 'all used'})`);
+const unusedSurfaces = Object.keys(surfaces).filter((n) => !asked.includes(n) && !cityJs.includes(`s-${n}-`));
+ok(!unusedSurfaces.length, `no surface is unused (${unusedSurfaces.join() || 'all used'})`);
+ok(/CC0/.test(fs.readFileSync(path.join(WORLD, 'LICENSE.md'), 'utf8')), 'the licence of the surfaces and furniture is kept with them');
+ok(fs.readdirSync(WORLD).reduce((n, f) => n + fs.statSync(path.join(WORLD, f)).size, 0) < 13 * 1024 * 1024, 'the surfaces and furniture stay under 13 MB');
 
 // the people pack: every body, outfit, shoe and haircut the studio offers is in it, with its pictures
 const PEOPLE = path.join(PUBLIC, 'models', 'people');
@@ -107,7 +134,7 @@ for (let i = 0; i < 40; i++) {
 }
 ok(appearance(1, { brain: { wardrobe: [{ look: { cut: 'long' } }] } }).figure === 'woman' && appearance(0, { brain: { wardrobe: [{ look: { beard: 'full' } }] } }).figure === 'man', 'a design saved before people had a figure keeps what it showed');
 ok(/InstancedMesh/.test(readJs('world3d-city.js')) && /flat varying float vHqSeed/.test(readJs('world3d-city.js')), "the city's buildings and cars are instances; the windows' random is flat (no speckles)");
-ok(!/DEBUG|__dbg|debugger/.test(['world3d-sky.js', 'world3d-city.js', 'world3d-people.js', 'world3d-motion.js', 'world3d-kit.js'].map(readJs).join('\n')), 'no debugging hooks left in the 3D modules');
+ok(!/DEBUG|__dbg|debugger/.test(['world3d-sky.js', 'world3d-city.js', 'world3d-people.js', 'world3d-motion.js', 'world3d-kit.js', 'world3d-rooms.js', 'world3d-props.js', 'world3d-light.js', 'world3d-picture.js'].map(readJs).join('\n')), 'no debugging hooks left in the 3D modules');
 
 // the sun where it really is: Istanbul's sunrise and sunset in December and June (in UTC)
 const sun = await import('../public/js/sun.js');
@@ -142,6 +169,45 @@ let bothGreen = false;
 for (let t = 0; t < 80; t += 0.25) if (plan.signalAt('ew', t) === 'green' && plan.signalAt('ns', t) === 'green') bothGreen = true;
 ok(!bothGreen && plan.signalAt('ew', 5) === 'green' && plan.signalAt('ns', 25) === 'green', 'the traffic lights: each way in turn, never green both ways');
 
+// ---- people walk like people: round the furniture where it really stands ----
+const nav = await import('../public/js/world3d-nav.js');
+const { spots, deskSpots, bedSpots, W: PW, H: PH } = await import('../public/js/world.js');
+nav.prepare();
+for (const it of plan.EXTRAS) {
+  ok(it.x >= 0 && it.y >= 0 && it.x + it.w <= PW && it.y + it.d <= PH, `the ${it.kind} stands on the floor`);
+  ok(!items.some((o) => o.block && o.kind !== 'stool' && it.x < o.x + o.w && o.x < it.x + it.w && it.y < o.y + o.d && o.y < it.y + it.d), `the ${it.kind} stands in nothing else`);
+  ok(rooms3d.includes(`extra_${it.kind}(it)`), `a 3D model for the ${it.kind}`);
+}
+let through = 0;
+let missing = 0;
+let ways = 0;
+const some = [...deskSpots, ...bedSpots, ...spots.filter((_, i) => i % 3 === 0)];
+for (const a of some) {
+  for (const b of some) {
+    if (a === b) continue;
+    ways += 1;
+    const way = nav.walkPath(a.x, a.y, b.x, b.y);
+    if (!way) {
+      missing += 1;
+      continue;
+    }
+    // (the first and the last stretch leave and reach a seat, inside the furniture's reach)
+    let [x, y] = [way[0].x, way[0].y];
+    for (const q of way.slice(1, -1)) {
+      const n = Math.ceil(Math.hypot(q.x - x, q.y - y) / 0.1);
+      for (let k = 1; k <= n; k++) if (nav.room(x + ((q.x - x) * k) / n, y + ((q.y - y) * k) / n) < 0.08) through += 1;
+      if (nav.walled(x, y, q.x, q.y) && Math.hypot(q.x - x, q.y - y) < 0.3) through += 1;
+      [x, y] = [q.x, q.y];
+    }
+    const end = way[way.length - 1];
+    if (end.x !== b.x || end.y !== b.y) missing += 1;
+  }
+}
+ok(!missing && ways > 900, `a way from everywhere to everywhere in the 3D headquarters (${missing} of ${ways} missing)`);
+ok(!through, `nobody walks through furniture or glass (${through})`);
+ok(nav.slide(3, 7, 0.5, 0)[0] > 3.4 && !nav.free(3.0, 2.5) && nav.slide(3.08, 3.6, 0, -0.9)[1] > 2.95, 'one who walks about goes on where it is free, and stops at a desk');
+ok(/walkPath\(r\.x, r\.y, spot\.x, spot\.y\)/.test(fs.readFileSync(path.join(PUBLIC, 'js', 'game.js'), 'utf8')), 'the agents walk those ways in 3D');
+
 // ---- the game, the settings and the languages know the 3D mode ----
 const game = fs.readFileSync(path.join(PUBLIC, 'js', 'game.js'), 'utf8');
 const ui = fs.readFileSync(path.join(PUBLIC, 'js', 'ui.js'), 'utf8');
@@ -154,7 +220,7 @@ ok(/async build\(/.test(world3d) && /compileAsync/.test(world3d), 'the 3D view b
 ok(/webglcontextlost/.test(world3d) && /lost3d\(\)/.test(game), 'a lost graphics card brings the 2.5D hall, then the 3D view again');
 ok(/this\.building3d\.cancelled = true/.test(game) && /cloneNode\(false\)/.test(game), 'a 3D view being built stops when another setting is chosen; its canvas is replaced');
 ok(/game\.loading3d/.test(ui.match(/setInterval\(\(\) => \{\s*if \(graphics\.choice !== 'auto'[\s\S]*?\}, 2500\);/)?.[0] || ''), "Auto doesn't judge the 3D view while it loads");
-ok(/composer\.setPixelRatio/.test(world3d), "the effects follow the 3D view's sharpness");
+ok(/this\.picture\?\.setSize\(w, h, ratio\)/.test(world3d), "the effects follow the 3D view's sharpness");
 const css = fs.readFileSync(path.join(PUBLIC, 'style.css'), 'utf8');
 ok(css.includes(':root[data-view3d] #world') && css.includes('.w3-tag') && css.includes('.w3-room'), 'the 3D view has its styles');
 ok(css.includes(':root[data-loading3d] #world3d') && css.includes('#world3d-loading') && /id="world3d-loading"[^>]*hidden/.test(html), 'a note on the map while the 3D view loads; the 3D view unseen until it is whole');

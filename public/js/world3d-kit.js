@@ -400,45 +400,67 @@ export function hedge({ seed = 61, size = 512, metres = 1.6, base = '#2f5a2a' } 
   return { map: toTexture(col), normalMap: toTexture(normalFrom(hgt, 2.4), { srgb: false }), metres };
 }
 
-// Leaves for trees and plants: clusters on a transparent card (alpha-tested).
-export function leafCard({ seed = 71, size = 512, greens = ['#2f5a24', '#3d6e2b', '#4f8236', '#5f9440', '#6fa04a', '#2a4a20'] } = {}) {
+// Leaves for trees and plants: a leafy bough seen from its face, on a
+// transparent card (alpha-tested). Twigs run out from the middle, each with
+// its leaves in pairs; behind them the bough's own shade, so the middle is
+// full and the outline is single leaves.
+export function leafCard({ seed = 71, size = 1024, greens = ['#3b5528', '#4a6732', '#587639', '#6a8644', '#7b9350', '#30461f'] } = {}) {
   const r = rng(seed);
   const col = makeCanvas(size);
   const g = col.getContext('2d');
-  g.clearRect(0, 0, size, size);
   const c = size / 2;
-  // overlapping sprays of leaves: an uneven, leafy outline, but full inside
-  // (under the leaves, a shadowed layer of the leaves behind them)
-  // (many small sprays, not a few big ones: the outline is lobed and leafy, not a row of discs)
-  const sprays = [[c, c, c * 0.3]];
-  for (let k = 0; k < 26; k++) {
-    const a = r() * Math.PI * 2;
-    const d = Math.sqrt(r()) * c * 0.6;
-    sprays.push([c + Math.cos(a) * d, c + Math.sin(a) * d, c * (0.11 + r() * 0.13)]);
-  }
-  for (const [sx, sy, sr] of sprays) {
-    const grd = g.createRadialGradient(sx, sy, 0, sx, sy, sr * 0.82);
-    grd.addColorStop(0, shade(greens[greens.length - 1], 0.62));
-    grd.addColorStop(0.75, shade(greens[0], 0.7));
-    grd.addColorStop(1, 'rgba(0,0,0,0)');
+  const leaf = (x, y, a, l, tone) => {
+    const w = l * (0.3 + r() * 0.1);
+    const base = greens[Math.floor(r() * greens.length)];
+    g.save();
+    g.translate(x, y);
+    g.rotate(a);
+    const grd = g.createLinearGradient(0, -w, 0, w);
+    grd.addColorStop(0, shade(base, tone * 1.16));
+    grd.addColorStop(0.5, shade(base, tone * 0.96));
+    grd.addColorStop(1, shade(base, tone * 0.74));
     g.fillStyle = grd;
     g.beginPath();
-    g.arc(sx, sy, sr * 0.82, 0, Math.PI * 2);
+    g.moveTo(0, 0);
+    g.bezierCurveTo(l * 0.25, -w * 1.25, l * 0.7, -w * 0.95, l, 0);
+    g.bezierCurveTo(l * 0.7, w * 0.95, l * 0.25, w * 1.25, 0, 0);
     g.fill();
-  }
-  for (const [sx, sy, sr] of sprays) {
-    const n = Math.round((sr * sr) / 20);
-    for (let i = 0; i < n; i++) {
-      const a = r() * Math.PI * 2;
-      const d = Math.sqrt(r()) * sr;
-      const x = sx + Math.cos(a) * d;
-      const y = sy + Math.sin(a) * d;
-      const l = 6 + r() * 8;
-      const tone = 0.72 + r() * 0.55 - (d / sr) * 0.18;
-      g.fillStyle = shade(greens[Math.floor(r() * greens.length)], tone);
-      g.beginPath();
-      g.ellipse(x, y, l, l * 0.42, r() * Math.PI, 0, Math.PI * 2);
-      g.fill();
+    g.strokeStyle = shade(base, tone * 1.32);
+    g.lineWidth = Math.max(1, l * 0.025);
+    g.beginPath();
+    g.moveTo(0, 0);
+    g.lineTo(l * 0.9, 0);
+    g.stroke();
+    g.restore();
+  };
+  // [how many twigs, how far they reach, how light]
+  for (const [twigs, reach, tone] of [[17, 0.8, 0.4], [15, 0.9, 0.66], [14, 0.96, 1]]) {
+    const turn = r() * 6.28;
+    for (let k = 0; k < twigs; k++) {
+      let a = turn + (k / twigs) * Math.PI * 2 + (r() - 0.5) * 0.35;
+      const len = c * reach * (0.62 + r() * 0.36);
+      const bend = (r() - 0.5) * 0.09;
+      const steps = 9;
+      let x = c + Math.cos(a) * c * 0.03;
+      let y = c + Math.sin(a) * c * 0.03;
+      for (let s = 0; s <= steps; s++) {
+        const nx = x + (Math.cos(a) * len) / steps;
+        const ny = y + (Math.sin(a) * len) / steps;
+        g.strokeStyle = shade('#5d4a34', 0.5 + tone * 0.4);
+        g.lineWidth = Math.max(1.4, size * 0.006 * (1 - s / steps));
+        g.beginPath();
+        g.moveTo(x, y);
+        g.lineTo(nx, ny);
+        g.stroke();
+        const l = size * (0.074 + r() * 0.026) * (1.05 - (0.4 * s) / steps);
+        const light = tone * (0.78 + r() * 0.42);
+        leaf(nx, ny, a - 0.65 - r() * 0.45, l, light);
+        leaf(nx, ny, a + 0.65 + r() * 0.45, l, light * 0.94);
+        if (s === steps) leaf(nx, ny, a, l * 1.1, light);
+        x = nx;
+        y = ny;
+        a += bend;
+      }
     }
   }
   const t = toTexture(col);
@@ -645,4 +667,222 @@ export function matrixAt(x, y, z, { rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz =
   _p.set(x, y, z);
   _s.set(sx, sy, sz);
   return _m.clone().compose(_p, _q, _s);
+}
+
+// ---------- shapes for real materials ----------
+
+const AXES = { x: 0, y: 1, z: 2 };
+
+// Texture coordinates by the metre on a box-like shape (every side seen
+// straight on), so wood, stone and cloth keep their real size whatever the
+// piece's. grain: the way the picture's rows of fibres run ('x', 'y' or 'z').
+export function solidUV(geo, metres, grain = null, seed = 0) {
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  const pos = g.attributes.position;
+  g.computeBoundingBox();
+  const size = g.boundingBox.getSize(new THREE.Vector3());
+  const long = grain ? AXES[grain] : size.x >= size.y && size.x >= size.z ? 0 : size.y >= size.z ? 1 : 2;
+  const uv = new Float32Array(pos.count * 2);
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  // (each piece shows another part of the picture)
+  const ou = (seed * 0.377) % 1;
+  const ov = (seed * 0.731) % 1;
+  for (let i = 0; i < pos.count; i += 3) {
+    a.fromBufferAttribute(pos, i);
+    b.fromBufferAttribute(pos, i + 1).sub(a);
+    c.fromBufferAttribute(pos, i + 2).sub(a);
+    b.cross(c);
+    const n = [Math.abs(b.x), Math.abs(b.y), Math.abs(b.z)];
+    const flat = n[0] > n[1] && n[0] > n[2] ? 0 : n[1] > n[2] ? 1 : 2;
+    const [p, q] = flat === 0 ? [2, 1] : flat === 1 ? [0, 2] : [0, 1];
+    // (v runs along the grain where this side shows it)
+    const [u, v] = p === long ? [q, p] : [p, q];
+    for (let k = 0; k < 3; k++) {
+      const at = [pos.getX(i + k), pos.getY(i + k), pos.getZ(i + k)];
+      uv[(i + k) * 2] = at[u] / metres + ou;
+      uv[(i + k) * 2 + 1] = at[v] / metres + ov;
+    }
+  }
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return g;
+}
+
+// The same round a turned shape (a pot, a column): the picture wraps round it by the metre.
+export function roundUV(geo, metres, radius) {
+  const uv = geo.attributes.uv;
+  const pos = geo.attributes.position;
+  const turns = Math.max(1, Math.round((2 * Math.PI * radius) / metres));
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * turns, pos.getY(i) / metres);
+  return geo;
+}
+
+// A stuffed cushion: full in the middle, thin at its seams, a little uneven.
+export function cushion(w, h, d, { full = 1, seed = 1, seg = 14, square = 0.5 } = {}) {
+  const geo = new THREE.BoxGeometry(w, h, d, seg, 4, Math.max(6, Math.round((seg * d) / w)));
+  const pos = geo.attributes.position;
+  const r = rng(seed);
+  const waves = Array.from({ length: 5 }, () => [r() * 9 - 4.5, r() * 9 - 4.5, r() * 6.28, 0.35 + r() * 0.65]);
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i) / (w / 2);
+    const y = pos.getY(i) / (h / 2);
+    let z = pos.getZ(i) / (d / 2);
+    // the middle is thick, the edges come together; the corners stand out a little
+    const ex = Math.max(0, 1 - Math.abs(x) ** 4);
+    const ez = Math.max(0, 1 - Math.abs(z) ** 4);
+    const thick = Math.max(0.04, (ex * ez) ** square) * full + (1 - full);
+    let wave = 0;
+    for (const [a, b, p, k] of waves) wave += Math.sin(x * a + z * b + p) * k;
+    const yy = y * (h / 2) * thick * (1 + wave * 0.035);
+    x *= 1 - 0.05 * ez * full;
+    z *= 1 - 0.05 * ex * full;
+    pos.setXYZ(i, (x * w) / 2, yy, (z * d) / 2);
+  }
+  geo.computeVertexNormals();
+  return smoothSeams(geo);
+}
+
+// A cloth lying over something: soft folds, hanging sides.
+export function drape(w, d, { hang = 0.12, folds = 0.012, seed = 3, seg = 40, thick = 0.02 } = {}) {
+  const W = w + hang * 2;
+  const D = d + hang;
+  const geo = new THREE.PlaneGeometry(W, D, seg, Math.round((seg * D) / W));
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position;
+  const r = rng(seed);
+  const waves = Array.from({ length: 7 }, () => [(r() - 0.5) * 16, (r() - 0.5) * 14, r() * 6.28, 0.3 + r() * 0.7]);
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    const z = pos.getZ(i);
+    let y = thick;
+    for (const [a, b, p, k] of waves) y += Math.sin(x * a + z * b + p) * folds * k * 0.4;
+    const over = Math.abs(x) - w / 2;
+    if (over > 0) {
+      // over the edge it hangs down, in ripples
+      const f = Math.min(1, over / hang);
+      y -= over * 0.96;
+      x = Math.sign(x) * (w / 2 + 0.018 + Math.sin(z * 17 + seed) * 0.008 * f + 0.01 * Math.sin(f * 3));
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// Smooth normals where a box's sides meet (its corners are drawn thrice).
+export function smoothSeams(geo) {
+  const pos = geo.attributes.position;
+  const nor = geo.attributes.normal;
+  const sum = new Map();
+  const key = (i) => `${Math.round(pos.getX(i) * 5e3)},${Math.round(pos.getY(i) * 5e3)},${Math.round(pos.getZ(i) * 5e3)}`;
+  for (let i = 0; i < pos.count; i++) {
+    const k = key(i);
+    const s = sum.get(k) || [0, 0, 0];
+    s[0] += nor.getX(i);
+    s[1] += nor.getY(i);
+    s[2] += nor.getZ(i);
+    sum.set(k, s);
+  }
+  for (let i = 0; i < pos.count; i++) {
+    const s = sum.get(key(i));
+    const l = Math.hypot(...s) || 1;
+    nor.setXYZ(i, s[0] / l, s[1] / l, s[2] / l);
+  }
+  return geo;
+}
+
+// A row of real books standing on a shelf (x from 0 to `length`, their backs
+// toward +z): each its own size, colour and lean. Colours go in the vertices;
+// the backs' titles come from bookBacks().
+export function bookRow(length, height, depth, r, { fill = 0.9 } = {}) {
+  const INK = ['#6d2b2b', '#27405e', '#2e5744', '#a9843a', '#4c3560', '#cfc6b3', '#1e2731', '#8a5230', '#35626d', '#b9b3a5', '#ded6c6', '#3a3937', '#7a3b4c', '#5c6b3e', '#c2673f', '#203a4a'];
+  const pos = [];
+  const nor = [];
+  const uv = [];
+  const col = [];
+  const quad = (a, b, c, d, n, uvs, colour) => {
+    for (const [p, t] of [[a, 0], [b, 1], [c, 2], [a, 0], [c, 2], [d, 3]]) {
+      pos.push(...p);
+      nor.push(...n);
+      uv.push(...uvs[t]);
+      col.push(colour.r, colour.g, colour.b);
+    }
+  };
+  let x = 0.01;
+  let set = 0;
+  let last = null;
+  const paper = new THREE.Color('#e9e2d2');
+  while (x < length * fill - 0.02) {
+    // (some come in sets: the same size and colour side by side)
+    if (set <= 0) {
+      set = r() < 0.16 ? 3 + Math.floor(r() * 5) : 1;
+      last = { w: 0.016 + r() * 0.03, h: height * (0.66 + r() * 0.3), d: depth * (0.68 + r() * 0.28), c: new THREE.Color(INK[Math.floor(r() * INK.length)]).multiplyScalar(0.75 + r() * 0.5), row: Math.floor(r() * 8) };
+    }
+    set -= 1;
+    const { w, h, d, c, row } = last;
+    if (x + w > length - 0.01) break;
+    const z1 = depth * 0.5 - 0.012 - r() * 0.012;
+    const z0 = z1 - d;
+    const x1 = x + w - 0.0012;
+    const v0 = row / 8;
+    const v1 = (row + 1) / 8;
+    // the back (a little round), the cover's sides, the paper on top
+    const m = (x + x1) / 2;
+    quad([x, 0, z1 - 0.003], [m, 0, z1], [m, h, z1], [x, h, z1 - 0.003], [-0.3, 0, 0.95], [[0, v0], [0, v0 + 0.0625], [1, v0 + 0.0625], [1, v0]], c);
+    quad([m, 0, z1], [x1, 0, z1 - 0.003], [x1, h, z1 - 0.003], [m, h, z1], [0.3, 0, 0.95], [[0, v0 + 0.0625], [0, v1], [1, v1], [1, v0 + 0.0625]], c);
+    const plain = [[0.002, v0 + 0.01], [0.002, v0 + 0.02], [0.004, v0 + 0.02], [0.004, v0 + 0.01]];
+    quad([x, 0, z0], [x, 0, z1 - 0.003], [x, h, z1 - 0.003], [x, h, z0], [-1, 0, 0], plain, c);
+    quad([x1, 0, z1 - 0.003], [x1, 0, z0], [x1, h, z0], [x1, h, z1 - 0.003], [1, 0, 0], plain, c);
+    quad([x, h - 0.003, z1 - 0.004], [x1, h - 0.003, z1 - 0.004], [x1, h - 0.003, z0], [x, h - 0.003, z0], [0, 1, 0], plain, paper);
+    x += w;
+    if (r() < 0.05) x += 0.02 + r() * 0.05;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nor), 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uv), 2));
+  g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3));
+  return g;
+}
+
+// The books' backs: bands and lines of gold and white, eight kinds (each a row; the book's foot is at the left).
+export function bookBacks() {
+  const c = makeCanvas(256, 512);
+  const g = c.getContext('2d');
+  const r = rng(404);
+  g.fillStyle = '#c9c9c9';
+  g.fillRect(0, 0, 256, 512);
+  for (let i = 0; i < 9000; i++) {
+    const v = 150 + r() * 90;
+    g.fillStyle = `rgba(${v},${v},${v},0.25)`;
+    g.fillRect(r() * 256, r() * 512, 2, 1);
+  }
+  for (let k = 0; k < 8; k++) {
+    const y = k * 64;
+    const ink = ['#fff3cf', '#ffffff', '#ffe7a6', '#141414'][k % 4];
+    g.fillStyle = ink;
+    const text = (x0, w, h, yy) => {
+      let x = x0;
+      while (x < x0 + w) {
+        const l = 5 + r() * 13;
+        g.fillRect(x, yy - h / 2, Math.min(l, x0 + w - x), h);
+        x += l + 4;
+      }
+    };
+    if (k % 3 === 0) for (const x of [22, 30, 214, 222]) g.fillRect(x, y + 3, 2.5, 58);
+    if (k % 3 === 1) {
+      g.globalAlpha = 0.9;
+      g.fillRect(150, y + 6, 62, 52);
+      g.globalAlpha = 1;
+      g.fillStyle = '#4a3a2a';
+      text(158, 46, 9, y + 32);
+      g.fillStyle = ink;
+    } else text(92, 96, 11, y + 32);
+    text(40, 34, 7, y + 32);
+    if (k % 2) g.fillRect(12, y + 28, 8, 8);
+  }
+  const t = toTexture(c);
+  t.anisotropy = 8;
+  return t;
 }

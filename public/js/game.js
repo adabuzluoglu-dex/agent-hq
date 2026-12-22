@@ -5,6 +5,7 @@ import { iso, screenToGrid, glow, roundRect, parse } from './iso.js';
 import { drawCharacter, skinOf } from './sprites.js';
 import { currentTheme, inMode, plain, quantizeCanvas, themed } from './tint.js';
 import { levelOf } from './models.js';
+import { walkPath } from './world3d-nav.js';
 
 const WORKING = new Set(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running', 'studying', 'asking', 'checking', 'painting']);
 const STATUS_ICON = {
@@ -21,6 +22,10 @@ const SPOT_ICON = {
   read: '📖', browse: '📚', count: '🪙', admire: '💰', anvil: '⚒️', tinker: '🔧', war: '🗺️', armchair: '🍷', couch: '🔥',
 };
 const SPEED = 2.6; // tiles per second
+// The 3D headquarters shows real people in real metres: they walk, and step it
+// up a little when there's work waiting.
+const WALK = 1.45;
+const HURRY = 1.95;
 const CHAR_SCALE = 1.22;
 const MAX_PARTICLES = 450;
 // Graphics (set by the interface, setQuality): '3d' draws the realistic 3D
@@ -448,11 +453,15 @@ export class Game {
 
   goTo(r, spot) {
     if (r.spot && this.reserved.get(r.spot) === r.id) this.reserved.delete(r.spot);
-    const path = findPath(r.x, r.y, spot.x, spot.y);
-    if (!path) return false;
-    path.shift(); // drop the tile we're on
-    if (path.length) path[path.length - 1] = { x: spot.x, y: spot.y };
-    else path.push({ x: spot.x, y: spot.y });
+    // (in 3D: straight where one can, round the furniture where it really stands)
+    let path = this.view3d ? walkPath(r.x, r.y, spot.x, spot.y) : null;
+    if (!path) {
+      path = findPath(r.x, r.y, spot.x, spot.y);
+      if (!path) return false;
+      path.shift(); // drop the tile we're on
+      if (path.length) path[path.length - 1] = { x: spot.x, y: spot.y };
+      else path.push({ x: spot.x, y: spot.y });
+    }
     r.path = path;
     r.spot = spot;
     r.pose = 'stand';
@@ -493,7 +502,7 @@ export class Game {
       const dx = target.x - r.x;
       const dy = target.y - r.y;
       const dist = Math.hypot(dx, dy);
-      const step = SPEED * dt;
+      const step = (this.view3d ? (WORKING.has(r.status) ? HURRY : WALK) * (0.94 + (r.index % 5) * 0.03) : SPEED) * dt;
       r.walk += dt * 11;
       if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
         r.front = dx + dy > 0.001 || Math.abs(dx + dy) < 0.001;
