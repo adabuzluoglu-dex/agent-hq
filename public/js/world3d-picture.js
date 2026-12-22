@@ -326,7 +326,7 @@ export class Picture {
     this.frame = 0;
     this.level = -1;
     this.size = { w: 1, h: 1 };
-    this.look = { exposure: 1, glow: 0.05, night: 0, focus: 0, blur: 0, shafts: 0, sun: null, fade: 1, ao: 1 };
+    this.look = { exposure: 1, glow: 0.05, night: 0, focus: 0, blur: 0, shafts: 0, sun: null, fade: 1, ao: 1, hot: 0, hotColor: new THREE.Color('#ffd9a0') };
     this.before = new THREE.Matrix4();
     this.now = new THREE.Matrix4();
     this.inv = new THREE.Matrix4();
@@ -522,7 +522,7 @@ export class Picture {
     this.pass(m.film, {
       tIn: shown, tDepth: depth, tMeter: this.meters?.[0].texture || null, tGlow: this.glows?.[0].b.texture || null, tBlurA: this.glows?.[1]?.b.texture || null, tBlurB: this.glows?.[2]?.b.texture || null,
       uExposure: look.exposure, uGlow: look.glow, uNight: look.night, uTime: (this.frame % 600) / 60, uFocus: look.focus || 5, uBlur: look.focus ? look.blur : 0, uNear: cam.near, uFar: cam.far, uFade: look.fade ?? 1,
-      tMask: this.mask.texture, uHot: look.hot > 0.004 ? look.hot : 0, uHotColor: look.hotColor || m.film.uniforms.uHotColor.value, uLine: Math.max(1.4, h / 560),
+      tMask: this.mask.texture, uHot: look.hot > 0.004 ? look.hot : 0, uHotColor: look.hotColor, uLine: Math.max(1.4, h / 560),
     }, null);
     r.autoClear = auto;
   }

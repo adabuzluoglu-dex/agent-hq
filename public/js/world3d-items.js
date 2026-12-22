@@ -227,7 +227,6 @@ export const Items = {
   // Each frame: what the pointer is on (looked for only when it, or the view, moved).
   updateHot(dt) {
     const { look } = this.picture;
-    look.hotColor ||= new THREE.Color('#ffd9a0');
     const walking = Boolean(this.walker);
     const mouse = this.mouse;
     if (walking) {
@@ -246,7 +245,7 @@ export const Items = {
     if (this.held && !this.hot) this.setHot(this.held);
     // (fades in fast, out a little slower)
     const want = this.hot ? 1 : 0;
-    look.hot = look.hot === undefined ? 0 : look.hot + Math.sign(want - look.hot) * Math.min(Math.abs(want - look.hot), dt * (want ? 8 : 5));
+    look.hot += Math.sign(want - look.hot) * Math.min(Math.abs(want - look.hot), dt * (want ? 8 : 5));
     if (!look.hot && !this.hot && this.lit?.length) {
       this.lit.forEach((m) => m.layers.disable(HOT));
       this.lit = [];
