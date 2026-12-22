@@ -13,11 +13,12 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Access, AccessError, base32, checkPassword, cleanIp, deviceName, fromBase32, hashPassword, isLoopback, parseRange, rank, totpCode, totpStep } from '../server/access.js';
+import { randomId, Access, AccessError, base32, checkPassword, cleanIp, deviceName, fromBase32, hashPassword, isLoopback, parseRange, rank, totpCode, totpStep } from '../server/access.js';
 import { Alerts } from '../server/alerts.js';
 import { FIXES, checkup } from '../server/checkup.js';
 import { Tls, TlsError, derInteger, makeCertificate } from '../server/tls.js';
 import { tailFile } from '../server/monitor.js';
+import { freePort } from './free-port.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-server-'));
@@ -414,8 +415,8 @@ await new Promise((r) => ollama.listen(0, '127.0.0.1', r));
 const data = path.join(tmp, 'data');
 fs.mkdirSync(data);
 fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ localUrl: `http://127.0.0.1:${ollama.address().port}`, autoSetup: false, own: { on: false } }));
-const port = 4500 + Math.floor(Math.random() * 400);
-const httpsPort = port + 500;
+const port = await freePort();
+const httpsPort = await freePort();
 const OWNER = 'owner-code-123456';
 // (0.0.0.0: so another address of this computer can play "another computer")
 const env = { ...process.env, PORT: String(port), HOST: '0.0.0.0', DATA_DIR: data, ACCESS_TOKEN: OWNER, AGENTHQ_NO_AUTOSETUP: '1', NO_COLOR: '1' };
@@ -782,6 +783,8 @@ try {
   cmd = await agentCli(['user', 'invites']);
   const invId = (await call('/api/server/invites')).json?.[0]?.id;
   ok(cmd.code === 0 && /viewer/.test(cmd.stdout) && /phone/.test(cmd.stdout) && invId && cmd.stdout.includes(invId), `agent user invites (${show(cmd)})`);
+  // (an id never starts with a dash: the command would take it for an option)
+  ok(Array.from({ length: 2000 }, () => randomId()).every((id) => /^[A-Za-z0-9_][\w-]{7}$/.test(id)), 'ids never start with a dash');
   cmd = await agentCli(['user', 'uninvite', invId]);
   ok(cmd.code === 0 && !(await call('/api/server/invites')).json?.length, `agent user uninvite (${show(cmd)})`);
   cmd = await agentCli(['server', 'alerts', 'limits', '--cpu', '85', '--notify', 'off']);

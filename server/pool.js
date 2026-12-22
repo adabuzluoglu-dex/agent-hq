@@ -59,7 +59,12 @@ export const MODES = ['fastest', 'helpers', 'here'];
 const MAC = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
 
 const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
-const randomId = (bytes = 6) => crypto.randomBytes(bytes).toString('base64url');
+const randomId = (bytes = 6) => {
+  for (;;) {
+    const id = crypto.randomBytes(bytes).toString('base64url');
+    if (id[0] !== '-') return id; // (the agent command would take "-…" for an option)
+  }
+};
 const sameText = (a, b) => {
   const x = Buffer.from(String(a));
   const y = Buffer.from(String(b));

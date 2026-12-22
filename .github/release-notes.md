@@ -28,7 +28,7 @@ Each package includes Node.js. On Windows the first start installs Ollama too, a
 - 🧠 **Brain 1 in the Chat**: ask what's going on and it reads the whole headquarters and reports. It can act too, asking you before each step, and send a report every morning. You choose how hard it thinks, from low to max.
 - 🖼️ **Pictures in the Chat**, made by the image AI on your PC, or by Gemini.
 - 👥 **The Chat gives the team tasks**, and the `agent` command does more: `agent task … --claude`, `--gemini`, `--browser` and `--file`, `agent chrome`, `agent accounts`, `agent run claude`.
-- 🐞 Fixed: the Accounts page got no live updates; on a phone the Chat's model list was squeezed to a sliver; a tool that takes a list was always refused; the live bar stayed in the old language after a switch.
+- 🐞 Fixed: the Accounts page got no live updates; on a phone the Chat's model list was squeezed to a sliver; a tool that takes a list was always refused; the live bar stayed in the old language after a switch; `agent user uninvite` and `agent key revoke` by ID sometimes said “Not found”; the `agent` command gave up when a connection broke once.
 
 **Good to know:** the packages are bigger, because the 3D people and furniture come with them and nothing is downloaded later. Posting was tested on pretend sites, not on the real Instagram, TikTok or YouTube, whose pages change often: watch the first post on each account. If the 3D view isn't smooth, choose *Balanced* or *Fast* under Settings › Graphics; Auto steps down by itself.
 

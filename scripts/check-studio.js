@@ -25,6 +25,7 @@ import { composeArgs, ffmpegBuild, ffmpegCandidates, findFfmpeg, h264Of, install
 import { HqInfo, hqToolSpecs } from '../server/hqinfo.js';
 import { cleanEngineJobs, engineJob, engineJobSettings } from '../public/js/sectors.js';
 import { findBrowsers } from '../server/browser.js';
+import { freePort } from './free-port.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 let failures = 0;
@@ -577,7 +578,7 @@ else {
     own: { on: false }, training: { on: false, perDay: 1 }, improve: { speed: false, reviews: false, playbooks: false, exams: false, tune: false },
     browser: { visible: false, allowLocal: true, policy: 'ask' }, coachGeminiKey: 'gm-key',
   }));
-  const port = 5900 + Math.floor(Math.random() * 300);
+  const port = await freePort();
   const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js'), '--no-open'], { env: { ...process.env, PORT: String(port), DATA_DIR: data, HQ_OWN: 'off', AGENTHQ_NO_AUTOSETUP: '1', HQ_CHROME_BIN: chrome.path, HQ_CHROME_FLAGS: FLAGS, HQ_CLAUDE_URL: 'http://127.0.0.1:9', HQ_GEMINI_URL: gemini.url, HQ_STUDIO_START: `${SITE}/upload` }, stdio: 'ignore' });
   const HQ = `http://127.0.0.1:${port}`;
   const api = async (p, { method = 'GET', body, headers = {} } = {}) => {
@@ -851,7 +852,7 @@ else {
     own: { on: false }, training: { on: false, perDay: 1 }, improve: { speed: false, reviews: false, playbooks: false, exams: false, tune: false },
     coachGeminiKey: 'gm-key',
   }));
-  const port = 6300 + Math.floor(Math.random() * 300);
+  const port = await freePort();
   const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js'), '--no-open'], { env: { ...process.env, PORT: String(port), DATA_DIR: data, HQ_OWN: 'off', AGENTHQ_NO_AUTOSETUP: '1', HQ_CLAUDE_URL: 'http://127.0.0.1:9', HQ_GEMINI_URL: gemini.url }, stdio: ['ignore', 'ignore', 'inherit'] });
   const HQ = `http://127.0.0.1:${port}`;
   const api = async (p, { method = 'GET', body } = {}) => {

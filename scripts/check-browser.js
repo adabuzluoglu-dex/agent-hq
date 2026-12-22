@@ -24,6 +24,7 @@ import { runTask } from '../server/providers.js';
 import { handle as mcpHandle, listTools, callTool } from '../server/hq-mcp.js';
 import { Library } from '../server/library.js';
 import { createBackup, readBackup, restoreBackup } from '../server/backup.js';
+import { freePort } from './free-port.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 let failures = 0;
@@ -543,7 +544,7 @@ if (!bin) {
     own: { on: false }, training: { on: false, perDay: 1 }, improve: { speed: false, reviews: false, playbooks: false, exams: false, tune: false },
     browser: { visible: false, allowLocal: true, policy: 'ask' },
   }));
-  const port = 5600 + Math.floor(Math.random() * 300);
+  const port = await freePort();
   const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js'), '--no-open'], { env: { ...process.env, PORT: String(port), DATA_DIR: data, HQ_OWN: 'off', AGENTHQ_NO_AUTOSETUP: '1', HQ_CHROME_BIN: bin.path, HQ_CHROME_FLAGS: FLAGS, HQ_CLAUDE_URL: 'http://127.0.0.1:9' }, stdio: 'ignore' });
   const HQ = `http://127.0.0.1:${port}`;
   const api = async (p, { method = 'GET', body } = {}) => {

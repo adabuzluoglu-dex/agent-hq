@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hfModelFiles, quantOf, resolveModelRef, searchHf } from '../server/anymodel.js';
 import { onlineModel, parseArgs, parseModelfile } from './agent.js';
+import { freePort } from './free-port.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let failures = 0;
@@ -218,12 +219,12 @@ await new Promise((r) => claudeApi.listen(0, '127.0.0.1', r));
 const data = path.join(tmp, 'data');
 fs.mkdirSync(data);
 fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ localUrl: `http://127.0.0.1:${ollama.address().port}`, autoSetup: false, own: { on: false }, coachClaudeKey: 'sk-test' }));
-const port = 4100 + Math.floor(Math.random() * 400);
+const port = await freePort();
 const env = { ...process.env, PORT: String(port), DATA_DIR: data, AGENTHQ_NO_AUTOSETUP: '1', NO_COLOR: '1', HQ_CLAUDE_URL: `http://127.0.0.1:${claudeApi.address().port}` };
 const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js'), '--no-open'], { env, stdio: 'ignore' });
-const agent = (args, { input = '', timeout = 60_000 } = {}) =>
+const agent = (args, { input = '', timeout = 60_000, more = {} } = {}) =>
   new Promise((resolve) => {
-    const child = execFile(process.execPath, [path.join(ROOT, 'scripts', 'agent.js'), ...args], { env, timeout, cwd: tmp }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr }));
+    const child = execFile(process.execPath, [path.join(ROOT, 'scripts', 'agent.js'), ...args], { env: { ...env, ...more }, timeout, cwd: tmp }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr }));
     child.stdin.end(input);
   });
 const show = (r) => `exit ${r.code}; ${r.stdout.slice(0, 300)} | ${r.stderr.slice(-300)}`.replace(/\n/g, '⏎');
@@ -238,6 +239,23 @@ try {
   ok(r.code === 0 && /Local AI/.test(r.stdout) && /Ollama/.test(r.stdout), `agent status (${show(r)})`);
   r = await agent(['list']);
   ok(r.code === 0 && /^NAME\s+SIZE/m.test(r.stdout) && /qwen3:4b\s+2\.5 GB/.test(r.stdout), `agent list (${show(r)})`);
+
+  // a connection that breaks before the answer: asked once more, and a delete that had worked is no error
+  {
+    const asked = [];
+    const shaky = http.createServer((req, res) => {
+      if (req.url === '/healthz') return res.end('{"ok":true}');
+      const what = `${req.method} ${req.url}`;
+      asked.push(what);
+      if (asked.filter((x) => x === what).length === 1) return req.socket.resetAndDestroy();
+      res.statusCode = req.method === 'DELETE' ? 404 : 200;
+      res.end(req.method === 'DELETE' ? '{"error":"access.noKey"}' : '[{"id":"k1","name":"ci-bot","prefix":"ahq_x","models":[]}]');
+    });
+    await new Promise((r) => shaky.listen(0, '127.0.0.1', r));
+    r = await agent(['key', 'revoke', 'ci-bot'], { more: { AGENT_HQ_URL: `http://127.0.0.1:${shaky.address().port}`, AGENT_HQ_KEY: 'ahq_test' } });
+    ok(r.code === 0 && /no longer works/.test(r.stdout) && asked.length === 4, `a broken connection is tried once more (${show(r)} ${asked.join(', ')})`);
+    shaky.close();
+  }
 
   // Claude and Gemini through Agent HQ's chat (it holds the keys)
   r = await agent(['run', 'claude', 'Say hi']);

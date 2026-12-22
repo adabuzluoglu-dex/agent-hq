@@ -66,7 +66,12 @@ export class AccessError extends Error {
 
 const now = () => Date.now();
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const randomId = (bytes = 6) => crypto.randomBytes(bytes).toString('base64url');
+export const randomId = (bytes = 6) => {
+  for (;;) {
+    const id = crypto.randomBytes(bytes).toString('base64url');
+    if (id[0] !== '-') return id; // (the agent command would take "-…" for an option)
+  }
+};
 const sameText = (a, b) => {
   const x = Buffer.from(String(a));
   const y = Buffer.from(String(b));

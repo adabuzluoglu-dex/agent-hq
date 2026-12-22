@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { appearance, cleanWardrobe, fits, maxDesigns, randomLook, styles } from '../public/js/characters.js';
 import { designPatch, startDesign } from '../public/js/character-studio.js';
 import { items } from '../public/js/world.js';
+import { freePort } from './free-port.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -356,7 +357,7 @@ async function browserCheck() {
   }
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-3d-'));
   fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ own: { on: false }, localUrl: 'http://127.0.0.1:9', autoSetup: false }));
-  const port = 3900 + Math.floor(Math.random() * 90);
+  const port = await freePort();
   // (no first-start setup: on a developer's PC, where CI isn't set, it would install Ollama or pull a model)
   const server = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js'), '--no-open'], { env: { ...process.env, PORT: String(port), DATA_DIR: data, AGENTHQ_NO_AUTOSETUP: '1', OLLAMA_HOST: '127.0.0.1:9', HQ_OLLAMA_SETUP_URL: 'http://127.0.0.1:9/none' }, stdio: 'ignore' });
   const wardrobe = process.argv.includes('--wardrobe');

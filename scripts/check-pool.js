@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Pool, PoolError, instanceId, magicPacket, makeJoinKey, portableBody, readJoinKey } from '../server/pool.js';
 import { inHours } from '../server/lend.js';
+import { freePort } from './free-port.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hq-pool-'));
@@ -196,8 +197,8 @@ function dataDir(name, cfg) {
 }
 const momData = dataDir('mother', { localUrl: urlOf(mom), defaultModel: 'qwen3:4b', localParallel: 1, modelSpeed: { 'qwen3:4b': { threads: 3, at: Date.now() } } });
 const kidData = dataDir('helper', { localUrl: urlOf(kid), localParallel: 2, modelSpeed: { 'qwen3:4b': { threads: 5, at: Date.now() } } });
-const port = 5000 + Math.floor(Math.random() * 400);
-const kidPort = port + 1;
+const port = await freePort();
+const kidPort = await freePort();
 const OWNER = 'owner-code-123456';
 const start = (p, data, extra = {}) => spawn(process.execPath, [path.join(ROOT, 'server', 'index.js'), '--no-open'], { env: { ...process.env, PORT: String(p), DATA_DIR: data, AGENTHQ_NO_AUTOSETUP: '1', NO_COLOR: '1', ...extra }, stdio: 'ignore' });
 const mother = start(port, momData, { HOST: '0.0.0.0', ACCESS_TOKEN: OWNER });
@@ -248,7 +249,7 @@ try {
   ok(r.status === 200 && r.json.on === true && r.json.workers.length === 0 && r.json.local?.slots === 1, `the mother's pool: on, nobody yet (${r.text.slice(0, 200)})`);
   ok(!r.json.lend?.joined, 'the mother lends to nobody');
   // HTTPS on, so the helper checks the mother's certificate by the key's fingerprint
-  r = await M('/api/server/settings', { method: 'PUT', body: { https: { on: true, port: port + 500 } } });
+  r = await M('/api/server/settings', { method: 'PUT', body: { https: { on: true, port: await freePort() } } });
   ok(r.status === 200, `HTTPS on at the mother (${r.text.slice(0, 200)})`);
   await until(async () => (await M('/api/server')).json?.listen?.https?.running, 10_000);
   r = await M('/api/server/pool/key', { method: 'POST', body: {} });

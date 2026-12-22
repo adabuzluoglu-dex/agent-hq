@@ -130,15 +130,26 @@ export function parseArgs(list) {
 
 // ---------- Agent HQ ----------
 
+// A connection that broke before the answer came (Wi-Fi, a server that restarts
+// its HTTPS): what can safely be asked again is asked once more.
+const BROKEN = new Set(['ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET']);
+
 async function api(pathname, { method = 'GET', body, raw, timeout = 120_000 } = {}) {
-  let res;
-  try {
-    res = await fetch(BASE + pathname, {
+  const ask = () =>
+    fetch(BASE + pathname, {
       method,
       headers: { 'Content-Type': raw ? 'application/octet-stream' : 'application/json', ...authHeaders() },
       body: raw ?? (body ? JSON.stringify(body) : undefined),
       duplex: raw ? 'half' : undefined,
       signal: AbortSignal.timeout(timeout),
+    });
+  let res;
+  try {
+    res = await ask().catch(async (err) => {
+      if (!['GET', 'DELETE'].includes(method) || !BROKEN.has(err?.cause?.code)) throw err;
+      const again = await ask();
+      // (gone already: the first try did it, only its answer was lost)
+      return method === 'DELETE' && again.status === 404 ? new Response('{"ok":true}') : again;
     });
   } catch (err) {
     throw new CliError(`Agent HQ didn't answer at ${BASE}.`, err?.cause?.code || err?.message || '');

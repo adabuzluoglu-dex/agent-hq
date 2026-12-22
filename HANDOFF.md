@@ -724,6 +724,12 @@ curl localhost:3941/own/v1/models
 - Use `X-Forwarded-For: <ip>` from 127.0.0.1 to play another device (the server trusts a proxy on this PC). For the `agent` command, which can't add headers, use another address of this computer (127.0.0.2 on Linux/Windows, a LAN address) with the server on `HOST=0.0.0.0`.
 - A Host header that isn't localhost makes even a loopback request "remote" (e.g. http://192.0.2.2:4211 from the same machine).
 
+### Checks that failed now and then (found by the 0.2.1 release)
+
+- **Ports:** the checks start their servers on `await freePort()` (`scripts/free-port.js`), never on a random number in a range: the old range of check-studio held 6000, which `fetch` refuses ("bad port").
+- **IDs** (`randomId` in access.js and pool.js) never start with `-`: the `agent` command took such an ID for an option.
+- **`agent` over HTTPS** once got ECONNRESET on a macOS runner; why is not known. `api()` in agent.js now asks a GET or DELETE once more when the connection broke.
+
 ### Checks on the user's PC (found when the work moved to a Windows laptop with Node 24)
 
 - GitHub's Windows machines give `TEMP` as a short 8.3 path (`C:\Users\RUNNER~1\…`) while `LOCALAPPDATA` is the long one. A check that keeps files under `os.tmpdir()` slips past the documents folder's system-folder rule there, but not on an ordinary PC, where TEMP is inside `%LOCALAPPDATA%`. Make such test folders in the home folder on Windows and macOS, as check-docs.js does.
