@@ -81,6 +81,7 @@
 
   <!-- map controls -->
   <div id="mapdock" class="frame" role="toolbar" aria-label="Map">
+    <button data-tool="walk" data-i18n-title="tool.walk" aria-label="Walk about" hidden>🚶</button>
     <button data-tool="follow" data-i18n-title="tool.follow" aria-label="Follow">🎯</button>
     <button data-tool="zoomin" data-i18n-title="tool.zoomin" aria-label="Zoom in">＋</button>
     <button data-tool="zoomout" data-i18n-title="tool.zoomout" aria-label="Zoom out">－</button>
@@ -123,6 +124,16 @@
   <dialog id="debugger" class="frame wide"></dialog>
   <dialog id="coach" class="frame wide"></dialog>
   <dialog id="looks" class="frame wide"></dialog>
+
+  <!-- the 3D headquarters: the card of the thing or person clicked, and what shows while one walks about (world-card.js) -->
+  <section id="world-card" class="frame" role="dialog" hidden></section>
+  <div id="walk-hud" hidden>
+    <i class="wk-dot" aria-hidden="true"></i>
+    <div class="wk-room" aria-live="polite"></div>
+    <button type="button" class="wk-hint" data-walk-use hidden></button>
+    <div class="wk-pad" aria-hidden="true"><i></i></div>
+    <div class="wk-foot"><span class="wk-keys"></span><button type="button" data-walk-out></button></div>
+  </div>
 
   <div id="toasts"></div>
 

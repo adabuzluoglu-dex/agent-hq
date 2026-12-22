@@ -210,7 +210,7 @@ vec3 hqRoom( vec3 p, vec3 n ) {
   float hqGlass = min( min( max( p.z, 0.0 ), ${H}.0 - p.z ), ${W}.0 - p.x );
   hqSky = mix( uSkyIn, min( 1.0, uSkyIn + 0.62 * exp( - hqGlass * 0.42 ) ), uWindows );
   vec3 q = vec3( p.x / ${W}.0, p.z / ${H}.0, clamp( p.y / ${TOP.toFixed(1)}, 0.02, 0.98 ) );
-  vec4 r = texture( uRoomR, q ); vec4 g = texture( uRoomG, q ); vec4 b = texture( uRoomB, q );
+  vec4 r = textureLod( uRoomR, q, 0.0 ); vec4 g = textureLod( uRoomG, q, 0.0 ); vec4 b = textureLod( uRoomB, q, 0.0 );
   vec3 way = r.yzw + g.yzw + b.yzw; vec3 all = vec3( r.x, g.x, b.x ); float len = length( way ); float sum = max( all.r + all.g + all.b, 1e-5 );
   float one = clamp( len / sum, 0.0, 1.0 ); hqFrom = len > 1e-5 ? way / len : vec3( 0.0, 1.0, 0.0 );
   float c = dot( n, hqFrom ) * 0.5 + 0.5;
@@ -233,7 +233,7 @@ vec3 hqRoom( vec3 p, vec3 n ) {
   #ifdef STANDARD
     // (a soft shine from where most of the light comes)
     if ( hqInside > 0.0 ) {
-      PhysicalMaterial hqSoft = material; hqSoft.roughness = max( material.roughness, 0.24 );
+      PhysicalMaterial hqSoft = material; hqSoft.roughness = max( material.roughness, 0.34 );
       vec3 hqL = normalize( ( viewMatrix * vec4( hqFrom, 0.0 ) ).xyz );
       reflectedLight.directSpecular += hqBeam * uRoomGain * hqInside * saturate( dot( normal, hqL ) ) * BRDF_GGX( hqL, geometryViewDir, geometryNormal, hqSoft ) * 0.8;
     }
@@ -313,7 +313,7 @@ const SOFT = `#elif defined( SHADOWMAP_TYPE_PCF_SOFT )
     float hqBlock = 0.0; float hqN = 0.0; float hqWide = 0.2 / hqSpan;
     for ( int i = 0; i < 6; i ++ ) {
       float r = sqrt( ( float( i ) + 0.5 ) / 6.0 ) * hqWide; float a = float( i ) * 2.3999632 + hqTurn;
-      float d = unpackRGBAToDepth( texture2D( shadowMap, shadowCoord.xy + vec2( cos( a ), sin( a ) ) * r ) );
+      float d = unpackRGBAToDepth( textureLod( shadowMap, shadowCoord.xy + vec2( cos( a ), sin( a ) ) * r, 0.0 ) );
       if ( d < shadowCoord.z ) { hqBlock += d; hqN += 1.0; }
     }
     if ( hqN < 0.5 ) shadow = 1.0;
@@ -323,7 +323,7 @@ const SOFT = `#elif defined( SHADOWMAP_TYPE_PCF_SOFT )
       shadow = 0.0;
       for ( int i = 0; i < 10; i ++ ) {
         float r = sqrt( ( float( i ) + 0.5 ) / 10.0 ) * hqDisc; float a = float( i ) * 2.3999632 + hqTurn;
-        shadow += texture2DCompare( shadowMap, shadowCoord.xy + vec2( cos( a ), sin( a ) ) * r, shadowCoord.z );
+        shadow += step( shadowCoord.z, unpackRGBAToDepth( textureLod( shadowMap, shadowCoord.xy + vec2( cos( a ), sin( a ) ) * r, 0.0 ) ) );
       }
       shadow *= 0.1;
     }

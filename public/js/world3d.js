@@ -52,6 +52,9 @@ import { Picture } from './world3d-picture.js';
 import { FloorMirror, RoomLight, aimSun } from './world3d-light.js';
 import { forgetWorld, loadWorld, picturesReady, prop } from './world3d-props.js';
 import { CEILING, Rooms } from './world3d-rooms.js';
+import { Items } from './world3d-items.js';
+import { Walk } from './world3d-walk.js';
+import { Effects } from './world3d-fx.js';
 import { appearance } from './characters.js';
 import { prepare as prepareWalks } from './world3d-nav.js';
 import { blur, makeCanvas, toTexture } from './world3d-kit.js';
@@ -197,6 +200,8 @@ export class World3D {
         this.roomLight.bake();
         this.mergeStatic();
         this.buildProps();
+        this.buildThings();
+        this.fx = new Effects(this.scene);
       },
       () => {
         this.buildEffects();
@@ -274,7 +279,7 @@ export class World3D {
     await loadPeople();
     await Promise.all(arr.map((r) => prepareLook(appearance(r.index, r.data))));
     for (const r of arr) this.addPerson(r);
-    this.selRing = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.5, 64), new THREE.MeshBasicMaterial({ color: '#ffd36b', transparent: true, opacity: 0.9, depthWrite: false }));
+    this.selRing = new THREE.Mesh(new THREE.RingGeometry(0.4, 0.45, 72), new THREE.MeshBasicMaterial({ color: '#ffd36b', transparent: true, opacity: 0.9, depthWrite: false }));
     this.selRing.rotation.x = -Math.PI / 2;
     this.selRing.visible = false;
     this.scene.add(this.selRing);
@@ -337,7 +342,7 @@ export class World3D {
     const labels = this.game.labels3d || this.game.labels || {};
     // (from far away on a small screen they would cover each other)
     const distance = this.camera.position.distanceTo(this.controls.target);
-    const near = distance > 4 && distance < Math.min(37, this.canvas.clientWidth * .034);
+    const near = !this.walker && distance > 4 && distance < Math.min(37, this.canvas.clientWidth * .034);
     if (labels === this.roomLabelsFor && near === this.roomLabelsNear) return;
     this.roomLabelsFor = labels;
     this.roomLabelsNear = near;
@@ -526,19 +531,27 @@ export class World3D {
     this.updateWorld(t);
     this.updateLights(dt, sky);
     this.city.update(dt, t, sky, { hour: (g.clock?.hour ?? 12) + (g.clock?.minute ?? 0) / 60 });
-    this.updateCamera(dt);
-    this.controls.update(dt);
+    if (this.walker) this.updateWalker(dt);
+    else {
+      this.updateCamera(dt);
+      this.controls.update(dt);
+    }
+    this.updateRing();
+    this.updateHot(dt);
+    this.updateThings(dt);
     if (this.frame % 10 === 0) this.placeProps();
     // the shadows: every frame on full detail, every other or third frame below
     const every = this.quality >= 2 ? 1 : this.quality === 1 ? 2 : 3;
     if (this.frame % every === 0) {
       const away = this.camera.position.distanceTo(this.controls.target);
-      aimSun(this.sky.sun, this.sky.lightDir, _v.copy(this.controls.target), Math.min(46, away * 0.7 + 7), this.quality >= 1 ? this.frame : -1);
+      aimSun(this.sky.sun, this.sky.lightDir, _v.copy(this.controls.target), this.indoors ? 14 : Math.min(46, away * 0.7 + 7), this.quality >= 1 ? this.frame : -1);
       this.renderer.shadowMap.needsUpdate = true;
     }
-    Object.assign(this.picture.look, { exposure: this.sky.exposure ?? 1, glow: 0.035 + sky.night * 0.04, night: sky.night, sun: this.sky.sun, shafts: this.indoors ? 0.012 : 0 });
+    // (inside, the lamps count more than the sky: the lens opens less at night)
+    const open = this.sky.exposure ?? 1;
+    Object.assign(this.picture.look, { exposure: this.indoors ? 1.05 + (open - 1.05) * 0.2 : open, key: this.indoors ? 0.175 : 0.2, glow: 0.035 + sky.night * 0.04, night: sky.night, sun: this.sky.sun, shafts: this.indoors ? 0.012 : 0 });
     // (the polished floors show the room only near enough to see it)
-    this.mirror.on = this.quality >= 2 && this.camera.position.distanceTo(this.controls.target) < 48;
+    this.mirror.on = this.quality >= 2 && this.camera.position.distanceTo(this.controls.target) < 26;
     this.picture.render(dt, () => this.mirror.render(this.renderer, this.scene, this.camera, this.floorMeshes));
     this.labelRenderer.render(this.scene, this.camera);
     this.spaceNames();
@@ -588,8 +601,17 @@ export class World3D {
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
     p.heading += diff * Math.min(1, dt * 7);
+    const facing = this.held?.person === p && this.walker && r.pose === 'stand';
+    if (!moving && (facing || r.spot?.turn !== undefined)) {
+      want = facing ? Math.atan2(this.walker.x - r.x, this.walker.z - r.y) : r.spot.turn;
+      diff = Math.atan2(Math.sin(want - p.heading), Math.cos(want - p.heading));
+      p.heading += diff * Math.min(1, dt * 4);
+    }
     const state = this.stateOf(p, r, t, moving);
     const lying = state.pose === 'sleep';
+    // (the shape one clicks on follows the pose)
+    p.hit.scale.set(1, lying ? 0.35 : state.pose === 'sit' ? 0.72 : 1, lying ? 2.3 : 1);
+    p.hit.position.y = lying ? 0.15 : state.pose === 'sit' ? 0.68 : 0.95;
     if (lying) {
       // on the day bed: the head to the north, on the pillow
       p.heading = 0;
@@ -601,6 +623,8 @@ export class World3D {
     const d = this.camera.position.distanceTo(p.root.position) * Math.tan((this.camera.fov * Math.PI) / 360) * 2.9;
     const near = this.quality >= 2 ? 7.5 : this.quality === 1 ? 6 : 4;
     p.person.detail(d < near ? 0 : d < near * 3 ? 1 : 2);
+    // walking about, one knows the people close by; who needs an answer calls from anywhere
+    p.label.visible = !this.walker || d < 8 || r.status === 'asking';
     p.motion.update(dt, t, state);
     this.updateTag(p, t);
   }
@@ -633,6 +657,13 @@ export class World3D {
       s.act = acts[tag] || '';
       if (['tablet', 'phone'].includes(s.act)) s.look = { x: 0.05, y: 1.2, z: 0.6 };
       s.top = place.top;
+    }
+    // someone you walk up to looks at you (a busy one only when you're right there); the one you talk to all the time
+    if (this.walker) {
+      const near = Math.hypot(this.walker.x - r.x, this.walker.z - r.y);
+      const talkedTo = this.held?.person === p;
+      if (talkedTo || near < (busy ? 1.3 : 2.4)) Object.assign(s, { look: this.toLocal(p, this.camera.position), smile: Math.max(s.smile, talkedTo ? 0.55 : 0.32) });
+      if (talkedTo && s.pose === 'stand') s.act = '';
     }
     // someone who needs your answer looks up at you, and waves now and then
     if (status === 'asking') {
@@ -985,7 +1016,7 @@ export class World3D {
     }
     if (this.goldBars) this.goldBars.count = Math.max(2, Math.round(this.goldTotal * clamp01(w.hoard ?? 0.4)));
     if (this.rackTime) this.rackTime.value = t;
-    if (this.globe) this.globe.rotation.y = (this.globeTurn ?? 0) + t * 0.05;
+    if (this.globe) this.globe.rotation.y = (this.globeTurn || 0) + t * 0.05;
     if (this.robotArm) {
       // (it reaches, turns, sets down; busier while someone runs a tool of theirs)
       const busy = [...this.game.residents.values()].some((r) => r.status === 'running');
@@ -995,6 +1026,12 @@ export class World3D {
       a1.rotation.z = 0.42 + Math.sin(k * 0.9 + 0.6) * 0.3;
       a2.rotation.z = -1.25 + Math.sin(k * 1.24) * 0.36;
       a3.rotation.z = -0.7 + Math.sin(k * 0.9 + 1.4) * 0.3;
+      if (this.waving > 0) {
+        // (somebody waved at it)
+        a1.rotation.z = 0.05;
+        a2.rotation.z = -0.2 + Math.sin(t * 9) * 0.35;
+        a3.rotation.z = Math.sin(t * 9 + 0.6) * 0.5;
+      }
     }
     if (this.printer) {
       const { beam, head, x } = this.printer;
@@ -1143,14 +1180,16 @@ export class World3D {
     c.target.x = Math.max(-2, Math.min(W + 2, c.target.x));
     c.target.z = Math.max(-2, Math.min(H + 2, c.target.z));
     c.target.y = Math.max(0, Math.min(2, c.target.y));
-    if (this.selRing) {
-      const p = this.residents.get(this.game.selected);
-      this.selRing.visible = Boolean(p);
-      if (p) {
-        this.selRing.position.set(p.r.x, 0.012, p.r.y);
-        this.selRing.material.opacity = 0.6 + Math.sin(this.game.time * 4) * 0.3;
-      }
-    }
+  }
+
+  // The ring under the agent whose page or card is open (not at one's own feet, walking about).
+  updateRing() {
+    const p = this.walker ? null : this.residents.get(this.game.selected);
+    this.selRing.visible = Boolean(p) && p.r.pose !== 'sleep';
+    if (!p) return;
+    this.selRing.position.set(p.r.x, 0.022, p.r.y);
+    this.selRing.material.color.set(p.r.data.color || '#ffd36b');
+    this.selRing.material.opacity = 0.62 + Math.sin(this.game.time * 3) * 0.22;
   }
 
   // The floor the camera sees, as four grid points (for the minimap).
@@ -1268,7 +1307,7 @@ export class World3D {
   setInsets(right, bottom, top = 60, left = 0) {
     this.insets = { right, bottom, top, left };
     this.applyViewOffset();
-    if (!this.userMoved) this.fit();
+    if (!this.userMoved && !this.walker) this.fit();
   }
 
   viewSize() {
@@ -1278,6 +1317,10 @@ export class World3D {
 
   // The floor is centred between the panels that cover the screen.
   applyViewOffset() {
+    if (this.walker) {
+      this.camera.clearViewOffset();
+      return;
+    }
     const fw = this.canvas.clientWidth || 1;
     const fh = this.canvas.clientHeight || 1;
     const { right, bottom, top, left } = this.insets;
@@ -1298,53 +1341,64 @@ export class World3D {
     const ratio = this.renderer.getPixelRatio();
     this.picture?.setSize(w, h, ratio);
     if (this.quality >= 2) this.mirror.setSize((w * ratio) / 2, (h * ratio) / 2);
-    if (!this.userMoved) this.fit();
+    if (this.walker) {
+      if (this.walker.coming >= 1) {
+        this.camera.fov = this.walkFov();
+        this.camera.updateProjectionMatrix();
+      }
+    } else if (!this.userMoved) this.fit();
   }
 
-  // ---------- clicks: an agent opens its panel; an office, its agent ----------
+  // ---------- clicks: someone, something, or a place of the floor (world3d-items.js) ----------
 
   bindInput() {
     const c = this.canvas;
-    const ray = new THREE.Raycaster();
-    const ndc = new THREE.Vector2();
     let down = null;
-    const pick = (e) => {
-      const rect = c.getBoundingClientRect();
-      ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
-      ray.setFromCamera(ndc, this.camera);
-      const hits = ray.intersectObjects([...this.residents.values()].map((p) => p.hit), false);
-      if (hits.length) return hits[0].object.userData.agentId;
-      // the floor: an office belongs to its agent
-      const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-      const at = new THREE.Vector3();
-      if (!ray.ray.intersectPlane(plane, at)) return null;
-      const room = roomOf(Math.floor(at.x), Math.floor(at.z));
-      if (room?.kind === 'office') for (const p of this.residents.values()) if (p.r.data.office === room.office) return p.r.id;
-      return null;
+    const at = (e) => {
+      this.mouse = { x: e.clientX, y: e.clientY, type: e.pointerType, down: Boolean(e.buttons), key: '' };
     };
     c.addEventListener('pointerdown', (e) => {
-      down = { x: e.clientX, y: e.clientY, at: performance.now() };
+      at(e);
+      down = { x: e.clientX, y: e.clientY, button: e.button };
     });
     c.addEventListener('pointerup', (e) => {
-      if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) {
-        if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) this.followId = null;
-        down = null;
+      const moved = !down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > (e.pointerType === 'mouse' ? 6 : 12);
+      const { button } = down || {};
+      at(e);
+      if (down && moved) this.followId = null;
+      down = null;
+      if (moved || this.walker) return;
+      if (this.aiming) {
+        // (a right click changes one's mind)
+        this.endAim(button === 2 ? null : this.placeFor(this.pointAt(e.clientX, e.clientY)));
         return;
       }
-      down = null;
-      const id = pick(e);
+      if (button === 2) return;
+      const on = this.pointAt(e.clientX, e.clientY);
+      if (!on) return;
+      if (this.game.onPoint) {
+        this.game.onPoint(on);
+        return;
+      }
+      const id = on.person?.r.id || (on.office !== undefined && [...this.residents.values()].find((p) => p.r.data.office === on.office)?.r.id);
       if (id) this.game.onSelect(id);
     });
     c.addEventListener('pointermove', (e) => {
-      if (e.buttons) return;
-      c.style.cursor = pick(e) ? 'pointer' : 'grab';
+      if (e.pointerType === 'mouse' && !e.buttons) {
+        const key = this.mouse?.key;
+        at(e);
+        this.mouse.key = key;
+      }
+    });
+    c.addEventListener('pointerleave', () => {
+      this.mouse = null;
+      if (!this.aiming) this.setHot(null);
     });
     c.addEventListener('dblclick', (e) => {
-      const rect = c.getBoundingClientRect();
-      ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
-      ray.setFromCamera(ndc, this.camera);
-      const at = new THREE.Vector3();
-      if (ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), at)) this.camGoal = { target: at, distance: Math.max(5, this.camera.position.distanceTo(this.controls.target) * 0.6) };
+      if (this.walker) return;
+      const on = this.pointAt(e.clientX, e.clientY);
+      const to = on?.floor || (on?.thing ? on.thing.box.getCenter(new THREE.Vector3()).setY(0.6) : null);
+      if (to) this.camGoal = { target: to.clone(), distance: Math.max(5, this.camera.position.distanceTo(this.controls.target) * 0.6) };
     });
   }
 
@@ -1353,6 +1407,7 @@ export class World3D {
     this.disposed = true;
     window.removeEventListener('resize', this.onResize);
     this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
+    this.unbindWalk?.();
     this.controls.dispose();
     this.picture?.dispose();
     this.mirror.dispose();
@@ -1375,4 +1430,4 @@ export class World3D {
   }
 }
 
-Object.assign(World3D.prototype, Rooms);
+Object.assign(World3D.prototype, Rooms, Items, Walk);

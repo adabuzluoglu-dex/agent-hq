@@ -14,10 +14,15 @@
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 
+// The layer the shapes that are lit up now are on (world3d-items.js): only the outline's mask draws it.
+export const HOT = 2;
+
 const VERT = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4( position.xy, 1.0, 1.0 ); }';
 const HALF = { type: THREE.HalfFloatType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, stencilBuffer: false, generateMipmaps: false };
 
-const shader = (fragmentShader, uniforms, defines = {}) => new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader, uniforms: Object.fromEntries(Object.entries(uniforms).map(([k, v]) => [k, { value: v }])), defines, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false });
+// (the passes' pictures have one size: saying so lets them be read inside loops and branches, which some drivers refuse otherwise)
+const AT0 = '#define at0( s, p ) textureLod( s, p, 0.0 )\n';
+const shader = (fragmentShader, uniforms, defines = {}) => new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: AT0 + fragmentShader, uniforms: Object.fromEntries(Object.entries(uniforms).map(([k, v]) => [k, { value: v }])), defines, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false });
 
 // How far each frame is set aside (a Halton sequence).
 const JITTER = Array.from({ length: 16 }, (_, i) => {
@@ -44,12 +49,12 @@ uniform sampler2D tDepth;
 uniform mat4 uProj; uniform mat4 uProjInv; uniform vec2 uTexel; uniform float uRadius; uniform float uFrame;
 ${NOISE}
 vec3 at( vec2 uv ) {
-  float d = texture2D( tDepth, uv ).x;
+  float d = at0( tDepth, uv ).x;
   vec4 p = uProjInv * vec4( vec3( uv, d ) * 2.0 - 1.0, 1.0 );
   return p.xyz / p.w;
 }
 void main() {
-  float d0 = texture2D( tDepth, vUv ).x;
+  float d0 = at0( tDepth, vUv ).x;
   if ( d0 >= 0.99999 ) { gl_FragColor = vec4( 1.0, 1.0, 0.0, 1.0 ); return; }
   vec3 P = at( vUv );
   // (the surface's way from its neighbours: the nearer pair, so edges stay sharp)
@@ -97,11 +102,11 @@ const AO_BLUR = `
 precision highp float;
 varying vec2 vUv; uniform sampler2D tAo; uniform vec2 uStep;
 void main() {
-  vec4 c = texture2D( tAo, vUv ); float sum = c.x * 0.28; float w = 0.28;
+  vec4 c = at0( tAo, vUv ); float sum = c.x * 0.28; float w = 0.28;
   for ( int i = 1; i <= 3; i ++ ) {
     float g = i == 1 ? 0.22 : i == 2 ? 0.11 : 0.05;
     for ( int s = -1; s <= 1; s += 2 ) {
-      vec4 q = texture2D( tAo, vUv + uStep * float( i * s ) );
+      vec4 q = at0( tAo, vUv + uStep * float( i * s ) );
       float k = g * max( 0.0, 1.0 - abs( q.y - c.y ) / ( 0.035 * c.y + 0.02 ) );
       sum += q.x * k; w += k;
     }
@@ -118,7 +123,7 @@ varying vec2 vUv;
 uniform sampler2D tDepth; uniform sampler2D tShadow; uniform mat4 uInv; uniform mat4 uShadow; uniform vec3 uEye; uniform vec3 uSun; uniform vec3 uColor; uniform float uAmount; uniform float uFrame; uniform float uReach; uniform vec4 uBox; uniform float uTop;
 ${NOISE}
 void main() {
-  float d = texture2D( tDepth, vUv ).x;
+  float d = at0( tDepth, vUv ).x;
   vec4 p = uInv * vec4( vec3( vUv, d ) * 2.0 - 1.0, 1.0 ); vec3 to = p.xyz / p.w - uEye;
   float len = min( length( to ), uReach ); vec3 dir = normalize( to );
   float n = hqNoise( gl_FragCoord.xy + uFrame * 5.588238 );
@@ -127,7 +132,7 @@ void main() {
     float t = ( float( i ) + n ) / float( STEPS );
     vec3 q = uEye + dir * len * t;
     vec4 s = uShadow * vec4( q, 1.0 ); vec3 c = s.xyz / s.w;
-    float open = step( c.z - 0.0012, unpackRGBAToDepth( texture2D( tShadow, c.xy ) ) );
+    float open = step( c.z - 0.0012, unpackRGBAToDepth( at0( tShadow, c.xy ) ) );
     // (the haze is inside the building; outside there's hardly any)
     vec2 inX = step( uBox.xy, q.xz ) * step( q.xz, uBox.zw );
     float dens = mix( 0.12, 1.0, inX.x * inX.y * step( q.y, uTop ) );
@@ -145,13 +150,13 @@ precision highp float;
 varying vec2 vUv; uniform sampler2D tScene; uniform sampler2D tDepth; uniform sampler2D tAo; uniform sampler2D tShafts; uniform vec2 uAoTexel; uniform float uAo; uniform float uShafts; uniform float uNear; uniform float uFar;
 float lineOf( float d ) { return uNear * uFar / ( uFar - d * ( uFar - uNear ) ); }
 void main() {
-  vec4 c = texture2D( tScene, vUv );
+  vec4 c = at0( tScene, vUv );
   #if AO_ON
     // (the shading is smaller than the picture: only from texels at this depth)
-    float z = lineOf( texture2D( tDepth, vUv ).x ); vec2 g = vUv / uAoTexel - 0.5; vec2 f = fract( g ); vec2 b = ( floor( g ) + 0.5 ) * uAoTexel;
+    float z = lineOf( at0( tDepth, vUv ).x ); vec2 g = vUv / uAoTexel - 0.5; vec2 f = fract( g ); vec2 b = ( floor( g ) + 0.5 ) * uAoTexel;
     float s = 0.0; float w = 0.0;
     for ( int y = 0; y < 2; y ++ ) for ( int x = 0; x < 2; x ++ ) {
-      vec2 o = vec2( float( x ), float( y ) ); vec4 q = texture2D( tAo, b + o * uAoTexel );
+      vec2 o = vec2( float( x ), float( y ) ); vec4 q = at0( tAo, b + o * uAoTexel );
       float k = ( x == 0 ? 1.0 - f.x : f.x ) * ( y == 0 ? 1.0 - f.y : f.y ) * max( 0.002, 1.0 - abs( q.y - z ) / ( 0.05 * z + 0.02 ) );
       s += q.x * k; w += k;
     }
@@ -162,7 +167,7 @@ void main() {
     c.rgb *= mix( a3, vec3( 1.0 ), smoothstep( 1.4, 5.0, l ) );
   #endif
   #if SHAFTS_ON
-    c.rgb += texture2D( tShafts, vUv ).rgb * uShafts;
+    c.rgb += at0( tShafts, vUv ).rgb * uShafts;
   #endif
   gl_FragColor = vec4( min( c.rgb, vec3( 200.0 ) ), 1.0 );
 }`;
@@ -181,22 +186,22 @@ vec3 oldAt( vec2 uv ) {
   vec2 w0 = f * ( -0.5 + f * ( 1.0 - 0.5 * f ) ); vec2 w1 = 1.0 + f * f * ( -2.5 + 1.5 * f ); vec2 w2 = f * ( 0.5 + f * ( 2.0 - 1.5 * f ) ); vec2 w3 = f * f * ( -0.5 + 0.5 * f );
   vec2 w12 = w1 + w2; vec2 t0 = ( c - 1.0 ) * uTexel; vec2 t3 = ( c + 2.0 ) * uTexel; vec2 t12 = ( c + w2 / w12 ) * uTexel;
   vec4 r = vec4( 0.0 );
-  r += vec4( texture2D( tOld, vec2( t12.x, t0.y ) ).rgb, 1.0 ) * w12.x * w0.y;
-  r += vec4( texture2D( tOld, vec2( t0.x, t12.y ) ).rgb, 1.0 ) * w0.x * w12.y;
-  r += vec4( texture2D( tOld, t12 ).rgb, 1.0 ) * w12.x * w12.y;
-  r += vec4( texture2D( tOld, vec2( t3.x, t12.y ) ).rgb, 1.0 ) * w3.x * w12.y;
-  r += vec4( texture2D( tOld, vec2( t12.x, t3.y ) ).rgb, 1.0 ) * w12.x * w3.y;
+  r += vec4( at0( tOld, vec2( t12.x, t0.y ) ).rgb, 1.0 ) * w12.x * w0.y;
+  r += vec4( at0( tOld, vec2( t0.x, t12.y ) ).rgb, 1.0 ) * w0.x * w12.y;
+  r += vec4( at0( tOld, t12 ).rgb, 1.0 ) * w12.x * w12.y;
+  r += vec4( at0( tOld, vec2( t3.x, t12.y ) ).rgb, 1.0 ) * w3.x * w12.y;
+  r += vec4( at0( tOld, vec2( t12.x, t3.y ) ).rgb, 1.0 ) * w12.x * w3.y;
   return max( r.rgb / r.a, vec3( 0.0 ) );
 }
 void main() {
-  vec3 now = soft( texture2D( tNow, vUv ).rgb );
+  vec3 now = soft( at0( tNow, vUv ).rgb );
   // the nearest depth round here: an edge goes with what's in front
   float d = 1.0; vec2 dUv = vUv;
-  for ( int y = -1; y <= 1; y ++ ) for ( int x = -1; x <= 1; x ++ ) { vec2 q = vUv + vec2( float( x ), float( y ) ) * uTexel; float e = texture2D( tDepth, q ).x; if ( e < d ) { d = e; dUv = q; } }
+  for ( int y = -1; y <= 1; y ++ ) for ( int x = -1; x <= 1; x ++ ) { vec2 q = vUv + vec2( float( x ), float( y ) ) * uTexel; float e = at0( tDepth, q ).x; if ( e < d ) { d = e; dUv = q; } }
   vec4 p = uInv * vec4( vec3( dUv, d ) * 2.0 - 1.0, 1.0 ); vec4 q = uBefore * vec4( p.xyz / p.w, 1.0 );
   vec2 old = q.xy / q.w * 0.5 + 0.5 + ( vUv - dUv );
   vec3 m1 = vec3( 0.0 ); vec3 m2 = vec3( 0.0 );
-  for ( int y = -1; y <= 1; y ++ ) for ( int x = -1; x <= 1; x ++ ) { vec3 c = toY( soft( texture2D( tNow, vUv + vec2( float( x ), float( y ) ) * uTexel ).rgb ) ); m1 += c; m2 += c * c; }
+  for ( int y = -1; y <= 1; y ++ ) for ( int x = -1; x <= 1; x ++ ) { vec3 c = toY( soft( at0( tNow, vUv + vec2( float( x ), float( y ) ) * uTexel ).rgb ) ); m1 += c; m2 += c * c; }
   m1 /= 9.0; vec3 dev = sqrt( max( vec3( 0.0 ), m2 / 9.0 - m1 * m1 ) );
   float inside = step( 0.0, old.x ) * step( 0.0, old.y ) * step( old.x, 1.0 ) * step( old.y, 1.0 );
   vec3 h = toY( soft( oldAt( old ) ) );
@@ -212,7 +217,7 @@ void main() {
 const DOWN = `
 precision highp float;
 varying vec2 vUv; uniform sampler2D tIn; uniform vec2 uTexel; uniform float uFirst;
-vec3 s( float x, float y ) { vec3 c = texture2D( tIn, vUv + vec2( x, y ) * uTexel ).rgb; return uFirst > 0.5 ? c / ( 1.0 + max( c.r, max( c.g, c.b ) ) * 0.12 ) : c; }
+vec3 s( float x, float y ) { vec3 c = at0( tIn, vUv + vec2( x, y ) * uTexel ).rgb; return uFirst > 0.5 ? c / ( 1.0 + max( c.r, max( c.g, c.b ) ) * 0.12 ) : c; }
 void main() {
   vec3 a = s( -1.0, -1.0 ) + s( 1.0, -1.0 ) + s( -1.0, 1.0 ) + s( 1.0, 1.0 );
   vec3 b = s( -2.0, -2.0 ) + s( 2.0, -2.0 ) + s( -2.0, 2.0 ) + s( 2.0, 2.0 );
@@ -224,8 +229,8 @@ precision highp float;
 varying vec2 vUv; uniform sampler2D tIn; uniform sampler2D tBig; uniform vec2 uTexel; uniform float uMix;
 void main() {
   vec3 c = vec3( 0.0 );
-  for ( int y = -1; y <= 1; y ++ ) for ( int x = -1; x <= 1; x ++ ) c += texture2D( tIn, vUv + vec2( float( x ), float( y ) ) * uTexel ).rgb * ( x == 0 ? 2.0 : 1.0 ) * ( y == 0 ? 2.0 : 1.0 ) / 16.0;
-  gl_FragColor = vec4( mix( texture2D( tBig, vUv ).rgb, c, uMix ), 1.0 );
+  for ( int y = -1; y <= 1; y ++ ) for ( int x = -1; x <= 1; x ++ ) c += at0( tIn, vUv + vec2( float( x ), float( y ) ) * uTexel ).rgb * ( x == 0 ? 2.0 : 1.0 ) * ( y == 0 ? 2.0 : 1.0 ) / 16.0;
+  gl_FragColor = vec4( mix( at0( tBig, vUv ).rgb, c, uMix ), 1.0 );
 }`;
 
 // ---------- the eye ----------
@@ -238,10 +243,10 @@ void main() {
   float sum = 0.0; float w = 0.0;
   for ( int y = 0; y < 8; y ++ ) for ( int x = 0; x < 10; x ++ ) {
     vec2 p = ( vec2( float( x ), float( y ) ) + 0.5 ) / vec2( 10.0, 8.0 ); vec2 e = p - 0.5; float k = exp( - dot( e, e ) * 5.0 );
-    vec3 c = texture2D( tIn, p ).rgb; sum += log( max( dot( c, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.004 ) ) * k; w += k;
+    vec3 c = at0( tIn, p ).rgb; sum += log( max( dot( c, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.004 ) ) * k; w += k;
   }
   float want = clamp( pow( uRange.x / exp( sum / w ), 0.72 ), uRange.y, uRange.z );
-  gl_FragColor = vec4( mix( texture2D( tOld, vec2( 0.5 ) ).x, want, uRate ), 0.0, 0.0, 1.0 );
+  gl_FragColor = vec4( mix( at0( tOld, vec2( 0.5 ) ).x, want, uRate ), 0.0, 0.0, 1.0 );
 }`;
 
 // ---------- the developing ----------
@@ -251,6 +256,7 @@ varying vec2 vUv;
 uniform sampler2D tIn; uniform sampler2D tGlow; uniform sampler2D tDepth; uniform sampler2D tBlurA; uniform sampler2D tBlurB; uniform sampler2D tMeter;
 uniform vec2 uTexel; uniform float uExposure; uniform float uGlow; uniform float uVignette; uniform float uGrain; uniform float uTime; uniform float uSharp; uniform float uFringe; uniform float uNight;
 uniform float uFocus; uniform float uBlur; uniform float uNear; uniform float uFar; uniform float uFade;
+uniform sampler2D tMask; uniform float uHot; uniform vec3 uHotColor; uniform float uLine;
 float lineOf( float d ) { return uNear * uFar / ( uFar - d * ( uFar - uNear ) ); }
 vec3 curve( vec3 c ) {
   // the film curve (ACES, Stephen Hill's fit), as three.js develops
@@ -262,12 +268,12 @@ vec3 curve( vec3 c ) {
 vec3 srgb( vec3 c ) { return mix( c * 12.92, 1.055 * pow( max( c, vec3( 1e-6 ) ), vec3( 1.0 / 2.4 ) ) - 0.055, step( 0.0031308, c ) ); }
 float rnd( vec2 p ) { vec3 q = fract( vec3( p.xyx ) * 0.1031 ); q += dot( q, q.yzx + 33.33 ); return fract( ( q.x + q.y ) * q.z ); }
 vec3 scene( vec2 uv ) {
-  vec3 c = texture2D( tIn, uv ).rgb;
+  vec3 c = at0( tIn, uv ).rgb;
   #if LENS_ON
     if ( uBlur > 0.0 ) {
       // behind the focus the lens lets go: soft, then very soft
-      float z = lineOf( texture2D( tDepth, uv ).x ); float k = clamp( ( z - uFocus ) / z - 0.12, 0.0, 1.0 ) * uBlur;
-      vec3 a = texture2D( tBlurA, uv ).rgb; vec3 b = texture2D( tBlurB, uv ).rgb;
+      float z = lineOf( at0( tDepth, uv ).x ); float k = clamp( ( z - uFocus ) / z - 0.12, 0.0, 1.0 ) * uBlur;
+      vec3 a = at0( tBlurA, uv ).rgb; vec3 b = at0( tBlurB, uv ).rgb;
       c = k < 0.5 ? mix( c, a, k * 2.0 ) : mix( a, b, k * 2.0 - 1.0 );
     }
   #endif
@@ -278,10 +284,10 @@ void main() {
   #if RICH
     // the glass splits colours a hair at the very edge
     vec2 f = e * dot( e, e ) * uFringe; c = vec3( scene( vUv - f ).r, scene( vUv ).g, scene( vUv + f ).b );
-    vec3 n = ( texture2D( tIn, vUv + vec2( uTexel.x, 0.0 ) ).rgb + texture2D( tIn, vUv - vec2( uTexel.x, 0.0 ) ).rgb + texture2D( tIn, vUv + vec2( 0.0, uTexel.y ) ).rgb + texture2D( tIn, vUv - vec2( 0.0, uTexel.y ) ).rgb ) * 0.25;
+    vec3 n = ( at0( tIn, vUv + vec2( uTexel.x, 0.0 ) ).rgb + at0( tIn, vUv - vec2( uTexel.x, 0.0 ) ).rgb + at0( tIn, vUv + vec2( 0.0, uTexel.y ) ).rgb + at0( tIn, vUv - vec2( 0.0, uTexel.y ) ).rgb ) * 0.25;
     vec3 k = c / ( 1.0 + c ) - n / ( 1.0 + n ); c = max( vec3( 0.0 ), c * ( 1.0 + clamp( k * uSharp, -0.35, 0.35 ) ) );
-    c = mix( c, texture2D( tGlow, vUv ).rgb, uGlow );
-    c *= texture2D( tMeter, vec2( 0.5 ) ).x;
+    c = mix( c, at0( tGlow, vUv ).rgb, uGlow );
+    c *= at0( tMeter, vec2( 0.5 ) ).x;
   #else
     c = scene( vUv );
   #endif
@@ -294,6 +300,16 @@ void main() {
   c += ( vec3( 0.010, 0.004, -0.012 ) * smoothstep( 0.35, 0.95, l ) + vec3( -0.006, 0.0, 0.010 ) * ( 1.0 - smoothstep( 0.0, 0.35, l ) ) * ( 0.6 + 0.4 * uNight ) ) * step( 0.002, l );
   vec3 s = srgb( clamp( c, 0.0, 1.0 ) );
   s = mix( s, s * s * ( 3.0 - 2.0 * s ), 0.12 );
+  if ( uHot > 0.0 ) {
+    // what's pointed at: a soft line round its shape, a breath of light on it
+    float m = at0( tMask, vUv ).r; float ring = 0.0; float soft = 0.0;
+    for ( int i = 0; i < 12; i ++ ) {
+      float a = float( i ) * 0.5235988; vec2 d = vec2( cos( a ), sin( a ) ) * uTexel * uLine;
+      ring += at0( tMask, vUv + d ).r; soft += at0( tMask, vUv + d * 3.2 ).r;
+    }
+    float line = smoothstep( 0.0, 5.0, ring ) * ( 1.0 - m ); float halo = soft / 12.0 * ( 1.0 - m );
+    s = mix( s, uHotColor, clamp( line * 0.92 + halo * 0.24, 0.0, 1.0 ) * uHot ); s += uHotColor * m * 0.055 * uHot;
+  }
   float g = rnd( gl_FragCoord.xy + fract( uTime ) * 419.0 ) + rnd( gl_FragCoord.xy + fract( uTime * 1.7 ) * 271.0 + 71.0 ) - 1.0;
   s += g * ( uGrain * ( 1.0 - 0.6 * l ) + 0.6 / 255.0 );
   gl_FragColor = vec4( s * uFade, 1.0 );
@@ -315,6 +331,7 @@ export class Picture {
     this.now = new THREE.Matrix4();
     this.inv = new THREE.Matrix4();
     this.box = new THREE.Vector4(0, 0, 36, 22);
+    this.white = new THREE.MeshBasicMaterial({ color: '#ffffff', side: THREE.DoubleSide, fog: false, toneMapped: false });
     this.m = {
       join: shader(JOIN, { tScene: null, tDepth: null, tAo: null, tShafts: null, uAoTexel: new THREE.Vector2(), uAo: 1, uShafts: 1, uNear: 0.1, uFar: 100 }, { AO_ON: 1, SHAFTS_ON: 1 }),
       ao: shader(AO, { tDepth: null, uProj: new THREE.Matrix4(), uProjInv: new THREE.Matrix4(), uTexel: new THREE.Vector2(), uRadius: 0.9, uFrame: 0 }, { SLICES: 2, STEPS: 5 }),
@@ -324,7 +341,7 @@ export class Picture {
       down: shader(DOWN, { tIn: null, uTexel: new THREE.Vector2(), uFirst: 0 }),
       up: shader(UP, { tIn: null, tBig: null, uTexel: new THREE.Vector2(), uMix: 0.6 }),
       meter: shader(METER, { tIn: null, tOld: null, uRate: 1, uRange: new THREE.Vector3(0.2, 0.7, 2.2) }),
-      film: shader(FILM, { tIn: null, tMeter: null, tGlow: null, tDepth: null, tBlurA: null, tBlurB: null, uTexel: new THREE.Vector2(), uExposure: 1, uGlow: 0.05, uVignette: 0.34, uGrain: 0.018, uTime: 0, uSharp: 0.55, uFringe: 0.006, uNight: 0, uFocus: 5, uBlur: 0, uNear: 0.1, uFar: 100, uFade: 1 }, { RICH: 1, LENS_ON: 1 }),
+      film: shader(FILM, { tIn: null, tMeter: null, tGlow: null, tDepth: null, tBlurA: null, tBlurB: null, uTexel: new THREE.Vector2(), uExposure: 1, uGlow: 0.05, uVignette: 0.34, uGrain: 0.018, uTime: 0, uSharp: 0.55, uFringe: 0.006, uNight: 0, uFocus: 5, uBlur: 0, uNear: 0.1, uFar: 100, uFade: 1, tMask: null, uHot: 0, uHotColor: new THREE.Color(1, 0.85, 0.6), uLine: 2.2 }, { RICH: 1, LENS_ON: 1 }),
     };
   }
 
@@ -358,6 +375,7 @@ export class Picture {
     const rt = (rw, rh, o = {}) => new THREE.WebGLRenderTarget(Math.max(1, Math.round(rw)), Math.max(1, Math.round(rh)), { ...HALF, ...o });
     const depth = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
     this.main = rt(w, h, { depthBuffer: true, samples: this.level >= 1 ? 4 : 2, depthTexture: depth });
+    this.mask = rt(w / 2, h / 2, { type: THREE.UnsignedByteType });
     this.fresh = true;
     if (this.level < 1) return;
     const half = 0.5;
@@ -380,7 +398,7 @@ export class Picture {
 
   free() {
     this.main?.depthTexture?.dispose();
-    for (const t of [this.main, this.joined, this.aoA, this.aoB, this.air, ...(this.old || []), ...(this.meters || []), ...(this.glows || []).flatMap((g) => [g.a, g.b])]) t?.dispose();
+    for (const t of [this.main, this.mask, this.joined, this.aoA, this.aoB, this.air, ...(this.old || []), ...(this.meters || []), ...(this.glows || []).flatMap((g) => [g.a, g.b])]) t?.dispose();
     this.main = null;
     this.joined = this.aoA = this.aoB = this.air = null;
     this.old = null;
@@ -423,6 +441,20 @@ export class Picture {
     before?.();
     r.setRenderTarget(this.main);
     r.render(scene, cam);
+    if (look.hot > 0.004) {
+      // the shape of what's pointed at, white on black (seen through whatever stands before it)
+      const layers = cam.layers.mask;
+      const over = scene.overrideMaterial;
+      const env = scene.environment;
+      cam.layers.set(HOT);
+      scene.overrideMaterial = this.white;
+      scene.environment = null;
+      r.setRenderTarget(this.mask);
+      r.render(scene, cam);
+      cam.layers.mask = layers;
+      scene.overrideMaterial = over;
+      scene.environment = env;
+    }
     r.autoClear = false;
     const depth = this.main.depthTexture;
     let shown = this.main.texture;
@@ -490,6 +522,7 @@ export class Picture {
     this.pass(m.film, {
       tIn: shown, tDepth: depth, tMeter: this.meters?.[0].texture || null, tGlow: this.glows?.[0].b.texture || null, tBlurA: this.glows?.[1]?.b.texture || null, tBlurB: this.glows?.[2]?.b.texture || null,
       uExposure: look.exposure, uGlow: look.glow, uNight: look.night, uTime: (this.frame % 600) / 60, uFocus: look.focus || 5, uBlur: look.focus ? look.blur : 0, uNear: cam.near, uFar: cam.far, uFade: look.fade ?? 1,
+      tMask: this.mask.texture, uHot: look.hot > 0.004 ? look.hot : 0, uHotColor: look.hotColor || m.film.uniforms.uHotColor.value, uLine: Math.max(1.4, h / 560),
     }, null);
     r.autoClear = auto;
   }
@@ -497,6 +530,7 @@ export class Picture {
   dispose() {
     this.free();
     for (const mat of Object.values(this.m)) mat.dispose();
+    this.white.dispose();
     this.quad.dispose();
   }
 }

@@ -171,7 +171,7 @@ ok(!bothGreen && plan.signalAt('ew', 5) === 'green' && plan.signalAt('ns', 25) =
 
 // ---- people walk like people: round the furniture where it really stands ----
 const nav = await import('../public/js/world3d-nav.js');
-const { spots, deskSpots, bedSpots, W: PW, H: PH } = await import('../public/js/world.js');
+const { spots, deskSpots, bedSpots, roomOf, W: PW, H: PH } = await import('../public/js/world.js');
 nav.prepare();
 for (const it of plan.EXTRAS) {
   ok(it.x >= 0 && it.y >= 0 && it.x + it.w <= PW && it.y + it.d <= PH, `the ${it.kind} stands on the floor`);
@@ -207,6 +207,92 @@ ok(!missing && ways > 900, `a way from everywhere to everywhere in the 3D headqu
 ok(!through, `nobody walks through furniture or glass (${through})`);
 ok(nav.slide(3, 7, 0.5, 0)[0] > 3.4 && !nav.free(3.0, 2.5) && nav.slide(3.08, 3.6, 0, -0.9)[1] > 2.95, 'one who walks about goes on where it is free, and stops at a desk');
 ok(/walkPath\(r\.x, r\.y, spot\.x, spot\.y\)/.test(fs.readFileSync(path.join(PUBLIC, 'js', 'game.js'), 'utf8')), 'the agents walk those ways in 3D');
+
+// ---- everything can be used: what each thing is, its card in both languages, and what the agents do ----
+const T = await import('../public/js/world-things.js');
+const uiJs = fs.readFileSync(path.join(PUBLIC, 'js', 'ui.js'), 'utf8');
+const pieces = [...items, ...plan.EXTRAS, ...['painting', 'ringlamp', 'pendant'].map((kind) => ({ kind }))];
+const kinds = new Set(pieces.map((it) => T.keyOf(it.kind, it)));
+for (const it of pieces) ok(T.THINGS[T.keyOf(it.kind, it)] || T.PLAIN.includes(it.kind), `the ${it.kind} is something one can use (or plainly not)`);
+ok(Object.keys(T.THINGS).every((k) => kinds.has(k)), `every thing described is there (${Object.keys(T.THINGS).filter((k) => !kinds.has(k)).join() || kinds.size - 1})`);
+const tagged = new Set(spots.map((s) => s.tag));
+for (const [key, thing] of Object.entries(T.THINGS)) {
+  ok(thing.icon && thing.acts.length, `the ${key} has a sign and something to do`);
+  for (const act of thing.acts) {
+    const [what, arg] = act.split(':');
+    const known = what === 'open' ? T.PLACES[arg] : what === 'go' || what === 'gather' ? tagged.has(arg) : what === 'do' ? T.EFFECTS.includes(arg) : what === 'switch' ? ['light', 'fire'].includes(arg) : what === 'agent' ? ['tasks', 'journal', 'skills', 'files'].includes(arg) : ['ask', 'team', 'look'].includes(what);
+    ok(known, `${key}: "${act}" leads somewhere`);
+  }
+}
+for (const [place, { tab }] of Object.entries(T.PLACES)) ok(tab ? uiJs.includes(`['${tab}', `) : place === 'settings' || new RegExp(`\\n  ${place}: |\\n  ${place},`).test(uiJs), `the interface can open "${place}"`);
+
+// the cards themselves, drawn with the real words (a page isn't needed for that)
+const { WorldCard } = await import('../public/js/world-card.js');
+const { AGENTS } = await import('../server/agents.js');
+const team = AGENTS.map((a) => ({ ...a, live: { status: 'idle' }, brain: {}, stats: { done: 0 } }));
+Object.assign(globalThis, { matchMedia: () => ({ matches: false }), requestAnimationFrame: () => 0, cancelAnimationFrame: () => {}, document: globalThis.document || {}, innerWidth: 1200, innerHeight: 800 });
+const drawn = { addEventListener() {}, classList: { toggle() {}, contains: () => true }, style: {}, setAttribute() {}, querySelector: () => null, innerHTML: '', hidden: true };
+for (const lang of ['en', 'tr']) {
+  const words = JSON.parse(fs.readFileSync(path.join(PUBLIC, 'locales', `${lang}.json`), 'utf8'));
+  const missing = [];
+  const t = (key, vars = {}) => {
+    if (words[key] === undefined) missing.push(key);
+    return String(words[key] ?? key).replace(/\{(\w+)\}/g, (m, k) => (vars[k] === undefined ? m : String(vars[k])));
+  };
+  const card = new WorldCard({
+    el: drawn, t, esc: (s) => String(s), agents: () => team, features: () => new Proxy({}, { get: () => true }), portrait: () => 'p.webp', small: () => false, play() {}, asking: () => [], unread: () => 0, statusOf: () => '…',
+    game: { view3d: { hold() {}, isOn: () => true, walker: null }, isFree: () => true, followId: null, freeSpots: () => [1], residents: new Map() },
+  });
+  for (const it of pieces) {
+    const key = T.keyOf(it.kind, it);
+    if (!key) continue;
+    const office = it.data?.office ?? (it.x === undefined ? undefined : roomOf(Math.floor(it.x + it.w / 2), Math.floor(it.y + it.d / 2))?.office);
+    card.on = null;
+    card.show({ thing: { key, item: it, room: office === undefined ? 'hall' : `office${office}`, office } });
+    const html = drawn.innerHTML;
+    ok(html.includes('wc-head') && (html.includes('data-wc="') && html.split('data-wc=').length > 2) && !/\bw3\.|\{\w+\}|undefined/.test(html), `${lang}: the card of the ${key} is whole`);
+  }
+  for (const person of team) {
+    card.on = null;
+    card.show({ person: { r: { id: person.id, data: person } } });
+    ok(drawn.innerHTML.includes(person.name) && drawn.innerHTML.includes('wc-task') && !/\bw3\.|\{\w+\}|undefined/.test(drawn.innerHTML), `${lang}: ${person.name}'s card is whole`);
+  }
+  for (const key of T.ASKING.filter((k) => k !== 'desk')) ok(words[`w3.put.${key}`]?.includes('{text}') && words[`w3.ask.${key}`]?.includes('{name}'), `${lang}: the ${key} asks for its own kind of task`);
+  ok(!missing.length, `${lang}: no word of the cards is missing (${[...new Set(missing)].join() || 'none'})`);
+}
+
+// the agents do as asked: go there, sit down, stay a while; work comes first
+const { Game } = await import('../public/js/game.js');
+const world = Object.assign(Object.create(Game.prototype), { residents: new Map(), reserved: new Map(), time: 0, clock: { hour: 12, minute: 0, at: 0 }, chatLines: [], quality: '3d', view3d: { celebrate() {} }, renderer: { setLook() {} }, floaters: [], lostWaiting: true });
+world.setAgents(team);
+const live = (seconds) => {
+  for (let k = 0; k < seconds * 20; k++) {
+    world.time += 0.05;
+    for (const r of world.residents.values()) world.updateResident(r, 0.05);
+  }
+};
+for (const r of world.residents.values()) r.dwellUntil = 1e9;
+const [couch] = world.freeSpots('couch');
+ok(world.send('nova', couch, 40), 'someone who is free can be sent to the sofa');
+live(45);
+const nova = world.residents.get('nova');
+ok(nova.spot === couch && nova.pose === 'sit' && Math.hypot(nova.x - couch.x, nova.y - couch.y) < 0.01, 'they walk there and sit down');
+ok(!world.freeSpots('couch').includes(couch) && !world.send('atlas', couch), 'a taken seat is taken');
+world.residents.get('byte').status = 'writing';
+ok(!world.isFree('byte') && !world.send('byte', world.freeSpots('couch')[0]), 'someone at work is left alone');
+const came = world.gather('war', 5, 60);
+ok(came.length === 5 && !came.includes('byte') && new Set(came.map((id) => world.residents.get(id).spot)).size === 5, 'a meeting: five of the free ones, each to a seat of their own');
+live(50);
+ok(came.every((id) => world.residents.get(id).pose === 'sit' && world.residents.get(id).spot.room === 'warroom'), 'they all sit at the table');
+const standing = [...world.residents.keys()].find((id) => !came.includes(id) && world.isFree(id) && id !== 'nova');
+ok(world.send(standing, { x: 8.5, y: 13.4, turn: 1.2 }, 300), 'someone can be sent to any free place of the floor');
+live(45);
+ok(Math.hypot(world.residents.get(standing).x - 8.5, world.residents.get(standing).y - 13.4) < 0.01 && world.residents.get(standing).spot.turn === 1.2, 'they stand where they were sent, facing as asked');
+world.setStatus(came[0], 'thinking');
+live(60);
+ok(world.residents.get(came[0]).spot === world.residents.get(came[0]).desk, 'a task calls them away from the table, to their desk');
+world.say('nova', 'On it!');
+ok(nova.speech.text === 'On it!' && nova.speech.until > world.time, 'they can say a line');
 
 // ---- the game, the settings and the languages know the 3D mode ----
 const game = fs.readFileSync(path.join(PUBLIC, 'js', 'game.js'), 'utf8');

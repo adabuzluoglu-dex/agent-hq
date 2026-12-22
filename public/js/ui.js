@@ -1,5 +1,7 @@
 import { renderWardrobe, startDesign, studioPortrait, preparePortraits } from './character-studio.js';
 import { icon, installIcons } from './interface-icons.js';
+import { WalkHud, WorldCard } from './world-card.js';
+import { PLACES } from './world-things.js';
 import { Game } from './game.js';
 import { LANGUAGES, applyStatic, loadLanguage, t } from './i18n.js';
 import { api, apiBlob, apiStream, features, subscribe, uploadFile, downloadFile, sendFile, signOut, whoAmI } from './transport.js';
@@ -204,6 +206,10 @@ const graphicsNow = () => (graphics.choice === 'auto' ? graphics.auto : graphics
 const detailFor = (d) => (d === 'auto' ? 'auto' : Number(d));
 document.documentElement.dataset.graphics = graphicsNow();
 
+// the 3D headquarters' cards and what shows while one walks about (made below, once the page is ready)
+let worldCard = null;
+let walkHud = null;
+
 const game = new Game($('#world'), {
   onSelect: (id) => openAgent(id),
   quality: graphicsNow(),
@@ -256,6 +262,14 @@ function graphicsChanged() {
     el.querySelector('[data-load-text]').textContent = t('graphics.loading3d', { pct });
     el.querySelector('.w3-bar b').style.width = `${pct}%`;
   }
+  $('#mapdock [data-tool="walk"]').hidden = !game.view3d;
+  if (game.view3d && worldCard && !stored('hq-tip-3d', ['1'])) {
+    // once on every device: that the building can be used
+    store('hq-tip-3d', '1');
+    toast(t('w3.tip'), { action: { label: t('w3.tipWalk'), run: () => game.view3d?.startWalk() } });
+  }
+  // (another setting was chosen, or the graphics card went away, while walking)
+  if (!game.view3d && walkHud && document.documentElement.hasAttribute('data-walk')) game.onWalk(false);
   refreshGraphicsPicker();
 }
 
@@ -725,6 +739,11 @@ function updateGameLabels() {
   const labels3d = Object.fromEntries(['hall', 'tavern', 'warroom', 'vault', 'treasury', 'library', 'forge'].map((id) => [id, t(`rooms3d.${id}`)]));
   for (const a of state.agents) labels3d[`office${a.office}`] = `${a.emoji} ${t('rooms3d.office', { name: a.name })}`;
   game.labels3d = labels3d;
+  // what's written on the building's own screens
+  game.words3d = {
+    ...Object.fromEntries(['board', 'clear', 'needs', 'team', 'today', 'pulse'].map((k) => [k, t(`w3.screen.${k}`)])),
+    ...Object.fromEntries(['thinking', 'searching', 'browsing', 'writing', 'reading', 'delegating', 'waiting', 'running', 'studying', 'checking', 'painting'].map((k) => [`st_${k}`, t(`status.${k}`)])),
+  };
 }
 
 function updateWorld() {
@@ -736,6 +755,7 @@ function updateWorld() {
     aiState: !state.aiReady ? 'none' : !h || h.phase === 'ready' ? 'ok' : HOST_BUSY.has(h.phase) ? 'busy' : 'down',
     loaded: Boolean(h && hostLoaded(h)),
     hoard: 0.35 + 0.65 * Math.min(1, doneToday / 12),
+    doneToday,
     lightTheme: matchMedia('(prefers-color-scheme: light)').matches,
   });
   // a scroll over the head of each agent with results you haven't seen
@@ -6766,7 +6786,7 @@ function openHelp() {
       <h2>📖 ${esc(t('help.title'))}</h2>
       <p class="hint" style="margin-top:6px">${esc(t('help.intro'))}</p>
       <h3>${esc(t('help.map'))}</h3>
-      <ul class="steps">${['help.m1', 'help.m2', 'help.m3', 'help.m4', 'help.m5'].map((k) => `<li>${esc(t(k))}</li>`).join('')}</ul>
+      <ul class="steps">${['help.m1', 'help.m2', ...(game.view3d ? ['help.m3d1', 'help.m3d2'] : []), 'help.m3', 'help.m4', 'help.m5'].map((k) => `<li>${esc(t(k))}</li>`).join('')}</ul>
       <h3>${esc(t('help.keys'))}</h3>
       <div class="shortcuts">${keys.map(([k, label]) => `<span><kbd>${esc(k)}</kbd></span><span>${esc(t(label))}</span>`).join('')}</div>
     </div>
@@ -7228,7 +7248,101 @@ const TOOLS = {
   sound: toggleSound,
   ipad: () => openIpadDialog(),
   help: openHelp,
+  walk: () => game.view3d?.startWalk(),
 };
+
+// ---------- the 3D headquarters: cards on things and people, walking about (world-card.js) ----------
+
+// While one walks about the panels are away; a place opened from a card brings the panel back over the view.
+const showPanel = () => {
+  if (game.view3d?.walker) document.documentElement.dataset.walk = 'open';
+};
+const hidePanel = () => {
+  if (document.documentElement.dataset.walk === 'open') document.documentElement.dataset.walk = '';
+};
+worldCard = new WorldCard({
+  el: $('#world-card'), game, t, esc, play, toast,
+  agents: () => state.agents,
+  features: () => features,
+  portrait: portraitOf,
+  small: () => SHEET_QUERY.matches,
+  asking: () => [...state.tasks.values()].filter((x) => x.question && !x.question.answer),
+  unread: () => unreadCount(),
+  statusOf: (a) => (a.live?.activity && a.live.status !== 'idle' ? t(a.live.activity) : a.brain?.paused ? `💤 ${t('w3.resting', { name: a.name })}` : classTitle(a)),
+  assign: (id, prompt) => assignTask(id, { prompt, priority: 'normal' }),
+  assignTeam: (prompt) => assignTeamTask({ prompt, priority: 'normal' }),
+  answer: sendAnswer,
+  open: (place) => {
+    showPanel();
+    if (PLACES[place].tab) {
+      eng.tab = PLACES[place].tab;
+      store('hq-engine-tab', eng.tab);
+      openEngine();
+    } else if (place === 'settings') openSettings();
+    else TOOLS[place]?.();
+  },
+  openAgent: (id, tab) => {
+    showPanel();
+    openAgent(id, tab);
+  },
+  openTask: (id) => {
+    showPanel();
+    openTask(id);
+  },
+  wardrobe: (id) => {
+    showPanel();
+    openWardrobe(state.agents.findIndex((a) => a.id === id));
+  },
+  rest: async (id) => {
+    const a = agentById(id);
+    if (await saveAgentConfig(id, { paused: !a.brain?.paused }, { quiet: true })) toast(t(a.brain?.paused ? 'rest.woke' : 'rest.slept', { name: a.name }));
+  },
+  follows: (id) => {
+    game.follow(game.followId === id ? null : id);
+    renderTop();
+  },
+  clear: async (button) => {
+    if (!armed('w3-clear', button)) return false;
+    try {
+      toast(t('quest.cleared', { n: (await api('/api/tasks/clear', { method: 'POST', body: {} })).removed }));
+      return true;
+    } catch (err) {
+      toast(t(err.message));
+      return false;
+    }
+  },
+});
+walkHud = new WalkHud({ el: $('#walk-hud'), game, t, esc, nameOf: (thing) => worldCard.nameOf(thing) });
+game.thingName = (thing) => worldCard.nameOf(thing);
+// a click in the 3D view: a card on the person or the thing; an office's floor is its agent's
+game.onPoint = (on) => {
+  hidePanel();
+  if (on.person) {
+    const { id } = on.person.r;
+    worldCard.show(on);
+    if (game.view3d.walker || SHEET_QUERY.matches) game.select(id);
+    else openAgent(id);
+    return;
+  }
+  if (on.thing) return worldCard.show(on);
+  worldCard.close();
+  const a = on.office === undefined ? null : state.agents.find((x) => x.office === on.office);
+  if (a) openAgent(a.id);
+};
+game.onWalk = (on) => {
+  worldCard.close();
+  document.documentElement.toggleAttribute('data-walk', on);
+  if (on) walkHud.start();
+  else walkHud.stop();
+  layout();
+  renderTop();
+};
+game.onRoom = (id) => walkHud.room(game.labels3d?.[id]);
+game.onStep = (floor) => play(`step-${floor}`);
+document.addEventListener('pointerdown', (e) => {
+  if (e.target.id === 'world3d') hidePanel();
+}, true);
+
 for (const bar of [$('#toolbar'), $('#mapdock')]) {
   bar.addEventListener('click', (e) => {
     const tool = e.target.closest('[data-tool]')?.dataset.tool;
@@ -7282,6 +7396,18 @@ document.addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const typing = e.target.closest?.('input, textarea, select, [contenteditable]');
   const dialogOpen = document.querySelector('dialog[open]');
+  if (game.view3d?.walker) {
+    // walking about, the letters are for walking (world3d-walk.js); Esc goes back a step at a time
+    if (e.key !== 'Escape' || dialogOpen || typing) return;
+    if (worldCard.on) worldCard.close();
+    else if (document.documentElement.dataset.walk === 'open') hidePanel();
+    else game.view3d.stopWalk();
+    return;
+  }
+  if (e.key === 'Escape' && !dialogOpen && !typing) {
+    if (game.view3d?.aiming) return game.view3d.endAim(null);
+    if (worldCard.on) return worldCard.close();
+  }
   if (e.key === 'Escape') {
     if (dialogOpen || typing) return; // the browser closes dialogs; Esc in a box leaves it
     if (state.view.name === 'task') return openAgent(state.view.agentId);
@@ -12386,6 +12512,7 @@ function scheduleRefresh() {
 // Update the parts that change with live events without wiping form inputs.
 function refresh() {
   renderTop();
+  worldCard?.refresh();
   if (state.view.name === 'team') renderTeamLive();
   if (state.view.name === 'results') renderResultList();
   if (state.view.name === 'engine') renderEngineLive();

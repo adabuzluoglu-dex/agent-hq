@@ -80,7 +80,17 @@ The agents are real people: faces, skin, hair and clothes made from photographs 
 
 It's also built to run well: the furniture is merged into a few meshes per material, repeated pieces, the city's buildings, trees, lamps and cars are instances (simpler ones when they're far), each person is one skinned mesh with lighter versions for a distance, small things cast no shadow, and the shadows are drawn finer only near what you look at.
 
-**Moving around:** drag to move, right-drag (or two fingers) to turn, scroll or pinch to zoom, double-click to look somewhere; the 🎯 ＋ − buttons, the keyboard and the minimap work as before. A click on an agent (or on its office) opens its panel; *Follow* keeps the camera on it.
+**Everything can be used.** Point at anything in the building and it gets a soft outline and its name; click it and a card opens right there with what it's for:
+
+- **Give work where it belongs.** Every office has a tool of its agent's craft: the telescope asks Nova for research, the market screen Atlas for an analysis, the writing stand Quill for a text, the rack Byte for code, the easel Pixel for a design, the globe Scout for news… Say what you need in the card's box and send it; the task is put the way that work needs (sources, a table, the complete code). You can hand it to someone else with a click on their face.
+- **Agent HQ's places stand where they make sense:** the library's shelves open the team library and the knowledge packs, the task board your tasks and whoever waits for your answer, the AI core the local AI, the gold the Money engine, the racks the server and the AI usage, the laser cutter the video studio, the robot arm the autonomous team, the parcels in the corridor the finished work, the sculptures your trophies.
+- **The rest is the house:** switch a room's lamps or the fire, water a plant, spin a globe, wave at the robot arm, hang another painting, make a coffee (whoever is free comes for a cup), call everyone who's free to the meeting table, invite two of them to the chess board. The recycling bin clears finished tasks (tap twice).
+
+**Click a person** to give them a task on the spot, answer their question, send them somewhere (a room, or any place you point at), on a coffee break or to rest, follow them or change how they look. Someone at work stays at work.
+
+**Walk about yourself:** the walking figure (🚶) by the map takes you down into the building. The roof closes, and you're there: W A S D or the arrow keys walk, the mouse looks, Shift hurries, E uses what's straight ahead (on a phone or tablet: a pad for your thumb, a finger to look, a tap to use). You bump into the furniture, doors slide open, the lights come on in the room you enter, people look up when you come close and turn to you when you talk to them. Esc goes back up.
+
+**From above:** drag to move, right-drag (or two fingers) to turn, scroll or pinch to zoom, double-click to look closer; the 🎯 ＋ − buttons, the keyboard and the minimap work as before. *Follow* keeps the camera on an agent.
 
 **Switching to 3D** is smooth: the 2.5D hall stays on screen while the 3D building is put together a step at a time (a note on the map says how far it is), its shaders are compiled in the background, and it fades in once it's whole. Choosing another setting meanwhile stops it; choosing 3D again starts it again. If the browser takes the graphics card away (a driver update, the PC waking from sleep, too many 3D pages open), the 2.5D hall shows for a moment and the 3D view comes back by itself; the third time in a minute, the 2.5D hall stays.
 
@@ -1242,6 +1252,10 @@ public/
   js/world3d-props.js  Loads the photographed surfaces and the real furniture (models/world)
   js/world3d-light.js  The lamps' light in the rooms, the floors that reflect, the sun's soft shadows
   js/world3d-picture.js  The camera: many frames joined into one, corner shadows, glow, exposure, film
+  js/world3d-items.js, world3d-fx.js  Pointing at things and people, their outline; confetti, water, steam
+  js/world3d-walk.js   Walking about the building oneself
+  js/world-things.js   What every thing in the building is for
+  js/world-card.js     The card of a thing or a person, and the screen while walking
   js/world3d-nav.js    Where one can walk: people go round the furniture where it really stands
   js/world3d-sky.js    The sky, the sun and the moon where they are now, clouds, stars, the reflections
   js/world3d-city.js   The block, the streets, trees, lamps, traffic lights, the neighbours and a few cars

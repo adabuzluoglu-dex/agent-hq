@@ -2,7 +2,7 @@
 
 Claude Code reads this file by itself when it opens this folder. It is the short version. **Read `HANDOFF.md` next**: it has the whole history, a map of the code, every feature's details, the gotchas and the release recipe.
 
-Last updated 2026-12-21: Gemini, Brain 1's chat, the Money engine 2.0, the 🎬 studio, Claude everywhere, five features on top (chat pictures, rescue, Brain 1 acts, morning report, topic list), the 3D headquarters' second version, and the 🤖 autonomous team. (The work moved from a cloud session to the user's own computer on 2026-12-17.)
+Last updated 2026-12-22: Gemini, Brain 1's chat, the Money engine 2.0, the 🎬 studio, Claude everywhere, five features on top (chat pictures, rescue, Brain 1 acts, morning report, topic list), the 3D headquarters' second and third versions, and the 🤖 autonomous team. (The work moved from a cloud session to the user's own computer on 2026-12-17.)
 
 ---
 
@@ -97,10 +97,15 @@ Where things live:
    - On auto each job keeps its own level. Otherwise the level applies to all of Brain 1's work and its chat.
    - Claude gets the nearest level its model has (`fitEffort`, the Models API's levels). Gemini gets low, medium or high (`thinkingLevel`).
    - It is set in the Brain 1 window (step 4) and in Brain 1's chat header. Tests are in check-chat 6c and 6h.
-9. **What could come next in the same spirit** (only if the user wants it):
+9. **Then the 3D headquarters' third version** (also on `main`, not released; the user: a more hyperrealistic, detailed, game-like headquarters on the glass design they uploaded, items one can use everywhere, giving characters jobs in the world, human characters, smoother graphics):
+   - Real people (`models/people`, `scripts/people`), photographed surfaces and real furniture (`models/world`, `scripts/world`), all CC0.
+   - New modules: `world3d-rooms.js`, `-props.js`, `-light.js`, `-picture.js`, `-nav.js`, `-items.js`, `-walk.js`, `-fx.js`, `world-things.js` (what every thing is for), `world-card.js` (the card in the world).
+   - Click any thing or person for its card (tasks, places, switches, sending people); 🚶 walks about the building.
+   - Only the rendering quality follows the game the user named, never its design. Details in `HANDOFF.md` §4.
+10. **What could come next in the same spirit** (only if the user wants it):
    - Agents running on Brain 3.
    - Split GGUF files.
-10. **Not tested with real accounts or keys:** signing in to real Gmail or Instagram in Agent HQ's Chrome, posting on the real Instagram/TikTok/YouTube, and real Gemini/Claude keys for the studio were never tried. The browser and studio parts are tested against pages and APIs served by the tests.
+11. **Not tested with real accounts or keys:** signing in to real Gmail or Instagram in Agent HQ's Chrome, posting on the real Instagram/TikTok/YouTube, and real Gemini/Claude keys for the studio were never tried. The browser and studio parts are tested against pages and APIs served by the tests.
 
 ## Running things on this computer
 
@@ -151,7 +156,7 @@ git push origin main
 - **`public/`:**
   - `js/ui.js` is all the panels.
   - `js/game.js` holds the agents' behaviour.
-  - `js/world3d.js` is the 3D view (with `world3d-sky.js`, `world3d-city.js`, `world3d-people.js`, `world3d-kit.js`, `world3d-plan.js` and `sun.js`).
+  - `js/world3d.js` is the 3D view (with the `world3d-*.js` modules, `world-things.js`, `world-card.js` and `sun.js`).
   - `style.css` holds the tokens and the looks.
   - `locales/` holds the strings.
 - **`scripts/`:**

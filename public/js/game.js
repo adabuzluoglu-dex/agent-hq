@@ -79,7 +79,9 @@ export class Game {
   // on3dFail(reason): the 3D view can't start here ('webgl2', 'lost' or 'error'),
   // the 2.5D hall stays. on3dState(): the 3D view started loading, got further,
   // showed or went (the interface shows how far it is: this.load3d, 0..1).
-  constructor(canvas, { onSelect, quality = 'high', canvas3d = null, labels3d = null, on3dFail = null, on3dState = null, detail3d = 'auto' }) {
+  // onPoint(what): something was clicked in the 3D headquarters ({ person }, { thing } or
+  // { floor }, see world3d-items.js); without it a click selects an agent, as in the 2.5D hall.
+  constructor(canvas, { onSelect, onPoint = null, quality = 'high', canvas3d = null, labels3d = null, on3dFail = null, on3dState = null, detail3d = 'auto' }) {
     this.canvas = canvas;
     this.canvas3d = canvas3d;
     this.labelLayer3d = labels3d; // (the element for the 3D name tags; game.labels3d: the rooms' names there)
@@ -92,6 +94,7 @@ export class Game {
     this.losses3d = []; // when the 3D view lost the graphics card lately
     this.ctx = themed(canvas.getContext('2d'));
     this.onSelect = onSelect;
+    this.onPoint = onPoint;
     this.renderer = new Renderer();
     this.residents = new Map();
     this.reserved = new Map(); // spot -> resident id
@@ -474,6 +477,59 @@ export class Game {
     return Boolean(r.data.brain?.paused) && !WORKING.has(r.status);
   }
 
+  // ---------- what the user asks of them in the world (the 3D headquarters' cards) ----------
+
+  // Someone who can be sent about: not at work, and not resting because the user said so.
+  isFree(id) {
+    const r = this.residents.get(id);
+    return Boolean(r) && !WORKING.has(r.status) && !this.resting(r);
+  }
+
+  // Sends someone to a spot of the plan, or to any point of the floor ({ x, y,
+  // turn }: which way to face there, in radians), to stay for a while.
+  send(id, to, seconds = 60) {
+    const r = this.residents.get(id);
+    if (!r || !this.isFree(id)) return false;
+    const spot = to.pose ? to : { x: to.x, y: to.y, z: 0, pose: 'stand', face: 'down', turn: to.turn, room: roomOf(Math.floor(to.x), Math.floor(to.y))?.id, tag: 'called', onTop: false };
+    if (spot !== r.desk && spot !== r.bed && this.reserved.has(spot) && this.reserved.get(spot) !== r.id) return false;
+    if (!this.goTo(r, spot)) return false;
+    r.stay = seconds;
+    r.speech = null;
+    return true;
+  }
+
+  // The free spots with a tag ('couch', 'war'…), the nearest to a point first.
+  freeSpots(tag, x = 18, y = 11) {
+    return spots.filter((s) => s.tag === tag && !this.reserved.has(s)).sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
+  }
+
+  // Everyone who's free comes to the spots with a tag (most: how many at most). Who came.
+  gather(tag, most = 99, seconds = 80) {
+    const came = [];
+    const left = this.freeSpots(tag);
+    const team = [...this.residents.values()].filter((r) => this.isFree(r.id) && r.spot?.tag !== tag);
+    // (the nearest seat for the nearest person: they don't all cross the house)
+    while (left.length && team.length && came.length < most) {
+      let best = null;
+      for (const r of team) for (const s of left) {
+        const d = Math.hypot(r.x - s.x, r.y - s.y);
+        if (!best || d < best.d) best = { d, r, s };
+      }
+      team.splice(team.indexOf(best.r), 1);
+      left.splice(left.indexOf(best.s), 1);
+      if (this.send(best.r.id, best.s, seconds)) came.push(best.r.id);
+    }
+    return came;
+  }
+
+  // Someone says a line (in a bubble over their head).
+  say(id, text, seconds = 3.2) {
+    const r = this.residents.get(id);
+    if (!r || !text) return;
+    r.speech = { text, until: this.time + seconds };
+    r.speechFrom = 0;
+  }
+
   pickIdleSpot(r) {
     if (this.resting(r)) return r.bed;
     const hour = this.clock.hour;
@@ -546,7 +602,8 @@ export class Game {
     }
     r.walk = 0;
     const sleeping = s.pose === 'sleep';
-    r.dwellUntil = this.time + (sleeping ? 40 + Math.random() * 40 : 8 + Math.random() * 14);
+    r.dwellUntil = this.time + (r.stay || (sleeping ? 40 + Math.random() * 40 : 8 + Math.random() * 14));
+    r.stay = 0;
     this.maybeChat(r);
   }
 
@@ -579,6 +636,7 @@ export class Game {
   }
 
   burst(r, colors, n) {
+    if (this.view3d) return this.view3d.celebrate(r.id, colors, n);
     const [px, py] = iso(r.x, r.y, r.z + 40);
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;

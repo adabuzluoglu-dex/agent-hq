@@ -121,6 +121,26 @@ export function play(name) {
     case 'click':
       tone(1400, 0, 0.05, { type: 'square', gain: 0.025, filter: 3000 });
       break;
+    case 'water': // a watering can
+      for (let i = 0; i < 7; i++) noise(i * 0.14, 0.2, { gain: 0.03, freq: 2400 + (i % 3) * 900, q: 0.8 });
+      break;
+    // a step: stone rings a little, wood is dull, carpet hardly there
+    case 'step-office':
+    case 'step-library':
+      noise(0, 0.07, { gain: 0.05, freq: 260, q: 1.4 });
+      break;
+    case 'step-warroom':
+      noise(0, 0.09, { gain: 0.025, freq: 170, q: 0.9 });
+      break;
+    case 'step-hall':
+    case 'step-tavern':
+    case 'step-treasury':
+    case 'step-hallway':
+    case 'step-vault':
+    case 'step-forge':
+      noise(0, 0.05, { gain: 0.045, freq: 520, q: 1.8 });
+      noise(0.012, 0.03, { gain: 0.016, freq: 2100, q: 2.2 });
+      break;
     default:
       break;
   }

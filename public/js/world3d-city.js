@@ -82,6 +82,8 @@ vec3 hqRoomAt(vec2 p, vec2 cell, vec3 d, float s, float deep) {
         '#include <color_fragment>',
         `#include <color_fragment>
         vec3 hqNrm = normalize(vHqNormal);
+        // (how fast the wall's picture passes, taken before the branches)
+        vec2 hqFlat = vec2(abs(hqNrm.x) > 0.5 ? vHqWorld.z : vHqWorld.x, vHqWorld.y) / 2.2; vec2 hqGx = dFdx(hqFlat); vec2 hqGy = dFdy(hqFlat);
         if (hqNrm.y > 0.5) {
           // the roof: a grey membrane in patches
           float hqN = hqHash(floor(vHqWorld.xz * 0.6));
@@ -100,9 +102,9 @@ vec3 hqRoomAt(vec2 p, vec2 cell, vec3 d, float s, float deep) {
           if (hqV > hqTopH - 1.2) hqGlazed = false;
           vec3 hqWall = vec3(0.10, 0.105, 0.115);`
             : `// masonry: windows in their openings, shops along the street, a parapet
-          vec2 hqTex = vec2(hqU, hqV) / 2.2; vec3 hqRough = texture2D(tPlaster, hqTex * 0.8).rgb * 2.0;
+          vec2 hqTex = vec2(hqU, hqV) / 2.2; vec3 hqRough = textureGrad(tPlaster, hqTex * 0.8, hqGx * 0.8, hqGy * 0.8).rgb * 2.0;
           float hqRed = step(1.55, diffuseColor.r / max(diffuseColor.g, 0.01)); vec3 hqWall = diffuseColor.rgb * hqRough;
-          if (hqRed > 0.5) hqWall = texture2D(tBrick, hqTex).rgb * mix(vec3(1.0), diffuseColor.rgb * 3.0, 0.5);
+          if (hqRed > 0.5) hqWall = textureGrad(tBrick, hqTex, hqGx, hqGy).rgb * mix(vec3(1.0), diffuseColor.rgb * 3.0, 0.5);
           if (hqV < 4.3) {
             hqCell = vec2(4.6, 4.3); hqId = vec2(floor(hqU / 4.6), 0.0); hqAt = vec2(hqU - hqId.x * 4.6, hqV); hqHole = vec4(0.3, 0.45, 4.3, 3.35); hqShop = 1.0; hqIn = 0.3;
             hqWall *= 0.8;

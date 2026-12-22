@@ -20,7 +20,6 @@ M = {
     'cabinet': ('modern_wooden_cabinet', 5200, 1100, 1024, {}),
     'cubes': ('wooden_display_shelves_01', 1500, 420, 512, {}),
     'steel-shelf': ('steel_frame_shelves_03', 3600, 900, 768, {}),
-    'pendant': ('modern_ceiling_lamp_01', 1700, 420, 256, {}),
     'desk-lamp': ('desk_lamp_arm_01', 3600, 800, 512, {'dark': 1}),
     'ivy': ('potted_plant_01', 6500, 1900, 1024, {}),
     'arum': ('potted_plant_02', 7000, 2000, 1024, {}),

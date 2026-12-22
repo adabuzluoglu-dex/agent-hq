@@ -52,7 +52,7 @@ export const Rooms = {
       forge: floor('concrete', { blur: 1 }, null, { rough: 0.8, like: '#8f8d88' }),
       hallway: floor('concrete', { blur: 0.9 }, { size: 2, joint: 0.004, color: '#6d6a64', vary: 0.03 }, { rough: 0.66, like: '#aba69d' }),
     };
-    this.floorMetres = { office: metresOf('oak-floor'), library: metresOf('herringbone'), hall: metresOf('travertine'), treasury: metresOf('dark-marble'), tavern: metresOf('terrazzo'), warroom: metresOf('carpet'), vault: metresOf('concrete'), forge: metresOf('concrete'), hallway: metresOf('concrete') };
+    this.floorMetres = { office: metresOf('oak-floor'), library: metresOf('herringbone'), hall: metresOf('travertine'), treasury: metresOf('dark-marble'), tavern: metresOf('terrazzo') * 0.62, warroom: metresOf('carpet'), vault: metresOf('concrete'), forge: metresOf('concrete'), hallway: metresOf('concrete') };
     const glass = (o) => {
       const { base = 0.055, ...rest } = o || {};
       const g = new THREE.MeshStandardMaterial({ color: '#0d1416', roughness: 0.03, metalness: 0, transparent: true, opacity: 1, depthWrite: false, side: THREE.DoubleSide, envMapIntensity: 1.2, ...rest });
@@ -624,9 +624,9 @@ export const Rooms = {
     // ring lamps over the shared tables, pendants over the bar
     for (const [x, z, r, y, stretch, room] of [[8, 11, 0.62, 2.35, 1.9, 'hall'], [21, 10.7, 0.78, 2.4, 1.7, 'warroom']]) this.ringLamp(x, z, r, y, stretch, room);
     this.thing('pendant', { x: 13.6, y: 10.7, w: 1.8, d: 1.6 }, () => {
-      for (const dx of [-0.62, 0, 0.62]) this.pendantLamp(14.5 + dx, 11.5, 'tavern', 1.98, 0.56);
+      for (const dx of [-0.62, 0, 0.62]) this.pendantLamp(14.5 + dx, 11.5, 'tavern', 1.98, 0.13);
     });
-    for (const dx of [-0.8, 0, 0.8]) this.pendantLamp(13.45 + dx, 8.62, 'tavern', 2.0, 0.5);
+    for (const dx of [-0.8, 0, 0.8]) this.pendantLamp(13.45 + dx, 8.62, 'tavern', 2.02, 0.105);
     // each office: a slatted oak panel behind the bed, a plant on the credenza, art on the wall
     for (const room of rooms.filter((r) => r.kind === 'office')) {
       const { x, y: z, office } = room;
@@ -662,11 +662,14 @@ export const Rooms = {
     for (const s of [-1, 0, 1]) this.roomLight.lamp(room, x + s * r * stretch * 0.7, y - 0.1, z, '#ffd9b0', 2.6, { down: 0.35, reach: 5 });
   },
 
-  pendantLamp(x, z, room, y = 1.8, s = 0.72) {
-    this.put('pendant', x, y - 0.08, z, { s, lamp: room, shadow: false });
-    // (its cable, up to the ceiling)
-    this.cyl(x, (y + 0.6 + CEILING) / 2, z, 0.003, 0.003, CEILING - y - 0.6, this.mats.darkMetal, { seg: 5, shadow: false });
-    this.roomLight.lamp(room, x, y + 0.02, z, '#ffd2a0', 1.5, { reach: 3.6 });
+  // A glass globe on a thin cable from the ceiling: smooth all round, a bronze cap.
+  pendantLamp(x, z, room, y = 1.98, r = 0.125) {
+    const M = this.mats;
+    this.mesh(new THREE.SphereGeometry(r, 56, 40), this.lampMat(room), x, y, z, { shadow: false });
+    this.turned(x, y + r * 0.9, z, [[0, 0.075], [0.012, 0.075], [0.014, 0.05], [0.034, 0.036], [r * 0.46, 0.006], [r * 0.48, -0.004], [0, -0.004]], M.bronze, { seg: 40, shadow: false });
+    this.cyl(x, (y + r + CEILING) / 2 + 0.03, z, 0.0032, 0.0032, CEILING - y - r - 0.06, M.darkMetal, { seg: 8, shadow: false });
+    this.cyl(x, CEILING - 0.012, z, 0.05, 0.05, 0.024, M.bronze, { seg: 36, shadow: false });
+    this.roomLight.lamp(room, x, y, z, '#ffd2a0', 1.5, { reach: 3.6 });
   },
 
   // A floor lamp: a tripod and a linen drum shade.
@@ -1370,7 +1373,7 @@ export const Rooms = {
           float tongue = 0.35 + 0.65 * n( vec2( vUv.x * 6.0 + 3.0, uTime * 0.9 ) );
           float a = smoothstep( 0.0, 0.34, ( f * side * tongue * 1.7 - vUv.y * 0.82 ) );
           vec3 c = mix( vec3( 1.0, 0.13, 0.015 ), vec3( 1.0, 0.46, 0.09 ), smoothstep( 0.15, 0.85, a ) ); c = mix( c, vec3( 1.0, 0.8, 0.42 ), smoothstep( 0.8, 1.0, a ) * ( 1.0 - vUv.y * 1.4 ) );
-          gl_FragColor = vec4( c * a * a * 1.9 * uOn, a );
+          gl_FragColor = vec4( c * a * a * 1.35 * uOn, a );
         }`,
     });
     this.flames = [];
