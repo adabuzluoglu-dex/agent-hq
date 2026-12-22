@@ -807,13 +807,6 @@ export class Person {
     this.far.material = level === 2 ? this.farMat : this.farUnseen;
   }
 
-  // What is drawn see-through or unseen (the occlusion pass can't tell).
-  cutouts() {
-    const out = this.level < 2 ? [this.far] : [];
-    for (const p of this.parts) if (p.mesh.visible && (p.mesh.material.alphaTest || p.mesh.material.transparent)) out.push(p.mesh);
-    return out;
-  }
-
   // The face: { blink, jaw, smile, round, brow }, each 0..1.
   express(e) {
     for (const m of [this.face, this.lashes, this.mouth, this.beard]) {

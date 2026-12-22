@@ -96,7 +96,7 @@ export class World3D {
     this.screens = []; // the office screens: { office, mat, canvas, ctx, tex, at }
     this.camGoal = null; // { target, distance } while the camera glides
     this.detail = DETAILS.includes(detail) ? detail : 'auto';
-    this.quality = this.detail === 'auto' ? 2 : this.detail; // 2: everything; 1: no ambient occlusion, less sharp; 0: no effects at all
+    this.quality = this.detail === 'auto' ? 2 : this.detail; // 2: everything; 1: no reflections in the floors, less sharp; 0: only the developing
     this.slowFrames = 0;
     this.frame = 0;
     this.disposed = false;
@@ -234,7 +234,18 @@ export class World3D {
     progress((steps.length + 1) / (steps.length + 2));
     await nextFrame();
     if (gone()) return false;
-    this.render(0); // the effects' shaders, and the first frame
+    // the effects' shaders and the first frame, still out of sight; the outline's and
+    // the small effects' too, so nothing stutters at the first touch
+    const [someone] = this.residents.values();
+    this.fx.steam(17, 1, 11, 1);
+    for (const target of [someone && { person: someone }, this.things[0] && { thing: this.things[0] }]) {
+      if (!target) continue;
+      this.setHot(target);
+      this.picture.look.hot = 0.2;
+      this.render(0);
+    }
+    this.setHot(null);
+    this.picture.look.hot = 0;
     this.slowFrames = 0;
     progress(1);
     return !gone();
@@ -1051,7 +1062,7 @@ export class World3D {
     this.picture = new Picture(this.renderer, this.scene, this.camera);
   }
 
-  // Slow frames for a few seconds: ambient occlusion goes first, then the
+  // Slow frames for a few seconds: the floors' reflections go first, then the
   // other effects and the sharpness; the game's Auto may then choose the 2.5D hall.
   // (Only with the detail on Auto: a level chosen in Settings stays.)
   adapt(dt) {

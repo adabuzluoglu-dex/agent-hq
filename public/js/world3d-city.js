@@ -1059,7 +1059,6 @@ export class City {
     const barkMat = new THREE.MeshStandardMaterial({ map: barkS.map, normalMap: barkS.normalMap, roughness: 0.95 });
     barkS.map.repeat.set(2, 2);
     this.foliage = [foliageMaterial(leaves, this.uniforms), foliageMaterial(leavesWarm, this.uniforms)];
-    this.foliageMeshes = []; // (the ambient occlusion pass skips them: it can't see through their cut-out leaves)
     const kinds = {
       round: treeGeometry({ seed: 3, rx: 2.6, ry: 2.0, cards: 250, card: 1.0 }),
       tall: treeGeometry({ seed: 5, trunkH: 2.2, crownY: 5.2, rx: 1.5, ry: 2.6, cards: 190, card: 0.9 }),
@@ -1124,8 +1123,7 @@ export class City {
         const ms = group.map((t) => matrixAt(t.x, GROUND, t.z, { ry: t.ry, sx: t.s, sy: t.s, sz: t.s }));
         const tints = group.map((t) => new THREE.Color().setHSL(0.27 + (t.tint - 0.5) * 0.05, 0.25 + t.tint * 0.15, 0.8 + t.tint * 0.18));
         if (kinds[kind].trunk) this.instanced(kinds[kind].trunk, barkMat, ms, { shadow });
-        const crown = this.instanced(kinds[kind].crown, this.foliage[kind === 'small' || kind === 'tall' ? 1 : 0], ms, { shadow, colors: tints });
-        if (crown) this.foliageMeshes.push(crown);
+        this.instanced(kinds[kind].crown, this.foliage[kind === 'small' || kind === 'tall' ? 1 : 0], ms, { shadow, colors: tints });
       }
     }
     // uplights under the HQ's own trees at night
