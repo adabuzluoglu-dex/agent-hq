@@ -54,6 +54,7 @@ import { forgetWorld, loadWorld, picturesReady, prop } from './world3d-props.js'
 import { CEILING, Rooms } from './world3d-rooms.js';
 import { Items } from './world3d-items.js';
 import { Walk } from './world3d-walk.js';
+import { Hands } from './world3d-hands.js';
 import { Effects } from './world3d-fx.js';
 import { appearance } from './characters.js';
 import { prepare as prepareWalks } from './world3d-nav.js';
@@ -637,6 +638,7 @@ export class World3D {
     // walking about, one knows the people close by; who needs an answer calls from anywhere
     p.label.visible = !this.walker || d < 8 || r.status === 'asking';
     p.motion.update(dt, t, state);
+    this.updateHands(p, state, d < near * 2);
     this.updateTag(p, t);
   }
 
@@ -1441,4 +1443,4 @@ export class World3D {
   }
 }
 
-Object.assign(World3D.prototype, Rooms, Items, Walk);
+Object.assign(World3D.prototype, Rooms, Items, Walk, Hands);

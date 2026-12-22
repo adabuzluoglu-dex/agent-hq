@@ -80,7 +80,7 @@ ok(!/DEBUG|__dbg|debugger/.test(world3d), 'no debugging hooks left in the 3D vie
 
 // ---- the new headquarters: its sky, its city, its people, its lights ----
 const readJs = (f) => fs.readFileSync(path.join(PUBLIC, 'js', f), 'utf8');
-for (const f of ['world3d-sky.js', 'world3d-city.js', 'world3d-people.js', 'world3d-motion.js', 'world3d-kit.js', 'world3d-plan.js', 'world3d-rooms.js', 'world3d-props.js', 'world3d-light.js', 'world3d-picture.js', 'sun.js']) ok(seen.has(path.join(PUBLIC, 'js', f)), `the 3D view uses ${f}`);
+for (const f of ['world3d-sky.js', 'world3d-city.js', 'world3d-people.js', 'world3d-motion.js', 'world3d-kit.js', 'world3d-plan.js', 'world3d-rooms.js', 'world3d-props.js', 'world3d-light.js', 'world3d-picture.js', 'world3d-items.js', 'world3d-walk.js', 'world3d-hands.js', 'world3d-fx.js', 'sun.js']) ok(seen.has(path.join(PUBLIC, 'js', f)), `the 3D view uses ${f}`);
 ok(/new Sky\(/.test(world3d) && /new City\(/.test(world3d) && /makePerson\(/.test(world3d), 'the 3D view builds its sky, its city and its people');
 ok(/shadowMap\.autoUpdate = false/.test(world3d) && /shadowMap\.needsUpdate = true/.test(world3d), 'the shadows are redrawn by the level of detail, not always');
 ok(/maxPolarAngle = Math\.PI \/ 2 - MIN_ELEVATION/.test(world3d), "the camera never looks lower than the neighbours' roofs allow");
@@ -134,7 +134,7 @@ for (let i = 0; i < 40; i++) {
 }
 ok(appearance(1, { brain: { wardrobe: [{ look: { cut: 'long' } }] } }).figure === 'woman' && appearance(0, { brain: { wardrobe: [{ look: { beard: 'full' } }] } }).figure === 'man', 'a design saved before people had a figure keeps what it showed');
 ok(/InstancedMesh/.test(readJs('world3d-city.js')) && /flat varying float vHqSeed/.test(readJs('world3d-city.js')), "the city's buildings and cars are instances; the windows' random is flat (no speckles)");
-ok(!/DEBUG|__dbg|debugger/.test(['world3d-sky.js', 'world3d-city.js', 'world3d-people.js', 'world3d-motion.js', 'world3d-kit.js', 'world3d-rooms.js', 'world3d-props.js', 'world3d-light.js', 'world3d-picture.js'].map(readJs).join('\n')), 'no debugging hooks left in the 3D modules');
+ok(!/DEBUG|__dbg|debugger/.test(['world3d-sky.js', 'world3d-city.js', 'world3d-people.js', 'world3d-motion.js', 'world3d-kit.js', 'world3d-rooms.js', 'world3d-props.js', 'world3d-light.js', 'world3d-picture.js', 'world3d-items.js', 'world3d-walk.js', 'world3d-hands.js', 'world3d-fx.js', 'world-card.js', 'world-things.js'].map(readJs).join('\n')), 'no debugging hooks left in the 3D modules');
 
 // the sun where it really is: Istanbul's sunrise and sunset in December and June (in UTC)
 const sun = await import('../public/js/sun.js');

@@ -1254,6 +1254,7 @@ public/
   js/world3d-picture.js  The camera: many frames joined into one, corner shadows, glow, exposure, film
   js/world3d-items.js, world3d-fx.js  Pointing at things and people, their outline; confetti, water, steam
   js/world3d-walk.js   Walking about the building oneself
+  js/world3d-hands.js  What people hold: a mug, a tablet, a phone
   js/world-things.js   What every thing in the building is for
   js/world-card.js     The card of a thing or a person, and the screen while walking
   js/world3d-nav.js    Where one can walk: people go round the furniture where it really stands
