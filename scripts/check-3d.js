@@ -456,6 +456,40 @@ async function browserCheck() {
       await page.waitForTimeout(2000);
     }
     ok(at && (await page.evaluate((n) => document.querySelector('#panel')?.textContent.includes(`Give ${n} a task`), name)), 'a click on an agent in 3D opens its panel');
+    // and a card beside them, in the world: a task given there is on their page
+    const card = await page.evaluate((n) => {
+      const c = document.querySelector('#world-card');
+      const form = c.querySelector('.wc-task');
+      const about = !c.hidden && c.querySelector('.wc-title b')?.textContent === n;
+      if (!form) return { about };
+      form.prompt.value = 'Say hello from the card';
+      form.querySelector('[type=submit]').click();
+      return { about, acts: [...c.querySelectorAll('.wc-acts [data-wc]')].map((b) => b.dataset.wc).join() };
+    }, name);
+    ok(card.about && /where.*coffee.*wardrobe.*page/.test(card.acts || ''), `the card of the person clicked, with what can be asked of them (${JSON.stringify(card)})`);
+    ok(await page.waitForFunction(() => document.querySelector('#world-card').hidden && document.querySelector('#panel').textContent.includes('Say hello from the card'), null, { timeout: 30000 }).then(() => true, () => false), 'a task given on the card is among their tasks');
+    // the first thing with a use one meets, clicking across the view
+    const thing = await page.evaluate(() => {
+      const c = document.querySelector('#world3d');
+      const el = document.querySelector('#world-card');
+      for (let y = 210; y < 700; y += 22) {
+        for (let x = 130; x < 840; x += 26) {
+          for (const type of ['pointerdown', 'pointerup']) c.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, bubbles: true, pointerId: 1, button: 0, isPrimary: true, pointerType: 'mouse' }));
+          if (!el.hidden && el.querySelector('.wc-icon')) return { name: el.querySelector('.wc-title b').textContent, acts: el.querySelectorAll('[data-wc]').length };
+        }
+      }
+      return null;
+    });
+    ok(thing?.name && thing.acts > 1, `a click on a thing opens its card (${JSON.stringify(thing)})`);
+    await page.keyboard.press('Escape');
+    ok(await page.evaluate(() => document.querySelector('#world-card').hidden), 'Esc closes the card');
+    // down into the building, and back up
+    await page.evaluate(() => document.querySelector('#mapdock [data-tool="walk"]').click());
+    const inside = await page.evaluate(() => ({ on: document.documentElement.hasAttribute('data-walk'), hud: !document.querySelector('#walk-hud').hidden, panel: getComputedStyle(document.querySelector('#panel-wrap')).pointerEvents, way: document.querySelector('[data-walk-out]').textContent }));
+    ok(inside.on && inside.hud && inside.panel === 'none' && inside.way, `walking about: only the building on the screen, and the way back (${JSON.stringify(inside)})`);
+    await page.waitForTimeout(3000);
+    await page.evaluate(() => document.querySelector('[data-walk-out]').click());
+    ok(await page.evaluate(() => !document.documentElement.hasAttribute('data-walk') && document.querySelector('#walk-hud').hidden), 'and back to the view from above');
     // the picker: a card for each choice, which suits this device, which draws now
     await page.evaluate(() => document.querySelector('#btn-settings')?.click());
     await page.waitForTimeout(1000);

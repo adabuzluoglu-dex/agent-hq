@@ -7339,6 +7339,7 @@ game.onWalk = (on) => {
 };
 game.onRoom = (id) => walkHud.room(game.labels3d?.[id]);
 game.onStep = (floor) => play(`step-${floor}`);
+game.onMeet = (id) => game.say(id, worldCard.line('w3.lines.hello'), 2.6);
 document.addEventListener('pointerdown', (e) => {
   if (e.target.id === 'world3d') hidePanel();
 }, true);

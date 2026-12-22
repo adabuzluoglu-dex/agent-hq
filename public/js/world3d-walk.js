@@ -204,11 +204,18 @@ export const Walk = {
     const went = Math.hypot(x - w.x, z - w.z);
     w.x = x;
     w.z = z;
-    // (people give way a little, and so does one)
-    for (const { r } of this.residents.values()) {
+    // (people give way a little, and so does one; whoever isn't busy says hello, now and then)
+    const { time } = this.game;
+    for (const p of this.residents.values()) {
+      const { r } = p;
       const dx = w.x - r.x;
       const dz = w.z - r.y;
       const d = Math.hypot(dx, dz);
+      if (d < 1.9 && w.coming >= 1 && !r.path?.length && this.game.isFree(r.id) && r.pose !== 'sleep' && !(time - p.greeted < 75) && !(time - w.greeted < 6)) {
+        p.greeted = time;
+        w.greeted = time;
+        this.game.onMeet?.(r.id);
+      }
       if (d < 0.46 && d > 1e-3 && r.pose === 'stand') {
         const px = w.x + (dx / d) * (0.46 - d);
         const pz = w.z + (dz / d) * (0.46 - d);

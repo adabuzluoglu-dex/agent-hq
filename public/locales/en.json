@@ -4371,5 +4371,6 @@
   "help.m3d2": "The walking figure takes you into the building: W A S D or the arrow keys to walk, the mouse to look, E to use what is ahead. Walk up to people and give them a task.",
   "w3.tip": "New: click any thing or person in the building, or walk about it yourself.",
   "w3.tipWalk": "Walk in",
-  "w3.unread": "{n} new results for you"
+  "w3.unread": "{n} new results for you",
+  "w3.lines.hello": "Hi there!|Good to see you down here.|Need anything?|Hey, boss.|Nice of you to drop by."
 }

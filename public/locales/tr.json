@@ -4371,5 +4371,6 @@
   "help.m3d2": "Yürüyen adam seni binanın içine sokar: W A S D ya da ok tuşlarıyla yürü, fareyle bak, önündekini E ile kullan. İnsanların yanına git, görev ver.",
   "w3.tip": "Yeni: binadaki her eşyaya ve kişiye tıklayabilir, istersen içinde kendin dolaşabilirsin.",
   "w3.tipWalk": "İçeri gir",
-  "w3.unread": "Senin için {n} yeni sonuç"
+  "w3.unread": "Senin için {n} yeni sonuç",
+  "w3.lines.hello": "Merhaba!|Seni burada görmek güzel.|Bir şey lazım mı?|Selam patron.|İyi ki uğradın."
 }
