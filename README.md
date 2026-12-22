@@ -1,6 +1,6 @@
 # 🏰 Agent HQ
 
-**[Website](https://adabuzluoglu-dex.github.io/agent-hq/) · [Download 0.15](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest) · English and Türkçe · Windows, macOS, Linux**
+**[Website](https://adabuzluoglu-dex.github.io/agent-hq/) · [Download 0.2.1](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest) · English and Türkçe · Windows, macOS, Linux**
 
 ![The Agent HQ headquarters in 3D at night: the agents at their desks on an office floor above a lit city, each with its task in a speech bubble, and the team list on the right.](site/assets/hq3d.jpg)
 

@@ -1,4 +1,4 @@
-## Agent HQ 0.15: a headquarters you can walk into, a team that finds its own work, a video studio
+## Agent HQ 0.2.1: a headquarters you can walk into, a team that finds its own work, a video studio
 
 | | Download | Then |
 |---|---|---|
@@ -10,7 +10,9 @@
 
 Each package includes Node.js. On Windows the first start installs Ollama too, and on every system Agent HQ downloads the model that suits the computer and loads it.
 
-### New in 0.15
+### New in 0.2.1
+
+(0.2.1 comes after 0.14: it is the newest version, although the number looks smaller.)
 
 - 🏙️ **A headquarters that looks real, and that you can use.** The 3D view is new from the ground up: real people, photographed oak, marble, wool and leather, real furniture, lamps that light the room they stand in, floors that reflect, and a smooth picture. Outside is a city block with trees, a few cars and a sky that follows your clock and time zone.
   - **Click anything.** 143 things in the building have a card with what they're for: the telescope asks Nova for research, the easel Pixel for a design, the shelves open the team library, the gold the Money engine. Lamps, the fire, the coffee bar and the chess board work too.
