@@ -117,6 +117,7 @@ cd agent-hq
 npm ci                      # install (esbuild included)
 npm start                   # run from source: http://localhost:3000 (DATA_DIR=... for a separate data folder)
 npm run check               # all 20 test suites (several minutes)
+npm run lines               # how many lines of code there are
 node scripts/check-chat.js  # one suite at a time while working (each check-*.js runs alone)
 node scripts/build-package.js --os windows --arch x64   # -> dist/AgentHQ-Windows-x64.zip
 npm run build:all           # all 5 packages
