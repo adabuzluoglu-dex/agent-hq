@@ -197,7 +197,7 @@
     'hq.cap': 'Grafik: Yüksek. Güneş, şu an pencerenin dışında nerede duruyorsa orada.',
     'hq.t1': '<b>Gerçek ışık</b>: lambalar bulundukları odayı aydınlatır, zeminler yansıtır, gökyüzü saatini izler',
     'hq.t2': '<b>Her bilgisayar</b>: Otomatik, ekran kartıyla 3D, kartsız 2.5D salon seçer; kareler yavaşlarsa bir kademe iner',
-    'hq.t3': '<b>Her görünüm biçimi de belirler</b>: panellerin boyutu, yazısı ve düğmeleri onunla değişir',
+    'hq.t3': '<b>3D seçilen sekiz görünüm</b>: her biri kartında küçük bir dünya; panellerin rengini, biçimini ve yazısını değiştirir',
     'hall.looks': 'Daha zayıf bir bilgisayarda: sekiz görünümüyle 2.5D salon',
 
     'chrome.eyebrow': 'Chrome ve hesaplar',

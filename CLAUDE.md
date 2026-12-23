@@ -2,7 +2,7 @@
 
 Claude Code reads this file by itself when it opens this folder. It is the short version. **Read `HANDOFF.md` next**: it has the whole history, a map of the code, every feature's details, the gotchas and the release recipe.
 
-Last updated 2026-12-22, with v0.2.1: Gemini, Brain 1's chat, the Money engine 2.0, the 🎬 studio, Claude everywhere, five features on top (chat pictures, rescue, Brain 1 acts, morning report, topic list), the 3D headquarters' second and third versions, and the 🤖 autonomous team. (The work moved from a cloud session to the user's own computer on 2026-12-17.)
+Last updated 2026-12-23, with v0.2.2: Gemini, Brain 1's chat, the Money engine 2.0, the 🎬 studio, Claude everywhere, five features on top (chat pictures, rescue, Brain 1 acts, morning report, topic list), the 3D headquarters' second and third versions, and the 🤖 autonomous team. (The work moved from a cloud session to the user's own computer on 2026-12-17.)
 
 ---
 
@@ -18,7 +18,7 @@ Where things live:
 
 - **Repo:** `adabuzluoglu-dex/agent-hq` (public), branch `main`.
 - **Website:** https://adabuzluoglu-dex.github.io/agent-hq/, built from `site/` on every push.
-- **Releases:** https://github.com/adabuzluoglu-dex/agent-hq/releases. The newest is **v0.2.1**, with 5 packages: Windows x64, macOS arm64/x64, Linux x64/arm64.
+- **Releases:** https://github.com/adabuzluoglu-dex/agent-hq/releases. The newest is **v0.2.2**, with 5 packages: Windows x64, macOS arm64/x64, Linux x64/arm64.
 - **Stack:**
   - Node.js 22, ES modules, plain `node:http` with no framework.
   - Vanilla JS front end with three.js r170 vendored in `public/vendor/three/`, and no bundler.
@@ -55,9 +55,9 @@ Where things live:
   - Every POST sends `Content-Type: application/json`. The server refuses others: this is the CSRF guard.
   - The terminal, and the Chat's Chrome, work only from this PC (`here`). Other devices see the browser's settings, never its tabs.
 
-## Where things stand (2026-12-22)
+## Where things stand (2026-12-23)
 
-**v0.2.1 is released**: everything below, points 1 to 9, is in it. On `main` after it, not released: `npm run lines`, and the rail and the look chooser in 3D (`public/js/rail3d.js`, `looks3d.js`; HANDOFF.md §4).
+**v0.2.2 is released**: everything below, points 1 to 9, is in it (they came with 0.2.1), and the rail and the look chooser in 3D (`public/js/rail3d.js`, `looks3d.js`; HANDOFF.md §4) and `npm run lines`. Nothing waits for a release.
 
 1. **v0.14.0** contained:
    - the 3D headquarters
