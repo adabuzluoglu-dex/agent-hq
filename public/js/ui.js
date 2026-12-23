@@ -108,7 +108,25 @@ const state = {
 const $ = (sel, root = document) => root.querySelector(sel);
 const panel = $('#panel');
 installIcons();
+// The places on the rail are 3D things while the headquarters is in 3D
+// (rail3d.js); without it, or if they can't be drawn, the line icons stay.
+let rail3d = null;
+async function railIn3d() {
+  const wanted = () => document.documentElement.hasAttribute('data-view3d');
+  try {
+    if (wanted() && !rail3d) {
+      const { Rail3D } = await import('./rail3d.js');
+      rail3d ||= new Rail3D($('#toolbar'));
+    }
+    if (wanted()) rail3d.show();
+    else rail3d?.hide();
+  } catch (err) {
+    console.warn('The rail stays flat:', err);
+    rail3d?.hide();
+  }
+}
 new MutationObserver(() => {
+  railIn3d();
   if (document.documentElement.hasAttribute('data-view3d')) {
     preparePortraits(state.agents).then(ok => { if (ok && state.view.name === 'team') renderRoster(); });
   }

@@ -31,6 +31,7 @@ In 3D, **Desk view** zooms in on the workstation. The Claude Code terminal artwo
 The screen is a command centre laid over the guild hall:
 
 - **The rail on the left** has a labelled button for every place: 🏠 **Team**, 💬 **Chat**, 🌐 **Local Web**, 📡 **Live**, 📬 **Results**, 📜 **Quests**, 🧩 **Missions**, 🔬 **Research**, 💰 **Money**, 🎓 **Training**, 📈 **AI usage**, 📚 **Library**, 📊 **Records**, 🏆 **Trophies**, 🛡️ **Bunker**, 🔌 **Connect**, ⚡ **Upgrade** and ⌨️ **Terminal**. Counters show new results, agents at work and tasks in progress. On a phone or a portrait iPad the rail runs across the top.
+- **With 3D graphics the rail is 3D too:** each place is a small real thing (a globe for Local Web, gold coins for the Money engine, a cup for the trophies…) that turns when you point at it or open it. With the 2.5D hall the rail keeps its line icons.
 - **The panel on the right** holds whatever is open; on phones and iPads it's a sheet you pull up or down.
 - **The live feed** along the bottom shows the team's newest step as it happens (a search, a page read, a file saved, a finished result); open it for the last 40 steps, and tap a step to open its task.
 - **Above every working agent on the map** a label says what it is doing right now ("🔎 etsy planner trends 2026", "📝 writing…"), with a thin bar for the steps it has used. 💬 in the map controls turns the labels off.
@@ -1255,6 +1256,7 @@ public/
   js/world3d-items.js, world3d-fx.js  Pointing at things and people, their outline; confetti, water, steam
   js/world3d-walk.js   Walking about the building oneself
   js/world3d-hands.js  What people hold: a mug, a tablet, a phone
+  js/rail3d.js         The rail's places as small 3D things
   js/world-things.js   What every thing in the building is for
   js/world-card.js     The card of a thing or a person, and the screen while walking
   js/world3d-nav.js    Where one can walk: people go round the furniture where it really stands

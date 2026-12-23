@@ -57,7 +57,7 @@ Where things live:
 
 ## Where things stand (2026-12-22)
 
-**v0.2.1 is released**: everything below, points 1 to 9, is in it. Nothing waits for a release.
+**v0.2.1 is released**: everything below, points 1 to 9, is in it. On `main` after it, not released: `npm run lines`, and the rail in 3D (`public/js/rail3d.js`; HANDOFF.md §4).
 
 1. **v0.14.0** contained:
    - the 3D headquarters

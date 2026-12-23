@@ -346,6 +346,15 @@ const safe = cleanWardrobe(Array(25).fill({ name: ' x ', look: { skin: 'oops', c
 ok(safe.length === maxDesigns && JSON.stringify(safe[0]) === '{"name":"x","look":{"build":100}}', 'bounded character data and allowed fields only');
 walk(path.join(PUBLIC, 'js', 'studio-preview.js'));
 
+// ---- the rail's places as 3D things ----
+walk(path.join(PUBLIC, 'js', 'rail3d.js'));
+{
+  const rail = html.match(/<nav id="toolbar"[\s\S]*?<\/nav>/)[0];
+  const places = [...rail.matchAll(/data-tool="(\w+)"/g)].map((m) => m[1]).sort().join();
+  const things = [...readJs('rail3d.js').matchAll(/^  (\w+)\(add, M\) \{/gm)].map((m) => m[1]).sort().join();
+  ok(places && places === things, `every place on the rail has its 3D thing, and no thing is left over (${places} | ${things})`);
+}
+
 // ---- in a browser (optional) ----
 async function browserCheck() {
   let chromium;
@@ -440,6 +449,11 @@ async function browserCheck() {
       ok(!errors.length, 'wardrobe and desk view: '+errors.join(' | '));
       return;
     }
+    const rail = await page.waitForFunction(() => {
+      const drawn = [...document.querySelectorAll('#toolbar .ni3d')].filter((c) => c.width && c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v) => v));
+      return drawn.length && drawn.length === document.querySelectorAll('#toolbar [data-tool]').length;
+    }, null, { timeout: 60000 }).then(() => true, () => false);
+    ok(rail, 'in 3D, every place on the rail is a drawn 3D thing');
     // a click on an agent (just under its name tag) opens its panel
     const name = 'Echo';
     const at = await page.evaluate((n) => {
@@ -514,6 +528,7 @@ async function browserCheck() {
     const wait3d = () => page.waitForFunction(() => document.documentElement.hasAttribute('data-view3d'), null, { timeout: 120000 }).then(() => true, () => false);
     await choose('high');
     await page.waitForTimeout(1500);
+    ok(await page.evaluate(() => !document.querySelector('.ni3d') && document.querySelector('#toolbar .glyph').getClientRects().length > 0), 'the rail has its line icons again without 3D');
     ok(await page.evaluate(() => !document.documentElement.hasAttribute('data-view3d') && document.querySelector('#world3d').hidden && document.documentElement.dataset.graphics === 'high'), 'Medium shows the 2.5D hall (the 3D view let go)');
     // High again: a note on the map while it loads, the 2.5D hall meanwhile; away and back while it loads
     await choose('3d');
