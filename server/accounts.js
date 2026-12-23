@@ -64,6 +64,9 @@ export const SERVICES = [
   { id: 'huggingface', name: 'Hugging Face', icon: '🤗', group: 'ai', login: 'https://huggingface.co/login', home: 'https://huggingface.co/', domains: ['huggingface.co'], cookies: ['token'] },
   { id: 'paypal', name: 'PayPal', icon: '💰', group: 'money', login: 'https://www.paypal.com/signin', home: 'https://www.paypal.com/myaccount/summary', domains: ['paypal.com'], sensitive: true },
   { id: 'stripe', name: 'Stripe', icon: '💳', group: 'money', login: 'https://dashboard.stripe.com/login', home: 'https://dashboard.stripe.com/', domains: ['stripe.com'], sensitive: true },
+  // (a bank: every button there asks first, see isBank in browser.js; no known sign-in cookie, so the user marks it)
+  { id: 'revolut', name: 'Revolut', icon: '🏦', group: 'money', login: 'https://app.revolut.com/start', home: 'https://app.revolut.com/home', domains: ['revolut.com', 'revolut.me'], sensitive: true },
+  { id: 'revolutbusiness', name: 'Revolut Business', icon: '🏢', group: 'money', login: 'https://business.revolut.com/signin', home: 'https://business.revolut.com/', domains: ['business.revolut.com'], sensitive: true },
 ];
 
 // Services with API keys. base may hold {key} (the key goes into the path,

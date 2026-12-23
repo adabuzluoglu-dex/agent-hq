@@ -31,6 +31,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AGENTS } from './agents.js';
+import { isBank } from './browser.js';
 import { risky } from './terminal.js';
 
 export const LEAD = 'sage';
@@ -58,7 +59,7 @@ export const QUESTIONS = [
   ['time', 'choice', ['zero', 'few', 'some', 'lots']],
   ['goal', 'text'],
   ['risk', 'choice', ['safe', 'balanced', 'bold']],
-  ['accounts', 'multi', ['instagram', 'tiktok', 'youtube', 'x', 'linkedin', 'pinterest', 'facebook', 'etsy', 'gumroad', 'shopify', 'amazon', 'ebay', 'upwork', 'fiverr', 'medium', 'substack', 'website', 'stripe', 'paypal']],
+  ['accounts', 'multi', ['instagram', 'tiktok', 'youtube', 'x', 'linkedin', 'pinterest', 'facebook', 'etsy', 'gumroad', 'shopify', 'amazon', 'ebay', 'upwork', 'fiverr', 'medium', 'substack', 'website', 'stripe', 'paypal', 'revolut']],
   ['company', 'choice', ['none', 'freelancer', 'company']],
   ['paid', 'text'],
   ['niches', 'text'],
@@ -228,6 +229,8 @@ export function verdict(perms, info = {}) {
     return perms.api ? { ok: true } : { ok: false, perm: 'api' };
   }
   if (['click', 'type', 'enter', 'upload'].includes(action)) {
+    // (a bank's page is only read in this work: no permission lets it move money there)
+    if (isBank(info.url)) return { ok: false, perm: '' };
     if (perms.browser !== 'act') return { ok: false, perm: 'browser' };
     const label = String(info.label || '');
     let host = '';

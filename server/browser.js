@@ -667,9 +667,24 @@ function pageFileInput(n, mime, ext) {
   return all.find((i) => !i.disabled && takes(i)) || null;
 }
 
-export function importantAction(target) {
+// A bank's site: one click there can move money, whatever the button is called
+// (Continue, Exchange, Top up…). So every button, every Enter and every sent
+// field asks first, also when the user lets the team act without asking; only
+// links to other pages don't.
+const BANKS = /(^|\.)revolut\.(com|me)$/i;
+const MOVES = /\b(send|top ?up|add money|withdraw|exchange|convert|request|sell|invest|freeze)\b|gönder|para (çek|yatır|ekle|iste)|aktar|havale|bozdur|dondur/i;
+export function isBank(url) {
+  try {
+    return BANKS.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function importantAction(target, url = '') {
   if (target.consent) return false;
   const label = String(target.label || '');
+  if (isBank(url) && (target.tag !== 'A' || !target.href || MOVES.test(label))) return true;
   if (STRONG.test(label)) return true;
   if (target.tag === 'A') return false;
   if (IMPORTANT.test(label)) return true;
@@ -1185,7 +1200,7 @@ export class Browser {
         const why = (await urlProblem(t.href, { allowLocal: this.settings.allowLocal, hqPort: this.hqPort })) || (this.guard ? this.guard(t.href) : '');
         if (why) throw new BrowserError('browser.err.blocked', why);
       }
-      if (pol === 'ask' && importantAction(t)) {
+      if ((pol === 'ask' || isBank(tab.url)) && importantAction(t, tab.url)) {
         const ok = approve ? await approve(`Click "${t.label || t.tag.toLowerCase()}" on ${hostOf(tab.url)}?`, { action: 'click', label: t.label, url: tab.url }) : false;
         if (!ok) throw new BrowserError('browser.err.denied', `The user did not allow clicking "${t.label}". Don't do it; say in your answer what you would have done.`);
       }
@@ -1219,7 +1234,7 @@ export class Browser {
         if (r?.error === 'option') throw new BrowserError('browser.err.option', `No option like "${value}" in [${ref}]. Its options: ${(r.options || []).join(', ')}`);
         return this.describe(tab, { note: `Chose "${r?.chosen}" in [${ref}].` });
       }
-      if (submit && pol === 'ask' && !t.searchField && !t.searchForm) {
+      if (submit && (isBank(tab.url) || (pol === 'ask' && !t.searchField && !t.searchForm))) {
         const ok = approve ? await approve(`Type "${value.slice(0, 200)}" and send it on ${hostOf(tab.url)}?`, { action: 'type', label: t.label, url: tab.url }) : false;
         if (!ok) throw new BrowserError('browser.err.denied', "The user did not allow sending it. Don't send it; say in your answer what you would have sent.");
       }
@@ -1245,7 +1260,8 @@ export class Browser {
     if (!k) throw new BrowserError('browser.err.key', `Unknown key "${name}". Keys: ${KEY_NAMES.join(', ')}.`);
     if (pol === 'read' && !['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'Escape'].includes(k[0])) throw new BrowserError('browser.err.readOnly', 'The user lets the team only read pages in the browser.');
     return this.run(owner, { label }, async (tab) => {
-      if (k[0] === 'Enter' && pol === 'ask') {
+      const bank = isBank(tab.url);
+      if ((k[0] === 'Enter' && pol === 'ask') || (bank && ['Enter', ' '].includes(k[0]))) {
         // Enter in a field that isn't a search: it may send something
         const focused = await this.evaluate(tab, () => {
           const el = document.activeElement;
@@ -1255,8 +1271,8 @@ export class Browser {
           const search = /search|arama|\bq\b|query/.test(words) || Boolean(f && (f.getAttribute('role') === 'search' || f.querySelector('input[type=search]')));
           return { search, field: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable, label: (el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').slice(0, 80) };
         });
-        if (focused?.field && !focused.search) {
-          const ok = approve ? await approve(`Press Enter (send) in "${focused.label || 'the field'}" on ${hostOf(tab.url)}?`, { action: 'enter', url: tab.url }) : false;
+        if (bank || (focused?.field && !focused.search)) {
+          const ok = approve ? await approve(`Press Enter (send) in "${focused?.label || 'the field'}" on ${hostOf(tab.url)}?`, { action: 'enter', url: tab.url }) : false;
           if (!ok) throw new BrowserError('browser.err.denied', "The user did not allow sending it. Don't send it; say in your answer what you would have sent.");
         }
       }
@@ -1343,7 +1359,7 @@ export class Browser {
     return this.run(owner, { label }, async (tab) => {
       const r = await this.cdp.send('Runtime.evaluate', { expression: `(${pageFileInput.toString()})(${Number(ref) || 0}, ${JSON.stringify(mime)}, ${JSON.stringify(ext)})`, returnByValue: false }, tab.sessionId);
       if (!r.result?.objectId || r.result.subtype === 'null') throw new BrowserError('browser.err.noFileBox', `There's no place to upload a file on this page now. Click the page's own button for it ("Select from computer", "Upload", "Select file") and call browser_upload again.`);
-      if (pol === 'ask') {
+      if (pol === 'ask' || isBank(tab.url)) {
         const ok = approve ? await approve(`Upload ${path.basename(file)} to ${hostOf(tab.url)}?`, { action: 'upload', label: path.basename(file), url: tab.url, file }) : false;
         if (!ok) throw new BrowserError('browser.err.denied', `The user did not allow uploading ${path.basename(file)} here. Don't do it; say in your answer what you would have done.`);
       }

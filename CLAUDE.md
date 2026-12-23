@@ -57,7 +57,7 @@ Where things live:
 
 ## Where things stand (2026-12-23)
 
-**v0.2.2 is released**: everything below, points 1 to 9, is in it (they came with 0.2.1), and the rail and the look chooser in 3D (`public/js/rail3d.js`, `looks3d.js`; HANDOFF.md §4) and `npm run lines`. Nothing waits for a release.
+**v0.2.2 is released**: everything below, points 1 to 9, is in it (they came with 0.2.1), and the rail and the look chooser in 3D (`public/js/rail3d.js`, `looks3d.js`; HANDOFF.md §4) and `npm run lines`. On `main` after it, not released: Revolut on the Accounts page (HANDOFF.md §4).
 
 1. **v0.14.0** contained:
    - the 3D headquarters

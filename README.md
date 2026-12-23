@@ -763,10 +763,10 @@ For example **Launch a digital product** asks for a topic and who it's for; Scou
 
 ### 🔑 Accounts
 
-The **Accounts** tab lists 36 sites in groups (Google and mail, social media, work and developer, shopping and selling, music and video, AI, money): Google (Gmail, Drive, Calendar…), YouTube, Microsoft, iCloud, Instagram, Facebook, X, TikTok, LinkedIn, Reddit, Pinterest, Discord, WhatsApp Web, Telegram Web, GitHub, Slack, Notion, Trello, Canva, Dropbox, Amazon, Etsy, eBay, Trendyol, Hepsiburada, Shopify, Spotify, Netflix, Twitch, Steam, ChatGPT, Claude, Hugging Face, PayPal and Stripe; add any other site with its address.
+The **Accounts** tab lists 38 sites in groups (Google and mail, social media, work and developer, shopping and selling, music and video, AI, money): Google (Gmail, Drive, Calendar…), YouTube, Microsoft, iCloud, Instagram, Facebook, X, TikTok, LinkedIn, Reddit, Pinterest, Discord, WhatsApp Web, Telegram Web, GitHub, Slack, Notion, Trello, Canva, Dropbox, Amazon, Etsy, eBay, Trendyol, Hepsiburada, Shopify, Spotify, Netflix, Twitch, Steam, ChatGPT, Claude, Hugging Face, PayPal and Stripe; add any other site with its address.
 
 - **Sign in** opens the site's sign-in page in Agent HQ's Chrome, in front; you sign in yourself. Whether a site is signed in is read from the browser's cookies (only their names; nothing is sent anywhere): ✅ *Signed in* / ○ *Not signed in*. For sites whose sign-in can't be told that way, tick **I signed in**. **Sign out** deletes that site's cookies.
-- **Team may use**: switch a site off and no AI can open it, signed in or not. Money sites (PayPal, Stripe) are off until you switch them on.
+- **Team may use**: switch a site off and no AI can open it, signed in or not. Money sites (PayPal, Stripe, Revolut, Revolut Business) are off until you switch them on. **Revolut** is a bank, so there every button asks you first, whatever it's called and also when you let the team act without asking; the autonomous team only reads it. After signing in, mark it as signed in yourself: it has no sign-in cookie Agent HQ knows.
 - The agents see what's connected with **accounts_list**.
 
 ### 🗝️ API keys

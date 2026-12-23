@@ -203,7 +203,7 @@
     'chrome.eyebrow': 'Chrome ve hesaplar',
     'chrome.h2': 'Ekip gerçek bir tarayıcıda, senin hesaplarınla çalışır.',
     'chrome.p': "Bir ajana “Gmail'imde bu ayki faturaları bul” gibi bir görev ver: siteyi Chrome'da açar, okur, tıklar ve yazar; senin adınla giriş yapmış olarak. Her görevin ve sohbetin kendi sekmesi vardır, hepsini görebilirsin.",
-    'chrome.l1': "<b>Bir kez giriş yap.</b> Agent HQ'nun kendi Chrome profili var (ya da açık Chrome'una bağlanır). Gmail'den GitHub'a 36 sitede nerede giriş yaptığını görür; ekibin hangilerini kullanabileceğini sen seçersin.",
+    'chrome.l1': "<b>Bir kez giriş yap.</b> Agent HQ'nun kendi Chrome profili var (ya da açık Chrome'una bağlanır). Gmail'den GitHub'a 38 sitede nerede giriş yaptığını görür; ekibin hangilerini kullanabileceğini sen seçersin.",
     'chrome.l2': '<b>Önce sorar.</b> Satın alma, ödeme, silme, gönderme ya da paylaşma senin <i>Evet</i>ini bekler. Şifre ve kart alanlarına hiç yazmaz; para işi olan siteler sen açana dek kapalıdır.',
     'chrome.l3': '<b>API anahtarları yerinde kalır.</b> GitHub, Discord, Telegram, Slack, Notion ve diğerlerinin anahtarları bilgisayarında durur; yapay zekâ anahtarı hiç görmeden hizmeti kullanır.',
     'chrome.l4': '<b>Her özellik, her an.</b> Görevin ortasında tarayıcıya, terminale, belgelere ya da Yerel Web\'e ihtiyaç duyan ajan onu kendisi açar.',

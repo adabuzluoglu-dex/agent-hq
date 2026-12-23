@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { Browser, activePortUrl, browserCandidates, cleanBrowser, findBrowsers, formatSnapshot, importantAction, urlProblem } from '../server/browser.js';
+import { Browser, activePortUrl, browserCandidates, cleanBrowser, findBrowsers, formatSnapshot, importantAction, isBank, urlProblem } from '../server/browser.js';
 import { APIS, Accounts, SERVICES, serviceOf, signedIn } from '../server/accounts.js';
 import { FEATURES, commandResult, featureTool, runTool, toolSpecs, toolsFor } from '../server/tools.js';
 import { ABILITIES, CLAUDE_MODEL, Config, cleanClaudeWork } from '../server/config.js';
@@ -73,6 +73,11 @@ const FLAGS = process.platform === 'linux' ? '--no-sandbox --password-store=basi
   ok(/Only http/.test(await urlProblem('file:///etc/passwd')) && /Only http/.test(await urlProblem('javascript:alert(1)')) && /Not a web address/.test(await urlProblem('::::')), 'other kinds of address are refused');
   ok(importantAction({ tag: 'BUTTON', label: 'Send message', submit: true }) && importantAction({ tag: 'BUTTON', label: 'Satın al' }) && importantAction({ tag: 'BUTTON', label: 'Paylaş' }) && importantAction({ tag: 'INPUT', label: 'Continue', submit: true }), 'sending, buying, sharing and forms ask');
   ok(!importantAction({ tag: 'BUTTON', label: 'Search', submit: true, searchForm: true }) && !importantAction({ tag: 'BUTTON', label: 'Accept all', consent: true, submit: true }) && !importantAction({ tag: 'A', label: 'Order history' }) && importantAction({ tag: 'A', label: 'Buy now' }) && !importantAction({ tag: 'BUTTON', label: 'Next page' }) && !importantAction({ tag: 'A', label: 'Facebook' }), "searching, cookie banners, plain links and 'Facebook' don't");
+  // a bank: every button asks, whatever it's called; links to pages don't, unless they move money
+  const rev = 'https://app.revolut.com/home';
+  ok(['Continue', 'Exchange', 'Top up', 'Para çek', 'Accounts'].every((label) => importantAction({ tag: 'BUTTON', label }, rev)) && importantAction({ tag: 'A', label: 'Next' }, rev) && importantAction({ tag: 'A', label: 'Send', href: 'https://app.revolut.com/transfers' }, rev), "a bank's buttons always ask");
+  ok(!importantAction({ tag: 'A', label: 'Transactions', href: 'https://app.revolut.com/transactions' }, rev) && !importantAction({ tag: 'BUTTON', label: 'Accept all', consent: true }, rev) && !importantAction({ tag: 'BUTTON', label: 'Continue' }, 'https://github.com/'), 'reading its pages, and other sites, stay as they were');
+  ok(isBank('https://business.revolut.com/x') && isBank('https://revolut.me/ann') && !isBank('https://notrevolut.com/') && !isBank('https://revolut.com.evil.example/') && !isBank('nonsense'), 'only the bank itself is the bank');
   const snap = { url: 'https://x.test/', title: 'X', refs: 2, lines: ['# Hello', 'apples are red', 'pears are green', '[1] button "Buy"', 'the end'], scroll: { y: 0, height: 900, view: 800 } };
   const found2 = formatSnapshot(snap, { find: 'pears' });
   ok(found2.includes('pears are green') && found2.includes('apples are red') && !found2.includes('# Hello'), 'find: the lines with the words and their neighbours');
@@ -132,6 +137,7 @@ const FLAGS = process.platform === 'linux' ? '--no-sandbox --password-store=basi
   ok(refused === 'acct.err.notAllowed' && acc.view().apis.find((a) => a.id === 'stripe').allowed === false, "money services aren't the team's until the user says so");
   acc.setKey('stripe', '', { allowed: true });
   ok((await acc.teamRequest({ account: 'stripe', path: '/balance' }, {})).includes('HTTP 200'), '…and are once they do');
+  ok(serviceOf('https://app.revolut.com/start', SERVICES)?.id === 'revolut' && serviceOf('https://business.revolut.com/', SERVICES)?.id === 'revolutbusiness' && /Revolut/.test(acc.blocked('https://app.revolut.com/')) && /Revolut Business/.test(acc.blocked('https://business.revolut.com/')), "Revolut is there, personal and business, and not the team's until the user says so");
   ok(/PayPal/.test(acc.blocked('https://www.paypal.com/myaccount')) && acc.blocked('https://github.com/x') === '', 'the browser may not open a site the team may not use');
   acc.setSite('github', { allowed: false });
   ok(/GitHub/.test(acc.blocked('https://github.com/settings')), "…a site the user switched off too");
