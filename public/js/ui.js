@@ -127,6 +127,7 @@ async function railIn3d() {
 }
 new MutationObserver(() => {
   railIn3d();
+  if ($('#looks').open) drawLooks(); // (the first start: the window is open before the 3D view is ready)
   if (document.documentElement.hasAttribute('data-view3d')) {
     preparePortraits(state.agents).then(ok => { if (ok && state.view.name === 'team') renderRoster(); });
   }
@@ -4790,6 +4791,31 @@ function drawLookPreview(canvas, th) {
   }
 }
 
+// The pictures on the looks' cards: small worlds in 3D while the headquarters
+// is in 3D (looks3d.js), else drawn as the 2.5D hall is.
+let looks3d = null;
+async function drawLooks() {
+  const dlg = $('#looks');
+  const in3d = () => document.documentElement.hasAttribute('data-view3d');
+  const flat = () => {
+    looks3d?.close();
+    delete dlg.dataset.in3d;
+    for (const c of dlg.querySelectorAll('[data-preview]')) drawLookPreview(c, themeById(c.dataset.preview));
+  };
+  dlg.querySelector('[data-looks-hint]').textContent = t(in3d() ? 'looks.hint3d' : 'looks.hint');
+  if (!in3d()) return flat();
+  try {
+    const { Looks3D } = await import('./looks3d.js');
+    if (!dlg.open || !in3d()) return;
+    dlg.dataset.in3d = '';
+    looks3d ||= new Looks3D();
+    looks3d.open(dlg);
+  } catch (err) {
+    console.warn('The looks stay flat:', err);
+    flat();
+  }
+}
+
 let looksPick = '';
 let looksFirst = false;
 function openLooks({ first = false } = {}) {
@@ -4797,7 +4823,7 @@ function openLooks({ first = false } = {}) {
   looksFirst = first;
   looksPick = state.settings.theme || 'classic';
   dlg.innerHTML = `<div class="dialog-body looks">
-      <div class="looks-head"><h2>✨ ${esc(t(first ? 'looks.welcome' : 'looks.title'))}</h2><p class="hint">${esc(t('looks.hint'))}</p></div>
+      <div class="looks-head"><h2>✨ ${esc(t(first ? 'looks.welcome' : 'looks.title'))}</h2><p class="hint" data-looks-hint></p></div>
       <div class="looks-grid">${THEMES.map((th) => `<button type="button" class="look-card${th.id === looksPick ? ' on' : ''}" data-look="${th.id}" aria-pressed="${th.id === looksPick}">
         <canvas class="look-preview" data-preview="${th.id}" aria-hidden="true"></canvas>
         <span class="look-genre">${esc(t(`looks.${th.id}.genre`))}</span>
@@ -4808,10 +4834,10 @@ function openLooks({ first = false } = {}) {
     </div>
     <div class="dialog-foot"><small class="note" style="margin:0">${esc(t('looks.later'))}</small><button type="button" class="primary" data-look-ok>${esc(t('looks.choose'))}</button></div>`;
   if (!dlg.open) dlg.showModal();
-  requestAnimationFrame(() => {
-    for (const c of dlg.querySelectorAll('[data-preview]')) drawLookPreview(c, themeById(c.dataset.preview));
-  });
+  requestAnimationFrame(drawLooks);
 }
+
+$('#looks').addEventListener('close', () => looks3d?.close());
 
 async function chooseLook(id) {
   const first = looksFirst;

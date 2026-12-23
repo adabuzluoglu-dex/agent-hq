@@ -30,23 +30,23 @@ function palette() {
 }
 
 // ---------- shapes ----------
-const flat = (points) => {
+export const flat = (points) => {
   const s = new THREE.Shape();
   points.forEach(([x, y], i) => (i ? s.lineTo(x, y) : s.moveTo(x, y)));
   s.closePath();
   return s;
 };
-const thick = (shape, depth = 0.24, bevel = 0.07) => {
+export const thick = (shape, depth = 0.24, bevel = 0.07) => {
   const g = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: true, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 5, curveSegments: 28 });
   g.translate(0, 0, -depth / 2);
   return g;
 };
-const tube = (points, r, closed = false) => new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)), closed), 48, r, 14, closed);
+export const tube = (points, r, closed = false) => new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)), closed), 48, r, 14, closed);
 // (a profile told from the top down would be inside out)
-const lathe = (profile, seg) => spun(profile[0][1] > profile.at(-1)[1] ? [...profile].reverse() : profile, seg);
-const ball = (r) => new THREE.SphereGeometry(r, 40, 28);
-const rod = (r, h) => roundedCylinder(r, h, Math.min(0.04, r / 2), 36);
-const ring = (r, t) => new THREE.TorusGeometry(r, t, 16, 56);
+export const lathe = (profile, seg) => spun(profile[0][1] > profile.at(-1)[1] ? [...profile].reverse() : profile, seg);
+export const ball = (r) => new THREE.SphereGeometry(r, 40, 28);
+export const rod = (r, h) => roundedCylinder(r, h, Math.min(0.04, r / 2), 36);
+export const ring = (r, t) => new THREE.TorusGeometry(r, t, 16, 56);
 function shieldShape(k) {
   const s = new THREE.Shape();
   s.moveTo(0, 0.95 * k);

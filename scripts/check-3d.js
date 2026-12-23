@@ -21,6 +21,7 @@ import { appearance, cleanWardrobe, fits, maxDesigns, randomLook, styles } from 
 import { designPatch, startDesign } from '../public/js/character-studio.js';
 import { items } from '../public/js/world.js';
 import { freePort } from './free-port.js';
+import { THEME_IDS } from '../public/js/themes.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -348,6 +349,11 @@ walk(path.join(PUBLIC, 'js', 'studio-preview.js'));
 
 // ---- the rail's places as 3D things ----
 walk(path.join(PUBLIC, 'js', 'rail3d.js'));
+walk(path.join(PUBLIC, 'js', 'looks3d.js'));
+{
+  const worlds = [...readJs('looks3d.js').matchAll(/^  (\w+): \{ \/\//gm)].map((m) => m[1]).sort().join();
+  ok(worlds === [...THEME_IDS].sort().join(), `every look has its small world for the chooser in 3D (${worlds})`);
+}
 {
   const rail = html.match(/<nav id="toolbar"[\s\S]*?<\/nav>/)[0];
   const places = [...rail.matchAll(/data-tool="(\w+)"/g)].map((m) => m[1]).sort().join();
@@ -454,6 +460,15 @@ async function browserCheck() {
       return drawn.length && drawn.length === document.querySelectorAll('#toolbar [data-tool]').length;
     }, null, { timeout: 60000 }).then(() => true, () => false);
     ok(rail, 'in 3D, every place on the rail is a drawn 3D thing');
+    // the chooser of looks: small worlds in 3D
+    const cards = (in3d) => page.waitForFunction((in3d) => {
+      const all = [...document.querySelectorAll('#looks [data-preview]')];
+      return all.length === 8 && document.querySelector('#looks').hasAttribute('data-in3d') === in3d && all.every((c) => c.width > 60 && new Set(c.getContext('2d').getImageData(0, 0, c.width, c.height).data).size > 12);
+    }, in3d, { timeout: 90000 }).then(() => true, () => false);
+    const pressV = () => page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', code: 'KeyV', bubbles: true })));
+    await pressV();
+    ok(await cards(true), 'in 3D, every look on the chooser is a small 3D world');
+    await page.evaluate(() => document.querySelector('#looks').close());
     // a click on an agent (just under its name tag) opens its panel
     const name = 'Echo';
     const at = await page.evaluate((n) => {
@@ -530,6 +545,12 @@ async function browserCheck() {
     await page.waitForTimeout(1500);
     ok(await page.evaluate(() => !document.querySelector('.ni3d') && document.querySelector('#toolbar .glyph').getClientRects().length > 0), 'the rail has its line icons again without 3D');
     ok(await page.evaluate(() => !document.documentElement.hasAttribute('data-view3d') && document.querySelector('#world3d').hidden && document.documentElement.dataset.graphics === 'high'), 'Medium shows the 2.5D hall (the 3D view let go)');
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close()));
+    await pressV();
+    ok(await cards(false), 'without 3D, the looks are drawn as before');
+    await page.evaluate(() => document.querySelector('#looks').close());
+    await page.evaluate(() => document.querySelector('#btn-settings')?.click());
+    await page.waitForTimeout(800);
     // High again: a note on the map while it loads, the 2.5D hall meanwhile; away and back while it loads
     await choose('3d');
     await page.waitForTimeout(300);

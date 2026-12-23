@@ -52,7 +52,7 @@ When Agent HQ first opens, you pick its look; **Settings** › *Look* (or `V`) c
 | 💠 | **Hologram** | strategy screen | the hall as a **see-through projection**: glowing cyan edges over a grid that runs to the horizon, bits of light rising, a scan line passing |
 | 🌃 | **Neon City** | cyberpunk | **rain** and neon over a city skyline at night, blinking antennas, flying cars; agents with **glowing visors** |
 
-The picker shows each one drawn in its own style with your agents; a click tries it on the whole app behind the window. Retro Pixel is the lightest on the PC (it draws a smaller picture).
+With 3D graphics the picker shows each look as a small 3D world that turns when you point at it (the 3D building itself stays as it is; a look changes the screens and the 2.5D hall). With the 2.5D hall it shows each one drawn in its own style with your agents; a click tries it on the whole app behind the window. Retro Pixel is the lightest on the PC (it draws a smaller picture).
 
 A look changes the interface's **shape and sizes** too, not only its colours: how wide the panel and the rail are, how big the text and buttons are, how corners, borders and headings are drawn, and what decorates every frame. Cozy Island is roomy with round pill buttons and a stitched seam; Retro Pixel square with stepped pixel borders and chunky buttons; Space Station compact with corner brackets and instrument-style headings; Sketchbook large handwriting with hand-drawn edges and a red margin line; Cartoon Town big, with ink-outlined buttons that press in; Hologram thin glowing lines and scan lines; Neon City cut corners and a neon line. When you change the look, the panel and the rail slide to their new sizes and the map makes room.
 
@@ -1257,6 +1257,7 @@ public/
   js/world3d-walk.js   Walking about the building oneself
   js/world3d-hands.js  What people hold: a mug, a tablet, a phone
   js/rail3d.js         The rail's places as small 3D things
+  js/looks3d.js        The looks to choose from as small 3D worlds
   js/world-things.js   What every thing in the building is for
   js/world-card.js     The card of a thing or a person, and the screen while walking
   js/world3d-nav.js    Where one can walk: people go round the furniture where it really stands

@@ -180,6 +180,7 @@ public/
   js/world3d-fx.js     Effects: confetti, water, steam, sparks (one Points draw)
   js/world3d-hands.js  `Hands`: the mug, tablet or phone of a pose, placed by the finger joints
   js/rail3d.js        `Rail3D`: the rail's places as small 3D things while the view is 3D
+  js/looks3d.js       `Looks3D`: the look chooser's cards as small 3D worlds while the view is 3D
   js/world-things.js   pure: THINGS (sign + acts), PLACES, keyOf(kind, item), ASKING
   js/world-card.js     WorldCard (the card in the world; everything it does comes in as deps from ui.js), WalkHud
   js/world3d-sky.js    Sky: sun/moon light + shadows, sky dome shader (clouds, stars), fog, PMREM env
@@ -627,6 +628,10 @@ The user wrote (Turkish): *"let Brain 1 have an effort choice"*. Built:
 ### The rail in 3D (on main, **not released**)
 
 The user wrote (Turkish): *"when there are 3D graphics, replace the panel-choosing part with 3D"*. While `data-view3d` is set, `rail3d.js` puts a canvas in each rail button and hides the line icon (`#toolbar[data-rail3d]`); the buttons, names and counters are the same elements. `THINGS3D` has one function per `data-tool`. One small renderer draws them all; a thing is drawn again only while it turns (pointed at, focused, or just opened; never with reduced motion). `hide()` gives the graphics context back. If anything fails, the line icons stay. A new place on the rail needs a thing in `THINGS3D`: check-3d says so.
+
+### The look chooser in 3D (on main, **not released**)
+
+The user wrote (Turkish): *"make the look-choosing part 3D while 3D is used; while 2.5D is used let the old one stay"*. `drawLooks()` in ui.js draws the cards of `#looks`: with `data-view3d` through `looks3d.js` (`WORLDS`, one per look id: its sky, sun and `make(add, light)`; `ink`/`toon` add outlines, `holo` wires, `pixel` a small render blown up, `rain`), else `drawLookPreview` as before. One renderer, one world a frame at first, then only the card pointed at or picked turns. It closes with the window. When the 3D view starts or stops while the window is open, the cards change with it. A new look needs a world: check-3d says so.
 
 ## 5. Current state (where things stand)
 
