@@ -471,20 +471,22 @@ async function browserCheck() {
     await page.evaluate(() => document.querySelector('#looks').close());
     // a click on an agent (just under its name tag) opens its panel
     const name = 'Echo';
+    // (people move, and a click beside them is one on their office's floor: tried a
+    // little higher and lower, until the card is theirs)
     const at = await page.evaluate((n) => {
-      const tag = [...document.querySelectorAll('#world3d-labels .w3-tag')].find((t) => t.textContent.includes(n));
-      const b = tag?.getBoundingClientRect();
-      return b && { x: b.left + b.width / 2, y: b.bottom + 25 };
+      const c = document.querySelector('#world3d');
+      for (const dy of [25, 18, 32, 12, 40, 48]) {
+        for (const dx of [0, -8, 8]) {
+          const b = [...document.querySelectorAll('#world3d-labels .w3-tag')].find((t) => t.textContent.includes(n))?.getBoundingClientRect();
+          if (!b) return false;
+          for (const type of ['pointerdown', 'pointerup']) c.dispatchEvent(new PointerEvent(type, { clientX: b.left + b.width / 2 + dx, clientY: b.bottom + dy, bubbles: true, pointerId: 1, button: 0, isPrimary: true, pointerType: 'mouse' }));
+          const card = document.querySelector('#world-card');
+          if (!card.hidden && card.querySelector('.wc-title b')?.textContent === n) return true;
+        }
+      }
+      return false;
     }, name);
-    if (at) {
-      await page.evaluate(({ x, y }) => {
-        const c = document.querySelector('#world3d');
-        const o = { clientX: x, clientY: y, bubbles: true, pointerId: 1, button: 0, isPrimary: true, pointerType: 'mouse' };
-        c.dispatchEvent(new PointerEvent('pointerdown', o));
-        c.dispatchEvent(new PointerEvent('pointerup', o));
-      }, at);
-      await page.waitForTimeout(2000);
-    }
+    await page.waitForTimeout(2000);
     ok(at && (await page.evaluate((n) => document.querySelector('#panel')?.textContent.includes(`Give ${n} a task`), name)), 'a click on an agent in 3D opens its panel');
     // and a card beside them, in the world: a task given there is on their page
     const card = await page.evaluate((n) => {
