@@ -249,8 +249,9 @@ The shared chrome uses `public/glass.css` and offline line icons. Team and agent
 | **0.14.0** (released 2026-12-17) | Everything below that says "on main": the tutor and Brain 3, the .gguf import, Claude Code in the Chat, the 3D headquarters and the graphics picker, the `agent` command and any model, the server and ⚡ Power, the engine work, the looks' shapes, files with tasks and chats, Chrome and the accounts. New website sections and screenshots, release notes. The sections below keep their old "(on main, not released)" titles: all of it is in 0.14.0 |
 | **0.2.1** (released 2026-12-22) | The user chose the number ("not v0.15 but v0.2.1, I'm skipping versions"): it comes after 0.14.0 although it sorts below it. Nothing in the app compares versions, and the release workflow marks the newest one itself (`make_latest`). In it: everything from "The polish round after 0.14" down: Gemini, Brain 1's chat with its actions, report and effort, the Money engine 2.0 and the 🎬 studio, Claude everywhere, pictures in the Chat, rescue, the character studio and the glass interface, the 3D headquarters' second and third versions, the 🤖 autonomous team |
 | **0.2.2** (released 2026-12-23) | The rail and the look chooser in 3D while the view is 3D; `npm run lines` |
+| **0.2.3** (released 2026-12-24) | Revolut, a bank's page always asks, the open-source files |
 
-The newest release is **v0.2.2**, so `releases/latest` serves 0.2.2. There are older tags v0.2.1, v0.14.0, v0.13.0, v0.12.0, v1.0.0 and v1.1.0.
+The newest release is **v0.2.3**, so `releases/latest` serves 0.2.3. There are older tags v0.2.2, v0.2.1, v0.14.0, v0.13.0, v0.12.0, v1.0.0 and v1.1.0.
 
 ### 0.13.0 (`791dc22`)
 
@@ -634,20 +635,20 @@ The user wrote (Turkish): *"when there are 3D graphics, replace the panel-choosi
 
 The user wrote (Turkish): *"make the look-choosing part 3D while 3D is used; while 2.5D is used let the old one stay"*. `drawLooks()` in ui.js draws the cards of `#looks`: with `data-view3d` through `looks3d.js` (`WORLDS`, one per look id: its sky, sun and `make(add, light)`; `ink`/`toon` add outlines, `holo` wires, `pixel` a small render blown up, `rain`), else `drawLookPreview` as before. One renderer, one world a frame at first, then only the card pointed at or picked turns. It closes with the window. When the 3D view starts or stops while the window is open, the cards change with it. A new look needs a world: check-3d says so.
 
-### The open-source files (on main, **not released**)
+### The open-source files (in 0.2.3)
 
 The user asked for the repository to be ready for an open-source program: a short `README.md`, the long one moved to `docs/guide.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`, `.env.example` (Agent HQ doesn't read `.env` by itself: `node --env-file=.env server/index.js`), issue and pull request templates, and the repository's fields in `package.json`.
 
-### Revolut (on main, **not released**)
+### Revolut (in 0.2.3)
 
 The user wrote (Turkish): *"add Revolut to the account connecting too"*. Two sites in `SERVICES` (accounts.js, group money, `sensitive`): Revolut and Revolut Business, marked signed in by hand. With them `isBank(url)` (browser.js): on a bank's page every button, Enter/Space, sent field and upload asks, also with the policy "act without asking"; only links to pages don't, unless their words move money. In the autonomous team's work `verdict()` never lets anything but reading through there. The bank's own app confirms sign-ins, so the user signs in themselves in the window "Connect" opens. Not tried with a real Revolut account. No API key entry: Revolut Business' API signs with a certificate, which `account_api` can't do.
 
 ## 5. Current state (where things stand)
 
-- **v0.2.2 is released** (2026-12-23): 5 packages, all the work in §4. `package.json` is 0.2.2. (v0.2.1 was released on 2026-12-22.)
+- **v0.2.3 is released** (2026-12-24): 5 packages, all the work in §4. `package.json` is 0.2.3. (v0.2.1 was released on 2026-12-22.)
 - **v0.14.0** was released on 2026-12-17 (tag on `4940119`).
 - **Not tried with real accounts or keys:** posting on the real Instagram, TikTok and YouTube (their upload pages change; the steps in `postPrompt` follow them as they were known), and real Gemini/Claude keys for the studio's media. Everything is tested against pretend sites and APIs.
-- **The website** (`site/`) shows v0.2.2: 🏙️ the headquarters with three pictures (`hq3d.jpg`, also `og.jpg`; `hq-card.jpg`; `hq-walk.jpg`), a new 💰 Money section with the 🤖 autonomous team (`autonomous.jpg`) and the 🎬 studio (`studio.jpg`), Gemini in *Who does it* (`who-does-it.jpg`), and new FAQ answers. The other pictures are from 0.13 and 0.14. How they were made is in `site/README.md`.
+- **The website** (`site/`) shows v0.2.3: 🏙️ the headquarters with three pictures (`hq3d.jpg`, also `og.jpg`; `hq-card.jpg`; `hq-walk.jpg`), a new 💰 Money section with the 🤖 autonomous team (`autonomous.jpg`) and the 🎬 studio (`studio.jpg`), Gemini in *Who does it* (`who-does-it.jpg`), and new FAQ answers. The other pictures are from 0.13 and 0.14. How they were made is in `site/README.md`.
 - The README starts with the website link and the 3D picture.
 - **The repo's "About" text on GitHub** still says "2.5D guild hall": the cloud session wasn't allowed to change repository settings. Suggested text (the user may set it in ⚙️ About): *A local AI host and manager with a 3D headquarters: ten AI agents work on your tasks 24/7 on your own PC, in a real Chrome with your accounts, on the local AI or on Claude.*
 - **The work moved to the user's own computer** on 2026-12-17. Nothing is left in the old cloud session: everything is in this repo.
@@ -661,7 +662,7 @@ The user wrote (Turkish): *"add Revolut to the account connecting too"*. Two sit
 
 ### When the user says "release" (they said they'll say so every 5–6 requests)
 
-1. Bump the version in `package.json` and `package-lock.json` with `npm version X.Y.Z --no-git-tag-version`. The user names the number; so far: 1.1 → 0.12 → 0.13 → 0.14 → 0.2.1 → 0.2.2. Ask when they don't say one. ("githubı ve siteyi güncelle" meant this whole recipe for 0.14.)
+1. Bump the version in `package.json` and `package-lock.json` with `npm version X.Y.Z --no-git-tag-version`. The user names the number; so far: 1.1 → 0.12 → 0.13 → 0.14 → 0.2.1 → 0.2.2 → 0.2.3. Ask when they don't say one. ("githubı ve siteyi güncelle" meant this whole recipe for 0.14.)
 2. Add a "New in X.Y.Z" section on top of `.github/release-notes.md` for what came after the last release.
 3. Update `site/index.html` (English) and `site/site.js` (Turkish) in the same places as before:
    - the version (`<span class="ver">`)

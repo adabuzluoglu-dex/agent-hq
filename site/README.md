@@ -15,7 +15,7 @@ site/
 
 **Put it online:** any static host serves the `site` folder as it is: GitHub Pages (a Pages workflow that uploads the `site` folder, or its files on a `gh-pages` branch), Netlify, Cloudflare Pages or Vercel (publish folder `site`, no build command).
 
-**The download buttons** point to the newest release (`/releases/latest/download/AgentHQ-<system>-<arch>.zip` or `.tar.gz`), so they keep working when a new version is published. The big button at the top offers the visitor's own system: Windows gets its package at once, a Mac or Linux goes to the choice (Apple Silicon or Intel, x64 or ARM). The version shown (v0.2.2) changes with the next release; the SHA-256 of every file is on the release page.
+**The download buttons** point to the newest release (`/releases/latest/download/AgentHQ-<system>-<arch>.zip` or `.tar.gz`), so they keep working when a new version is published. The big button at the top offers the visitor's own system: Windows gets its package at once, a Mac or Linux goes to the choice (Apple Silicon or Intel, x64 or ARM). The version shown (v0.2.3) changes with the next release; the SHA-256 of every file is on the release page.
 
 **The chat demo** at the top is plain HTML, not a screenshot, so it follows the language and works with the keyboard: *Allow*, *Always allow in this chat* and *Don't run* do what they do in the app, and *Start again* plays the thinking again (instantly when the visitor prefers less motion).
 

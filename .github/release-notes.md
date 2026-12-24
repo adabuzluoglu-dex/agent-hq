@@ -1,4 +1,4 @@
-## Agent HQ 0.2.2: the menus in 3D too
+## Agent HQ 0.2.3: Revolut, a safer browser, and ready for contributors
 
 | | Download | Then |
 |---|---|---|
@@ -10,6 +10,12 @@
 
 Each package includes Node.js. On Windows the first start installs Ollama too, and on every system Agent HQ downloads the model that suits the computer and loads it.
 
+### New in 0.2.3
+
+- 🏦 **Revolut and Revolut Business** on the Accounts page. Like the other money sites, they're off for the team until you switch them on. Not tried with a real Revolut account yet.
+- 🛡️ **A bank's page always asks first**: every button, Enter, sent field and upload there, whatever the browser's setting is. The autonomous team can only read it.
+- 🤝 **Ready for contributors**: a short README, a [contributing guide](https://github.com/adabuzluoglu-dex/agent-hq/blob/main/CONTRIBUTING.md), a code of conduct, a [security policy](https://github.com/adabuzluoglu-dex/agent-hq/blob/main/SECURITY.md), a [changelog](https://github.com/adabuzluoglu-dex/agent-hq/blob/main/CHANGELOG.md), an `.env.example`, and issue and pull request templates. The long README is now the [guide](https://github.com/adabuzluoglu-dex/agent-hq/blob/main/docs/guide.md).
+
 ### New in 0.2.2
 
 - 🧊 **The rail in 3D.** With 3D graphics, each of the 21 places on the left is a small 3D thing (a globe for Local Web, gold coins for the Money engine, a cup for the trophies…) that turns when you point at it or open it.
@@ -19,7 +25,7 @@ Each package includes Node.js. On Windows the first start installs Ollama too, a
 
 ### New in 0.2.1
 
-(0.2.1 and 0.2.2 come after 0.14, although their numbers look smaller.)
+(The 0.2 versions come after 0.14, although their numbers look smaller.)
 
 - 🏙️ **A headquarters that looks real, and that you can use.** The 3D view is new from the ground up: real people, photographed oak, marble, wool and leather, real furniture, lamps that light the room they stand in, floors that reflect, and a smooth picture. Outside is a city block with trees, a few cars and a sky that follows your clock and time zone.
   - **Click anything.** 143 things in the building have a card with what they're for: the telescope asks Nova for research, the easel Pixel for a design, the shelves open the team library, the gold the Money engine. Lamps, the fire, the coffee bar and the chess board work too.
@@ -39,6 +45,6 @@ Each package includes Node.js. On Windows the first start installs Ollama too, a
 
 **Good to know:** the packages are bigger, because the 3D people and furniture come with them and nothing is downloaded later. Posting was tested on pretend sites, not on the real Instagram, TikTok or YouTube, whose pages change often: watch the first post on each account. If the 3D view isn't smooth, choose *Balanced* or *Fast* under Settings › Graphics; Auto steps down by itself.
 
-From 0.12, 0.13, 0.14 or 0.2.1: close Agent HQ (close its window, or Settings › Stop Agent HQ), then extract the new version to the same place and replace the files; your data in `app/data` stays. From 1.x: the same, and your data moves into `app/data` by itself.
+From 0.12, 0.13, 0.14 or an earlier 0.2: close Agent HQ (close its window, or Settings › Stop Agent HQ), then extract the new version to the same place and replace the files; your data in `app/data` stays. From 1.x: the same, and your data moves into `app/data` by itself.
 
 Everything the local AI reads and writes stays on your computer; what you give to Claude goes to Anthropic, and what you give to Gemini to Google, on your own key.

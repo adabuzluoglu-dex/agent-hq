@@ -2,9 +2,11 @@
 
 The notable changes of Agent HQ. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-The version numbers don't follow Semantic Versioning, and they were restarted: 1.0 and 1.1 came first, then 0.12 to 0.14, then 0.2.1. **The dates tell the order.** The full notes of each version are on the [releases page](https://github.com/adabuzluoglu-dex/agent-hq/releases).
+The version numbers don't follow Semantic Versioning, and they were restarted: 1.0 and 1.1 came first, then 0.12 to 0.14, then 0.2.1 and on. **The dates tell the order.** The full notes of each version are on the [releases page](https://github.com/adabuzluoglu-dex/agent-hq/releases).
 
 ## [Unreleased]
+
+## [0.2.3] - 2026-12-24
 
 ### Added
 
@@ -96,7 +98,8 @@ The version numbers don't follow Semantic Versioning, and they were restarted: 1
 
 - The first public release: ten agents in a 2.5D guild hall on local models, missions, the Research Lab, bunker mode and eight looks.
 
-[Unreleased]: https://github.com/adabuzluoglu-dex/agent-hq/compare/v0.2.2...main
+[Unreleased]: https://github.com/adabuzluoglu-dex/agent-hq/compare/v0.2.3...main
+[0.2.3]: https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.2.3
 [0.2.2]: https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.2.2
 [0.2.1]: https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.2.1
 [0.14.0]: https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.14.0
