@@ -282,7 +282,8 @@ async function main() {
   fs.mkdirSync(APP, { recursive: true });
 
   // the app
-  for (const rel of ['server', 'public', 'package.json', 'package-lock.json', 'README.md', 'LICENSE']) copy(rel);
+  for (const rel of ['server', 'public', 'package.json', 'package-lock.json', 'LICENSE']) copy(rel);
+  copy('docs/guide.md', 'README.md'); // (the launchers' READ ME and Claude Code's manifesto point at the guide there)
   for (const rel of ['scripts/launch.js', 'scripts/console.js', 'scripts/hq.js', 'scripts/doctor.js', 'scripts/improve.js', 'scripts/agent.js', 'scripts/remote.js']) copy(rel);
   const broken = brokenImports(APP);
   if (broken.length) throw new Error(`Files the app imports but the package leaves out:\n  ${broken.join('\n  ')}`);

@@ -25,6 +25,26 @@
     "node": ">=20"
   },
   "license": "MIT",
+  "homepage": "https://adabuzluoglu-dex.github.io/agent-hq/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/adabuzluoglu-dex/agent-hq.git"
+  },
+  "bugs": {
+    "url": "https://github.com/adabuzluoglu-dex/agent-hq/issues"
+  },
+  "keywords": [
+    "ai-agents",
+    "local-llm",
+    "ollama",
+    "gguf",
+    "self-hosted",
+    "claude",
+    "gemini",
+    "threejs",
+    "privacy",
+    "offline-first"
+  ],
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",
     "fflate": "^0.8.3",

@@ -71,7 +71,7 @@ It was written on 2026-12-01 and last updated on 2026-12-21, after the 🤖 auto
 - **Code style:**
   - Comments explain *why*, in plain English sentences.
   - Interface texts are short and friendly.
-  - New features get a test in `scripts/check-*.js` and a section in `README.md`.
+  - New features get a test in `scripts/check-*.js` and a section in `docs/guide.md` (the long guide; the packages ship it as `app/README.md`). `README.md` is the short project page.
 - **The user's messages are terse and sometimes cut off.** Read for intent; ask only when the answer would change what you do.
 
 ---
@@ -633,6 +633,10 @@ The user wrote (Turkish): *"when there are 3D graphics, replace the panel-choosi
 ### The look chooser in 3D (in 0.2.2)
 
 The user wrote (Turkish): *"make the look-choosing part 3D while 3D is used; while 2.5D is used let the old one stay"*. `drawLooks()` in ui.js draws the cards of `#looks`: with `data-view3d` through `looks3d.js` (`WORLDS`, one per look id: its sky, sun and `make(add, light)`; `ink`/`toon` add outlines, `holo` wires, `pixel` a small render blown up, `rain`), else `drawLookPreview` as before. One renderer, one world a frame at first, then only the card pointed at or picked turns. It closes with the window. When the 3D view starts or stops while the window is open, the cards change with it. A new look needs a world: check-3d says so.
+
+### The open-source files (on main, **not released**)
+
+The user asked for the repository to be ready for an open-source program: a short `README.md`, the long one moved to `docs/guide.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`, `.env.example` (Agent HQ doesn't read `.env` by itself: `node --env-file=.env server/index.js`), issue and pull request templates, and the repository's fields in `package.json`.
 
 ### Revolut (on main, **not released**)
 

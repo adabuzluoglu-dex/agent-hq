@@ -46,7 +46,7 @@ Where things live:
 - **Code style:**
   - Comments explain *why*, in plain sentences.
   - Interface texts are short and friendly.
-  - Every new feature gets a test in `scripts/check-*.js`, a section in `README.md` and an entry in `HANDOFF.md` §4.
+  - Every new feature gets a test in `scripts/check-*.js`, a section in `docs/guide.md`, a line under *Unreleased* in `CHANGELOG.md` and an entry in `HANDOFF.md` §4. (`README.md` is the short project page.)
 - **UI rules:**
   - No `confirm()` or `alert()` in the app. Use the double-tap `armed()` pattern instead.
   - Colours, radii and sizes come from the tokens in `public/style.css`. `check-looks.js` refuses literal radii such as `99px`; use `var(--pill)`.
