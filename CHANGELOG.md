@@ -6,6 +6,10 @@ The version numbers don't follow Semantic Versioning, and they were restarted: 1
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude Code in the Chat is pointed at the full guide (`docs/guide.md`) when Agent HQ runs from source, not at the short README.
+
 ## [0.2.3] - 2026-12-24
 
 ### Added

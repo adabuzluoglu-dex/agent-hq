@@ -79,6 +79,8 @@ const { tarGz } = await import('./build-package.js');
   ok(/What you can do here/.test(text) && /What you can't, or must not, do/.test(text) && /can't see the screen/.test(text) && /FULL CONTROL/.test(text), '…and what it can and can\'t do, and its mode');
   const win = manifesto({ port: 3000, root: 'C:\\AgentHQ\\app', dataDir: 'C:\\AgentHQ\\app\\data', workspaceDir: 'x', platform: 'win32', mode: 'ask' });
   ok(win.includes('Invoke-RestMethod') && win.includes('PowerShell') && /ASK:/.test(win), 'on Windows, in PowerShell');
+  const repo = path.resolve(path.dirname(process.argv[1]), '..');
+  ok(manifesto({ port: 3000, root: repo, platform: 'linux' }).includes(`${repo}/docs/guide.md`) && text.includes('/opt/agenthq/app/README.md'), 'the guide it points at: docs/guide.md from source, README.md in a package');
 }
 
 // ---------- its program: downloaded, checked, unpacked ----------

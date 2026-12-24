@@ -6,6 +6,7 @@
 //
 // Made anew for every message, from the live state.
 
+import fs from 'node:fs';
 import os from 'node:os';
 
 const line = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -18,6 +19,9 @@ const line = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 export function manifesto(f) {
   const win = (f.platform || process.platform) === 'win32';
   const api = `http://127.0.0.1:${f.port}`;
+  // From source the guide is docs/guide.md and README.md is the short project page;
+  // the packages ship the guide itself as README.md.
+  const guide = f.root && fs.existsSync(`${f.root}/docs/guide.md`) ? (win ? 'docs\\guide.md' : 'docs/guide.md') : 'README.md';
   const call = (method, pathname, body) => (win
     ? `Invoke-RestMethod -Method ${method} ${api}${pathname}${body ? ` -ContentType 'application/json' -Body '${JSON.stringify(body)}'` : ''}`
     : `curl -s${method === 'GET' ? '' : ` -X ${method} -H 'Content-Type: application/json'`}${body ? ` -d '${JSON.stringify(body)}'` : ''} ${api}${pathname}`);
@@ -53,7 +57,7 @@ A local AI host and manager: 10 AI agents work on the user's tasks around the cl
 - This PC (memory, graphics card, disk): \`${call('GET', '/api/system')}\`
 - Search Local Web (offline articles, documents, the team library): \`${call('GET', '/api/web/search?q=solar%20panels')}\`; the user's documents only: \`${call('GET', '/api/documents/search?q=invoice')}\`
 - Our own AI: \`${call('GET', '/api/own')}\`; ask it: \`${call('POST', '/api/own/answer', { prompt: 'Hello' })}\`
-- The app's guide (every feature, the folders, configuration): ${f.root}${win ? '\\' : '/'}README.md
+- The app's guide (every feature, the folders, configuration): ${f.root}${win ? '\\' : '/'}${guide}
 Prefer the API to editing Agent HQ's files: it keeps everything consistent and shows on the user's screen at once.
 
 ## Agent HQ's own tools for you (mcp__hq__…)
