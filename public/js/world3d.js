@@ -324,6 +324,8 @@ export class World3D {
     person.root.traverse((o) => {
       for (const m of [o.material].flat()) if (m?.isMeshStandardMaterial) this.roomLight.light(m);
     });
+    // (the far version's own material is only on its mesh while the person is far)
+    if (person.farMat) this.roomLight.light(person.farMat);
   }
 
   // A new design: its clothes and hair are loaded first, then it changes at once.

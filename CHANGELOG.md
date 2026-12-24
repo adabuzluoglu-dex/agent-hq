@@ -11,6 +11,7 @@ The version numbers don't follow Semantic Versioning, and they were restarted: 1
 - Claude Code in the Chat is pointed at the full guide (`docs/guide.md`) when Agent HQ runs from source, not at the short README.
 - Files sent at the same moment keep the order they were sent in.
 - In the 3D headquarters, a thing's name label no longer sticks out from under its open card.
+- In the 3D headquarters at night, people in lit rooms no longer turn almost black when seen from far away.
 
 ## [0.2.3] - 2026-12-24
 

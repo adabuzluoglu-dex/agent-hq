@@ -15,8 +15,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { createRequire, registerHooks } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { appearance, cleanWardrobe, fits, maxDesigns, randomLook, styles } from '../public/js/characters.js';
 import { designPatch, startDesign } from '../public/js/character-studio.js';
 import { items } from '../public/js/world.js';
@@ -137,6 +137,45 @@ for (let i = 0; i < 40; i++) {
 ok(appearance(1, { brain: { wardrobe: [{ look: { cut: 'long' } }] } }).figure === 'woman' && appearance(0, { brain: { wardrobe: [{ look: { beard: 'full' } }] } }).figure === 'man', 'a design saved before people had a figure keeps what it showed');
 ok(/InstancedMesh/.test(readJs('world3d-city.js')) && /flat varying float vHqSeed/.test(readJs('world3d-city.js')), "the city's buildings and cars are instances; the windows' random is flat (no speckles)");
 ok(!/DEBUG|__dbg|debugger/.test(['world3d-sky.js', 'world3d-city.js', 'world3d-people.js', 'world3d-motion.js', 'world3d-kit.js', 'world3d-rooms.js', 'world3d-props.js', 'world3d-light.js', 'world3d-picture.js', 'world3d-items.js', 'world3d-walk.js', 'world3d-hands.js', 'world3d-fx.js', 'world-card.js', 'world-things.js'].map(readJs).join('\n')), 'no debugging hooks left in the 3D modules');
+
+// far away at night: the light version of a person is lit by the rooms' lamps too, also in
+// new clothes (its material isn't on the mesh while the person is near, so it's easy to miss)
+{
+  registerHooks({
+    resolve: (spec, ctx, next) => {
+      const file = !spec.startsWith('.') && resolve(spec);
+      return next(file ? pathToFileURL(file).href : spec, ctx);
+    },
+  });
+  // (the real people from the pack on the disk; their pictures don't matter here)
+  const { fetch } = globalThis;
+  globalThis.fetch = async (url) => new Response(fs.readFileSync(path.join(PUBLIC, url.split('?')[0])));
+  globalThis.Image = class {
+    set src(_) {
+      queueMicrotask(() => this.onload());
+    }
+  };
+  const THREE = await import('three');
+  const { World3D } = await import('../public/js/world3d.js');
+  const { RoomLight } = await import('../public/js/world3d-light.js');
+  const { makePerson, prepareLook } = await import('../public/js/world3d-people.js');
+  const design = { figure: 'woman', cut: 'bob' };
+  const data = { brain: { wardrobe: [{ look: design }] } };
+  await prepareLook(appearance(0, data));
+  const view = Object.assign(Object.create(World3D.prototype), { roomLight: new RoomLight(), scene: new THREE.Scene(), renderer: { shadowMap: {} } });
+  const litFar = (person) => {
+    person.detail(2);
+    return person.far.material === person.farMat && person.farMat.userData.roomLit === true;
+  };
+  const person = makePerson(0, data);
+  view.lightPerson(person);
+  ok(litFar(person), "a person seen from far is lit by the rooms' lamps");
+  const p = { person, root: person.root, motion: {}, hit: new THREE.Object3D(), label: new THREE.Object3D() };
+  view.redress(p, { index: 0, data }, design);
+  ok(p.person !== person && litFar(p.person), 'and still is after a change of clothes');
+  globalThis.fetch = fetch;
+  delete globalThis.Image;
+}
 
 // the sun where it really is: Istanbul's sunrise and sunset in December and June (in UTC)
 const sun = await import('../public/js/sun.js');
