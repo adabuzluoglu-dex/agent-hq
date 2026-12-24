@@ -513,6 +513,8 @@ async function browserCheck() {
       return null;
     });
     ok(thing?.name && thing.acts > 1, `a click on a thing opens its card (${JSON.stringify(thing)})`);
+    await page.waitForTimeout(2500); // (a few frames, slow ones without a graphics card)
+    ok(await page.evaluate(() => !document.querySelector('#world3d-labels .w3-hint')?.getClientRects().length), "with a thing's card open, its name label isn't under the card as well");
     await page.keyboard.press('Escape');
     ok(await page.evaluate(() => document.querySelector('#world-card').hidden), 'Esc closes the card');
     // down into the building, and back up

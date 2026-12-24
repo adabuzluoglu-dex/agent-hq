@@ -39,6 +39,14 @@ function safeName(name) {
   return base && !base.startsWith('.') ? base : `file${base}`;
 }
 
+// Lists are in the order the files came, and a file's time is all that tells it.
+// Two that arrive in the same millisecond would tie, so each gets a time of its own.
+let lastStamp = 0;
+function nextStamp() {
+  lastStamp = Math.max(Date.now(), lastStamp + 1);
+  return lastStamp;
+}
+
 function parse(fileName) {
   const sep = fileName.indexOf('--');
   if (sep < 0) return null;
@@ -73,6 +81,7 @@ async function findFile(dir, agentId, id) {
 // Saves an uploaded file (raw bytes). Throws an Error with a message for the user.
 // (staged: a file for a task or a chat message, waiting in the staging box)
 export async function saveUpload(dir, agentId, rawName, data, { staged = false } = {}) {
+  const stamp = nextStamp();
   let name = safeName(rawName);
   if (!data.length) throw new Error(`${name} is empty.`);
   if (data.length > MAX_FILE_BYTES) throw new Error(`${name} is too big (max ${sizeLabel(MAX_FILE_BYTES)}).`);
@@ -89,8 +98,10 @@ export async function saveUpload(dir, agentId, rawName, data, { staged = false }
   }
   const id = crypto.randomUUID().slice(0, 8);
   await fs.mkdir(path.join(dir, agentId), { recursive: true });
-  await fs.writeFile(path.join(dir, agentId, `${id}--${name}`), data);
-  return { id, name, kind: fileKind(name), size: data.length, createdAt: Date.now() };
+  const file = path.join(dir, agentId, `${id}--${name}`);
+  await fs.writeFile(file, data);
+  await fs.utimes(file, stamp / 1000, stamp / 1000);
+  return { id, name, kind: fileKind(name), size: data.length, createdAt: stamp };
 }
 
 export async function deleteUpload(dir, agentId, id) {

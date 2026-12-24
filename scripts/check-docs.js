@@ -9,7 +9,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { zipSync, strToU8 } from 'fflate';
 import { pdfText, readPdf } from '../server/pdf.js';
-import { MAX_GIVEN, STAGED_BOX, attachmentText, filesForAi, loadAttachments, moveUploads, pruneBoxes, pruneStaged, readUpload, saveUpload } from '../server/uploads.js';
+import { MAX_GIVEN, STAGED_BOX, attachmentText, filesForAi, listUploads, loadAttachments, moveUploads, pruneBoxes, pruneStaged, readUpload, saveUpload } from '../server/uploads.js';
 import { Runtime } from '../server/runtime.js';
 import { Documents, splitParts, snippetOf } from '../server/documents.js';
 
@@ -362,6 +362,11 @@ await docs.stop();
   clearInterval(tick);
   ok(ticks > 0, 'the app keeps answering while PDFs are read');
   const up = path.join(tmp, 'uploads');
+  // files that arrive at once keep the order they came in (their times never tie)
+  const names = Array.from({ length: 12 }, (_, i) => `sira${i}.txt`);
+  await Promise.all(names.map((n) => saveUpload(up, 'sirali', n, Buffer.from(n))));
+  const listed = await listUploads(up, 'sirali');
+  ok(listed.map((f) => f.name).join() === names.join(), `files sent at once are listed in order (${listed.map((f) => f.name)})`);
   await saveUpload(up, 'nova', 'kira.pdf', kira);
   await saveUpload(up, 'nova', 'arsiv.zip', Buffer.from(zipSync({ 'icinde/kira2.pdf': kira, 'not.txt': strToU8('zip notu') })));
   const files = await loadAttachments(up, 'nova');

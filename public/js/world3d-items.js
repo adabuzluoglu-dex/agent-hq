@@ -181,7 +181,7 @@ export const Items = {
     const name = this.game.thingName?.(to) || to.key;
     this.hint.element.innerHTML = `<span aria-hidden="true">${THINGS[to.key].icon}</span> ${esc(name)}`;
     this.hint.position.copy(to.top);
-    this.hint.visible = !this.walker;
+    this.hint.visible = !this.walker && this.held?.thing !== to;
   },
 
   // A thing's shape as meshes only the outline's mask sees: they share the
@@ -256,6 +256,8 @@ export const Items = {
   hold(target) {
     this.held = target;
     this.setHot(target);
+    // (the card says the thing's name itself: the label would only stick out from under it)
+    if (target) this.hint.visible = false;
   },
 
   // Where on the screen something is (its top), for a card beside it: { x, y } or null behind the camera.
