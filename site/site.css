@@ -479,3 +479,5 @@ td:nth-child(2) { font-family: var(--f-mono); font-size: 0.86rem; }
 .studio-row { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: clamp(24px, 4vw, 56px); align-items: center; margin-top: clamp(44px, 6vw, 80px); }
 .studio-row .copy { min-width: 0; }
 @media (max-width: 900px) { .studio-row { grid-template-columns: minmax(0, 1fr); } .studio-row .copy { order: -1; } }
+.studio-row.menus { margin-top: clamp(28px, 4vw, 48px); }
+.studio-row.menus .copy .shot { margin-top: 20px; }

@@ -118,6 +118,27 @@
     </div>
     <ol class="changes" role="list">
       <li>
+        <a href="#chrome">
+          <span class="ic" aria-hidden="true">🏦</span>
+          <span class="ch-name"><b data-i18n="new.revolut">Revolut, and safer banking</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-text" data-i18n="new.revolutText">Revolut and Revolut Business join the 38 sites you can sign in to. On a bank’s page, every button asks you first.</span>
+        </a>
+      </li>
+      <li>
+        <a href="#hq">
+          <span class="ic" aria-hidden="true">🧊</span>
+          <span class="ch-name"><b data-i18n="new.menus">Menus in 3D</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-text" data-i18n="new.menusText">The places on the left are small 3D things that turn when you point at them, and each of the eight looks is a small world on its card.</span>
+        </a>
+      </li>
+      <li>
+        <a href="#open">
+          <span class="ic" aria-hidden="true">🤝</span>
+          <span class="ch-name"><b data-i18n="new.open">Open to contributors</b><span class="new-tag" data-i18n="new.tag">New</span></span>
+          <span class="ch-text" data-i18n="new.openText">A guide for first contributions, a security policy, a changelog and templates. The code is MIT licensed.</span>
+        </a>
+      </li>
+      <li>
         <a href="#hq">
           <span class="ic" aria-hidden="true">🏙️</span>
           <span class="ch-name"><b data-i18n="new.hq2">A headquarters you can use</b><span class="new-tag" data-i18n="new.tag">New</span></span>
@@ -227,6 +248,19 @@
         <figcaption data-i18n-html="hq.c3"><b>Or go in.</b> W A S D and the mouse, or your thumbs on a phone. Doors open, lights come on, and people look up when you come close.</figcaption>
       </figure>
     </div>
+    <div class="studio-row menus">
+      <figure class="shot">
+        <img src="assets/looks3d.jpg" width="1600" height="1160" loading="lazy" alt="Choosing a look: eight cards, each with a small 3D world: a torch-lit dungeon, a floating island, a castle of blocks, a space station, a sketchbook, a toon town, a hologram and a neon city in the rain." data-i18n-alt="hq.alt4">
+      </figure>
+      <div class="copy">
+        <h3 data-i18n="hq.menus">Even the menus are 3D</h3>
+        <p class="muted" data-i18n="hq.menusP">Pick one of eight looks from small worlds that turn on their cards. A look changes the colours, shapes and lettering of every screen; the 3D building stays as it is.</p>
+        <figure class="shot">
+          <img src="assets/rail3d.jpg" width="1400" height="570" loading="lazy" alt="The 21 places of the menu as small 3D things, such as a globe, a chip, gold coins, a flask, books, a cup and a shield." data-i18n-alt="hq.alt5">
+          <figcaption data-i18n="hq.c5">The 21 places in the menu, each a thing of its own.</figcaption>
+        </figure>
+      </div>
+    </div>
     <ul class="ticks" role="list">
       <li data-i18n-html="hq.t1"><b>Real light</b>: lamps light the room they stand in, floors reflect, and the sky follows your clock</li>
       <li data-i18n-html="hq.t2"><b>Any PC</b>: Auto picks 3D with a graphics card, the 2.5D hall without one, and steps down when frames slow</li>
@@ -292,7 +326,7 @@
         <p class="muted" data-i18n="chrome.p">Give an agent a task like “find this month's invoices in my Gmail”: it opens the site in Chrome, reads it, clicks and types, signed in as you. Every task and chat gets a tab of its own, and you can see each one.</p>
         <ul class="points" role="list">
           <li data-i18n-html="chrome.l1"><b>Sign in once.</b> Agent HQ has its own Chrome profile (or connects to your open Chrome). It sees who you're signed in to, among 38 sites from Gmail to GitHub, and you choose which ones the team may use.</li>
-          <li data-i18n-html="chrome.l2"><b>It asks first.</b> Buying, paying, deleting, sending or posting waits for your <i>Yes</i>. It never types into password or card fields, and sites with money are off until you turn them on.</li>
+          <li data-i18n-html="chrome.l2"><b>It asks first.</b> Buying, paying, deleting, sending or posting waits for your <i>Yes</i>. It never types into password or card fields, and sites with money are off until you turn them on. On a bank’s page, such as Revolut’s, every button asks.</li>
           <li data-i18n-html="chrome.l3"><b>API keys stay put.</b> Keys for GitHub, Discord, Telegram, Slack, Notion and more are kept on your PC; the AI uses the service without ever seeing the key.</li>
           <li data-i18n-html="chrome.l4"><b>Any feature, any time.</b> An agent that needs the browser, the terminal, the documents or Local Web in the middle of a task switches it on by itself.</li>
         </ul>
@@ -547,8 +581,24 @@
   </div>
 </section>
 
+<!-- ============ open source ============ -->
+<section class="feature" id="open">
+  <div class="wrap">
+    <div class="copy wide">
+      <p class="eyebrow"><span class="kbd-ic" aria-hidden="true">🤝</span><span data-i18n="open.eyebrow">Open source</span></p>
+      <h2 data-i18n="open.h2">Read it, change it, make it yours.</h2>
+      <p class="muted" data-i18n="open.p">Agent HQ is free under the MIT license: plain Node.js and browser JavaScript, with three packages at run time and no build step for the interface. Bug reports, translations, tests and code are all welcome.</p>
+    </div>
+    <ul class="ticks" role="list">
+      <li data-i18n-html="open.t1"><b><a class="text-link" href="https://github.com/adabuzluoglu-dex/agent-hq/blob/main/CONTRIBUTING.md">Contribute</a></b>: how to set it up, test it and send a change</li>
+      <li data-i18n-html="open.t2"><b><a class="text-link" href="https://github.com/adabuzluoglu-dex/agent-hq/blob/main/docs/guide.md">The guide</a></b>: every feature, setting and folder</li>
+      <li data-i18n-html="open.t3"><b><a class="text-link" href="https://github.com/adabuzluoglu-dex/agent-hq/blob/main/SECURITY.md">Security</a></b>: how to report a problem privately</li>
+    </ul>
+  </div>
+</section>
+
 <!-- ============ FAQ ============ -->
-<section class="feature" id="faq">
+<section class="feature band" id="faq">
   <div class="wrap faq-grid">
     <h2 data-i18n="faq.h2">Questions</h2>
     <div class="faq">
@@ -586,7 +636,7 @@
       </details>
       <details>
         <summary data-i18n="faq.q9">Is it safe to let the team use my accounts?</summary>
-        <p data-i18n="faq.a9">You choose which signed-in sites the team may use; sites with money are off until you turn them on. Buying, paying, deleting, sending and posting ask you first, and it never types into password or card fields. It works in Agent HQ's own Chrome profile, so your everyday Chrome stays as it is, and only this PC can use the browser.</p>
+        <p data-i18n="faq.a9">You choose which signed-in sites the team may use; sites with money are off until you turn them on. Buying, paying, deleting, sending and posting ask you first; on a bank’s page every button does, and the autonomous team can only read there. It never types into password or card fields. It works in Agent HQ's own Chrome profile, so your everyday Chrome stays as it is, and only this PC can use the browser.</p>
       </details>
       <details>
         <summary data-i18n="faq.q10">What do Claude and Gemini cost?</summary>
@@ -615,6 +665,7 @@
     <p class="muted small" data-i18n="foot.p">Your AI team, on your own PC.</p>
     <nav class="foot-links" aria-label="More">
       <a href="https://github.com/adabuzluoglu-dex/agent-hq" data-i18n="foot.code">Code on GitHub</a>
+      <a href="https://github.com/adabuzluoglu-dex/agent-hq/blob/main/CONTRIBUTING.md" data-i18n="foot.contribute">Contribute</a>
       <a href="https://github.com/adabuzluoglu-dex/agent-hq/releases" data-i18n="foot.releases">All releases</a>
       <a href="https://ollama.com" data-i18n="foot.ollama">Ollama</a>
     </nav>
