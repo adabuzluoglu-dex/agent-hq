@@ -71,7 +71,7 @@ dialog.frame::backdrop { background: rgb(10 19 36 / 24%); backdrop-filter: blur(
 #toolbar button.active, #mapdock button.on { background: var(--surface-2); color: var(--accent); box-shadow: none; }
 #toolbar button.active::before { display:none; }
 #toolbar button .nl { font-weight: 500; }
-.brand .crest { color: var(--accent); border: none; background: none; box-shadow: none; width: auto; }
+.brand .crest { border: none; background: none; box-shadow: none; width: auto; }
 .brand, #panel h2 { letter-spacing: -.035em; }
 #topbar .stat:not(.host) { background:none; border:none; font-weight:500; padding-inline:5px; }
 #topbar .actions, #topbar button { white-space: nowrap; }

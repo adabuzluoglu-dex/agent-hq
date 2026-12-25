@@ -1,4 +1,6 @@
-# 🏰 Agent HQ
+<img src="public/icons/logo.svg" width="112" alt="">
+
+# Agent HQ
 
 **Ten AI agents that work on your tasks around the clock, on models that run on your own PC, in a 3D headquarters you can walk into.**
 
@@ -8,7 +10,7 @@
 [![Live demo](https://img.shields.io/badge/live%20demo-website-f4b740)](https://adabuzluoglu-dex.github.io/agent-hq/)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
 
-![The Agent HQ headquarters in 3D: glass offices round a lobby, a café and a server room, the agents at their desks with their tasks above them, and the team list on the right.](site/assets/hq3d.jpg)
+![The Agent HQ headquarters in 3D: glass offices round a lobby, a café and a server room, the agents at their desks with their tasks above them, and the team list on the right.](docs/images/hq3d.jpg)
 
 **[Website and chat demo](https://adabuzluoglu-dex.github.io/agent-hq/) · [Download](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest) · [Guide](docs/guide.md) · [Changelog](CHANGELOG.md)** · Windows, macOS, Linux · English and Türkçe
 
@@ -77,6 +79,8 @@ flowchart LR
 
 ## Quick start
 
+**On Windows**, the installer (`AgentHQ-Setup-x64.exe`) gives Agent HQ its own window and an icon by the clock. It comes with the next release; until then, and for macOS and Linux, use the package:
+
 **Without a terminal:** [download the package](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest) for Windows, macOS or Linux. Node.js is included. On Windows, Ollama is installed for you; on macOS and Linux, install [Ollama](https://ollama.com/download) first.
 
 **From source** (Node.js 20 or newer, and Ollama):
@@ -95,7 +99,7 @@ Open **http://localhost:3000**. The setup window downloads a model that fits you
 | `npm start` | runs Agent HQ |
 | `npm run ipad` | runs it open to your network, with an access code |
 | `npm run doctor` | checks the local AI of a running Agent HQ |
-| `npm run check` | runs all 20 test suites |
+| `npm run check` | runs all 21 test suites |
 | `npm run build:all` | builds the packages in `dist/` |
 
 ### Environment variables

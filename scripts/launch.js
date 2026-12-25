@@ -19,9 +19,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { dataDirOf } from '../server/datadir.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data'));
+export const DATA_DIR = dataDirOf(ROOT);
 export const PORT = Number(process.env.PORT) || 3000;
 export const LOG = path.join(DATA_DIR, 'agent-hq.log');
 const START_WAIT_MS = 90_000;
@@ -144,7 +145,7 @@ function failed(reason, { log = true } = {}) {
   try {
     fs.writeFileSync(page, `<!doctype html><meta charset="utf-8"><title>Agent HQ couldn't start</title>
 <body style="font:15px/1.5 system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 16px;background:#0d1019;color:#e6e7ee">
-<h1 style="font-size:22px">🏰 Agent HQ couldn't start</h1><p>${esc(reason)}</p>
+<h1 style="font-size:22px">Agent HQ couldn't start</h1><p>${esc(reason)}</p>
 ${tail ? `<p>The last lines of its log (<code>${esc(LOG)}</code>):</p><pre style="white-space:pre-wrap;background:#06070c;padding:12px;border-radius:8px;font-size:12px">${esc(tail)}</pre>` : ''}
 <p>Try again with <b>Start Agent HQ</b>. If it keeps happening, <b>Check the local AI</b> can help, or send this log to whoever helps you.</p></body>`);
     openBrowser(`file://${page.replace(/\\/g, '/')}`);

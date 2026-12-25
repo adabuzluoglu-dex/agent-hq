@@ -395,7 +395,8 @@ async function leave() {
 async function main() {
   const open = !process.argv.includes('--no-open');
   const keyboard = Boolean(process.stdin.isTTY);
-  console.log(`\n🏰 ${bold('Agent HQ')}${VERSION ? ` ${VERSION}` : ''}\n`);
+  const teal = (s) => (color ? `\x1b[96m${s}\x1b[39m` : s);
+  console.log(`\n${gold('   ▄▀▀▄')}\n${gold(' ▄▀')} ${teal('▄▄')} ${gold('▀▄')}   ${bold('Agent HQ')}${VERSION ? ` ${VERSION}` : ''}\n${gold(' ▀▄')} ${teal('▀▀')} ${gold('▄▀')}   ${dim('your AI team')}\n${gold('   ▀▄▄▀')}\n`);
   if (await running()) {
     console.log(`Agent HQ is running: ${url()}`);
     if (open) openBrowser(url());

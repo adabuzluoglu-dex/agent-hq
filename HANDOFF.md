@@ -61,7 +61,7 @@ It was written on 2026-12-01 and last updated on 2026-12-21, after the 🤖 auto
   - Don't put your model name in code, docs or commits.
 - **Privacy:** never put the user's personal details (email, name) in commits, files or requests to outside services.
 - **Before you push:**
-  - Run `npm run check`. It has 20 suites and all must print `OK` (check-browser.js and check-studio.js drive a real headless Chrome when one is found; check-studio.js makes real videos when ffmpeg is there).
+  - Run `npm run check`. It has 21 suites and all must print `OK` (check-browser.js and check-studio.js drive a real headless Chrome when one is found; check-studio.js makes real videos when ffmpeg is there).
   - For UI changes, take a Playwright screenshot and look at it. Chromium is preinstalled; `require('playwright')` works.
   - Check at 400 px width: no horizontal scroll.
 - **After a push:**
@@ -643,6 +643,19 @@ The user asked for the repository to be ready for an open-source program: a shor
 
 The user wrote (Turkish): *"add Revolut to the account connecting too"*. Two sites in `SERVICES` (accounts.js, group money, `sensitive`): Revolut and Revolut Business, marked signed in by hand. With them `isBank(url)` (browser.js): on a bank's page every button, Enter/Space, sent field and upload asks, also with the policy "act without asking"; only links to pages don't, unless their words move money. In the autonomous team's work `verdict()` never lets anything but reading through there. The bank's own app confirms sign-ins, so the user signs in themselves in the window "Connect" opens. Not tried with a real Revolut account. No API key entry: Revolut Business' API signs with a certificate, which `account_api` can't do.
 
+### The Windows program, its installer and the logo (on main, not released)
+
+The user: "exe haline getir … her tarafa logo tasarla", then "logo ilk tasarım olsun" and "gülücüğü kaldır": the website's first mark, a gold diamond with a turquoise crystal. It had a smiling face for a while; the user had it removed, so never give it one.
+
+- **The logo** is one drawing in `scripts/logo.js` (`LOGO`, and `SMALL` for under 40 px). It writes every file: `public/icons/`, `public/favicon.ico`, `desktop/art/`, `site/icon.svg`, `site/touch.png`. Change it there and run it; the files are kept in the repository. The website is a copy of torunlarai.eu/agent-hq/: its icon has to change there too, or the next copy brings the old one back.
+- **`desktop/`** is an Electron window around the unchanged .zip package. Agent HQ runs on its own Node.js through `scripts/launch.js`, with the window's process id as `AGENT_HQ_OWNER_PID`, so it stops when the window's program is gone. `server.js` listens to `/api/events` to tell a stop (`closing`), a restart and a fall apart, and starts it again after a fall.
+- **The data** of the installed one is in `%LOCALAPPDATA%\Agent HQ\data`. `server/datadir.js` decides (DATA_DIR, then `app/installed.json`, then `data` beside the app); the server, the launcher and the `agent` command all ask it.
+- **The interface** knows the window by its user agent (`inWindow` in `public/js/voice.js`). Electron has no speech recognition: there the voice button points to the browser and Windows + H.
+- **The installer** (`desktop/installer.nsi`) has one fixed folder, which it empties at an update: nothing of the person's may ever be written there. `Agent HQ.exe --quit` closes the running one first.
+- **Electron's version** is pinned with its SHA-256 in `scripts/build-installer.js`.
+- **Tests:** `check-desktop.js` (any system), and the CI job `installer` on a real Windows: `check-installer.ps1` installs, opens, updates over the running program, kills and uninstalls it; `check-window.js` goes through every place in the window. Its pictures are the run's `installer-pictures` artifact.
+- Not signed: Windows' SmartScreen warns. A bought certificate would end that.
+
 ## 5. Current state (where things stand)
 
 - **v0.2.3 is released** (2026-12-24): 5 packages, all the work in §4. `package.json` is 0.2.3. (v0.2.1 was released on 2026-12-22.)
@@ -690,14 +703,15 @@ The user wrote (Turkish): *"add Revolut to the account connecting too"*. Two sit
 ```bash
 npm ci                                   # install (dev deps include esbuild)
 npm start                                # run from source (http://localhost:3000)
-npm run check                            # all 20 test suites
+npm run check                            # all 21 test suites
 node scripts/check-server.js             # just the server: accounts, TLS, gateway, remote CLI (about 20 s)
 node scripts/check-3d.js --browser       # the 3D headquarters in headless Chromium (about 40 s)
 node scripts/check-brain3.js             # just our own AI / Brain 3 (about 25 s)
 node scripts/check-browser.js            # Chrome, accounts, use_feature, Claude's loop, the chat in the browser (about 30 s)
 node scripts/check-studio.js             # Gemini, the studio (videos made with ffmpeg, posted on a pretend site), the engine's job settings (about 30 s)
 node scripts/build-package.js --os windows --arch x64   # -> dist/AgentHQ-Windows-x64.zip
-npm run build:all                        # all 5 packages
+node scripts/build-installer.js [--fast] # -> dist/AgentHQ-Setup-x64.exe (needs NSIS)
+npm run build:all                        # everything
 node scripts/launch.js status|stop|uninstall
 
 # a quick live test of Brain 3 (promotes after 4,000 tokens instead of 10M)

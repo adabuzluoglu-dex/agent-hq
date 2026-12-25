@@ -14,12 +14,13 @@
     "improve": "node scripts/improve.js",
     "agent": "node scripts/agent.js",
     "lines": "node scripts/lines.js",
-    "check": "node scripts/check.js && node scripts/check-own.js && node scripts/check-brain3.js && node scripts/check-bunker.js && node scripts/check-advice.js && node scripts/check-looks.js && node scripts/check-3d.js && node scripts/check-docs.js && node scripts/check-images.js && node scripts/check-voice.js && node scripts/check-chat.js && node scripts/check-claude-code.js && node scripts/check-web.js && node scripts/check-setup.js && node scripts/check-cli.js && node scripts/check-server.js && node scripts/check-pool.js && node scripts/check-engine.js && node scripts/check-browser.js && node scripts/check-studio.js",
+    "check": "node scripts/check.js && node scripts/check-own.js && node scripts/check-brain3.js && node scripts/check-bunker.js && node scripts/check-advice.js && node scripts/check-looks.js && node scripts/check-3d.js && node scripts/check-docs.js && node scripts/check-images.js && node scripts/check-voice.js && node scripts/check-chat.js && node scripts/check-claude-code.js && node scripts/check-web.js && node scripts/check-setup.js && node scripts/check-cli.js && node scripts/check-server.js && node scripts/check-pool.js && node scripts/check-engine.js && node scripts/check-browser.js && node scripts/check-studio.js && node scripts/check-desktop.js",
     "build": "node scripts/build-package.js",
     "build:windows": "node scripts/build-package.js --os windows --arch x64",
     "build:mac": "node scripts/build-package.js --os mac --arch arm64 && node scripts/build-package.js --os mac --arch x64",
     "build:linux": "node scripts/build-package.js --os linux --arch x64 && node scripts/build-package.js --os linux --arch arm64",
-    "build:all": "npm run build:windows && npm run build:mac && npm run build:linux"
+    "build:installer": "node scripts/build-installer.js",
+    "build:all": "npm run build:installer && npm run build:mac && npm run build:linux"
   },
   "engines": {
     "node": ">=20"
@@ -51,6 +52,7 @@
     "qrcode-terminal": "^0.12.0"
   },
   "devDependencies": {
-    "esbuild": "0.25.10"
+    "esbuild": "0.25.10",
+    "resedit": "3.1.1"
   }
 }

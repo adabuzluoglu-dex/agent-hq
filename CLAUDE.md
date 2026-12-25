@@ -39,7 +39,7 @@ Where things live:
   3. "zip dosyasını ver" means the same.
 - **Privacy:** never put the user's personal details (email, name) in commits, files or requests to outside services.
 - **Before every push:**
-  - Run `npm run check`. All 20 suites must pass.
+  - Run `npm run check`. All 21 suites must pass.
   - For UI changes, take a screenshot and look at it. Check 400 px width too: no horizontal scroll.
 - **After a push:** CI (`.github/workflows/packages.yml`) tests real packages on Windows, macOS and Linux. Wait for it.
   - CI re-run rule: re-run at most once, and only when a job died before any test ran (for example, macOS never got a machine; that happened 3 times on 2026-12-17). Never push empty commits.
@@ -57,7 +57,7 @@ Where things live:
 
 ## Where things stand (2026-12-23)
 
-**v0.2.3 is released**: everything below, points 1 to 9, is in it (they came with 0.2.1), and the rail and the look chooser in 3D (`public/js/rail3d.js`, `looks3d.js`; HANDOFF.md §4) and `npm run lines`. Then Revolut on the Accounts page and the open-source files (HANDOFF.md §4). Nothing waits for a release.
+**v0.2.3 is released**: everything below, points 1 to 9, is in it (they came with 0.2.1), and the rail and the look chooser in 3D (`public/js/rail3d.js`, `looks3d.js`; HANDOFF.md §4) and `npm run lines`. Then Revolut on the Accounts page and the open-source files (HANDOFF.md §4). The Windows program with its installer and the new logo wait for the next release (*Unreleased* in `CHANGELOG.md`).
 
 1. **v0.14.0** contained:
    - the 3D headquarters
@@ -116,11 +116,12 @@ git clone https://github.com/adabuzluoglu-dex/agent-hq.git   # or: git pull, in 
 cd agent-hq
 npm ci                      # install (esbuild included)
 npm start                   # run from source: http://localhost:3000 (DATA_DIR=... for a separate data folder)
-npm run check               # all 20 test suites (several minutes)
+npm run check               # all 21 test suites (several minutes)
 npm run lines               # how many lines of code there are
 node scripts/check-chat.js  # one suite at a time while working (each check-*.js runs alone)
 node scripts/build-package.js --os windows --arch x64   # -> dist/AgentHQ-Windows-x64.zip
-npm run build:all           # all 5 packages
+npm run build:installer     # the Windows program: dist/AgentHQ-Setup-x64.exe (needs NSIS; several minutes, --fast for a quick one)
+npm run build:all           # everything
 git push origin main
 ```
 
@@ -170,5 +171,5 @@ git push origin main
   - `check-*.js` are the tests.
 - **Other folders:**
   - `site/` is the website (English in `index.html`, Turkish in `site.js`).
-  - `packaging/` holds the launchers.
+  - `packaging/` holds the launchers, `desktop/` the Windows program and its installer.
   - `.github/release-notes.md` is the next release's notes.

@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// "Start with Windows": a shortcut to "Start Agent HQ.cmd" in the user's
-// Startup folder, the same thing as dragging the launcher there by hand.
+// "Start with Windows": a shortcut to "Start Agent HQ.cmd" (or to the
+// installed program) in the user's Startup folder, the same thing as dragging the launcher there by hand.
 // The shortcut (.lnk) is written here directly, in Windows' documented
 // Shell Link format (MS-SHLLINK), so no script host or PowerShell is needed.
 
@@ -12,9 +12,9 @@ export const startupShortcut = () => path.join(startupFolder(), 'Agent HQ.lnk');
 
 // Only the Windows package has the launcher the shortcut opens: next to the
 // app's folder (AgentHQ\Start Agent HQ.cmd, the app in AgentHQ\app), or in
-// it (an older package).
+// it (an older package). Installed, it is the program itself (Agent HQ.exe).
 export function launcherOf(root) {
-  return [path.join(root, '..', 'Start Agent HQ.cmd'), path.join(root, 'Start Agent HQ.cmd')].map((p) => path.resolve(p)).find((p) => fs.existsSync(p)) || '';
+  return [path.join(root, '..', 'Agent HQ.exe'), path.join(root, '..', 'Start Agent HQ.cmd'), path.join(root, 'Start Agent HQ.cmd')].map((p) => path.resolve(p)).find((p) => fs.existsSync(p)) || '';
 }
 
 export function autostartInfo(root) {

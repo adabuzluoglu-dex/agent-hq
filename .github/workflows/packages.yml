@@ -480,6 +480,52 @@ jobs:
           path: dist/*
           retention-days: 5
 
+  # The Windows program with its own installer, tried on a real Windows:
+  # installed, opened, updated, uninstalled (scripts/check-installer.ps1).
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: NSIS
+        shell: pwsh
+        run: if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+      - run: npm run build:installer
+      - name: Virus scan (Microsoft Defender)
+        shell: pwsh
+        run: |
+          $mp = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
+          if (-not (Test-Path $mp)) { Write-Host '::warning::Microsoft Defender is not on this runner'; exit 0 }
+          & $mp -SignatureUpdate | Out-Host
+          foreach ($target in @("$pwd\dist\AgentHQ-Setup-x64.exe", "$pwd\build\installer\Agent HQ")) {
+            $global:LASTEXITCODE = 0
+            & $mp -Scan -ScanType 3 -File $target -DisableRemediation | Out-Host
+            if ($LASTEXITCODE -eq 2) { throw "Microsoft Defender flagged $target" }
+            if ($LASTEXITCODE -ne 0) { Write-Host "::warning::The Defender scan of $target did not run (exit $LASTEXITCODE)" }
+          }
+          $global:LASTEXITCODE = 0
+      - name: Install, open, update and uninstall it
+        shell: pwsh
+        timeout-minutes: 20
+        run: ./scripts/check-installer.ps1 -Setup dist/AgentHQ-Setup-x64.exe -Pictures installer-pictures
+      - if: always()
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: installer-pictures
+          path: installer-pictures
+          retention-days: 5
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: AgentHQ-Setup
+          path: dist/AgentHQ-Setup-x64.exe
+          retention-days: 5
+
   mac:
     runs-on: macos-latest
     steps:
@@ -582,7 +628,7 @@ jobs:
   # (GitHub then makes the tag on this commit), once all three systems pass.
   # Every package is built again here, from the same commit.
   release:
-    needs: [windows, mac, linux]
+    needs: [windows, installer, mac, linux]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && startsWith(github.event.inputs.release, 'v'))
     runs-on: ubuntu-latest
     steps:
@@ -591,6 +637,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
+      - run: sudo apt-get update && sudo apt-get install -y nsis
       - run: npm run build:all
       - uses: softprops/action-gh-release@v2
         with:

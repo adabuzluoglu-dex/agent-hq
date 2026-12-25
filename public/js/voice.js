@@ -7,7 +7,9 @@
 // Nothing is recorded or kept by Agent HQ. The settings are this device's own
 // (localStorage): voices differ from one device to the next.
 
-const Recognition = typeof window !== 'undefined' ? window.SpeechRecognition || window.webkitSpeechRecognition : null;
+// (the Windows program's own window has no speech service: the browser and Windows + H do)
+export const inWindow = typeof navigator !== 'undefined' && /AgentHQ-Window/.test(navigator.userAgent || '');
+const Recognition = typeof window !== 'undefined' && !inWindow ? window.SpeechRecognition || window.webkitSpeechRecognition : null;
 export const canListen = Boolean(Recognition);
 export const canSpeak = typeof window !== 'undefined' && 'speechSynthesis' in window && typeof window.SpeechSynthesisUtterance === 'function';
 

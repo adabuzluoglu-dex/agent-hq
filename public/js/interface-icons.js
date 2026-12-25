@@ -1,6 +1,5 @@
 // Line icons inherit the active tint and the user's contrast settings.
 const paths = {
-  brand: 'M12 2 2 7.5 12 13l10-5.5L12 2Zm-10 10L12 18l10-6M2 16.5 12 22l10-5.5',
   team: 'M3 20v-1a6 6 0 0 1 12 0v1M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0Zm3-3a4 4 0 0 1 0 7m1 3q5 1 5 6',
   person: 'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21a8 8 0 0 1 16 0Z',
   chat: 'M20 14a5 5 0 0 1-5 5H9l-6 3 1-6a5 5 0 0 1-1-3V8a5 5 0 0 1 5-5h7a5 5 0 0 1 5 5ZM8 9h8m-8 4h5',
@@ -46,6 +45,5 @@ export function installIcons() {
   for (const b of document.querySelectorAll('[data-tool]')) {
     if (paths[b.dataset.tool]) (b.querySelector('.ni') || b).innerHTML = icon(b.dataset.tool);
   }
-  document.querySelector('.crest').innerHTML = icon('brand');
   for (const key of ['voice','settings']) document.querySelector('#btn-' + key + ' span').innerHTML = icon(key);
 }

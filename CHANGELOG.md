@@ -6,8 +6,19 @@ The version numbers don't follow Semantic Versioning, and they were restarted: 1
 
 ## [Unreleased]
 
+### Added
+
+- **A Windows program with its own installer**, `AgentHQ-Setup-x64.exe`, next to the .zip: a setup wizard in English and Turkish without an administrator password, a window of its own with a start screen, an icon by the clock, updates over the old version, and an uninstaller that leaves your data. It offers to bring over the data of an Agent HQ you used from its unzipped folder.
+- One logo everywhere, the gold diamond with its turquoise crystal: the interface, the sign-in page, phones' home screens, notifications, the Windows program, its installer, the console and the website.
+- Settings end with the version and links to the website and the code.
+
+### Changed
+
+- The data of the installed program is in `%LOCALAPPDATA%\Agent HQ\data`. The .zip keeps it in `app/data`, as before.
+
 ### Fixed
 
+- The words on the "Agent HQ has stopped" screen could be dark on a dark ground.
 - Claude Code in the Chat is pointed at the full guide (`docs/guide.md`) when Agent HQ runs from source, not at the short README.
 - Files sent at the same moment keep the order they were sent in.
 - In the 3D headquarters, a thing's name label no longer sticks out from under its open card.

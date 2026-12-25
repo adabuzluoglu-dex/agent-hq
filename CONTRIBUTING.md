@@ -47,7 +47,7 @@ Branch from `main`, and name the branch after what it does:
 ## Tests
 
 ```bash
-npm run check                  # all 20 suites, several minutes
+npm run check                  # all 21 suites, several minutes
 node scripts/check-chat.js     # one suite while you work
 ```
 

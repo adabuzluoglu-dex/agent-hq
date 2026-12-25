@@ -17,7 +17,7 @@ import { LOCAL_TYPES, localType, localTypeUrl } from './localtypes.js';
 import { Attachments, draggedFiles, fileIcon, sizeText } from './attach.js';
 import { CURRENCIES, EARNING_SOURCES, earningsCsv } from './earnings.js';
 import { MISSIONS, MISSION_CATS, missionById, missionSteps } from './missions.js';
-import { canListen, canSpeak, listen, onSpeaking, parseCommand, saveVoicePrefs, speak, speakingId, stopSpeaking, voicePrefs, voices } from './voice.js';
+import { canListen, canSpeak, inWindow, listen, onSpeaking, parseCommand, saveVoicePrefs, speak, speakingId, stopSpeaking, voicePrefs, voices } from './voice.js';
 
 const REPEATS = [0, 15, 60, 360, 1440, 10080];
 const CLOCK_SCHEDULES = ['daily', 'weekdays', 'weekly'];
@@ -4823,7 +4823,7 @@ function openLooks({ first = false } = {}) {
   looksFirst = first;
   looksPick = state.settings.theme || 'classic';
   dlg.innerHTML = `<div class="dialog-body looks">
-      <div class="looks-head"><h2>✨ ${esc(t(first ? 'looks.welcome' : 'looks.title'))}</h2><p class="hint" data-looks-hint></p></div>
+      <div class="looks-head"><h2>${first ? '<img class="logo" src="/icons/logo.svg" alt="" />' : '✨'} ${esc(t(first ? 'looks.welcome' : 'looks.title'))}</h2><p class="hint" data-looks-hint></p></div>
       <div class="looks-grid">${THEMES.map((th) => `<button type="button" class="look-card${th.id === looksPick ? ' on' : ''}" data-look="${th.id}" aria-pressed="${th.id === looksPick}">
         <canvas class="look-preview" data-preview="${th.id}" aria-hidden="true"></canvas>
         <span class="look-genre">${esc(t(`looks.${th.id}.genre`))}</span>
@@ -6852,7 +6852,7 @@ function askNotificationPermission() {
 function notify(title, body, taskId = null) {
   try {
     if (!features.notifications || !document.hidden || Notification.permission !== 'granted') return;
-    const n = new Notification(title, { body: String(body).slice(0, 180), icon: '/icons/icon-192.png', tag: taskId ? `agent-hq-${taskId}` : 'agent-hq' });
+    const n = new Notification(title, { body: String(body).slice(0, 180), icon: '/icons/logo-256.png', tag: taskId ? `agent-hq-${taskId}` : 'agent-hq' });
     if (taskId) {
       n.onclick = () => {
         window.focus();
@@ -7272,7 +7272,7 @@ const TOOLS = {
   research: () => (features.research ? openResearch() : null),
   training: () => (features.training ? openTraining() : null),
   bunker: () => (features.bunker ? openBunker() : null),
-  voice: () => (canListen ? openVoiceCommand() : null),
+  voice: () => (canListen || inWindow ? openVoiceCommand() : null),
   looks: () => openLooks(),
   usage: () => (features.usage ? openUsage() : null),
   bubbles: toggleBubbles,
@@ -7618,6 +7618,7 @@ panel.addEventListener('click', (e) => {
 // name, to the agent on screen or the whole team). It's shown before it's sent.
 let voiceCmd = null;
 function openVoiceCommand() {
+  if (inWindow) return toast(t('voice.inWindow'), { action: { label: t('app.openBrowser'), run: openInBrowser } });
   if (!canListen) return toast(t('voice.err.unsupported'));
   if (micBlocked()) return toast(t('voice.offline'));
   if (voiceCmd?.session) return voiceCmd.session.stop();
@@ -7716,7 +7717,7 @@ $('#voice-cmd').addEventListener('keydown', (e) => {
     sendVoiceCommand();
   }
 });
-if (canListen) {
+if (canListen || inWindow) {
   $('#btn-voice').hidden = false;
   $('#btn-voice').addEventListener('click', () => openVoiceCommand());
 }
@@ -7748,7 +7749,7 @@ function voiceSettings() {
   const rates = [0.8, 0.9, 1, 1.1, 1.25, 1.5];
   return `
         <h3>🎙️ ${esc(t('voice.title'))}</h3>
-        <p class="note" style="margin-top:0">${esc(canListen ? t('voice.listenHint') : t('voice.err.unsupported'))}</p>
+        <p class="note" style="margin-top:0">${esc(canListen ? t('voice.listenHint') : t(inWindow ? 'voice.inWindow' : 'voice.err.unsupported'))}</p>
         ${canSpeak ? `<div class="row">
           <div><label for="set-voice">${esc(t('voice.voice'))}</label><select id="set-voice" data-voice-pref="voice">
             <option value="">${esc(t('voice.auto'))}</option>
@@ -7805,7 +7806,8 @@ function openSettings() {
         ${voiceSettings()}
         ${requirementsSection()}
         ${state.here ? `<h3>⏻ ${esc(t('settings.stop.title'))}</h3>
-        <div class="box row"><span class="note" style="margin:0">${esc(t('settings.stop.hint'))}</span><button type="button" class="danger" data-settings-action="quit">${esc(t('settings.stop.button'))}</button></div>` : ''}
+        <div class="box row"><span class="note" style="margin:0">${esc(t(inWindow ? 'settings.stop.hintWindow' : 'settings.stop.hint'))}</span><button type="button" class="danger" data-settings-action="quit">${esc(t('settings.stop.button'))}</button></div>` : ''}
+        <div class="about"><img class="logo" src="/icons/logo.svg" alt="" /><div><b>Agent HQ</b> <span class="note" id="about-version"></span><br /><a href="https://adabuzluoglu-dex.github.io/agent-hq/" target="_blank" rel="noopener noreferrer">${esc(t('app.website'))}</a> · <a href="https://github.com/adabuzluoglu-dex/agent-hq" target="_blank" rel="noopener noreferrer">GitHub</a></div>${inWindow ? `<button type="button" data-settings-action="browser">${esc(t('app.openBrowser'))}</button>` : ''}</div>
       </div>
       <div class="dialog-foot">
         <button value="cancel" formnovalidate>${esc(t('settings.close'))}</button>
@@ -7814,6 +7816,7 @@ function openSettings() {
     </form>`;
   bindSettingsForm(dlg);
   dlg.showModal();
+  api('/healthz').then((h) => ($('#about-version').textContent = `v${h.version}`)).catch(() => {});
   fillDeviceCheck();
 }
 
@@ -8372,6 +8375,7 @@ function setupStepAI(dlg) {
   dlg.innerHTML = `
     <form id="setup-form">
       <div class="dialog-body">
+        <div class="setup-logo" aria-hidden="true"><img class="logo" src="/icons/logo.svg" alt="" /></div>
         ${stepper('ai')}
         <h2>🖥️ ${esc(t('setup.title'))}</h2>
         <p class="hint" style="margin-top:6px">${esc(t('setup.intro'))}</p>
@@ -8745,6 +8749,7 @@ function bindSettingsForm(dlg) {
       dlg.close();
       openUpgrade();
     }
+    if (action === 'browser') return openInBrowser();
     if (action === 'quit') {
       // two clicks: the first one asks
       const btn = e.target.closest('[data-settings-action]');
@@ -10670,6 +10675,11 @@ async function openIpadDialog() {
 
 // ---------- stopping and starting again (from this PC only) ----------
 
+// The Windows program's window: Agent HQ in the browser too (desktop/main.js hears this address).
+function openInBrowser() {
+  window.open('agenthq://browser');
+}
+
 // A screen over everything while Agent HQ is stopped or starting again.
 function halt(kind) {
   let el = $('#halt');
@@ -10680,7 +10690,7 @@ function halt(kind) {
     el.setAttribute('aria-live', 'assertive');
     document.body.append(el);
   }
-  el.innerHTML = `<div class="halt-box"><div class="halt-crest" aria-hidden="true">🏰</div><h2>${esc(t(`halt.${kind}.title`))}</h2><p>${esc(t(`halt.${kind}.text`))}</p></div>`;
+  el.innerHTML = `<div class="halt-box"><div class="halt-crest" aria-hidden="true"><img class="logo" src="/icons/logo.svg" alt="" /></div><h2>${esc(t(`halt.${kind}.title`))}</h2><p>${esc(t(kind === 'stopped' && inWindow ? 'halt.stopped.textWindow' : `halt.${kind}.text`))}</p></div>`;
 }
 
 async function stopAgentHq() {

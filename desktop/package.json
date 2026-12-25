@@ -1,0 +1,1 @@
+{ "name": "agent-hq", "productName": "Agent HQ", "version": "0.0.0", "type": "module", "main": "main.js", "private": true, "license": "MIT" }

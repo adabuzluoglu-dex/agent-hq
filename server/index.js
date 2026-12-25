@@ -8,6 +8,7 @@ import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { unzipSync, zipSync, strToU8 } from 'fflate';
+import { dataDirOf } from './datadir.js';
 import { AGENTS, AGENT_IDS, getAgent } from './agents.js';
 import { Config } from './config.js';
 import { Store, PRIORITIES } from './store.js';
@@ -103,7 +104,7 @@ for (const level of ['log', 'warn', 'error']) {
   };
 }
 const PUBLIC_DIR = path.join(ROOT, 'public');
-const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data'));
+const DATA_DIR = dataDirOf(ROOT);
 const WORKSPACE_DIR = path.join(DATA_DIR, 'workspace');
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 // Files given with one task, or with one chat message (uploads.js): the
@@ -1493,7 +1494,7 @@ async function api(req, res, url) {
   if (a === 'notify' && b === 'test' && method === 'POST') {
     if (!config.data.notifyUrl) return send(res, 400, { error: 'notify.noUrl' });
     try {
-      await sendNotification(config.data.notifyUrl, { event: 'test', title: '🏰 Agent HQ', text: 'Notifications work! Your agents will tell you here when they finish a task or need you.', task: null });
+      await sendNotification(config.data.notifyUrl, { event: 'test', title: 'Agent HQ', text: 'Notifications work! Your agents will tell you here when they finish a task or need you.', task: null });
       return send(res, 200, { ok: true });
     } catch (err) {
       return send(res, 400, { error: err.message.startsWith('notify.') ? err.message : 'notify.failed', vars: { detail: err.message } });
@@ -3402,7 +3403,7 @@ server.on('error', async (err) => {
     .then((j) => Array.isArray(j.agents))
     .catch(() => false);
   if (running) {
-    console.log(`\n🏰 AI Agent HQ is already running at ${localUrl}`);
+    console.log(`\nAgent HQ is already running at ${localUrl}`);
     if (OPEN_BROWSER) openBrowser(localUrl);
     process.exit(0);
   }
@@ -3425,7 +3426,7 @@ server.listen(PORT, HOST, async () => {
   monitor.start();
   alerts.start(monitor);
   startHttps().catch((err) => console.warn(`HTTPS: ${err.message}`));
-  console.log(`\n🏰 AI Agent HQ is open at ${localUrl}`);
+  console.log(`\nAgent HQ is open at ${localUrl}`);
   if (process.env.AGENT_HQ_LAUNCHER) console.log('   It runs in the background. To stop it: Settings › Stop Agent HQ (or the launcher\'s "stop").');
   else console.log('   Keep this window open: the agents work while it runs. Close it (or press Ctrl+C) to stop them.');
   if (OPEN_BROWSER) openBrowser(localUrl);

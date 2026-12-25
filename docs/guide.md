@@ -1,10 +1,12 @@
-# 🏰 Agent HQ: the guide
+<img src="../public/icons/logo.svg" width="96" alt="">
+
+# Agent HQ: the guide
 
 *Every feature, setting and folder. New here? Start with the [project page](https://github.com/adabuzluoglu-dex/agent-hq#readme).*
 
 **[Website](https://adabuzluoglu-dex.github.io/agent-hq/) · [Download](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest) · English and Türkçe · Windows, macOS, Linux**
 
-![The Agent HQ headquarters in 3D on a winter afternoon: glass offices round a lobby, a café and a server room, the agents at their desks with their tasks above them, and the team list on the right.](../site/assets/hq3d.jpg)
+![The Agent HQ headquarters in 3D on a winter afternoon: glass offices round a lobby, a café and a server room, the agents at their desks with their tasks above them, and the team list on the right.](images/hq3d.jpg)
 
 **A local AI host and manager, with a guild hall to watch it work.** Agent HQ runs AI models on your own PC (with [Ollama](https://ollama.com), or LM Studio, llama.cpp, Jan…), keeps them running, and puts **10 AI agents** to work on your tasks around the clock: research, writing, plans, products to sell, code. There's no API key, nothing to pay per task, and what the agents read and write never leaves your PC (only their web searches go out, and **Offline mode** stops those too). With **bunker mode** they keep working when the internet is gone, from an offline library of Wikipedia, medical and survival guides on a drive of yours (see [🛡️ Bunker mode](#️-bunker-mode-ready-for-the-internet-going-away)). If you want, you can give Agent HQ a second brain on Claude or Gemini whose only job is to check the local AI's work and make the local AI better (see [🧠 Two brains](#-two-brains-brain-1-checks-and-coaches-the-local-ai)); it never does your tasks.
 
@@ -136,6 +138,18 @@ Without a graphics card the browser draws everything with the processor. On such
 
 Every package includes Node.js, so nothing else is needed. All of them are on the [Releases](https://github.com/adabuzluoglu-dex/agent-hq/releases) page too.
 
+### The Windows program and its installer
+
+`AgentHQ-Setup-x64.exe` (about 95 MB; on the Releases page from the version after 0.2.3) installs Agent HQ like any other program:
+
+- **The wizard** speaks English or Turkish, as your Windows does. It needs no administrator password and puts icons on the desktop and in the Start menu. Its last page can open Agent HQ and start it with Windows.
+- **Its own window.** Agent HQ opens in a window of its own instead of a browser tab. **Closing the window doesn't stop the agents**: the gold diamond by the clock opens it again. Right-click it to open Agent HQ in the browser, start it with Windows, open the data folder, or quit. Settings › *Stop Agent HQ* quits too.
+- **Your earlier Agent HQ.** If you used one from its unzipped folder, the first start finds it and offers to bring its agents, tasks, chats and settings over. The old folder stays as it is.
+- **Your data** is in `%LOCALAPPDATA%\Agent HQ\data`. A new version is installed over the old one and leaves the data alone, and so does the uninstaller (Windows Settings › Apps). Delete that folder yourself if you no longer need it.
+- **By voice:** in this window, **Windows + H** types what you say. The voice command (`J`) needs the speech service of Edge or Chrome: open Agent HQ in the browser for it.
+
+The installer isn't signed with a bought certificate, so Windows may say "Windows protected your PC": **More info › Run anyway**.
+
 ### What's in the folder
 
 ```
@@ -188,7 +202,7 @@ On a Linux server: `./agent-hq start --lan --no-open` opens it to the other devi
 
 ### Building the packages
 
-`npm run build:all` builds all five in `dist/` (on any OS: the dependencies are plain JavaScript), or one at a time: `npm run build:windows`, `npm run build:mac`, `npm run build:linux`. Each dependency is bundled into one file (with esbuild, a development dependency), and the build checks that the bundles work before it packs them.
+`npm run build:all` builds them all in `dist/` (on any OS: the dependencies are plain JavaScript), or one at a time: `npm run build:installer` (the Windows program; it needs [NSIS](https://nsis.sourceforge.io)), `npm run build:windows`, `npm run build:mac`, `npm run build:linux`. Each dependency is bundled into one file (with esbuild, a development dependency), and the build checks that the bundles work before it packs them.
 
 ### PC requirements
 
@@ -1299,6 +1313,8 @@ public/
   js/extract.js Reads any file: zips, Office documents, text detection
   locales/      Translations
   manifest.webmanifest, icons/   Home Screen app (iPad/iPhone/Android)
+desktop/        The Windows program: its window (main.js), Agent HQ beside it (server.js), bringing over older data
+                (old-data.js), its words, the installer (installer.nsi) and the pictures (art/, made by scripts/logo.js)
 packaging/      The launchers and READ ME of each package (windows/, mac/, linux/)
 scripts/
   hq.js             Shared helpers for the scripts below: finds and talks to a running Agent HQ
@@ -1309,6 +1325,10 @@ scripts/
   agent.js          The `agent` command, like `ollama`: run, pull, list, ps, show, rm, cp, create, search,
                     sizes, own, task, serve, install… (`agent help`)
   build-package.js  Builds the packages (`npm run build:all`, or build:windows, build:mac, build:linux)
+  build-installer.js  Builds the Windows program and its installer (`npm run build:installer`)
+  logo.js           Draws the logo in every size and place
+  check-desktop.js  Checks the Windows program as far as any system can
+  check-installer.ps1, check-window.js  Install, open, update and uninstall it on a real Windows (the CI)
   check.js          Checks that every room and spot is reachable (`npm run check`)
   check-cli.js      Checks the `agent` command against a pretend Ollama: every command, any model, Modelfiles
   remote.js         The `agent` command and other computers: the servers signed in to, their certificates

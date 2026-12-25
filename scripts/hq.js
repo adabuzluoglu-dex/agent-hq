@@ -4,9 +4,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { dataDirOf } from '../server/datadir.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data'));
+const DATA_DIR = dataDirOf(ROOT);
 
 export function option(name, fallback = '') {
   const i = process.argv.indexOf(`--${name}`);
