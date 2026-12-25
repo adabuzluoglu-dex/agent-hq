@@ -116,7 +116,7 @@
   var mine = $('[data-os="' + os + '"]'); if (os && mine) mine.classList.add('mine');
   $$('[data-dl]').forEach(function (a) {
     if (os !== 'win') return;                              // a Mac has two kinds: let people choose below
-    a.href = DL + 'AgentHQ-Windows-x64.zip'; var sp = $('span', a) || a; sp.setAttribute('data-tr', 'Windows için indir'); sp.textContent = say('Download for Windows', 'Windows için indir');
+    a.href = DL + 'AgentHQ-Setup-x64.exe'; var sp = $('span', a) || a; sp.setAttribute('data-tr', 'Windows için indir'); sp.textContent = say('Download for Windows', 'Windows için indir');
     sp.removeAttribute('data-tr'); onLang(function () { sp.textContent = say('Download for Windows', 'Windows için indir'); });
   });
 

@@ -181,6 +181,7 @@
 .faq details p { padding: 0 40px 24px 2px; color: var(--ink2); font-size: 18px; line-height: 1.55; max-width: 70ch; }
 .req { display: flex; flex-wrap: wrap; gap: 10px 34px; margin-top: 30px; font-size: 17px; color: var(--ink2); }
 .req b { color: var(--ink); font-weight: 600; }
+.req a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 
 /* =====================================================================
    TORUNLAR DENTAL AI
