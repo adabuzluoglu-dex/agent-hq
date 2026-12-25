@@ -1,14 +1,38 @@
-## Agent HQ 0.2.3: Revolut, a safer browser, and ready for contributors
+## Agent HQ 0.2.4: a program of its own, on Windows, macOS and Linux
+
+**The program**: Agent HQ in its own window, with an icon by the clock.
 
 | | Download | Then |
 |---|---|---|
-| 🪟 Windows 10 / 11 | **AgentHQ-Windows-x64.zip** | Right-click › *Extract All*, double-click **Start Agent HQ** |
-| 🍎 macOS, Apple Silicon | **AgentHQ-macOS-arm64.zip** | Install [Ollama](https://ollama.com/download), unzip, double-click **Start Agent HQ.command** |
-| 🍎 macOS, Intel | **AgentHQ-macOS-x64.zip** | the same |
-| 🐧 Linux, x64 | **AgentHQ-Linux-x64.tar.gz** | Install [Ollama](https://ollama.com/download/linux), `tar xzf`, then `./agent-hq` |
-| 🐧 Linux, ARM | **AgentHQ-Linux-arm64.tar.gz** | the same |
+| 🪟 Windows 10 / 11 | **AgentHQ-Setup-x64.exe** | Double-click, *Install* |
+| 🍎 macOS 13 or newer, Apple Silicon | **AgentHQ-macOS-arm64.dmg** | Open, drag Agent HQ into *Applications* |
+| 🍎 macOS 13 or newer, Intel | **AgentHQ-macOS-x64.dmg** | the same |
+| 🐧 Linux, x64 | **AgentHQ-Linux-x86_64.AppImage** | Make it executable (`chmod +x`), double-click |
+| 🐧 Linux, ARM | **AgentHQ-Linux-aarch64.AppImage** | the same |
 
-Each package includes Node.js. On Windows the first start installs Ollama too, and on every system Agent HQ downloads the model that suits the computer and loads it.
+**The package**, as before: a folder that opens in your browser and needs no installing. Also for servers.
+
+| | Download | Then |
+|---|---|---|
+| 🪟 Windows | **AgentHQ-Windows-x64.zip** | Right-click › *Extract All*, double-click **Start Agent HQ** |
+| 🍎 macOS | **AgentHQ-macOS-arm64.zip** (Apple Silicon), **AgentHQ-macOS-x64.zip** (Intel) | Unzip, double-click **Start Agent HQ.command** |
+| 🐧 Linux | **AgentHQ-Linux-x64.tar.gz**, **AgentHQ-Linux-arm64.tar.gz** | `tar xzf`, then `./agent-hq` |
+
+On macOS and Linux, install [Ollama](https://ollama.com/download) first; on Windows, Agent HQ installs it. Then it downloads the model that suits the computer.
+
+**The first time, your system will warn you**, because the programs aren't signed with a bought certificate:
+
+- **Windows** ("Windows protected your PC"): *More info › Run anyway*. If *Smart App Control* blocks it, there is no such button: use the .zip.
+- **macOS**: open it once, then *System Settings › Privacy & Security › Open Anyway*.
+
+### New in 0.2.4
+
+- 🪟 **Agent HQ as a program**: a setup wizard on Windows, an app on macOS, one file on Linux. Closing the window leaves the agents at work. It can start with the computer, and a new version keeps your data.
+- 📦 **Your data comes along.** If you used Agent HQ from its unzipped folder, the program finds it at its first start and offers to bring your agents, tasks, chats and settings over. The old folder stays as it is.
+- 🔶 **One logo everywhere**: the gold diamond with its turquoise crystal.
+- 🐞 Fixed: files sent at the same moment could change order; at night, people in lit rooms turned dark when seen from far away; a thing's name stuck out from under its open card in 3D; the words on the "Agent HQ has stopped" screen could be unreadable; Claude Code was pointed at the short README instead of the full guide when run from source.
+
+Not in the program's window: the voice command. It needs the speech service of Edge or Chrome, so its button opens Agent HQ in your browser.
 
 ### New in 0.2.3
 
@@ -45,6 +69,6 @@ Each package includes Node.js. On Windows the first start installs Ollama too, a
 
 **Good to know:** the packages are bigger, because the 3D people and furniture come with them and nothing is downloaded later. Posting was tested on pretend sites, not on the real Instagram, TikTok or YouTube, whose pages change often: watch the first post on each account. If the 3D view isn't smooth, choose *Balanced* or *Fast* under Settings › Graphics; Auto steps down by itself.
 
-From 0.12, 0.13, 0.14 or an earlier 0.2: close Agent HQ (close its window, or Settings › Stop Agent HQ), then extract the new version to the same place and replace the files; your data in `app/data` stays. From 1.x: the same, and your data moves into `app/data` by itself.
+**Updating the package** from 0.12, 0.13, 0.14 or an earlier 0.2: close Agent HQ (close its window, or Settings › Stop Agent HQ), then extract the new version to the same place and replace the files; your data in `app/data` stays. From 1.x: the same, and your data moves into `app/data` by itself.
 
 Everything the local AI reads and writes stays on your computer; what you give to Claude goes to Anthropic, and what you give to Gemini to Google, on your own key.

@@ -79,9 +79,15 @@ flowchart LR
 
 ## Quick start
 
-**On Windows**, the installer (`AgentHQ-Setup-x64.exe`) gives Agent HQ its own window and an icon by the clock. It comes with the next release; until then, and for macOS and Linux, use the package:
+**Without a terminal:** download the program from the [newest release](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest). Node.js is included.
 
-**Without a terminal:** [download the package](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest) for Windows, macOS or Linux. Node.js is included. On Windows, Ollama is installed for you; on macOS and Linux, install [Ollama](https://ollama.com/download) first.
+| | Download | Then |
+|---|---|---|
+| Windows 10 / 11 | [AgentHQ-Setup-x64.exe](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Setup-x64.exe) | Double-click, *Install* |
+| macOS 13+ | [Apple Silicon](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-macOS-arm64.dmg) · [Intel](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-macOS-x64.dmg) | Drag it into *Applications* |
+| Linux | [x64](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Linux-x86_64.AppImage) · [ARM](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Linux-aarch64.AppImage) | `chmod +x`, then open it |
+
+Your system warns you the first time, because the programs aren't signed: the [guide](docs/guide.md#the-program-windows-macos-linux) says what to press. On Windows, Ollama is installed for you; on macOS and Linux, install [Ollama](https://ollama.com/download) first. Packages that open in your browser, also for servers, are on the same page.
 
 **From source** (Node.js 20 or newer, and Ollama):
 

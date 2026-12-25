@@ -250,8 +250,9 @@ The shared chrome uses `public/glass.css` and offline line icons. Team and agent
 | **0.2.1** (released 2026-12-22) | The user chose the number ("not v0.15 but v0.2.1, I'm skipping versions"): it comes after 0.14.0 although it sorts below it. Nothing in the app compares versions, and the release workflow marks the newest one itself (`make_latest`). In it: everything from "The polish round after 0.14" down: Gemini, Brain 1's chat with its actions, report and effort, the Money engine 2.0 and the 🎬 studio, Claude everywhere, pictures in the Chat, rescue, the character studio and the glass interface, the 3D headquarters' second and third versions, the 🤖 autonomous team |
 | **0.2.2** (released 2026-12-23) | The rail and the look chooser in 3D while the view is 3D; `npm run lines` |
 | **0.2.3** (released 2026-12-24) | Revolut, a bank's page always asks, the open-source files |
+| **0.2.4** (released 2026-12-25) | Agent HQ as a program: `.exe`, `.dmg`, `.AppImage`; one logo |
 
-The newest release is **v0.2.3**, so `releases/latest` serves 0.2.3. There are older tags v0.2.2, v0.2.1, v0.14.0, v0.13.0, v0.12.0, v1.0.0 and v1.1.0.
+The newest release is **v0.2.4**, so `releases/latest` serves 0.2.4. There are older tags v0.2.3, v0.2.2, v0.2.1, v0.14.0, v0.13.0, v0.12.0, v1.0.0 and v1.1.0.
 
 ### 0.13.0 (`791dc22`)
 
@@ -643,7 +644,7 @@ The user asked for the repository to be ready for an open-source program: a shor
 
 The user wrote (Turkish): *"add Revolut to the account connecting too"*. Two sites in `SERVICES` (accounts.js, group money, `sensitive`): Revolut and Revolut Business, marked signed in by hand. With them `isBank(url)` (browser.js): on a bank's page every button, Enter/Space, sent field and upload asks, also with the policy "act without asking"; only links to pages don't, unless their words move money. In the autonomous team's work `verdict()` never lets anything but reading through there. The bank's own app confirms sign-ins, so the user signs in themselves in the window "Connect" opens. Not tried with a real Revolut account. No API key entry: Revolut Business' API signs with a certificate, which `account_api` can't do.
 
-### The Windows program, its installer and the logo (on main, not released)
+### The program for Windows, macOS and Linux, and the logo (in 0.2.4)
 
 The user: "exe haline getir … her tarafa logo tasarla", then "logo ilk tasarım olsun" and "gülücüğü kaldır": the website's first mark, a gold diamond with a turquoise crystal. It had a smiling face for a while; the user had it removed, so never give it one.
 
@@ -654,11 +655,16 @@ The user: "exe haline getir … her tarafa logo tasarla", then "logo ilk tasarı
 - **The installer** (`desktop/installer.nsi`) has one fixed folder, which it empties at an update: nothing of the person's may ever be written there. `Agent HQ.exe --quit` closes the running one first.
 - **Electron's version** is pinned with its SHA-256 in `scripts/build-installer.js`.
 - **Tests:** `check-desktop.js` (any system), and the CI job `installer` on a real Windows: `check-installer.ps1` installs, opens, updates over the running program, kills and uninstalls it; `check-window.js` goes through every place in the window. Its pictures are the run's `installer-pictures` artifact.
-- Not signed: Windows' SmartScreen warns. A bought certificate would end that.
+- **macOS and Linux** (the user, before 0.2.4: "her os için", and chose "önce onlara da program yap"): the same `desktop/`, packed by `scripts/build-installer.js --os mac|linux`.
+  - The `.dmg` can only be made on a Mac (`codesign`, `dmgbuild`). It's signed ad hoc (`-`), which Apple Silicon needs to start anything at all.
+  - The AppImage's files are only there while it runs, under another path each time. What must outlive it goes through the file itself: `server/selfrun.js`, `desktop/AppRun` (`agent`, `--server`, `--launch`).
+  - `loginItem` in `server/shortcut.js` starts it with the computer: a LaunchAgent on macOS, `~/.config/autostart` on Linux.
+  - CI job `program`: four real computers (Mac with Apple Silicon and with Intel, Linux x64 and ARM) run `check-program.sh`. The release takes the very files that were tried.
+- Not signed: Windows' SmartScreen and macOS' Gatekeeper warn, and Windows' Smart App Control blocks it. Bought certificates would end that.
 
 ## 5. Current state (where things stand)
 
-- **v0.2.3 is released** (2026-12-24): 5 packages, all the work in §4. `package.json` is 0.2.3. (v0.2.1 was released on 2026-12-22.)
+- **v0.2.4 is released** (2026-12-25): 10 files, all the work in §4. `package.json` is 0.2.4. (v0.2.1 was released on 2026-12-22.)
 - **v0.14.0** was released on 2026-12-17 (tag on `4940119`).
 - **Not tried with real accounts or keys:** posting on the real Instagram, TikTok and YouTube (their upload pages change; the steps in `postPrompt` follow them as they were known), and real Gemini/Claude keys for the studio's media. Everything is tested against pretend sites and APIs.
 - **The website** (`site/`) shows v0.2.3: 🏙️ the headquarters with three pictures (`hq3d.jpg`, also `og.jpg`; `hq-card.jpg`; `hq-walk.jpg`), a new 💰 Money section with the 🤖 autonomous team (`autonomous.jpg`) and the 🎬 studio (`studio.jpg`), Gemini in *Who does it* (`who-does-it.jpg`), the 3D menus (`looks3d.jpg`, `rail3d.jpg`), an open-source section, and new FAQ answers. A push sometimes fails to publish with "Fetching artifact metadata failed": that is GitHub's, and running the **Website** workflow by hand publishes it. The other pictures are from 0.13 and 0.14. How they were made is in `site/README.md`.
@@ -675,7 +681,7 @@ The user: "exe haline getir … her tarafa logo tasarla", then "logo ilk tasarı
 
 ### When the user says "release" (they said they'll say so every 5–6 requests)
 
-1. Bump the version in `package.json` and `package-lock.json` with `npm version X.Y.Z --no-git-tag-version`. The user names the number; so far: 1.1 → 0.12 → 0.13 → 0.14 → 0.2.1 → 0.2.2 → 0.2.3. Ask when they don't say one. ("githubı ve siteyi güncelle" meant this whole recipe for 0.14.)
+1. Bump the version in `package.json` and `package-lock.json` with `npm version X.Y.Z --no-git-tag-version`. The user names the number; so far: 1.1 → 0.12 → 0.13 → 0.14 → 0.2.1 → 0.2.2 → 0.2.3 → 0.2.4. Ask when they don't say one. ("githubı ve siteyi güncelle" meant this whole recipe for 0.14.)
 2. Add a "New in X.Y.Z" section on top of `.github/release-notes.md` for what came after the last release.
 3. Update `site/index.html` (English) and `site/site.js` (Turkish) in the same places as before:
    - the version (`<span class="ver">`)
@@ -683,7 +689,7 @@ The user: "exe haline getir … her tarafa logo tasarla", then "logo ilk tasarı
    - the eyebrow
    - the rows in the "What's new" list
 4. Commit and push, then wait for CI to pass. The site's links go to `releases/latest`, so they work before and after the release; the version it shows is live a minute after the push.
-5. Make the release by running the **Packages** workflow by hand with input `release=vX.Y.Z` (`gh api -X POST repos/adabuzluoglu-dex/agent-hq/actions/workflows/packages.yml/dispatches -f ref=main -f "inputs[release]=vX.Y.Z"`), or by pushing tag `vX.Y.Z`. The `release` job rebuilds all 5 packages and publishes them with the notes.
+5. Make the release by running the **Packages** workflow by hand with input `release=vX.Y.Z` (`gh api -X POST repos/adabuzluoglu-dex/agent-hq/actions/workflows/packages.yml/dispatches -f ref=main -f "inputs[release]=vX.Y.Z"`), or by pushing tag `vX.Y.Z`. The `release` job rebuilds the 5 packages, takes the 5 programs the run tried, and publishes them with the notes. New file names go on the website only after the release, or its links break in between.
 
 ### Ideas discussed but not built (only if the user wants them)
 

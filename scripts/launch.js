@@ -20,6 +20,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dataDirOf } from '../server/datadir.js';
+import { selfRun } from '../server/selfrun.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DATA_DIR = dataDirOf(ROOT);
@@ -182,8 +183,9 @@ export async function start({ open = !flag('no-open') && !flag('background'), la
   const out = fs.openSync(LOG, 'w');
   // Detached and without a window: it keeps running when this launcher (and
   // its console, if any) is gone.
-  const child = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js'), ...(lan ? ['--lan'] : [])], {
-    cwd: ROOT,
+  const [command, commandArgs] = selfRun(ROOT, 'server', lan ? ['--lan'] : []);
+  const child = spawn(command, commandArgs, {
+    cwd: DATA_DIR,
     detached: true,
     windowsHide: true,
     stdio: ['ignore', out, out],

@@ -18,7 +18,7 @@ Where things live:
 
 - **Repo:** `adabuzluoglu-dex/agent-hq` (public), branch `main`.
 - **Website:** https://adabuzluoglu-dex.github.io/agent-hq/, built from `site/` on every push.
-- **Releases:** https://github.com/adabuzluoglu-dex/agent-hq/releases. The newest is **v0.2.3**, with 5 packages: Windows x64, macOS arm64/x64, Linux x64/arm64.
+- **Releases:** https://github.com/adabuzluoglu-dex/agent-hq/releases. The newest is **v0.2.4**, with 10 files: the program (`.exe`, two `.dmg`, two `.AppImage`) and 5 packages (Windows x64, macOS arm64/x64, Linux x64/arm64).
 - **Stack:**
   - Node.js 22, ES modules, plain `node:http` with no framework.
   - Vanilla JS front end with three.js r170 vendored in `public/vendor/three/`, and no bundler.
@@ -57,7 +57,7 @@ Where things live:
 
 ## Where things stand (2026-12-23)
 
-**v0.2.3 is released**: everything below, points 1 to 9, is in it (they came with 0.2.1), and the rail and the look chooser in 3D (`public/js/rail3d.js`, `looks3d.js`; HANDOFF.md §4) and `npm run lines`. Then Revolut on the Accounts page and the open-source files (HANDOFF.md §4). The Windows program with its installer and the new logo wait for the next release (*Unreleased* in `CHANGELOG.md`).
+**v0.2.3 is released**: everything below, points 1 to 9, is in it (they came with 0.2.1), and the rail and the look chooser in 3D (`public/js/rail3d.js`, `looks3d.js`; HANDOFF.md §4) and `npm run lines`. Then Revolut on the Accounts page and the open-source files (HANDOFF.md §4). **v0.2.4 is released** (2026-12-25): Agent HQ as a program on Windows, macOS and Linux, and one logo (HANDOFF.md §4). Nothing waits for a release.
 
 1. **v0.14.0** contained:
    - the 3D headquarters
@@ -121,7 +121,8 @@ npm run lines               # how many lines of code there are
 node scripts/check-chat.js  # one suite at a time while working (each check-*.js runs alone)
 node scripts/build-package.js --os windows --arch x64   # -> dist/AgentHQ-Windows-x64.zip
 npm run build:installer     # the Windows program: dist/AgentHQ-Setup-x64.exe (needs NSIS; several minutes, --fast for a quick one)
-npm run build:all           # everything
+npm run build:program       # the program for the system you're on (.exe, .dmg or .AppImage)
+npm run build:all           # the packages and the Windows program
 git push origin main
 ```
 
@@ -171,5 +172,5 @@ git push origin main
   - `check-*.js` are the tests.
 - **Other folders:**
   - `site/` is the website (English in `index.html`, Turkish in `site.js`).
-  - `packaging/` holds the launchers, `desktop/` the Windows program and its installer.
+  - `packaging/` holds the launchers, `desktop/` the program (Windows, macOS, Linux) and its installers.
   - `.github/release-notes.md` is the next release's notes.

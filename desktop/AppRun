@@ -1,0 +1,17 @@
+#!/bin/sh
+# What an AppImage starts. Opened as a program: Agent HQ's window. With words:
+#   Agent-HQ.AppImage agent …      the `agent` command
+#   … --server, --launch …         for Agent HQ itself (server/selfrun.js)
+here="$(dirname "$(readlink -f "$0")")"
+node="$here/app/node/bin/node"
+case "$1" in
+  agent) shift; exec "$node" "$here/app/scripts/agent.js" "$@" ;;
+  --server) shift; exec "$node" "$here/app/server/index.js" "$@" ;;
+  --launch) shift; exec "$node" "$here/app/scripts/launch.js" "$@" ;;
+esac
+# Chromium's sandbox needs a user namespace, which some systems (Ubuntu since
+# 23.10) refuse to programs that aren't installed as root, and it never runs
+# for root itself. The window only
+# ever shows Agent HQ's own pages; every other address opens in the browser.
+[ "$(id -u)" != 0 ] && unshare -Ur true 2>/dev/null || set -- --no-sandbox "$@"
+exec "$here/agent-hq" "$@"

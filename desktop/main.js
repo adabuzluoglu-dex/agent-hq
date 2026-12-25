@@ -1,18 +1,19 @@
-// Agent HQ as a Windows program: a window of its own around the interface, a
+// Agent HQ as a program (Windows, macOS, Linux): a window of its own around the interface, a
 // start screen, and an icon by the clock. Agent HQ itself runs beside it,
 // exactly as in the .zip package (server.js). Closing the window leaves the
 // agents at work; "Quit Agent HQ" on the icon ends everything.
 //
 // The program's folder belongs to the installer. What the person makes is in
-//   %LOCALAPPDATA%\Agent HQ\data      the same data folder as in the .zip
-//   %LOCALAPPDATA%\Agent HQ\window    what the window remembers, and its log
-// and neither an update nor the uninstaller touches it.
+//   …/data      the same data folder as in the .zip
+//   …/window    what the window remembers, and its log
+// of its folder in the person's home (server/datadir.js says where), and
+// neither an update nor the uninstaller touches it.
 //
 //   Agent HQ.exe [--background]   only the icon by the clock (Start with Windows)
 //   Agent HQ.exe --quit           ends the one that runs (the installer uses it)
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, Notification, screen, session, shell, Tray, WebContentsView } from 'electron';
 import { copyOldData, findOldData } from './old-data.js';
 import { portFree, Server } from './server.js';
@@ -24,9 +25,12 @@ const ID = 'com.agenthq.app';
 const STRIP = 36; // the height of the title strip
 const NIGHT = '#0a1020';
 const WINDOWS = process.platform === 'win32';
-const APP = process.env.AGENT_HQ_APP || path.join(path.dirname(process.execPath), 'app');
+const MAC = process.platform === 'darwin';
+const APP = process.env.AGENT_HQ_APP || (MAC ? path.join(process.resourcesPath, 'hq', 'app') : path.join(path.dirname(process.execPath), 'app'));
+const { programHome } = await import(pathToFileURL(path.join(APP, 'server', 'datadir.js')));
+const login = await import(pathToFileURL(path.join(APP, 'server', 'shortcut.js')));
 const NODE = process.env.AGENT_HQ_NODE || path.join(APP, 'node', WINDOWS ? 'node.exe' : 'bin/node');
-const HOME = process.env.AGENT_HQ_HOME || path.join(process.env.LOCALAPPDATA || app.getPath('appData'), NAME);
+const HOME = process.env.AGENT_HQ_HOME || programHome();
 const DATA = path.join(HOME, 'data');
 const art = (name) => path.join(HERE, 'art', name);
 const quiet = process.argv.includes('--background');
@@ -72,7 +76,7 @@ function note(text) {
 
 // ---------- the start screen ----------
 function openSplash() {
-  splash = new BrowserWindow({ width: 460, height: 340, frame: false, transparent: true, resizable: false, maximizable: false, show: false, icon: art('icon.ico'), title: NAME, webPreferences: { sandbox: true } });
+  splash = new BrowserWindow({ width: 460, height: 340, frame: false, transparent: true, resizable: false, maximizable: false, show: false, icon: art(WINDOWS ? 'icon.ico' : 'icon.png'), title: NAME, webPreferences: { sandbox: true } });
   splash.loadFile(path.join(HERE, 'splash.html'), { query: { say: t('starting') } });
   splash.once('ready-to-show', () => splash?.show());
 }
@@ -99,7 +103,7 @@ function outside(url) {
 function guard(contents) {
   contents.setWindowOpenHandler(({ url }) => {
     if (ours(url) || url === 'about:blank' || url.startsWith('blob:')) {
-      return { action: 'allow', overrideBrowserWindowOptions: { width: 1100, height: 800, autoHideMenuBar: true, icon: art('icon.ico'), title: NAME, backgroundColor: NIGHT, webPreferences: { sandbox: true, plugins: true } } };
+      return { action: 'allow', overrideBrowserWindowOptions: { width: 1100, height: 800, autoHideMenuBar: true, icon: art(WINDOWS ? 'icon.ico' : 'icon.png'), title: NAME, backgroundColor: NIGHT, webPreferences: { sandbox: true, plugins: true } } };
     }
     outside(url);
     return { action: 'deny' };
@@ -143,12 +147,13 @@ function createWindow() {
   const area = screen.getPrimaryDisplay().workAreaSize;
   win = new BrowserWindow({
     ...(there ? b : { width: Math.min(1500, area.width), height: Math.min(940, area.height) }),
-    minWidth: 420, minHeight: 480, show: false, autoHideMenuBar: true, title: NAME, icon: art('icon.ico'), backgroundColor: NIGHT,
-    ...(WINDOWS ? { titleBarStyle: 'hidden', titleBarOverlay: { color: NIGHT, symbolColor: '#dfe7f5', height: STRIP } } : {}),
+    minWidth: 420, minHeight: 480, show: false, autoHideMenuBar: true, title: NAME, icon: art(WINDOWS ? 'icon.ico' : 'icon.png'), backgroundColor: NIGHT,
+    titleBarStyle: 'hidden',
+    ...(MAC ? { trafficLightPosition: { x: 12, y: 11 } } : { titleBarOverlay: { color: NIGHT, symbolColor: '#dfe7f5', height: STRIP } }),
     webPreferences: { sandbox: true },
   });
   win.setMenuBarVisibility(false);
-  win.loadFile(path.join(HERE, 'strip.html'), { query: { say: t('starting') } });
+  win.loadFile(path.join(HERE, 'strip.html'), { query: { say: t('starting'), system: process.platform } });
   view = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, plugins: true } });
   view.setBackgroundColor(NIGHT);
   // (the interface knows it's in this window: public/js/voice.js)
@@ -189,11 +194,13 @@ function show() {
 
 // ---------- the icon by the clock ----------
 const STARTUP = WINDOWS ? path.join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', `${NAME}.lnk`) : '';
-const autostarts = () => Boolean(STARTUP) && fs.existsSync(STARTUP);
+const autostarts = () => (WINDOWS ? fs.existsSync(STARTUP) : login.autostartInfo(APP).enabled);
+const canAutostart = () => WINDOWS || login.autostartInfo(APP).supported;
 // (the same shortcut as Connections › Start with Windows writes: one switch, in two places)
 function autostart(on) {
   try {
-    if (on) shell.writeShortcutLink(STARTUP, 'create', { target: process.execPath, args: '--background', appUserModelId: ID, description: NAME });
+    if (!WINDOWS) login.setAutostart(APP, on);
+    else if (on) shell.writeShortcutLink(STARTUP, 'create', { target: process.execPath, args: '--background', appUserModelId: ID, description: NAME });
     else fs.rmSync(STARTUP, { force: true });
   } catch (err) {
     note(`start with Windows: ${err.message}`);
@@ -204,21 +211,40 @@ function trayMenu() {
     { label: t('open'), click: show },
     { label: t('browser'), click: () => outside('agenthq://browser') },
     { type: 'separator' },
-    ...(WINDOWS ? [{ label: t('autostart'), type: 'checkbox', checked: autostarts(), click: (i) => autostart(i.checked) }] : []),
+    ...(canAutostart() ? [{ label: t('autostart'), type: 'checkbox', checked: autostarts(), click: (i) => autostart(i.checked) }] : []),
     { label: t('data'), click: () => shell.openPath(DATA) },
     { type: 'separator' },
     { label: t('quit'), click: () => quit() },
   ]);
 }
 function createTray() {
-  tray = new Tray(WINDOWS ? art('icon.ico') : nativeImage.createFromPath(art('icon.png')).resize({ width: 22 }));
+  tray = new Tray(WINDOWS ? art('icon.ico') : nativeImage.createFromPath(art('icon.png')).resize({ width: MAC ? 18 : 22 }));
   tray.setToolTip(NAME);
-  tray.on('click', show);
+  if (!MAC) tray.on('click', show);
   // (made anew each time: Start with Windows may have changed in the interface)
   if (WINDOWS) tray.on('right-click', () => tray.popUpContextMenu(trayMenu()));
+  else if (MAC) for (const e of ['click', 'right-click']) tray.on(e, () => tray.popUpContextMenu(trayMenu()));
   else tray.setContextMenu(trayMenu());
 }
 // Windows shows a program's notifications only when its Start menu entry carries its identity.
+// An AppImage has no installer: it puts itself in the desktop's menu, with its logo. (TryExec: once
+// the file is deleted, the entry isn't shown any more.)
+function ownMenuEntry() {
+  const file = process.env.APPIMAGE;
+  if (process.platform !== 'linux' || !file) return;
+  const share = path.dirname(HOME);
+  const q = `"${file.replace(/(["$`\\])/g, '\\$1')}"`;
+  try {
+    const icon = path.join(share, 'icons', 'hicolor', '256x256', 'apps', 'agent-hq.png');
+    fs.mkdirSync(path.dirname(icon), { recursive: true });
+    fs.copyFileSync(art('icon.png'), icon);
+    fs.mkdirSync(path.join(share, 'applications'), { recursive: true });
+    fs.writeFileSync(path.join(share, 'applications', 'agent-hq.desktop'), `[Desktop Entry]\nType=Application\nName=Agent HQ\nComment=Your AI team, on your own PC\nComment[tr]=Yapay zekâ ekibin, kendi bilgisayarında\nExec=${q}\nTryExec=${file}\nIcon=${icon}\nTerminal=false\nCategories=Office;Utility;\nStartupWMClass=agent-hq\n`);
+    if (autostarts()) autostart(true); // (the AppImage may have moved)
+  } catch (err) {
+    note(`menu entry: ${err.message}`);
+  }
+}
 function ownShortcuts() {
   if (!WINDOWS || !fs.existsSync(path.join(path.dirname(process.execPath), 'Uninstall Agent HQ.exe'))) return;
   const link = path.join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Start Menu', 'Programs', `${NAME}.lnk`);
@@ -241,7 +267,7 @@ async function offerOldData() {
   if (fs.existsSync(path.join(DATA, 'config.json')) || memory.askedOld || quiet) return;
   splashSay(t('looking'));
   await new Promise((r) => setTimeout(r, 300)); // (the start screen is drawn first)
-  const roots = process.env.AGENT_HQ_OLD ? [process.env.AGENT_HQ_OLD] : ['desktop', 'documents', 'downloads', 'home'].map((k) => app.getPath(k)).concat(WINDOWS ? ['C:\\'] : []);
+  const roots = process.env.AGENT_HQ_OLD ? [process.env.AGENT_HQ_OLD] : (MAC ? ['desktop', 'downloads', 'home'] : ['desktop', 'documents', 'downloads', 'home']).map((k) => app.getPath(k)).concat(WINDOWS ? ['C:\\'] : []);
   const [old] = findOldData(roots, { not: DATA });
   if (!old) return;
   const day = new Date(old.at).toLocaleDateString(app.getLocale(), { day: 'numeric', month: 'long', year: 'numeric' });
@@ -272,10 +298,11 @@ async function stopOther() {
 }
 
 async function begin() {
-  t = words(app.getLocale());
+  t = words(app.getLocale(), process.platform);
   if (!quiet) openSplash();
   createTray();
   ownShortcuts();
+  ownMenuEntry();
   server = new Server({ app: APP, node: NODE, dataDir: DATA, port: Number(process.env.PORT) || 3000 });
   await offerOldData();
   if (leaving || !(await stopOther())) return;
@@ -346,13 +373,16 @@ const zoom = (step) => page()?.setZoomLevel(step ? Math.max(-3, Math.min(4, page
 // the keys people know, although no menu is shown
 const key = (accelerator, click) => ({ label: accelerator, accelerator, click });
 Menu.setApplicationMenu(Menu.buildFromTemplate([
+  ...(MAC ? [{ role: 'appMenu' }] : []),
   { label: 'Edit', submenu: ['undo', 'redo', 'cut', 'copy', 'paste', 'selectAll'].map((role) => ({ role })) },
   { label: 'View', submenu: [key('F5', () => page()?.reload()), key('CmdOrCtrl+R', () => page()?.reload()), key('F11', () => win?.setFullScreen(!win.isFullScreen())), key('CmdOrCtrl+Plus', () => zoom(0.5)), key('CmdOrCtrl+=', () => zoom(0.5)), key('CmdOrCtrl+-', () => zoom(-0.5)), key('CmdOrCtrl+0', () => zoom(0))] },
+  ...(MAC ? [{ role: 'windowMenu' }] : []),
 ]));
 
 if (!app.requestSingleInstanceLock() || process.argv.includes('--quit')) app.exit(0); // (the running one hears it below)
 else {
   app.on('second-instance', (e, argv) => (argv.includes('--quit') ? quit() : argv.includes('--background') ? null : show()));
+  app.on('activate', () => placed && show()); // (macOS: its picture in the Dock)
   app.on('window-all-closed', () => {}); // (the icon by the clock stays)
   app.on('child-process-gone', (e, d) => note(`${d.type} gone: ${d.reason} ${d.exitCode}`));
   app.on('before-quit', (e) => {

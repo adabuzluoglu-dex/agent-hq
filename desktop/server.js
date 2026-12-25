@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -60,6 +61,11 @@ export class Server extends EventEmitter {
   env() {
     const env = { ...process.env, DATA_DIR: this.dataDir, PORT: String(this.port), AGENT_HQ_OWNER_PID: String(process.pid) };
     for (const k of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS']) delete env[k];
+    // (opened from the Finder or a menu, not a terminal: without the folders where Ollama, ffmpeg and the like are)
+    if (process.platform !== 'win32') {
+      const has = (env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin').split(':');
+      env.PATH = [...has, ...['/opt/homebrew/bin', '/usr/local/bin', path.join(os.homedir(), '.local', 'bin')].filter((d) => !has.includes(d))].join(':');
+    }
     return env;
   }
 

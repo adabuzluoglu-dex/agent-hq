@@ -7616,9 +7616,10 @@ panel.addEventListener('click', (e) => {
 
 // The voice command: "Nova, research the best-selling planners" (or, with no
 // name, to the agent on screen or the whole team). It's shown before it's sent.
+const voiceInWindow = /Windows/.test(navigator.userAgent) ? 'voice.inWindow' : 'voice.inWindow.other';
 let voiceCmd = null;
 function openVoiceCommand() {
-  if (inWindow) return toast(t('voice.inWindow'), { action: { label: t('app.openBrowser'), run: openInBrowser } });
+  if (inWindow) return toast(t(voiceInWindow), { action: { label: t('app.openBrowser'), run: openInBrowser } });
   if (!canListen) return toast(t('voice.err.unsupported'));
   if (micBlocked()) return toast(t('voice.offline'));
   if (voiceCmd?.session) return voiceCmd.session.stop();
@@ -7749,7 +7750,7 @@ function voiceSettings() {
   const rates = [0.8, 0.9, 1, 1.1, 1.25, 1.5];
   return `
         <h3>🎙️ ${esc(t('voice.title'))}</h3>
-        <p class="note" style="margin-top:0">${esc(canListen ? t('voice.listenHint') : t(inWindow ? 'voice.inWindow' : 'voice.err.unsupported'))}</p>
+        <p class="note" style="margin-top:0">${esc(canListen ? t('voice.listenHint') : t(inWindow ? voiceInWindow : 'voice.err.unsupported'))}</p>
         ${canSpeak ? `<div class="row">
           <div><label for="set-voice">${esc(t('voice.voice'))}</label><select id="set-voice" data-voice-pref="voice">
             <option value="">${esc(t('voice.auto'))}</option>
@@ -8197,8 +8198,9 @@ function connAutostart(c) {
   if (!a.supported) {
     return connCard('autostart', '🚀', false, t('conn.autostart.na'), `<p class="note" style="margin-top:0">${esc(t(`conn.autostart.${a.reason || 'notWindows'}`))}</p>`);
   }
+  const own = a.system ? '.login' : ''; // (macOS and Linux: no word of Windows)
   return connCard('autostart', '🚀', a.enabled, t(a.enabled ? 'conn.on' : 'conn.off'), `
-    <label class="ability"><input type="checkbox" data-conn-action="autostart" ${a.enabled ? 'checked' : ''} /><span>${esc(t('conn.autostart.toggle'))}<small>${esc(t('conn.autostart.hint'))}</small></span></label>
+    <label class="ability"><input type="checkbox" data-conn-action="autostart" ${a.enabled ? 'checked' : ''} /><span>${esc(t(`conn.autostart.toggle${own}`))}<small>${esc(t('conn.autostart.hint'))}</small></span></label>
     ${connResult}`);
 }
 

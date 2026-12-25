@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const SKIP = /^(node_modules|windows|program files.*|programdata|appdata|\$.*|\..*|system volume information|perflogs|recovery)$/i;
+const SKIP = /^(node_modules|windows|program files.*|programdata|appdata|\$.*|\..*|system volume information|perflogs|recovery|library|snap)$/i;
 
 // The folders with an Agent HQ that was used, at most `deep` levels down: [{ dir, data, at }], the last used first.
 export function findOldData(roots, { deep = 3, not = '' } = {}) {

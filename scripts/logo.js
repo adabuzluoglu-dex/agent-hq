@@ -80,6 +80,13 @@ function city() {
     return out;
   }).join('');
 }
+// macOS' icons are a tile with air around it (824 of 1024), and a soft shadow.
+const macTile = () => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><defs><filter id="sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="12" stdDeviation="14" flood-opacity=".32"/></filter></defs><g filter="url(#sh)"><svg x="100" y="100" width="824" height="824" viewBox="0 0 512 512">${tile(0.8, 115).replace(/^<svg[^>]*>|<\/svg>$/g, '')}</svg></g></svg>`;
+// The window of the .dmg (640 × 420): the program on the left, the Applications folder on the right, an arrow between them.
+const dmg = () => `<style>${fontFace()}body{margin:0}</style><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4f7fd"/><stop offset="1" stop-color="#d5e0f3"/></linearGradient><linearGradient id="ar" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#f7bd45"/><stop offset="1" stop-color="#2fcfc6"/></linearGradient></defs>
+<rect width="640" height="420" fill="url(#bg)"/><svg x="205" y="26" width="46" height="46" viewBox="0 0 512 512">${LOGO}</svg><text x="262" y="59" font-family="SG" font-weight="700" font-size="30" fill="#101d3a" letter-spacing="-.6">Agent HQ</text>
+<path d="M276 210h74m-22-20 22 20-22 20" fill="none" stroke="url(#ar)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="320" y="352" text-anchor="middle" font-family="SG" font-weight="500" font-size="16" fill="#31456e">Drag Agent HQ into Applications</text><text x="320" y="376" text-anchor="middle" font-family="SG" font-size="14" fill="#5b6f97">Agent HQ’yu Applications klasörüne sürükle</text></svg>`;
 // The strip at the top of the other pages (150 × 57), on the wizard's white.
 const header = () => `<style>${fontFace()}body{margin:0}</style><svg xmlns="http://www.w3.org/2000/svg" width="300" height="114" viewBox="0 0 150 57"><rect width="150" height="57" fill="#fff"/>
 <text x="95" y="34.5" text-anchor="end" font-family="SG" font-weight="700" font-size="17" fill="#101d3a" letter-spacing="-.3">Agent HQ</text><svg x="100" y="6" width="45" height="45" viewBox="0 0 512 512">${LOGO}</svg></svg>`;
@@ -110,6 +117,20 @@ function ico(images) {
     offset += e.data.length;
   });
   return Buffer.concat([dir, ...entries.map((e) => e.data)]);
+}
+// .icns, macOS' icon file: PNG pictures under the names it has for their sizes.
+function icns(images) {
+  const names = { 16: ['icp4'], 32: ['icp5', 'ic11'], 64: ['ic12'], 128: ['ic07'], 256: ['ic08', 'ic13'], 512: ['ic09', 'ic14'], 1024: ['ic10'] };
+  const parts = images.flatMap(({ size, png }) => names[size].map((name) => {
+    const head = Buffer.alloc(8);
+    head.write(name, 0, 'latin1');
+    head.writeUInt32BE(png.length + 8, 4);
+    return Buffer.concat([head, png]);
+  }));
+  const head = Buffer.alloc(8);
+  head.write('icns', 0, 'latin1');
+  head.writeUInt32BE(8 + parts.reduce((n, p) => n + p.length, 0), 4);
+  return Buffer.concat([head, ...parts]);
 }
 // .bmp, 24 bits: what the installer's maker takes.
 function bmp(width, height, rgba) {
@@ -168,6 +189,11 @@ async function main() {
   save('desktop/art/installer-side.bmp', bmp(328, 628, s.rgba));
   const h = await draw(header(), 300, 114);
   save('desktop/art/installer-header.bmp', bmp(300, 114, h.rgba));
+  const mac = [];
+  for (const size of [16, 32, 64, 128, 256, 512, 1024]) mac.push(await draw(macTile(), size));
+  save('desktop/art/icon.icns', icns(mac));
+  save('desktop/art/dmg.png', (await draw(dmg(), 640, 420)).png);
+  save('desktop/art/dmg@2x.png', (await draw(dmg(), 1280, 840)).png);
   save('site/icon.svg', svg(SMALL));
   save('site/touch.png', (await draw(tile(0.8, 0), 180)).png);
   await browser.close();

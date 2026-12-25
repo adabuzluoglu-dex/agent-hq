@@ -8,10 +8,12 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dataDirOf } from '../server/datadir.js';
-import { launcherOf } from '../server/shortcut.js';
+import { selfRun } from '../server/selfrun.js';
+import { launcherOf, loginItem } from '../server/shortcut.js';
+import { plist } from './build-installer.js';
 import { copyOldData, findOldData } from '../desktop/old-data.js';
 import { portFree, Server } from '../desktop/server.js';
-import { ALL, words } from '../desktop/words.js';
+import { ALL, DIFFERENT, words } from '../desktop/words.js';
 import { freePort } from './free-port.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -41,6 +43,11 @@ const put = (file, text = '{}') => {
     const b = fs.readFileSync(at(`desktop/art/${file}`));
     ok(b.toString('latin1', 0, 2) === 'BM' && b.readInt32LE(18) === w && b.readInt32LE(22) === h && b.readUInt16LE(28) === 24, `${file} is a picture the installer can show`);
   }
+  const icns = fs.readFileSync(at('desktop/art/icon.icns'));
+  const names = [];
+  let end = 8;
+  for (; end < icns.length; end += icns.readUInt32BE(end + 4)) names.push(icns.toString('latin1', end, end + 4));
+  ok(icns.toString('latin1', 0, 4) === 'icns' && icns.readUInt32BE(4) === icns.length && end === icns.length && ['ic07', 'ic08', 'ic09', 'ic10'].every((n) => names.includes(n)), `macOS' icon file is whole (${names})`);
   const logo = read('public/icons/logo.svg');
   ok(logo === read('desktop/art/logo.svg') && read('public/icons/logo-small.svg') === read('site/icon.svg'), 'the interface, the program and the website have the same logo');
   for (const icon of JSON.parse(read('public/manifest.webmanifest')).icons) {
@@ -54,6 +61,7 @@ const put = (file, text = '{}') => {
 {
   ok(Object.keys(ALL.en).join() === Object.keys(ALL.tr).join() && Object.values(ALL).every((l) => Object.values(l).every(Boolean)), 'the program has the same words in English and Turkish');
   ok(words('tr-TR')('quit') === ALL.tr.quit && words('de')('quit') === ALL.en.quit && words('en')('oldText', { dir: 'C:\\X', day: 'D' }).includes('C:\\X'), "Windows' language decides, with English for the rest");
+  ok(Object.values(DIFFERENT).every((d) => Object.keys(d.en).join() === Object.keys(d.tr).join() && Object.keys(d.en).every((k) => ALL.en[k])) && !/Windows/.test(words('en', 'darwin')('autostart')) && words('tr', 'linux')('quit') === ALL.tr.quit, 'macOS and Linux have their own words where they differ');
   const main = read('desktop/main.js');
   const used = [...main.matchAll(/\b(?:t|add)\('(\w+)'/g)].map((m) => m[1]);
   ok(used.length > 20 && used.every((k) => ALL.en[k]), `every word the program uses is there (${used.filter((k) => !ALL.en[k])})`);
@@ -69,14 +77,26 @@ const put = (file, text = '{}') => {
 {
   const app = path.join(tmp, 'Programs', 'Agent HQ', 'app');
   fs.mkdirSync(app, { recursive: true });
-  const env = { LOCALAPPDATA: path.join(tmp, 'Local') };
-  ok(dataDirOf(app, env) === path.join(app, 'data'), 'from a folder: the data is beside the app');
+  const env = { LOCALAPPDATA: path.join(tmp, 'Local'), HOME: tmp };
+  ok(dataDirOf(app, env, 'win32') === path.join(app, 'data'), 'from a folder: the data is beside the app');
   put(path.join(app, 'installed.json'));
-  ok(dataDirOf(app, env) === path.join(tmp, 'Local', 'Agent HQ', 'data'), 'installed: outside the program, so an update keeps it');
+  ok(dataDirOf(app, env, 'win32') === path.join(tmp, 'Local', 'Agent HQ', 'data'), 'installed: outside the program, so an update keeps it');
+  ok(dataDirOf(app, env, 'darwin') === path.join(tmp, 'Library', 'Application Support', 'Agent HQ', 'data') && dataDirOf(app, env, 'linux') === path.join(tmp, '.local', 'share', 'agent-hq', 'data') && dataDirOf(app, { ...env, XDG_DATA_HOME: path.join(tmp, 'x') }, 'linux') === path.join(tmp, 'x', 'agent-hq', 'data'), "…where macOS and Linux keep a program's data");
   ok(dataDirOf(app, { ...env, DATA_DIR: tmp }) === path.resolve(tmp), 'DATA_DIR wins');
   put(path.join(app, '..', 'Start Agent HQ.cmd'));
   put(path.join(app, '..', 'Agent HQ.exe'));
   ok(path.basename(launcherOf(app)) === 'Agent HQ.exe', 'Start with Windows opens the installed program');
+  const inMac = path.join(tmp, 'Agent HQ.app', 'Contents', 'Resources', 'hq', 'app');
+  put(path.join(inMac, 'installed.json'));
+  const onMac = loginItem(inMac, { env, platform: 'darwin' });
+  ok(onMac.file.endsWith('com.agenthq.app.plist') && onMac.text.includes(`<string>${path.join(tmp, 'Agent HQ.app', 'Contents', 'MacOS', 'Agent HQ')}</string><string>--background</string>`), `at sign-in, macOS opens the program (${onMac.text})`);
+  const onLinux = loginItem(app, { env: { ...env, APPIMAGE: '/home/a b/$x.AppImage' }, platform: 'linux' });
+  ok(onLinux.text.includes('Exec="/home/a b/\\$x.AppImage" --background'), `and Linux the AppImage, whatever its name (${onLinux.text})`);
+  ok(!loginItem(path.join(tmp, 'pc'), { env, platform: 'darwin' }) && !loginItem(app, { env, platform: 'linux' }), "it isn't offered where there's no program");
+  if (process.platform === 'linux') ok(selfRun('/r', 'agent', ['ps'], { APPIMAGE: '/a' }).flat().join(' ') === '/a agent ps' && selfRun('/r', 'launch', ['restart'], { APPIMAGE: '/a' }).flat().join(' ') === '/a --launch restart', "an AppImage's scripts go through its file");
+  ok(selfRun('/r', 'server', [], {}).flat().join(' ') === `${process.execPath} ${path.join('/r', 'server', 'index.js')}`, 'elsewhere through Node.js');
+  const info = plist('<plist><dict>\n\t<key>A</key>\n\t<string>x</string>\n</dict>\n</plist>\n', { A: 'y & z', B: '1' });
+  ok(info.includes('<key>A</key>\n\t<string>y &amp; z</string>') && /<key>B<\/key>\s*<string>1<\/string>\s*<\/dict>\s*<\/plist>/.test(info), "the program's Info.plist gets its values");
 }
 
 // ---------- the Agent HQ from before ----------

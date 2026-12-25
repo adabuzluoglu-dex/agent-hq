@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { unzipSync, zipSync, strToU8 } from 'fflate';
 import { dataDirOf } from './datadir.js';
+import { selfRun } from './selfrun.js';
 import { AGENTS, AGENT_IDS, getAgent } from './agents.js';
 import { Config } from './config.js';
 import { Store, PRIORITIES } from './store.js';
@@ -3444,7 +3445,7 @@ server.listen(PORT, HOST, async () => {
 // an error code for that); otherwise through the launcher, in the background.
 function restartSelf() {
   if (!process.env.AGENT_HQ_SERVICE) {
-    spawn(process.execPath, [path.join(ROOT, 'scripts', 'launch.js'), 'restart', '--no-open'], { cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, PORT: String(PORT) } }).unref();
+    spawn(...selfRun(ROOT, 'launch', ['restart', '--no-open']), { cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, PORT: String(PORT) } }).unref();
   }
   broadcast('closing', { restart: true });
   setTimeout(() => shutdown(process.env.AGENT_HQ_SERVICE ? 75 : 0), 300);

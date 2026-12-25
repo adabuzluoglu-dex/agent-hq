@@ -4,6 +4,7 @@
   html, body { margin: 0; height: 100%; overflow: hidden; background: #0a1020; }
   body { display: grid; grid-template-rows: 36px 1fr; user-select: none; font: 14px 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; }
   header { display: flex; align-items: center; gap: 8px; padding: 0 12px; -webkit-app-region: drag; color: #dfe7f5; font-weight: 600; font-size: 13px; background: linear-gradient(90deg, #17274a, #0a1020 300px); }
+  .darwin header { padding-left: 80px; } /* (the window's own buttons) */
   header img { width: 22px; height: 22px; }
   /* behind the interface, until it has drawn itself */
   main { display: grid; place-content: center; justify-items: center; gap: 18px; color: #c5d3ee; background: radial-gradient(50% 55% at 50% 48%, #1e3460, #0a1020); }
@@ -13,4 +14,5 @@
 </style></head>
 <body><header><img src="art/logo.svg" alt="">Agent HQ</header>
 <main><img src="art/logo.svg" alt=""><span id="say"></span></main>
-<script>document.getElementById('say').textContent = new URLSearchParams(location.search).get('say') || '';</script></body></html>
+<script>document.documentElement.className = new URLSearchParams(location.search).get('system') || '';
+document.getElementById('say').textContent = new URLSearchParams(location.search).get('say') || '';</script></body></html>

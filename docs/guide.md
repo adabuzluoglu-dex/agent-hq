@@ -138,17 +138,26 @@ Without a graphics card the browser draws everything with the processor. On such
 
 Every package includes Node.js, so nothing else is needed. All of them are on the [Releases](https://github.com/adabuzluoglu-dex/agent-hq/releases) page too.
 
-### The Windows program and its installer
+### The program: Windows, macOS, Linux
 
-`AgentHQ-Setup-x64.exe` (about 133 MB; on the Releases page from the version after 0.2.3) installs Agent HQ like any other program:
+Agent HQ as a program has a window of its own instead of a browser tab. Everything else is the same as in the packages above.
 
-- **The wizard** speaks English or Turkish, as your Windows does. It needs no administrator password and puts icons on the desktop and in the Start menu. Its last page can open Agent HQ and start it with Windows.
-- **Its own window.** Agent HQ opens in a window of its own instead of a browser tab. **Closing the window doesn't stop the agents**: the gold diamond by the clock opens it again. Right-click it to open Agent HQ in the browser, start it with Windows, open the data folder, or quit. Settings › *Stop Agent HQ* quits too.
-- **Your earlier Agent HQ.** If you used one from its unzipped folder, the first start finds it and offers to bring its agents, tasks, chats and settings over. The old folder stays as it is.
-- **Your data** is in `%LOCALAPPDATA%\Agent HQ\data`. A new version is installed over the old one and leaves the data alone, and so does the uninstaller (Windows Settings › Apps). Delete that folder yourself if you no longer need it.
-- **By voice:** in this window, **Windows + H** types what you say. The voice command (`J`) needs the speech service of Edge or Chrome: open Agent HQ in the browser for it.
+| | Download | Then |
+|---|---|---|
+| 🪟 **Windows** 10 / 11 | [AgentHQ-Setup-x64.exe](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Setup-x64.exe) | Double-click, *Install*. The wizard speaks English or Turkish and needs no administrator password |
+| 🍎 **macOS** 13 or newer | [Apple Silicon](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-macOS-arm64.dmg) · [Intel](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-macOS-x64.dmg) | Open it and drag Agent HQ into *Applications* |
+| 🐧 **Linux** | [x64](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Linux-x86_64.AppImage) · [ARM](https://github.com/adabuzluoglu-dex/agent-hq/releases/latest/download/AgentHQ-Linux-aarch64.AppImage) | `chmod +x` it (or *Properties › Executable*) and double-click. It puts itself in your menu |
 
-The installer isn't signed with a bought certificate, so Windows may say "Windows protected your PC": **More info › Run anyway**.
+**Your system warns you the first time**, because the programs aren't signed with a bought certificate:
+
+- **Windows** ("Windows protected your PC"): **More info › Run anyway**. *Smart App Control*, on some new PCs, has no such button: use the .zip there.
+- **macOS** says it can't check the app: close that, open **System Settings › Privacy & Security** and click **Open Anyway**.
+
+- **Closing the window doesn't stop the agents.** The gold diamond by the clock (macOS: in the menu bar) opens the window again, opens Agent HQ in the browser, starts it with the computer, opens the data folder, or quits. Some Linux desktops don't show such icons: open Agent HQ again for the window, and quit with Settings › *Stop Agent HQ*.
+- **Your earlier Agent HQ.** If you used one from its unzipped folder, the first start finds it and offers to bring its agents, tasks, chats and settings over. The old folder stays as it is. (macOS asks whether Agent HQ may look into your Desktop and Downloads: that's what for.)
+- **Your data** is in `%LOCALAPPDATA%\Agent HQ\data` (macOS: `~/Library/Application Support/Agent HQ/data`, Linux: `~/.local/share/agent-hq/data`). A new version is installed over the old one and leaves the data alone, and so does removing the program. Delete that folder yourself if you no longer need it.
+- **By voice:** the voice command (`J`) needs the speech service of Edge or Chrome: open Agent HQ in the browser for it. In this window your system's own dictation types what you say (Windows: **Windows + H**).
+- **The `agent` command** comes along: `"%LOCALAPPDATA%\Programs\Agent HQ\agent.cmd" install` on Windows, `"/Applications/Agent HQ.app/Contents/Resources/hq/agent" install` on macOS, `./AgentHQ-Linux-x86_64.AppImage agent install` on Linux puts it on your PATH.
 
 ### What's in the folder
 
@@ -202,7 +211,7 @@ On a Linux server: `./agent-hq start --lan --no-open` opens it to the other devi
 
 ### Building the packages
 
-`npm run build:all` builds them all in `dist/` (on any OS: the dependencies are plain JavaScript), or one at a time: `npm run build:installer` (the Windows program; it needs [NSIS](https://nsis.sourceforge.io)), `npm run build:windows`, `npm run build:mac`, `npm run build:linux`. Each dependency is bundled into one file (with esbuild, a development dependency), and the build checks that the bundles work before it packs them.
+`npm run build:all` builds them all in `dist/` (on any OS: the dependencies are plain JavaScript), or one at a time: `npm run build:installer` (the Windows program; it needs [NSIS](https://nsis.sourceforge.io)), `npm run build:program` (the program for the system you're on: the `.dmg` needs a Mac and `dmgbuild`, the AppImage Linux and `squashfs-tools`), `npm run build:windows`, `npm run build:mac`, `npm run build:linux`. Each dependency is bundled into one file (with esbuild, a development dependency), and the build checks that the bundles work before it packs them.
 
 ### PC requirements
 
@@ -1313,8 +1322,8 @@ public/
   js/extract.js Reads any file: zips, Office documents, text detection
   locales/      Translations
   manifest.webmanifest, icons/   Home Screen app (iPad/iPhone/Android)
-desktop/        The Windows program: its window (main.js), Agent HQ beside it (server.js), bringing over older data
-                (old-data.js), its words, the installer (installer.nsi) and the pictures (art/, made by scripts/logo.js)
+desktop/        The program for Windows, macOS and Linux: its window (main.js), Agent HQ beside it (server.js), bringing over older data
+                (old-data.js), its words, what packs it (installer.nsi, dmg.py, AppRun) and the pictures (art/, made by scripts/logo.js)
 packaging/      The launchers and READ ME of each package (windows/, mac/, linux/)
 scripts/
   hq.js             Shared helpers for the scripts below: finds and talks to a running Agent HQ
@@ -1325,9 +1334,10 @@ scripts/
   agent.js          The `agent` command, like `ollama`: run, pull, list, ps, show, rm, cp, create, search,
                     sizes, own, task, serve, install… (`agent help`)
   build-package.js  Builds the packages (`npm run build:all`, or build:windows, build:mac, build:linux)
-  build-installer.js  Builds the Windows program and its installer (`npm run build:installer`)
+  build-installer.js  Builds the program for Windows (.exe), macOS (.dmg) and Linux (.AppImage)
   logo.js           Draws the logo in every size and place
-  check-desktop.js  Checks the Windows program as far as any system can
+  check-desktop.js  Checks the program as far as any system can
+  check-program.sh  The same on a real macOS and Linux (the CI)
   check-installer.ps1, check-window.js  Install, open, update and uninstall it on a real Windows (the CI)
   check.js          Checks that every room and spot is reachable (`npm run check`)
   check-cli.js      Checks the `agent` command against a pretend Ollama: every command, any model, Modelfiles

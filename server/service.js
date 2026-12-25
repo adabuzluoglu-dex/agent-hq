@@ -3,6 +3,7 @@ import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { selfRun } from './selfrun.js';
 
 // Agent HQ as a service of the operating system: it starts when the server
 // starts (before anyone signs in), and again by itself if it ever stops
@@ -31,8 +32,8 @@ const run = (cmd, args, timeout = 15_000) => new Promise((resolve) => {
 const isRoot = () => typeof process.getuid === 'function' && process.getuid() === 0;
 
 export function servicePlan({ root, dataDir, port }) {
-  const node = process.execPath;
-  const entry = path.join(root, 'server', 'index.js');
+  const [node, [entry, ...more]] = selfRun(root, 'server');
+  const folder = process.env.APPIMAGE ? os.homedir() : root; // (an AppImage's own folder is gone when it stops)
   const log = path.join(dataDir, 'agent-hq.log');
   if (process.platform === 'linux') {
     const system = isRoot();
@@ -46,8 +47,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=${q(root)}
-ExecStart=${q(node)} ${q(entry)}
+WorkingDirectory=${q(folder)}
+ExecStart=${[node, entry, ...more].map(q).join(' ')}
 Environment=DATA_DIR=${q(dataDir)}
 Environment=PORT=${port}
 Environment=AGENT_HQ_SERVICE=systemd

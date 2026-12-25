@@ -22,6 +22,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DATA_DIR, PORT, ROOT, logTail, openBrowser, running, start as startHq, stop as stopHq, token, url } from './launch.js';
 import { say } from './hq.js';
+import { selfRun } from '../server/selfrun.js';
 import { hfModelFiles, resolveModelRef, searchHf } from '../server/anymodel.js';
 import { CONFIG_DIR, ask, askHidden, cleanUrl, inspectTls, loadRemotes, nameFor, pickTarget, request, saveCa, saveRemotes, trustedAlready } from './remote.js';
 
@@ -1431,8 +1432,9 @@ function installCli(opts) {
   }
   if (ours() === false && !opts.force) throw new CliError(`${target} is another program's.`, 'agent install --force replaces it, or --dir DIR puts it elsewhere');
   const q = (s) => `"${String(s).replace(/(["$`\\])/g, '\\$1')}"`;
+  const [command, commandArgs] = selfRun(ROOT, 'agent');
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(target, `#!/bin/sh\n# ${SHIM_MARK} (agent help). agent install --remove takes it away.\nexec ${q(process.execPath)} ${q(path.join(ROOT, 'scripts', 'agent.js'))} "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(target, `#!/bin/sh\n# ${SHIM_MARK} (agent help). agent install --remove takes it away.\nexec ${[command, ...commandArgs].map(q).join(' ')} "$@"\n`, { mode: 0o755 });
   fs.chmodSync(target, 0o755);
   out(`agent is on the PATH: ${target}`);
   const onPath = (process.env.PATH || '').split(path.delimiter).some((p) => path.resolve(p || '.') === dir);

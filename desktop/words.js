@@ -22,5 +22,20 @@ const WORDS = {
     cut: 'Kes', copy: 'Kopyala', paste: 'Yapıştır', all: 'Tümünü seç', copyLink: 'Bağlantıyı kopyala', saveImage: 'Resmi kaydet', copyImage: 'Resmi kopyala', reload: 'Yenile', ok: 'Tamam',
   },
 };
-export const words = (locale) => (key, vars = {}) => (WORDS[/^tr/i.test(locale || '') ? 'tr' : 'en'][key] ?? key).replace(/\{(\w+)\}/g, (m, k) => vars[k] ?? m);
+// (where it isn't as on Windows)
+const OTHER = {
+  darwin: {
+    en: { autostart: 'Start when I sign in', stillText: 'Your agents carry on. To quit, click the gold diamond in the menu bar.' },
+    tr: { autostart: 'Oturum açınca başlat', stillText: 'Ajanların işini sürdürür. Kapatmak için menü çubuğundaki altın elmasa tıkla.' },
+  },
+  linux: {
+    en: { autostart: 'Start when I sign in', stillText: 'Your agents carry on. Open Agent HQ again to bring the window back; Settings › Stop Agent HQ quits it.' },
+    tr: { autostart: 'Oturum açınca başlat', stillText: 'Ajanların işini sürdürür. Pencere için Agent HQ’yu yeniden aç; kapatmak için Ayarlar › Agent HQ’yu durdur.' },
+  },
+};
+export const words = (locale, platform = 'win32') => (key, vars = {}) => {
+  const lang = /^tr/i.test(locale || '') ? 'tr' : 'en';
+  return (OTHER[platform]?.[lang][key] ?? WORDS[lang][key] ?? key).replace(/\{(\w+)\}/g, (m, k) => vars[k] ?? m);
+};
 export const ALL = WORDS;
+export const DIFFERENT = OTHER;

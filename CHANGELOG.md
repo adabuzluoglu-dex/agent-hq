@@ -6,15 +6,18 @@ The version numbers don't follow Semantic Versioning, and they were restarted: 1
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-25
+
 ### Added
 
+- **Agent HQ as a program for macOS** (a `.dmg` for Apple Silicon and one for Intel) **and Linux** (an `.AppImage` for x64 and one for ARM), with the same window as on Windows.
 - **A Windows program with its own installer**, `AgentHQ-Setup-x64.exe`, next to the .zip: a setup wizard in English and Turkish without an administrator password, a window of its own with a start screen, an icon by the clock, updates over the old version, and an uninstaller that leaves your data. It offers to bring over the data of an Agent HQ you used from its unzipped folder.
 - One logo everywhere, the gold diamond with its turquoise crystal: the interface, the sign-in page, phones' home screens, notifications, the Windows program, its installer, the console and the website.
 - Settings end with the version and links to the website and the code.
 
 ### Changed
 
-- The data of the installed program is in `%LOCALAPPDATA%\Agent HQ\data`. The .zip keeps it in `app/data`, as before.
+- The data of the installed program is in `%LOCALAPPDATA%\Agent HQ\data` (macOS: `~/Library/Application Support/Agent HQ/data`, Linux: `~/.local/share/agent-hq/data`). The packages keep it in `app/data`, as before.
 
 ### Fixed
 
@@ -116,7 +119,8 @@ The version numbers don't follow Semantic Versioning, and they were restarted: 1
 
 - The first public release: ten agents in a 2.5D guild hall on local models, missions, the Research Lab, bunker mode and eight looks.
 
-[Unreleased]: https://github.com/adabuzluoglu-dex/agent-hq/compare/v0.2.3...main
+[Unreleased]: https://github.com/adabuzluoglu-dex/agent-hq/compare/v0.2.4...main
+[0.2.4]: https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.2.4
 [0.2.3]: https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.2.3
 [0.2.2]: https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.2.2
 [0.2.1]: https://github.com/adabuzluoglu-dex/agent-hq/releases/tag/v0.2.1

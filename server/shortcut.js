@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isInstalled } from './datadir.js';
 
 // "Start with Windows": a shortcut to "Start Agent HQ.cmd" (or to the
 // installed program) in the user's Startup folder, the same thing as dragging the launcher there by hand.
@@ -17,7 +18,38 @@ export function launcherOf(root) {
   return [path.join(root, '..', 'Agent HQ.exe'), path.join(root, '..', 'Start Agent HQ.cmd'), path.join(root, 'Start Agent HQ.cmd')].map((p) => path.resolve(p)).find((p) => fs.existsSync(p)) || '';
 }
 
+// The installed program on macOS (a LaunchAgent) and Linux (a file in the
+// desktop's autostart folder): { file, text } or null when it isn't installed.
+export function loginItem(root, { env = process.env, platform = process.platform } = {}) {
+  const home = env.HOME || os.homedir();
+  if (platform === 'darwin' && isInstalled(root)) {
+    const program = path.resolve(root, '..', '..', '..', 'MacOS', 'Agent HQ'); // (…/Agent HQ.app/Contents/Resources/hq/app)
+    const x = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    return {
+      file: path.join(home, 'Library', 'LaunchAgents', 'com.agenthq.app.plist'),
+      text: `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.agenthq.app</string>
+  <key>ProgramArguments</key><array><string>${x(program)}</string><string>--background</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
+</dict></plist>
+`,
+    };
+  }
+  if (platform === 'linux' && env.APPIMAGE) {
+    return {
+      file: path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'autostart', 'agent-hq.desktop'),
+      text: `[Desktop Entry]\nType=Application\nName=Agent HQ\nIcon=agent-hq\nExec="${env.APPIMAGE.replace(/(["$`\\])/g, '\\$1')}" --background\nTerminal=false\n`,
+    };
+  }
+  return null;
+}
+
 export function autostartInfo(root) {
+  const item = loginItem(root);
+  if (item) return { supported: true, enabled: fs.existsSync(item.file), reason: '', system: process.platform };
   if (process.platform !== 'win32') return { supported: false, enabled: false, reason: 'notWindows' };
   if (!launcherOf(root)) return { supported: false, enabled: false, reason: 'notPackage' };
   return { supported: true, enabled: fs.existsSync(startupShortcut()), reason: '' };
@@ -26,6 +58,12 @@ export function autostartInfo(root) {
 // Starts in the background (the launcher's window minimized), without opening the browser.
 export function setAutostart(root, on) {
   if (!autostartInfo(root).supported) throw new Error('conn.autostartUnsupported');
+  const item = loginItem(root);
+  if (item) {
+    if (!on) return fs.rmSync(item.file, { force: true });
+    fs.mkdirSync(path.dirname(item.file), { recursive: true });
+    return fs.writeFileSync(item.file, item.text);
+  }
   if (!on) return fs.rmSync(startupShortcut(), { force: true });
   const launcher = launcherOf(root);
   try {
