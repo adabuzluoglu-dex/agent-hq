@@ -1,6 +1,7 @@
 ; The installer of Agent HQ: for the person at the computer, without
 ; administrator rights, in English or Turkish (Windows' own language).
-; Made by scripts/build-installer.js.
+; Made by scripts/build-installer.js, which gives VERSION, SOURCE, OUT, ART, SIZE and
+; S (the slash between folders where it's built: Windows' own takes only its own).
 ;
 ; Everything in $INSTDIR is the installer's own. The person's data is in
 ; %LOCALAPPDATA%\Agent HQ, and neither an update nor the uninstaller touches it.
@@ -40,14 +41,14 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "MIT License"
 VIAddVersionKey /LANG=0 "FileVersion" "${VERSION}"
 VIAddVersionKey /LANG=0 "ProductVersion" "${VERSION}"
 
-!define MUI_ICON "${ART}/icon.ico"
-!define MUI_UNICON "${ART}/icon.ico"
-!define MUI_WELCOMEFINISHPAGE_BITMAP "${ART}/installer-side.bmp"
-!define MUI_UNWELCOMEFINISHPAGE_BITMAP "${ART}/installer-side.bmp"
+!define MUI_ICON "${ART}${S}icon.ico"
+!define MUI_UNICON "${ART}${S}icon.ico"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "${ART}${S}installer-side.bmp"
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP "${ART}${S}installer-side.bmp"
 !define MUI_HEADERIMAGE
 !define MUI_HEADERIMAGE_RIGHT
-!define MUI_HEADERIMAGE_BITMAP "${ART}/installer-header.bmp"
-!define MUI_HEADERIMAGE_UNBITMAP "${ART}/installer-header.bmp"
+!define MUI_HEADERIMAGE_BITMAP "${ART}${S}installer-header.bmp"
+!define MUI_HEADERIMAGE_UNBITMAP "${ART}${S}installer-header.bmp"
 !define MUI_ABORTWARNING
 
 !define MUI_WELCOMEPAGE_TITLE "$(WelcomeTitle)"
@@ -183,7 +184,7 @@ Section "Agent HQ"
   Pop $2
   RMDir /r "$INSTDIR"
   SetOutPath "$INSTDIR"
-  File /r "${SOURCE}/*.*"
+  File /r "${SOURCE}${S}*.*"
   WriteUninstaller "$INSTDIR\${UNEXE}"
   CreateShortCut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\${EXE}" 0 SW_SHOWNORMAL "" "$(Tip)"
   ; (an update doesn't bring back a desktop icon that was removed)

@@ -98,5 +98,5 @@ const size = fs.readdirSync(STAGE, { recursive: true }).reduce((n, f) => n + fs.
 fs.mkdirSync(path.dirname(OUT), { recursive: true });
 console.log(`Packing ${(size / 1024 / 1024).toFixed(0)} MB${fast ? '' : ' (a few minutes)'}`);
 const flag = process.platform === 'win32' ? '/' : '-';
-execFileSync(nsis, [`${flag}V2`, `${flag}INPUTCHARSET`, 'UTF8', ...(fast ? [`${flag}DFAST`] : []), `${flag}DVERSION=${version}`, `${flag}DSOURCE=${STAGE}`, `${flag}DOUT=${OUT}`, `${flag}DART=${path.join(DESKTOP, 'art')}`, `${flag}DSIZE=${Math.round(size / 1024)}`, path.join(DESKTOP, 'installer.nsi')], { stdio: 'inherit' });
+execFileSync(nsis, [`${flag}V2`, `${flag}INPUTCHARSET`, 'UTF8', ...(fast ? [`${flag}DFAST`] : []), `${flag}DVERSION=${version}`, `${flag}DS=${path.sep}`, `${flag}DSOURCE=${STAGE}`, `${flag}DOUT=${OUT}`, `${flag}DART=${path.join(DESKTOP, 'art')}`, `${flag}DSIZE=${Math.round(size / 1024)}`, path.join(DESKTOP, 'installer.nsi')], { stdio: 'inherit' });
 console.log(`Built ${path.relative(ROOT, OUT)} (${(fs.statSync(OUT).size / 1024 / 1024).toFixed(1)} MB)`);
