@@ -140,7 +140,7 @@ Every package includes Node.js, so nothing else is needed. All of them are on th
 
 ### The Windows program and its installer
 
-`AgentHQ-Setup-x64.exe` (about 95 MB; on the Releases page from the version after 0.2.3) installs Agent HQ like any other program:
+`AgentHQ-Setup-x64.exe` (about 133 MB; on the Releases page from the version after 0.2.3) installs Agent HQ like any other program:
 
 - **The wizard** speaks English or Turkish, as your Windows does. It needs no administrator password and puts icons on the desktop and in the Start menu. Its last page can open Agent HQ and start it with Windows.
 - **Its own window.** Agent HQ opens in a window of its own instead of a browser tab. **Closing the window doesn't stop the agents**: the gold diamond by the clock opens it again. Right-click it to open Agent HQ in the browser, start it with Windows, open the data folder, or quit. Settings › *Stop Agent HQ* quits too.
